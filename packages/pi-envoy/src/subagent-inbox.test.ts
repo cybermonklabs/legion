@@ -6,6 +6,7 @@ import { renderInbound } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
+import { createPullRequestMemory } from "@legion/envoy-client/pull-request-view";
 import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -184,7 +185,7 @@ test("each event card is handed in order once as the child saves its backlog", a
       Array.from({ length: 100 }, (_, index) => `event-${index}`)
     );
     expect(await deliveries).toEqual(
-      Array.from({ length: 100 }, () => ({ status: "fulfilled", value: undefined }))
+      Array.from({ length: 100 }, () => ({ status: "fulfilled", value: true }))
     );
   } finally {
     confirmed.resolve();
@@ -208,7 +209,7 @@ test("an event delivery stays pending while it waits for child inbox room", asyn
     expect(child.handed).toEqual([blocker, event(0)]);
     expect(await Promise.race([waiting, "pending"])).toBe("pending");
     child.showQueued(1);
-    expect(await waiting).toBeUndefined();
+    expect(await waiting).toBe(true);
   } finally {
     await child.inbox.close();
     await deliveries;
@@ -256,8 +257,8 @@ test("a waiting event finds a new child journal line without a message_end notif
       expect(jest.getTimerCount()).toBe(idleTimers + 1);
       child.showQueued();
       await expect(deliveries).resolves.toEqual([
-        { status: "fulfilled", value: undefined },
-        { status: "fulfilled", value: undefined },
+        { status: "fulfilled", value: true },
+        { status: "fulfilled", value: true },
       ]);
       expect(jest.getTimerCount()).toBe(idleTimers);
     } finally {
@@ -322,7 +323,7 @@ test("a lone child card without message_end gets a receipt after its journal sav
       expect(saves).toBe(1);
       expect(await Promise.race([lone, "pending"])).toBe("pending");
       confirmed.resolve();
-      await expect(outcome).resolves.toEqual([{ status: "fulfilled", value: undefined }]);
+      await expect(outcome).resolves.toEqual([{ status: "fulfilled", value: true }]);
       expect(jest.getTimerCount()).toBe(idleTimers);
     } finally {
       confirmed.resolve();
@@ -483,7 +484,7 @@ test("a lone oversized event has a stub, its original identity, and a complete s
     await settle();
     expect(await Promise.race([delivery, "pending"])).toBe("pending");
     confirmed.resolve();
-    expect(await delivery).toEqual([{ status: "fulfilled", value: undefined }]);
+    expect(await delivery).toEqual([{ status: "fulfilled", value: true }]);
   } finally {
     confirmed.resolve();
     await child.inbox.close();
@@ -593,6 +594,61 @@ for (const failure of ["refused", "hung"] as const) {
       await host.inbox.close();
     }));
 }
+
+test("a checks card becomes stale while the task inbox waits for an earlier save", async () => {
+  const held = Promise.withResolvers<void>();
+  const saving = Promise.withResolvers<void>();
+  const host = fixture(() => {
+    saving.resolve();
+    return held.promise;
+  });
+  const base = "notifications.github.acme.widgets.pr.7";
+  const firstHead = "1".repeat(40);
+  const nextHead = "2".repeat(40);
+  const options = { pullRequests: createPullRequestMemory(), follows: [`${base}.>`] };
+  const offer = (topic: string, eventId: string, at: number, payload: object) =>
+    renderInbound(
+      JSON.stringify({
+        source: "github",
+        topic,
+        event_id: eventId,
+        source_event_id: eventId,
+        dedupe_key: eventId,
+        payload: JSON.stringify(payload),
+        issued_at: at,
+      }),
+      identity.sessionId,
+      topic,
+      undefined,
+      options
+    );
+  const first = host.inbox.deliver(identity, "earlier mail");
+  await saving.promise;
+  const check = offer(`${base}.checks`, "check-a", 1, {
+    kind: "checks",
+    sha: firstHead,
+    check_run_details: [{ name: "test", id: 1, group: "passed", disposition: "current" }],
+  });
+  const waiting = host.inbox.deliver(
+    { ...identity, source: "github", eventId: "check-a", publicationDigest: "check-a" },
+    check.content,
+    undefined,
+    `${base}.checks`,
+    false,
+    check
+  );
+  offer(base, "push-b", 2, {
+    kind: "pr",
+    action: "synchronize",
+    before: firstHead,
+    head_sha: nextHead,
+    updated_at: "2026-12-20T08:00:00Z",
+  });
+  held.resolve();
+  await Promise.all([first, waiting]);
+  expect(host.sent).toEqual(["earlier mail"]);
+  await host.inbox.close();
+});
 
 test("a host without save confirmation logs once for its subagent session", async () => {
   const host = fixture();
@@ -885,7 +941,7 @@ test("a message that comes while the one before it reads waits for that one's sa
   const reads = new Map<string, number>();
   const saved = Promise.withResolvers<void>();
   const host = fixture(() => saved.promise);
-  let second: Promise<void> | undefined;
+  let second: Promise<boolean> | undefined;
   host.entries.push(
     currentLine("slow", reads, () => {
       second = host.inbox.deliver(mail("mail-b"), "mail-b");

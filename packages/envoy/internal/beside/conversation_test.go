@@ -178,6 +178,32 @@ func TestADroppedMessageWaitsForTheNextTurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+func TestADroppedChecksCardDoesNotHoldBackAnEquivalentPass(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	i := startMail(t)
+	i.cfg.Put = r.Put
+	i.following(pullTopic + ".>")
+	pass := checkRun{"lint", "passed", "current"}
+	first := checksSettled(t, "first", headA, false, pass)
+	i.Receive(frame(t, 1, first))
+	h.waitFor(first.EventID)
+	h.end(acp.StopReasonCancelled)
+	h.waitFor()
+	testwait.Eventually(t, "the first pass to wait for another turn", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		e := r.entry(first.EventID)
+		return e != nil && e.state == held
+	})
+	second := checksSettled(t, "second", headA, false, pass)
+	second.IssuedAt = first.IssuedAt + 1
+	i.Receive(frame(t, 2, second))
+	h.waitFor(second.EventID)
+}
+
 // The launcher looks for a message for some seconds before it says that a stop dropped it, and lines of
 // the next turn can come first.
 func TestADropThatIsSaidDuringTheNextTurn(t *testing.T) {

@@ -60,12 +60,15 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 // starts a turn: it goes into the one that runs, or else into the next one. Role is the role that it was sent to, and
 // is empty for a message to the session or to a topic.
 type Message struct {
-	ID     string
-	Role   string
-	Key    string
-	Writer string
-	Blocks []acp.ContentBlock
-	Quiet  bool
+	ID           string
+	Role         string
+	Key          string
+	Writer       string
+	Blocks       []acp.ContentBlock
+	Quiet        bool
+	canWrite     func() (bool, <-chan struct{})
+	writeFailed  func()
+	textForWrite func() string
 }
 
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
@@ -106,13 +109,14 @@ type moment struct{ turns, stops int }
 
 type entry struct {
 	Message
-	settled []func(refused string)
-	state   entryState
-	stops   int
-	dropped bool
-	had     bool
-	refused int
-	after   time.Time
+	settled   []func(refused string)
+	state     entryState
+	stops     int
+	dropped   bool
+	had       bool
+	refused   int
+	after     time.Time
+	writeWait <-chan struct{}
 }
 
 type entryState uint8
@@ -123,6 +127,7 @@ const (
 	sent
 	kept
 	held
+	releasing
 )
 
 // NewConversation returns a Conversation that dials the launcher with dial.
@@ -347,17 +352,25 @@ func (c *Conversation) Sources() json.RawMessage {
 
 func (c *Conversation) joined(session string) bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.session == "" {
 		c.session = session
 		c.change()
 	}
 	if c.session != session {
 		c.ended = true
+		c.mu.Unlock()
 		return false
 	}
+	var reset []func()
 	for _, e := range c.open {
-		e.state = toSend
+		e.state, e.writeWait = toSend, nil
+		if e.writeFailed != nil {
+			reset = append(reset, e.writeFailed)
+		}
+	}
+	c.mu.Unlock()
+	for _, failed := range reset {
+		failed()
 	}
 	return true
 }
@@ -371,7 +384,7 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 	var wait time.Duration
 	waits, behind := false, map[string]bool{}
 	for _, e := range c.open {
-		if e.state != toSend || e.Quiet && waits || behind[e.Role] {
+		if e.state != toSend || e.writeWait != nil || e.Quiet && waits || behind[e.Role] {
 			continue
 		}
 		left := time.Until(e.after)
@@ -407,11 +420,63 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
+	if !c.canWrite(ctx, e) {
+		return
+	}
+	if e.textForWrite != nil {
+		blocks = textBlocks(e.textForWrite())
+	}
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
+		if e.writeFailed != nil {
+			e.writeFailed()
+		}
+		if !c.canWrite(ctx, e) {
+			return
+		}
+		if e.textForWrite != nil {
+			blocks = textBlocks(e.textForWrite())
+		}
 		err = c.prompt(ctx, session, e, blocks, meta, at)
 	}
 	c.answered(ctx, e, err, at)
+}
+
+const checksSuperseded = "checks_superseded"
+
+func (c *Conversation) canWrite(ctx context.Context, e *entry) bool {
+	if e.canWrite == nil {
+		return true
+	}
+	write, wait := e.canWrite()
+	if write {
+		return true
+	}
+	if wait == nil {
+		c.settle(e.ID, checksSuperseded)
+		return false
+	}
+	c.mu.Lock()
+	if c.entry(e.ID) != e {
+		c.mu.Unlock()
+		return false
+	}
+	e.state, e.writeWait = toSend, wait
+	c.mu.Unlock()
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wait:
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if e.writeWait == wait {
+			e.writeWait = nil
+			c.change()
+		}
+	}()
+	return false
 }
 
 func (c *Conversation) starts(e *entry, at moment) bool {
@@ -421,6 +486,9 @@ func (c *Conversation) starts(e *entry, at moment) bool {
 }
 
 func (c *Conversation) answered(ctx context.Context, e *entry, err error, at moment) {
+	if err != nil && e.writeFailed != nil {
+		e.writeFailed()
+	}
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
 		return
@@ -433,7 +501,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
 	case err == nil && e.state == sending:
-		c.again(e)
+		c.releaseDropped(e, toSend)
 	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
@@ -453,8 +521,17 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-func (c *Conversation) again(e *entry) {
-	e.state = toSend
+func (c *Conversation) releaseDropped(e *entry, next entryState) {
+	if e.writeFailed != nil {
+		e.state = releasing
+		c.mu.Unlock()
+		e.writeFailed()
+		c.mu.Lock()
+		if c.entry(e.ID) != e || e.state != releasing {
+			return
+		}
+	}
+	e.state = next
 	c.change()
 }
 
@@ -563,7 +640,9 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == messageWaiting:
 			e.state = kept
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
-			h.c.again(e)
+			h.c.releaseDropped(e, toSend)
+		case line.Update.State == legionacp.MessageDropped && e.state == held:
+			h.c.releaseDropped(e, held)
 		case line.Update.State == legionacp.MessageDropped && e.state == sending:
 			e.dropped = true
 		}

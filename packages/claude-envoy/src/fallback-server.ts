@@ -4,13 +4,15 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { z } from "zod"
-import { renderInbound } from "../../envoy-client/src/delivery"
+import { type PullRequestCardHandoff, renderInbound } from "../../envoy-client/src/delivery"
+import { messageFor } from "../../envoy-client/src/errors"
 import {
   followRefusal,
   subscribeAnswer,
   unsubscribeAnswer,
 } from "../../envoy-client/src/host/follow-answers"
 import { FollowedTopics, noLongerFollowed } from "../../envoy-client/src/host/followed-topics"
+import { type RemovalRequest, removalRequest } from "../../envoy-client/src/host/removals"
 import type {
   InboundConnection,
   InboundSubscription,
@@ -26,6 +28,7 @@ import {
   type StopAnswer,
 } from "../../envoy-client/src/launcher-client"
 import { machineID } from "../../envoy-client/src/machine"
+import type { PullRequestLifecycle } from "../../envoy-client/src/pull-request-view"
 import { decodeRelayFrame } from "../../envoy-client/src/relay-frame"
 import { refusingEmptyTopics, warningsForNamedTopics } from "../../envoy-client/src/stream-topics"
 import {
@@ -73,6 +76,7 @@ export interface FallbackReader {
   readonly deliver: (
     messageId: string,
     blocks: readonly AcpContentBlock[],
+    checks?: PullRequestCardHandoff,
   ) => Promise<LauncherDeliveryOutcome>
   readonly stop: (turn: string) => Promise<StopAnswer>
   readonly state: () => Readonly<FallbackReaderState>
@@ -87,11 +91,27 @@ export interface FallbackServerOptions {
   readonly relay?: {
     readonly connection: InboundConnection
     readonly sessionId: string
+    readonly followsReady?: Promise<void>
+  }
+  readonly follows?: {
+    readonly topics: () => readonly string[] | undefined
+    readonly asked?: () => readonly string[]
+    readonly followedAfter?: (topic: string, at: number) => boolean
+    readonly end: (
+      topics: readonly string[],
+      closedAt: number | undefined,
+      id: string,
+      pullRequest?: string,
+      lifecycle?: PullRequestLifecycle,
+    ) => Promise<unknown>
+    readonly removeRequested?: (request: RemovalRequest) => Promise<void>
+    readonly reopened?: (event: PullRequestLifecycle) => Promise<void>
   }
   readonly progressIntervalMs?: number
 }
 
 const ENDED_TURNS_CAP = 50
+class SkippedCheckCard extends Error {}
 export function createFallbackReader(
   client: LauncherClient,
   warn: (text: string) => void,
@@ -223,7 +243,7 @@ export function createFallbackReader(
   }
 
   return {
-    deliver(messageId, blocks) {
+    deliver(messageId, blocks, checks) {
       const work = deliveryLock.then(async () => {
         if (shuttingDown) throw new Error("the fallback reader is shutting down")
         if (reader.conversation === undefined) throw new Error("the conversation is not open")
@@ -239,9 +259,20 @@ export function createFallbackReader(
           if (liveConversation === undefined)
             throw new Error("the conversation closed while waiting")
 
+          const first = blocks[0]
+          const prepared =
+            checks === undefined || first?.type !== "text" ? undefined : checks(first.text)
+          const text = prepared instanceof Promise ? await prepared : prepared
+          if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
+          if (liveConversation !== reader.conversation) continue
+          if (checks !== undefined && text === undefined) throw new SkippedCheckCard()
           const signalBefore = busySignalCounter
           const generationBefore = conversationGeneration
-          const result = await client.deliver(liveConversation, messageId, blocks)
+          const result = await client.deliver(
+            liveConversation,
+            messageId,
+            text === undefined ? blocks : [{ type: "text", text }, ...blocks.slice(1)],
+          )
 
           if (result.outcome === "confirmed") {
             if (reader.heldMessages.length > 0) {
@@ -369,14 +400,25 @@ export function mcpResult(value: unknown): {
 export interface TopicTracker {
   readonly epoch: string
   readonly followed: FollowedTopics
+  save(): Promise<void>
   inOrder<T>(change: () => Promise<T>): Promise<T>
 }
 
-export function createTopicTracker(): TopicTracker {
+export function createTopicTracker(
+  save?: () => Promise<void>,
+  warn: (text: string) => void = console.warn,
+): TopicTracker {
   let changes: Promise<unknown> = Promise.resolve()
   return {
     epoch: crypto.randomUUID(),
     followed: new FollowedTopics(),
+    async save() {
+      try {
+        await save?.()
+      } catch (error) {
+        warn(`could not save follows: ${messageFor(error)}`)
+      }
+    },
     inOrder(change) {
       const changed = changes.then(change)
       changes = changed.catch(() => undefined)
@@ -392,6 +434,7 @@ export async function executeFallbackTool(
   name: string,
   input: unknown,
   stopping: boolean,
+  exactTopics = false,
 ): Promise<unknown> {
   const refusal = followRefusal(name, { stopping })
   if (refusal !== undefined) throw new Error(refusal)
@@ -447,9 +490,10 @@ export async function executeFallbackTool(
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
       return await topicTracker.inOrder(async () => {
-        const { requested, followedBefore, fresh } = followed.follow(named, inbox)
-        try {
-          const answer = await client.subscribe({
+        const at = Date.now()
+        const { requested, followedBefore, fresh } = followed.follow(named, inbox, at)
+        const answer = await client
+          .subscribe({
             sessionID: identity.id,
             topics: [...followed],
             exactTopics: true,
@@ -461,31 +505,38 @@ export async function executeFallbackTool(
             plugin: { name: "envoy-fallback", version: "1.0.0" },
             transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
           })
-          followed.ask(named)
-          const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
-          return subscribeAnswer({ requested, followedBefore, warnings })
-        } catch (error) {
-          for (const topic of fresh) followed.delete(topic)
-          throw error
-        }
+          .catch((error: unknown) => {
+            for (const topic of fresh) followed.delete(topic)
+            throw error
+          })
+        followed.ask(named, at, at)
+        await topicTracker.save()
+        const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
+        return subscribeAnswer({ requested, followedBefore, warnings })
       })
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
       return await topicTracker.inOrder(async () => {
-        const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
+        const named =
+          args.topics === undefined
+            ? undefined
+            : exactTopics
+              ? args.topics
+              : followed.endedBy(args.topics)
         const ending = (named ?? [...followed]).filter((topic) => followed.has(topic))
         const isForRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX)
         const followedForRole = ending.filter(isForRole)
         const ended = new Set(ending.filter((topic) => !isForRole(topic)))
         const topics = noLongerFollowed(
-          expandSubscriptionTopics([...ended]),
+          exactTopics ? [...ended] : expandSubscriptionTopics([...ended]),
           (form) => form === inbox || (followed.has(form) && !ended.has(form)),
         )
         if (topics.length > 0) {
           await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
         }
         const removed = [...ended].filter((topic) => followed.delete(topic))
+        await topicTracker.save()
         return unsubscribeAnswer({ named, removed, inbox, followedForRole })
       })
     }
@@ -567,9 +618,11 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
     const encoder = new TextEncoder()
     const delivered = new Set<string>()
     const inFlight = new Map<string, string[]>()
+    const closes = new Map<string, () => Promise<unknown>>()
     const progressTimers = new Map<string, ReturnType<typeof setInterval>>()
 
     const ack = (reply: string, body: string): void => {
+      if (reply === "") return
       connection.publish(reply, encoder.encode(body))
     }
 
@@ -617,6 +670,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       subject: string,
       reply: string,
       streamSeq: number,
+      storedAtMs: number,
     ): Promise<void> => {
       const identity = deliveryIdentity(data)
       const messageId = identity?.event_id ?? relayDeliveryKey(identity, subject)
@@ -641,8 +695,47 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         return
       }
 
-      const rendered = renderInbound(data, sessionId, subject)
-      if (rendered.skip) {
+      const retryClose = closes.get(messageId)
+      const request = removalRequest({ data, storedAtMs }, sessionId, options.warn)
+      if (request !== undefined) {
+        try {
+          await options.follows?.removeRequested?.(request)
+        } catch (error) {
+          options.warn(`could not save a subscription removal: ${String(error)}`)
+          ack(reply, "nak")
+          return
+        }
+      }
+      const processed = Promise.withResolvers<void>()
+      const follows = options.follows?.topics()
+      const rendered = renderInbound(data, sessionId, subject, undefined, {
+        follows,
+        currentFollows: options.follows?.topics,
+        reofferChecks: (again) => {
+          void processed.promise
+            .then(async () => {
+              if (controller.signal.aborted) return
+              await deliverRelayMessage(again, subject, "", streamSeq, storedAtMs)
+            })
+            .catch((error: unknown) =>
+              options.warn(`a reinstated check settlement was not shown: ${String(error)}`),
+            )
+        },
+        askedFollows: options.follows?.asked?.(),
+        followedAfter: options.follows?.followedAfter,
+        followsUnknown: options.follows !== undefined && follows === undefined,
+      })
+      const lifecycle = rendered.pullRequestLifecycle
+      if (lifecycle?.action === "reopened") {
+        try {
+          await options.follows?.reopened?.(lifecycle)
+        } catch (error) {
+          options.warn(`could not save the reopen: ${String(error)}`)
+          ack(reply, "nak")
+          return
+        }
+      }
+      if (delivered.has(messageId) || (rendered.skip && retryClose === undefined)) {
         ack(reply, "done")
         return
       }
@@ -658,13 +751,43 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       inFlight.set(messageId, [reply])
       startProgress(messageId)
       try {
-        const result = await reader.deliver(messageId, blocks)
+        if (rendered.startsTurn === false) options.warn(rendered.content)
+        const result =
+          retryClose === undefined && rendered.startsTurn !== false
+            ? await reader.deliver(messageId, blocks, rendered.pullRequestCardAtHandoff)
+            : undefined
+        if (result === undefined || result.outcome === "confirmed") {
+          if (retryClose !== undefined) {
+            await retryClose()
+          } else {
+            const ended = rendered.afterPullRequestCardShown?.()
+            const unknown = rendered.closeWithoutFollowsWhenShown?.() === true
+            const followState = options.follows
+            if (followState !== undefined && (ended !== undefined || unknown)) {
+              const save = async () => {
+                const topics = rendered.afterPullRequestCardShown?.()
+                const unresolved = rendered.closeWithoutFollowsWhenShown?.() === true
+                if (topics === undefined && !unresolved) return
+                await followState.end(
+                  topics ?? [],
+                  rendered.envelope?.issued_at,
+                  messageId,
+                  unresolved ? (rendered.envelope?.topic ?? subject) : undefined,
+                  lifecycle,
+                )
+              }
+              closes.set(messageId, save)
+              await save()
+            }
+          }
+          closes.delete(messageId)
+          delivered.add(messageId)
+          evictDelivered()
+        }
         stopProgress(messageId)
         const replies = inFlight.get(messageId) ?? []
         inFlight.delete(messageId)
-        if (result.outcome === "confirmed") {
-          delivered.add(messageId)
-          evictDelivered()
+        if (delivered.has(messageId)) {
           for (const r of replies) ack(r, "done")
         } else {
           for (const r of replies) ack(r, "nak")
@@ -673,9 +796,16 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         stopProgress(messageId)
         const errReplies = inFlight.get(messageId) ?? [reply]
         inFlight.delete(messageId)
+        if (error instanceof SkippedCheckCard) {
+          for (const r of errReplies) ack(r, "done")
+          return
+        }
         const message = error instanceof Error ? error.message : "unknown"
         options.warn(`relay delivery failed: ${message}`)
         for (const r of errReplies) ack(r, "nak")
+      } finally {
+        rendered.discardPullRequestCard?.()
+        processed.resolve()
       }
     }
 
@@ -687,6 +817,7 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         relayReady?.resolve()
         void (async () => {
           try {
+            await options.relay?.followsReady
             for await (const message of sub) {
               const decoded = decodeRelayFrame(message)
               if ("error" in decoded) {
@@ -695,7 +826,13 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
                 continue
               }
               const { frame } = decoded
-              void deliverRelayMessage(frame.data, frame.subject, frame.reply, frame.streamSeq)
+              void deliverRelayMessage(
+                frame.data,
+                frame.subject,
+                frame.reply,
+                frame.streamSeq,
+                frame.storedAtMs,
+              )
             }
           } catch (error) {
             const msg = error instanceof Error ? error.message : "unknown"

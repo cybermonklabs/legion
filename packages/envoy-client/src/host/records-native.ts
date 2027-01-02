@@ -2,7 +2,15 @@ import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import { hadByName } from "../project-record";
-import type { Debt, DurableEffect, HostRecord, OwedPayload, RecordView } from "./records";
+import type { PullRequestChecksEvidence } from "../pull-request-view";
+import type {
+  Debt,
+  DurableEffect,
+  HostRecord,
+  OwedPayload,
+  PullRequestClose,
+  RecordView,
+} from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -75,7 +83,17 @@ export type NativeSessionPayload = {
   readonly projectRecord?: string | undefined;
   readonly notices?: readonly Notice[] | undefined;
   readonly gaps?: readonly string[] | undefined;
+  readonly pullRequestCloseDone?: string | undefined;
+  readonly importedPullRequestClose?: PullRequestClose | undefined;
+  readonly importedPullRequestChecks?: readonly PullRequestChecksEvidence[] | undefined;
+  readonly pullRequestReopened?: PullRequestReopen | undefined;
+  readonly pullRequestRestored?: string | undefined;
 };
+export interface PullRequestReopen {
+  readonly key: string;
+  readonly at: number;
+  readonly eventId?: string | undefined;
+}
 export type NativeSession = MissingMailFacts & {
   readonly changes: ReadonlyMap<string, TopicChange>;
   readonly list?: NativeList | undefined;
@@ -112,6 +130,32 @@ export function wasNative({ native }: { readonly native: NativeSession }): boole
 const text = /* @__PURE__ */ lazySchema("text", () => z.string().min(1));
 const time = /* @__PURE__ */ lazySchema("time", () => z.number().finite().nonnegative());
 const digits = /* @__PURE__ */ lazySchema("digits", () => z.string().regex(/^\d+$/));
+export const PullRequestCloseSchema = /* @__PURE__ */ lazySchema("PullRequestCloseSchema", () =>
+  z.object({
+    key: text,
+    at: time,
+    topics: z.array(text).min(1),
+    issuedAt: time.optional(),
+    asks: z.record(z.string(), time).optional(),
+    named: z.array(text).optional(),
+    merged: z.literal(true).optional(),
+  })
+);
+export const PullRequestChecksEvidenceSchema = /* @__PURE__ */ lazySchema(
+  "PullRequestChecksEvidenceSchema",
+  () =>
+    z.object({
+      key: text.optional(),
+      eventId: text.optional(),
+      confirmedAt: time.optional(),
+      fingerprint: z
+        .object({
+          result: z.enum(["passed", "failed", "incomplete", "unknown"]),
+          failing: z.string(),
+        })
+        .optional(),
+    })
+);
 const answerFields = /* @__PURE__ */ lazySchema("answerFields", () => ({
   answer: z.enum(["taken", "later", "held", "unknown", "went-back"]),
   by: text.optional(),
@@ -194,6 +238,11 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
           )
           .optional(),
         gaps: z.array(text).optional(),
+        pullRequestCloseDone: text.optional(),
+        importedPullRequestClose: PullRequestCloseSchema.optional(),
+        importedPullRequestChecks: z.array(PullRequestChecksEvidenceSchema).optional(),
+        pullRequestReopened: z.object({ key: text, at: time, eventId: text.optional() }).optional(),
+        pullRequestRestored: text.optional(),
       })
       .passthrough()
 );

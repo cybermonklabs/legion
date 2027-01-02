@@ -48,7 +48,12 @@ export class StartRefusedError extends Error {
 
 export type CompletionFacts = Pick<
   CompletionPayload,
-  "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt"
+  | "messageId"
+  | "logStoredAt"
+  | "oldestOpenStoredAt"
+  | "listConfirmedAt"
+  | "pullRequestClose"
+  | "pullRequestChecks"
 >;
 export interface CommandStarters {
   own(): Promise<CommandProcess | undefined>;
@@ -71,7 +76,7 @@ export type DeliveryRequest<Outcome> = {
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
   readonly tellFound?: () => Promise<unknown>;
-  readonly facts?: () => CompletionFacts;
+  readonly facts?: (outcome: Outcome) => CompletionFacts;
   readonly waitsForRecords?: (asks: "records" | "rows") => () => void;
 };
 export type DeliveryCoordinator<Outcome> = {
@@ -431,7 +436,7 @@ export function createDeliveryCoordinator(
               identity,
               confirmation: records.capability,
               outcome,
-              ...request.facts?.(),
+              ...request.facts?.(outcome),
             } as CompletionPayload,
             now(),
             recordId()

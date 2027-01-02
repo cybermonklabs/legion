@@ -543,6 +543,284 @@ describe("what the agent reads on native", () => {
     for (const { rendered } of world.shown) expect(rendered.content).not.toContain("the reference");
   });
 
+  const PULL_REQUEST = "notifications.github.acme.widgets.pr.7";
+  const github = (id: string, topic: string, payload: object) => {
+    const { source_session: _, ...own } = message(id).envelope;
+    const envelope = { ...own, source: "github" as const, topic, payload: JSON.stringify(payload) };
+    return message(id, "", {
+      envelope,
+      mail: { body: JSON.stringify(envelope), origin_subject: topic },
+    });
+  };
+  const closed = (id: string) =>
+    github(id, PULL_REQUEST, {
+      kind: "pr",
+      action: "closed",
+      repo: "acme/widgets",
+      number: "7",
+      head_sha: "abc",
+      merged: true,
+    });
+
+  const checks = (id: string, topic: string, sha: string, group: string) =>
+    github(id, `${topic}.checks`, {
+      kind: "checks",
+      sha,
+      check_run_details: [{ name: "test", id: 1, group, disposition: "current" }],
+    });
+
+  test("shows one pass when the intervening failure was refused", async () => {
+    const world = new World();
+    const process = await world.start();
+    const topic = "notifications.github.acme.widgets.pr.91";
+    await process.handle(checks("m-pass-shown", topic, "a", "passed"));
+    world.isNeverShown = true;
+    await process.handle(checks("m-fail-refused", topic, "a", "failed"));
+    world.isNeverShown = false;
+    await process.handle(checks("m-pass-again", topic, "a", "passed"));
+    expect(world.read).toHaveLength(1);
+    process.end();
+  });
+
+  test("restores a settlement's displayed result and confirming time from its receipts", async () => {
+    const world = new World();
+    const topic = "notifications.github.acme.widgets.pr.93";
+    const check = (id: string, issuedAt: number, group: string) => {
+      const one = checks(id, topic, "a", group);
+      const envelope = { ...one.envelope, issued_at: issuedAt };
+      return message(id, "", {
+        envelope,
+        mail: { ...one.mail, body: JSON.stringify(envelope) },
+      });
+    };
+    const first = await world.start();
+    await first.handle(check("m-before-restart", 1, "passed"));
+    await first.handle(check("m-same-result", 3, "passed"));
+    const receipts = (await world.view()).records.flatMap(({ record }) =>
+      record?.kind === "completion" ? [record.payload.pullRequestChecks] : []
+    );
+    expect(
+      receipts.some((item) => item?.confirmedAt === 3 && item.fingerprint?.result === "passed")
+    ).toBe(true);
+    first.end();
+    const next = await world.start();
+    await next.handle(check("m-older-after-restart", 2, "failed"));
+    expect(world.read).toEqual(["m-before-restart"]);
+    next.end();
+  });
+  test("drops a queued check card when its head is replaced before display", async () => {
+    const world = new World();
+    const process = await world.start();
+    const topic = "notifications.github.acme.widgets.pr.92";
+    world.isBusy = true;
+    process.give(checks("m-checks-old", topic, "a", "passed"));
+    await world.settle();
+    process.give(
+      github("m-replaces-old", topic, {
+        kind: "pr",
+        action: "synchronize",
+        before: "a",
+        head_sha: "b",
+        updated_at: "2026-12-27T12:00:00Z",
+      })
+    );
+    await world.settle();
+    await world.becomeFree();
+    expect(world.read).toEqual([]);
+    process.end();
+  });
+
+  test("a closed pull request ends the session's follows of it through the harness once it shows", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`, "notifications.team.alpha"];
+    const process = await world.start();
+    world.isBusy = true;
+    const key = process.give(closed("m-closed"));
+    await world.settle();
+    expect(world.ended).toEqual([]);
+    await world.becomeFree();
+    expect(process.answerTo(key)).toBe("handled");
+    await world.settle();
+    expect(world.ended).toEqual([[`${PULL_REQUEST}.>`]]);
+    expect(world.shown.map(({ rendered }) => rendered.content).join("\n")).toContain(
+      "This session will end its follows of pull request acme/widgets#7."
+    );
+  });
+
+  test("a tied reopen restores follows after a completed close and process restart", async () => {
+    const world = new World();
+    const topics = [`${PULL_REQUEST}.>`];
+    world.follows = topics;
+    world.endFollows = async () => {
+      world.follows = [];
+    };
+    const event = (action: string) =>
+      github(`m-restore-tie-${action}`, PULL_REQUEST, {
+        kind: "pr",
+        action,
+        updated_at: "2026-12-20T08:55:00Z",
+      });
+    const first = await world.start();
+    await first.handle(event("closed"));
+    await world.settle();
+    expect(world.follows).toEqual([]);
+    first.end();
+    const next = await world.start();
+    await next.handle(event("reopened"));
+    await world.settle();
+    expect(world.restored).toEqual([topics]);
+    next.end();
+  });
+
+  test("retries the removal of a displayed close after restarting without showing the card again", async () => {
+    const world = new World();
+    const follows = [`${PULL_REQUEST}.>`];
+    world.follows = follows;
+    let attempts = 0;
+    world.endFollows = async (topics) => {
+      if (++attempts === 1) throw new Error("the registry did not answer");
+      world.ended.push(topics);
+    };
+    const first = await world.start();
+    expect(await first.handle(closed("m-closed-retry"))).toBe("handled");
+    expect(attempts).toBe(1);
+    expect(world.ended).toEqual([]);
+    first.end();
+
+    const restarted = await world.start();
+    await world.settle();
+    expect(world.ended).toEqual([follows]);
+    expect(await restarted.handle(closed("m-closed-retry"))).toBe("handled-before");
+    expect(world.shown).toHaveLength(1);
+    restarted.end();
+  });
+
+  test("a reopen cancels the saved close removal across a restart", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`];
+    let attempts = 0;
+    world.endFollows = async () => {
+      ++attempts;
+      throw new Error("the registry did not answer");
+    };
+    const first = await world.start();
+    const event = (action: string) =>
+      github(`m-reopen-keeps-${action}`, PULL_REQUEST, {
+        kind: "pr",
+        action,
+        updated_at: "2026-12-20T08:55:00Z",
+      });
+    expect(await first.handle(event("closed"))).toBe("handled");
+    expect(attempts).toBe(1);
+    expect(await first.handle(event("reopened"))).toBe("handled");
+    first.end();
+    const restarted = await world.start();
+    await world.settle();
+    expect(attempts).toBe(1);
+    restarted.end();
+  });
+
+  test("does not end follows if a reopen arrives while the close card is still waiting", async () => {
+    const world = new World();
+    const topic = "notifications.github.acme.widgets.pr.75";
+    world.follows = [`${topic}.>`];
+    const process = await world.start();
+    world.isBusy = true;
+    const closing = process.give(
+      github("m-75-close", topic, {
+        kind: "pr",
+        action: "closed",
+        updated_at: "2026-12-20T08:54:00Z",
+      })
+    );
+    await world.settle();
+    expect(world.shown).toHaveLength(1);
+    const reopening = process.give(
+      github("m-75-reopen", topic, {
+        kind: "pr",
+        action: "reopened",
+        updated_at: "2026-12-20T08:55:00Z",
+      })
+    );
+    await world.settle();
+    await world.becomeFree();
+    expect(process.answerTo(closing)).toBe("handled");
+    expect(process.answerTo(reopening)).toBe("handled");
+    expect(world.ended).toEqual([]);
+  });
+
+  test("a closed pull request that never shows ends no follow", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`];
+    world.isNeverShown = true;
+    const process = await world.start();
+    await process.handle(closed("m-closed-refused"));
+    await world.settle();
+    expect(world.ended).toEqual([]);
+  });
+
+  test("a failed end of a pull request's follows is logged and holds up no message", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`];
+    world.endFollows = async () => {
+      throw new Error("the listener did not answer");
+    };
+    const process = await world.start();
+    expect(await process.handle(closed("m-closed-registry-failed"))).toBe("handled");
+    expect(await process.handle(message("m-next", "next"))).toBe("handled");
+    await world.settle();
+    expect(world.logged.join("\n")).toContain("the listener did not answer");
+  });
+
+  test("a settlement shows in full to a session that names its checks topic, and short to one that follows the pull request", async () => {
+    const settlement = {
+      kind: "checks",
+      repo: "acme/widgets",
+      number: "7",
+      sha: "abc",
+      failing_checks: [],
+      check_run_details: [
+        { name: "test", id: 1, status: "completed", group: "passed", disposition: "current" },
+      ],
+    };
+    const checks = `${PULL_REQUEST}.checks`;
+    for (const [id, follows, full] of [
+      ["m-named", [`${PULL_REQUEST}.>`, checks], true],
+      ["m-wildcard", [`${PULL_REQUEST}.>`], false],
+    ] as const) {
+      const world = new World();
+      world.follows = follows;
+      const process = await world.start();
+      expect(await process.handle(github(id, checks, settlement))).toBe("handled");
+      const [shown] = world.shown;
+      expect(shown?.rendered.content.includes("check_run_details")).toBe(full);
+      expect(shown?.rendered.content).toContain("passed");
+    }
+  });
+
+  test("shows an unchanged replacement if the first check card was refused", async () => {
+    const world = new World();
+    world.follows = ["notifications.github.acme.widgets.pr.74.>"];
+    const checks = "notifications.github.acme.widgets.pr.74.checks";
+    const settlement = {
+      kind: "checks",
+      sha: "abc",
+      check_run_details: [{ name: "test", id: 1, group: "passed", disposition: "current" }],
+    };
+    world.isNeverShown = true;
+    const process = await world.start();
+    expect(await process.handle(github("m-refused-check", checks, settlement))).toBe("never");
+    world.isNeverShown = false;
+    await process.handle(
+      github("m-replacement-check", checks, {
+        ...settlement,
+        superseded_settlement: "true",
+      })
+    );
+    expect(world.shown).toHaveLength(2);
+    expect(world.read).toHaveLength(1);
+  });
+
   test("a CI event without its text shows once, also where a later program gets it with its text, at whichever write the first one ends", async () => {
     const event = (envelope: Partial<Envelope>, item: Parameters<typeof message>[2] = {}) => {
       const { source_session: _, ...own } = message("ci").envelope;
@@ -3941,7 +4219,7 @@ describe("a second host in one program", () => {
     await world.settle();
     expect(first.answerTo(waiting)).toBe("not-now");
     expect(isClosed).toBe(false);
-    free.resolve();
+    void free.resolve();
     await world.settle();
     expect(isClosed).toBe(true);
     await closing;
@@ -3968,7 +4246,7 @@ describe("a take-back that is under way when the host closes", () => {
     });
     await world.settle();
     expect(isClosed).toBe(false);
-    free.resolve();
+    void free.resolve();
     await world.settle();
     expect(isClosed).toBe(true);
     await Promise.all([closing, stopping]);

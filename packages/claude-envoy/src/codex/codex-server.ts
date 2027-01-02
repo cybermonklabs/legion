@@ -10,6 +10,7 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
+import type { PullRequestCardHandoff } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
   commandAt,
@@ -299,7 +300,12 @@ function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem, deliveryKey?: string, about?: string) => Promise<void>,
+  deliver: (
+    item: CodexInboxItem,
+    deliveryKey?: string,
+    about?: string,
+    shouldShow?: PullRequestCardHandoff,
+  ) => Promise<void>,
 ): ChannelNotifier {
   const give = async (
     notification: ChannelNotification,
@@ -312,15 +318,15 @@ export function codexCardNotifier(
       ...(eventId === undefined ? {} : { eventId }),
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
-      ...(status === true ? { status } : {}),
+      ...(status === true || notification.startsTurn === false ? { status: true } : {}),
       ...(shell === true ? { shell } : {}),
       ...(notification.githubWithheld === true ? { githubWithheld: true } : {}),
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
-    await deliver(item, deliveryKey, session)
+    await deliver(item, deliveryKey, session, notification.shouldShowChecks)
   }
-  return { notification: give, card: give }
+  return { notification: give, card: give, checksAtHandoff: true }
 }
 
 function codexShellContextInject(
@@ -2397,11 +2403,12 @@ function startCodexThreadRuntime(
         podSession ?? (() => id.id),
         namesPath,
       )
-      const notifier = codexCardNotifier((item, key, session) =>
+      const notifier = codexCardNotifier((item, key, session, shouldShow) =>
         deliver(
           item,
           marker === undefined ? undefined : key,
           podSession === undefined ? session : undefined,
+          shouldShow,
         ),
       )
       notifier.retentionGap = async (sessionId, eventId, content, shown) => {

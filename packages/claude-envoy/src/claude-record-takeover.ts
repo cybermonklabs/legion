@@ -424,6 +424,46 @@ export async function takeOverClaudeRecords(options: {
     const completions = await completionsOf(historical.kind === "found" ? historical.value : [])
     if (completions.kind !== "found") return completions
     const imports: HostRecord[] = [...completions.value]
+    const recordedIds = new Set(view.records.map(({ record }) => record?.id))
+    for (const { id, seenAt, ended, restored, ...close } of replay.pullRequestCloses ?? []) {
+      const importedId = `legacy-pr-close:${id}`
+      if (!recordedIds.has(importedId)) {
+        recordedIds.add(importedId)
+        imports.push(
+          hostRecord(
+            binding,
+            "native-session",
+            {
+              importedPullRequestClose: close,
+              ...(ended === true ? { pullRequestCloseDone: importedId } : {}),
+              ...(restored === true ? { pullRequestRestored: importedId } : {}),
+            },
+            Math.min(now, seenAt ?? now),
+            importedId,
+          ),
+        )
+      }
+    }
+    for (const reopen of replay.pullRequestReopens ?? []) {
+      const importedId = `legacy-pr-reopen:${JSON.stringify([reopen.key, reopen.at])}`
+      if (!recordedIds.has(importedId)) {
+        recordedIds.add(importedId)
+        imports.push(
+          hostRecord(binding, "native-session", { pullRequestReopened: reopen }, now, importedId),
+        )
+      }
+    }
+    if (replay.pullRequestChecks?.length && !recordedIds.has("legacy-pr-checks")) {
+      imports.push(
+        hostRecord(
+          binding,
+          "native-session",
+          { importedPullRequestChecks: replay.pullRequestChecks },
+          now,
+          "legacy-pr-checks",
+        ),
+      )
+    }
     const isLost =
       (missing || view.initialization === undefined) &&
       historical.kind === "found" &&
@@ -438,6 +478,8 @@ export async function takeOverClaudeRecords(options: {
               ...record.payload,
               since: replay.consumer?.follows ?? {},
               ended: replay.consumer?.ended,
+              asked: replay.state?.asked,
+              blockedPullRequestBases: replay.state?.blockedPullRequestBases,
               unfollowed: replay.state?.unfollowed ?? [],
               unreleasedShortKeys: replay.state?.unreleasedShortKeys ?? [],
             },

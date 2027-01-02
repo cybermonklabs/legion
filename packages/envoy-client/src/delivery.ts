@@ -13,6 +13,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryCapability,
   DISPATCH_DOCUMENT_TOPIC_PREFIX,
+  DISPATCH_ISSUE_TOPIC_PREFIX,
   DISPATCH_TOPIC_PREFIX,
   type InboundDispatchEvent as DispatchEvent,
   type DispatchPayloadReading,
@@ -32,6 +33,7 @@ import {
   type MessageRead,
   type MessageReplyInput,
   InboundNodeChangedEventPayloadSchema as NodeChangedPayloadSchema,
+  normalizeSubscriptionTopic,
   PRIVATE_PREFIX,
   parseRoleClaimKey,
   perSessionForm,
@@ -64,6 +66,14 @@ import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
 import { nodeChangeLines } from "./node-change";
+import {
+  type PullRequestChecksEvidence,
+  type PullRequestLifecycle,
+  type PullRequestMemory,
+  pullRequestLabel,
+  pullRequestMemoryOf,
+  pullRequestView,
+} from "./pull-request-view";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -299,6 +309,7 @@ export type DeliveryEnvelope = Pick<
 export type RenderInboundResult = {
   readonly skip: boolean;
   readonly content: string;
+  readonly startsTurn?: false;
   readonly envelope?: InboundEnvelope;
   readonly dispatchActor?: DispatchEvent["actor"];
   readonly dispatchNoticeActor?: DispatchEvent["actor"];
@@ -308,7 +319,20 @@ export type RenderInboundResult = {
   readonly pictures?: readonly string[];
   readonly cutItem?: CarriedItem;
   readonly payloadShownAsText?: string;
+  readonly endsFollows?: readonly string[];
+  readonly afterPullRequestCardShown?: () => readonly string[] | undefined;
+  readonly shouldShowPullRequestCard?: () => boolean | Promise<boolean>;
+  readonly pullRequestCardAtHandoff?: PullRequestCardHandoff;
+  readonly releasePullRequestCard?: () => void;
+  readonly discardPullRequestCard?: () => void;
+  readonly pullRequestChecksEvidence?: (offered?: boolean) => PullRequestChecksEvidence | undefined;
+  readonly closeWithoutFollowsWhenShown?: () => boolean;
+  readonly pullRequestLifecycle?: PullRequestLifecycle;
 };
+
+export type PullRequestCardHandoff = (
+  prepared: string
+) => string | undefined | Promise<string | undefined>;
 
 export function isUserTurnCandidate(
   rendered: RenderInboundResult
@@ -1175,6 +1199,13 @@ export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
   readonly late?: boolean;
   readonly namesRoleProject?: boolean;
+  readonly follows?: readonly string[] | undefined;
+  readonly currentFollows?: (() => readonly string[] | undefined) | undefined;
+  readonly reofferChecks?: ((raw: string) => void) | undefined;
+  readonly askedFollows?: readonly string[] | undefined;
+  readonly followedAfter?: ((topic: string, at: number) => boolean) | undefined;
+  readonly followsUnknown?: boolean | undefined;
+  readonly pullRequests?: PullRequestMemory | undefined;
 }
 
 export type InboundEnvelopeReading =
@@ -1257,10 +1288,41 @@ export function dispatchFrameDropped(
 
 export type DispatchNotice =
   | { readonly kind: "skip" }
-  | { readonly kind: "notice"; readonly content: string };
+  | { readonly kind: "notice"; readonly content: string; readonly startsTurn?: false };
 
 function checkInChanged(type: string): boolean {
   return type === "check_in.changed";
+}
+
+function removalNamesOwner(
+  event: DispatchEvent,
+  topic: string | undefined,
+  removed: readonly string[]
+): boolean {
+  const document = topicDocument(topic);
+  const owner =
+    event.issue_key !== null
+      ? `${DISPATCH_ISSUE_TOPIC_PREFIX}${event.issue_key}`
+      : document === undefined
+        ? undefined
+        : `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${document.project}.${document.slug}`;
+  return (
+    owner !== undefined &&
+    removed.some((name) =>
+      topicForms(normalizeSubscriptionTopic(name)).some(
+        (form) => form === owner || form.startsWith(`${owner}.`)
+      )
+    )
+  );
+}
+
+function pullRequestRemovalText(topics: readonly string[], who: string): string | undefined {
+  const pulls = [...new Set(topics.map(pullRequestLabel).filter((label) => label !== undefined))];
+  const count = pulls.length;
+  if (count === 0) return undefined;
+  const listed = pulls.slice(0, 10).join(", ");
+  const extra = count > 10 ? `, and ${count - 10} more` : "";
+  return `${who} ended this session's follows of ${count} GitHub pull request${count === 1 ? "" : "s"}: ${listed}${extra}`;
 }
 
 export function dispatchNotice(
@@ -1273,10 +1335,13 @@ export function dispatchNotice(
     const removed = SubscriptionRemovedPayloadSchema.safeParse(event.payload);
     if (!removed.success || removed.data.session_id !== sessionID) return { kind: "skip" };
     const who = removed.data.by?.id ?? "someone";
-    return {
-      kind: "notice",
-      content: `Unsubscribed from ${dispatchOwner(event, topic)} by ${who}`,
-    };
+    const topics = removed.data.topics ?? [];
+    const pullRequests = pullRequestRemovalText(topics, who);
+    const owner = `Unsubscribed from ${dispatchOwner(event, topic)} by ${who}`;
+    if (pullRequests === undefined) return { kind: "notice", content: owner };
+    return removalNamesOwner(event, topic, topics)
+      ? { kind: "notice", content: `${owner}\n${pullRequests}` }
+      : { kind: "notice", content: pullRequests, startsTurn: false };
   }
   if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
     const follower = AskFollowerPayloadSchema.safeParse(event.payload);
@@ -1584,7 +1649,12 @@ export function dispatchEventCard(
 
 export type DispatchRendering =
   | { readonly kind: "skip" }
-  | { readonly kind: "notice"; readonly content: string; readonly actor: DispatchEvent["actor"] }
+  | {
+      readonly kind: "notice";
+      readonly content: string;
+      readonly actor: DispatchEvent["actor"];
+      readonly startsTurn?: false;
+    }
   | {
       readonly kind: "unrecognised";
       readonly rejectedDelivery?: DispatchDelivery;
@@ -1692,6 +1762,7 @@ export type InboundCardRecord = {
   readonly body_note?: string;
   readonly note?: string;
   readonly unrecognised?: string;
+  readonly ended?: string;
 };
 
 function roleAddress(claim: string, { namesRoleProject }: DispatchCardContext): string {
@@ -1825,6 +1896,20 @@ export function renderInbound(
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
   if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
+  const pullRequest = pullRequestView({
+    envelope,
+    subject,
+    follows: options.follows,
+    currentFollows: options.currentFollows,
+    reofferChecks:
+      options.reofferChecks === undefined ? undefined : () => options.reofferChecks?.(raw),
+    askedFollows: options.askedFollows,
+    followedAfter: options.followedAfter,
+    followsUnknown: options.followsUnknown,
+    memory: options.pullRequests ?? pullRequestMemoryOf(sessionID),
+    skipNothing: options.skipNothing === true,
+  });
+  if (pullRequest?.kind === "skip") return { skip: true, content: "", envelope };
   const context = dispatchCardContext(envelope, sessionID, subject, options);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
@@ -1832,25 +1917,75 @@ export function renderInbound(
       : undefined;
   if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
   if (dispatch?.kind === "notice") {
+    const { content, startsTurn } = dispatch;
     return {
       skip: false,
-      content: dispatch.content,
+      content,
       envelope,
       dispatchNoticeActor: dispatch.actor,
+      ...(startsTurn === false ? { startsTurn } : {}),
     };
   }
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
-  const { card, payloadShownAsText } = encodeInboundCard(
-    inboundCardRecord(envelope, context, parseIssues, dispatch),
-    envelope.payload,
-    inboundCardBound(raw, wholeBody?.body),
-    event?.targetedPost
-  );
+  const ended = pullRequest?.kind === "show" ? pullRequest.ended : undefined;
+  const pullRequestLifecycle = pullRequest?.kind === "show" ? pullRequest.lifecycle : undefined;
+  const closeWithoutFollowsWhenShown =
+    pullRequest?.kind === "show" ? pullRequest.closeWhenShown : undefined;
+  const checks = pullRequest?.kind === "checks" ? pullRequest : undefined;
+  const settlement = checks?.settlement;
+  const afterPullRequestCardShown = ended?.topicsWhenShown ?? settlement?.confirm;
+  const encodeCard = (short: typeof checks, endedLine: string | undefined): InboundCardText =>
+    encodeInboundCard(
+      {
+        ...inboundCardRecord(
+          short === undefined ? envelope : { ...envelope, ...short.notice, payload: undefined },
+          context,
+          parseIssues,
+          dispatch
+        ),
+        ...(short === undefined ? {} : { message: short.message }),
+        ...(endedLine === undefined ? {} : { ended: endedLine }),
+      },
+      short === undefined ? envelope.payload : JSON.stringify(short.message),
+      inboundCardBound(raw, wholeBody?.body),
+      event?.targetedPost
+    );
+  const wasFull = settlement?.full() === true;
+  const { card, payloadShownAsText } = encodeCard(wasFull ? undefined : checks, ended?.line);
+  let current = card;
+  const refreshChecks = (show: boolean): boolean => {
+    if (!show) return false;
+    const full = settlement?.full() === true;
+    current = wasFull === full ? card : encodeCard(full ? undefined : checks, undefined).card;
+    return true;
+  };
+  const shouldShow = () => {
+    const show = settlement?.shouldShow() ?? true;
+    return typeof show === "boolean" ? refreshChecks(show) : show.then(refreshChecks);
+  };
+  const refreshText = (prepared: string): string => {
+    if (prepared === card || prepared === current) return current;
+    return prepared.replace(card.slice("envoy:\n".length), () => current.slice("envoy:\n".length));
+  };
+  const pullRequestCardAtHandoff: PullRequestCardHandoff = (prepared) => {
+    if (ended !== undefined) {
+      const line = ended.lineWhenShown();
+      current = line === ended.line ? card : encodeCard(undefined, line).card;
+      return refreshText(prepared);
+    }
+    const show = shouldShow();
+    if (typeof show === "boolean") return show ? refreshText(prepared) : undefined;
+    return show.then((shown) => (shown ? refreshText(prepared) : undefined));
+  };
 
   return {
     skip: false,
-    content: event === undefined || event.trailer === "" ? card : `${card}\n\n${event.trailer}`,
+    get content() {
+      return event === undefined || event.trailer === ""
+        ? current
+        : `${current}\n\n${event.trailer}`;
+    },
     envelope,
     ...(event === undefined ? {} : { dispatchActor: event.actor }),
     ...(event?.delivery === undefined ? {} : { delivery: event.delivery }),
@@ -1861,5 +1996,18 @@ export function renderInbound(
     ...(event === undefined || event.pictures.length === 0 ? {} : { pictures: event.pictures }),
     ...(event?.cutItem === undefined ? {} : { cutItem: event.cutItem }),
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
+    ...(ended === undefined ? {} : { endsFollows: ended.topics }),
+    ...(ended === undefined && settlement === undefined ? {} : { pullRequestCardAtHandoff }),
+    ...(afterPullRequestCardShown === undefined ? {} : { afterPullRequestCardShown }),
+    ...(settlement === undefined
+      ? {}
+      : {
+          shouldShowPullRequestCard: shouldShow,
+          releasePullRequestCard: settlement.release,
+          discardPullRequestCard: settlement.discard,
+          pullRequestChecksEvidence: settlement.evidence,
+        }),
+    ...(closeWithoutFollowsWhenShown === undefined ? {} : { closeWithoutFollowsWhenShown }),
+    ...(pullRequestLifecycle === undefined ? {} : { pullRequestLifecycle }),
   };
 }

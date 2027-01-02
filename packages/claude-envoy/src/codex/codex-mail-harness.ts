@@ -7,11 +7,12 @@ import {
 } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
-import type {
-  PersonEnd,
-  Placed,
-  SessionMailHarness,
-  TakenBack,
+import {
+  type PersonEnd,
+  type Placed,
+  type SessionMailHarness,
+  SkippedChecksCard,
+  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { CODEX_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -82,12 +83,12 @@ function createCodexMailHarness(
   const show = (
     identity: HandledIdentity,
     text: () => Promise<string>,
-    give: (content: string) => Promise<void>,
+    give: (content: string, signal: AbortSignal) => Promise<void>,
   ): Placed<DurableEffect> =>
     placeItem<DurableEffect>(identity, async (work) => {
       const content = await runtime.card(identity, await text())
       if (work.isTaken()) return
-      const handed = give(content)
+      const handed = give(content, work.signal)
       work.hand()
       await handed
       runtime.rowsChanged()
@@ -115,18 +116,28 @@ function createCodexMailHarness(
       const messageId =
         isTargetedPost(target) && payloadShownAsText === undefined ? target.id : undefined
       return show(identity, text, (content) =>
-        delivery.deliver({
-          content,
-          cardIdentity: identity,
-          ...(eventId === undefined ? {} : { eventId }),
-          ...(messageId === undefined ? {} : { cardDispatchMessageId: messageId }),
-        }),
+        delivery.deliver(
+          {
+            content,
+            cardIdentity: identity,
+            ...(eventId === undefined ? {} : { eventId }),
+            ...(messageId === undefined ? {} : { cardDispatchMessageId: messageId }),
+          },
+          undefined,
+          undefined,
+          rendered.pullRequestCardAtHandoff,
+        ),
       )
     },
-    line: (identity, text) =>
-      show(identity, text, (content) =>
-        delivery.showLine({ content, cardIdentity: identity, status: true }),
-      ),
+    line: (identity, text, message) =>
+      show(identity, text, async (content, signal) => {
+        const handoff = message?.rendered.pullRequestCardAtHandoff
+        const prepared = handoff === undefined ? content : handoff(content)
+        const shown = prepared instanceof Promise ? await prepared : prepared
+        signal.throwIfAborted()
+        if (shown === undefined) throw new SkippedChecksCard()
+        return delivery.showLine({ content: shown, cardIdentity: identity, status: true })
+      }),
     carryOut(message, begin) {
       const run = async (work: PlacedWork<PersonEnd>): Promise<void> => {
         const turns = host.turns()

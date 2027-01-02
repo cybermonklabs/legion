@@ -181,8 +181,9 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 			l.again()
 		}
 	}
-	following := forms(l.asked.Topics)
-	for _, topic := range listed.Topics {
+	following := l.asked.topicForms()
+	visible := l.asked.withoutOptedOutBases(listed.Topics)
+	for _, topic := range visible {
 		source := "registry"
 		if slices.Contains(following, topic) {
 			source = "both"
@@ -190,7 +191,7 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 		answer.Topics = append(answer.Topics, followed{topic, source})
 	}
 	for _, topic := range following {
-		if !slices.Contains(listed.Topics, topic) {
+		if !slices.Contains(visible, topic) {
 			answer.Topics = append(answer.Topics, followed{topic, "live"})
 		}
 	}
@@ -214,24 +215,41 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	l.changing.Lock()
 	defer l.changing.Unlock()
-	added, already := []string{}, []string{}
+	added, already, had := []string{}, []string{}, []string{}
+	now := time.Now().UnixMilli()
 	err := l.change(func(a *asked) {
-		for _, topic := range topics {
-			if slices.Contains(a.Topics, topic) {
-				already = append(already, topic)
-				continue
-			}
-			added = append(added, topic)
-			a.Topics = append(a.Topics, topic)
+		had = a.topicForms()
+		if a.Since == nil {
+			a.Since = map[string]int64{}
 		}
+		for _, topic := range topics {
+			if slices.Contains(had, topic) {
+				already = append(already, topic)
+			} else {
+				added = append(added, topic)
+			}
+			if !slices.Contains(a.Topics, topic) {
+				a.Topics = append(a.Topics, topic)
+			}
+			a.Since[topic] = now
+			base, ok := pullRequestBase(topic)
+			if !ok {
+				base, ok = namedPullRequestBase(topic)
+			}
+			if ok && now > a.OptedOutAt[base] {
+				a.OptedOut = without(a.OptedOut, []string{base})
+				delete(a.OptedOutAt, base)
+			}
+		}
+		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(topics, follow.Topic) })
 		a.Leaving = without(a.Leaving, topics)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
 	})
 	if err != nil {
 		return nil, err
 	}
-	registered, err := l.registerAsked(ctx, topics)
-	if err == nil {
+	registered, _ := l.registerAsked(ctx, topics)
+	if registered.Delivery != nil && registered.Delivery.Mode == "consumer" {
 		if err := l.leftOut(topics, registered); err != nil {
 			return nil, err
 		}
@@ -249,27 +267,52 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 			added, already = without(added, []string{r.Topic}), without(already, []string{r.Topic})
 		}
 	}
-	answer.Added, answer.Already = added, already
+	answer.Added, answer.Already = withPullRequests(added, already, had, l.wants().OptedOut)
 	return answer, nil
 }
 
 func (l *link) leftOut(asking []string, registered listenerwire.SubscribeResponse) error {
-	missing := slices.DeleteFunc(without(asking, registered.Topics), func(topic string) bool { return !slices.Contains(l.wants().Topics, topic) })
-	if len(missing) == 0 {
+	var refused []TopicRefusal
+	own := l.wants()
+	for _, topic := range asking {
+		if !slices.Contains(own.Topics, topic) {
+			continue
+		}
+		missing := topic
+		if slices.Contains(registered.Topics, topic) {
+			base, pull := pullRequestBase(topic)
+			if !pull || slices.Contains(registered.Topics, base) || slices.Contains(own.OptedOut, base) {
+				continue
+			}
+			missing = base
+		}
+		reason := "not registered"
+		for _, warning := range registered.Warnings {
+			if why, ok := strings.CutPrefix(warning, missing+" was "); ok {
+				reason = why
+				break
+			}
+		}
+		if missing != topic {
+			reason = "required topic " + missing + " was " + reason
+		}
+		refused = append(refused, TopicRefusal{topic, reason})
+	}
+	if len(refused) == 0 {
 		return nil
 	}
+	l.again()
 	return l.change(func(a *asked) {
-		a.Topics = without(a.Topics, missing)
-		for _, topic := range missing {
-			reason := "not registered"
-			for _, warning := range registered.Warnings {
-				if why, ok := strings.CutPrefix(warning, topic+" was "); ok {
-					reason = why
-				}
+		for _, refusal := range refused {
+			if !slices.Contains(a.Topics, refusal.Topic) {
+				continue
 			}
-			a.Refused = append(a.Refused, TopicRefusal{topic, reason})
-			if listedAs(topic, registered.Topics) {
-				a.Leaving = append(a.Leaving, topic)
+			a.Topics = without(a.Topics, []string{refusal.Topic})
+			a.Refused = append(a.Refused, refusal)
+			if slices.ContainsFunc(forms([]string{refusal.Topic}), func(form string) bool {
+				return slices.Contains(registered.Topics, form)
+			}) && !slices.Contains(a.Leaving, refusal.Topic) {
+				a.Leaving = append(a.Leaving, refusal.Topic)
 			}
 		}
 	})
@@ -279,7 +322,13 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	l.changing.Lock()
 	defer l.changing.Unlock()
 	listed, unsure := l.listed(ctx)
-	mine := l.wants().Topics
+	own := l.wants()
+	mine := slices.Clone(own.Topics)
+	for _, closed := range own.Closing {
+		for _, follow := range closed.Restore {
+			mine = append(mine, follow.Topic)
+		}
+	}
 	all := slices.Concat(mine, without(listed.Topics, forms(mine)))
 	if len(topics) == 0 {
 		if unsure != nil {
@@ -298,6 +347,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	err := l.change(func(a *asked) {
 		a.Topics = without(a.Topics, topics)
+		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(topics, follow.Topic) })
 		a.Leaving = append(a.Leaving, removed...)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
 	})

@@ -37,6 +37,12 @@ export interface MailHarnessHost {
   readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>
   readonly listed: (rendered: RenderInboundResult, identity: HandledIdentity) => void
   readonly warn: (refusal: UserTurnRefusal) => void
+  readonly follows: () => readonly string[]
+  readonly askedFollows: () => readonly string[]
+  readonly followedAfter?: SessionMailHarness["followedAfter"]
+  readonly followAskedAt?: SessionMailHarness["followAskedAt"]
+  readonly restoreFollows?: SessionMailHarness["restoreFollows"]
+  readonly endFollows: NonNullable<SessionMailHarness["endFollows"]>
 }
 
 export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
@@ -75,6 +81,9 @@ export function createMailHarness(
         : await renderWithWholeBody(rendered, sessionId, dispatch, (body) =>
             renderInbound(JSON.stringify(envelope), sessionId, subject, body, {
               namesRoleProject: true,
+              follows: host.follows(),
+              askedFollows: host.askedFollows(),
+              followedAfter: host.followedAfter,
             }),
           )
     return [markableCard(whole.content), ...lines].join("\n")
@@ -139,5 +148,11 @@ export function createMailHarness(
     ...(isUnread === undefined ? {} : { isUnread }),
     mayHaveSeen,
     stillHandling: (identity) => runtime.stillHandling(identity),
+    follows: host.follows,
+    askedFollows: host.askedFollows,
+    ...(host.followedAfter === undefined ? {} : { followedAfter: host.followedAfter }),
+    ...(host.followAskedAt === undefined ? {} : { followAskedAt: host.followAskedAt }),
+    ...(host.restoreFollows === undefined ? {} : { restoreFollows: host.restoreFollows }),
+    endFollows: host.endFollows,
   }
 }

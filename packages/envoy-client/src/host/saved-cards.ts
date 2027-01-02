@@ -9,6 +9,7 @@ import {
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import { hasLost } from "../project-record";
+import { pullRequestMemoryOf } from "../pull-request-view";
 import { type AnswerDebt, isAnswerOwed, type OwedAnswer } from "./dispatch-answer";
 import { type HandledIdentity, isSameMessage } from "./identity";
 import { answerKindOf, createOwedAnswers, NOT_RUN_NOW } from "./owed-answers";
@@ -25,14 +26,27 @@ import {
   type DurableEffect,
   hostRecord,
   type OwedPayload,
+  type PullRequestClose,
   type RecordView,
 } from "./records";
-import { inConversation, refusedFor, type SavedCard, savedCardOf } from "./saved-card";
+import type { NativeSessionPayload } from "./records-native";
 import {
+  inConversation,
+  pullRequestCloseShown,
+  pullRequestReopenSeen,
+  refusedFor,
+  restorePullRequestChecks,
+  retryPullRequestCloses,
+  type SavedCard,
+  savedCardOf,
+} from "./saved-card";
+import {
+  lineIdentityIn,
   NeverShownError,
   type OpenRecord,
   type Placed,
   type SessionMailHarness,
+  SkippedChecksCard,
   STOP_SAVES_WITHIN_MS,
   type StoppedMessage,
   type UnsavedNote,
@@ -72,7 +86,7 @@ interface OpenCard {
 
 type SavedDelivery = Pick<
   DeliveryRequest<ConfirmedOutcome>,
-  "effect" | "recoverCommand" | "tellFound"
+  "effect" | "facts" | "recoverCommand" | "tellFound"
 >;
 
 const atOnce = (effect: Promise<ConfirmedOutcome>): DeliveryWork<ConfirmedOutcome> => ({
@@ -85,7 +99,28 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
   const now = (): number => Math.floor(clock.now());
   const closing = new AbortController();
   const { signal } = closing;
+  const pullRequests = pullRequestMemoryOf(sessionId);
+  const lineIdentity = lineIdentityIn(sessionId);
   const open = new Set<OpenCard>();
+  const saveNews = async (payload: NativeSessionPayload): Promise<void> => {
+    const { binding, records, hold } = await setup.mail();
+    const record = hostRecord(binding, "native-session", payload, now(), crypto.randomUUID());
+    await hold.ask(savesOnce(records, binding, [record]), (work) => bound(work, signal));
+  };
+  const retryCloses = retryPullRequestCloses(
+    harness.endFollows,
+    clock,
+    signal,
+    (id) => saveNews({ pullRequestCloseDone: id }),
+    setup.view,
+    log,
+    harness.restoreFollows === undefined
+      ? undefined
+      : {
+          restore: harness.restoreFollows,
+          save: (id) => saveNews({ pullRequestRestored: id }),
+        }
+  );
 
   const failed = (error: unknown): void => {
     if (!signal.aborted) log(`envoy: a saved message was not settled: ${messageFor(error)}`);
@@ -148,6 +183,14 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     const { card, rendered, stopped } = entry;
     if (entry.isStopped) return atOnce(stopped.promise);
     const { identity, subject } = card;
+    if (rendered.skip)
+      return atOnce(
+        Promise.resolve({
+          kind: "passed-over",
+          shown: false,
+          reason: "the saved event shows to nobody in this session",
+        })
+      );
     const placed = harness.show(
       {
         identity,
@@ -165,7 +208,9 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
         await tellNotRun?.();
         return inConversation(effect);
       },
-      (error: unknown) => {
+      (error: unknown): ConfirmedOutcome => {
+        if (error instanceof SkippedChecksCard)
+          return { kind: "passed-over", shown: false, reason: error.message };
         if (error instanceof NeverShownError) return refusedFor(error.message);
         throw error;
       }
@@ -189,16 +234,46 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     const isCommand =
       person !== undefined && person.mode !== "btw" && harness.isCommand(person.body);
     const tellNotRun = isCommand ? () => answer(entry, person, NOT_RUN_NOW) : undefined;
+    const { rendered } = entry;
+    const reopened = pullRequestReopenSeen(rendered);
+    if (reopened !== undefined) {
+      await saveNews({ pullRequestReopened: reopened });
+      retryCloses(await setup.view());
+    }
+    let close: PullRequestClose | undefined;
     await deliver(identity, {
       effect: () => place(entry, tellNotRun),
+      facts: (outcome) => {
+        if (outcome.kind === "conversation") close = pullRequestCloseShown(rendered, harness);
+        return {
+          pullRequestClose: close,
+          pullRequestChecks: rendered.pullRequestChecksEvidence?.(),
+        };
+      },
       ...(tellNotRun === undefined ? {} : { tellFound: tellNotRun }),
     });
+    if (close !== undefined) retryCloses(await setup.view());
   };
   const openCard = (card: SavedCard): OpenCard => {
     const { envelope, from, subject } = card;
     const options = {
       skipNothing: harness.showsEveryEvent?.() === true,
       namesRoleProject: true,
+      follows: harness.follows?.(),
+      currentFollows: harness.follows,
+      pullRequests,
+      reofferChecks: () => {
+        void Promise.resolve()
+          .then(() => entry.ended)
+          .then(() => {
+            if (signal.aborted) return;
+            const id = `reinstated-check:${crypto.randomUUID()}`;
+            return offerCard({ ...card, id, identity: lineIdentity(id) });
+          })
+          .catch(failed);
+      },
+      askedFollows: harness.askedFollows?.(),
+      followedAfter: harness.followedAfter,
     };
     const body = JSON.stringify(envelope);
     const rendered = renderInbound(body, from ?? sessionId, subject, undefined, options);
@@ -213,6 +288,22 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     entry.stopped.promise.catch(() => undefined);
     open.add(entry);
     return entry;
+  };
+
+  const offerCard = (card: SavedCard): Promise<void> => {
+    const entry = openCard(card);
+    entry.ended = untilDone(async () => {
+      try {
+        await showCard(entry);
+      } catch (error) {
+        entry.rendered.releasePullRequestCard?.();
+        throw error;
+      }
+    }).finally(() => {
+      entry.rendered.discardPullRequestCard?.();
+      open.delete(entry);
+    });
+    return entry.ended;
   };
 
   const payAgain = async (
@@ -238,13 +329,18 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
     }
     const card = savedCardOf(saved);
     if (card === undefined) return;
-    const entry = openCard(card);
-    entry.ended = untilDone(() => showCard(entry)).finally(() => open.delete(entry));
-    return entry.ended;
+    if (card.envelope.source === "github") await bound(mayShow.promise, signal);
+    return offerCard(card);
   };
   const ends = new Map<HandledIdentity, Promise<void>>();
   const list = async (): Promise<void> => {
-    for (const saved of (await setup.view()).owed) {
+    const current = await setup.view();
+    restorePullRequestChecks(pullRequests, current);
+    void bound(mayShow.promise, signal).then(
+      () => retryCloses(current),
+      () => undefined
+    );
+    for (const saved of current.owed) {
       const settled = settle(saved)
         .catch(failed)
         .finally(() => ends.delete(saved.identity));

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
+  PullRequestCardHandoff,
   RenderInboundResult,
   WholeBody,
 } from "@legion/envoy-client/delivery";
@@ -20,6 +21,7 @@ import {
   type PersonMessage,
   type Placed,
   type SessionMailHarness,
+  SkippedChecksCard,
 } from "@legion/envoy-client/host/session-mail-host";
 import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-turn";
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
@@ -59,6 +61,12 @@ export interface MailHarnessHost {
     "adopt" | "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
   >;
   readonly showsEveryEvent: () => boolean;
+  readonly follows: () => readonly string[];
+  readonly askedFollows: () => readonly string[];
+  readonly followedAfter: NonNullable<SessionMailHarness["followedAfter"]>;
+  readonly followAskedAt: NonNullable<SessionMailHarness["followAskedAt"]>;
+  readonly restoreFollows: NonNullable<SessionMailHarness["restoreFollows"]>;
+  readonly endFollows: NonNullable<SessionMailHarness["endFollows"]>;
   readonly requireHere: () => void;
   readonly isUnread: (row: RowReference) => boolean;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
@@ -121,7 +129,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     prepare: () => PreparedContent | Promise<PreparedContent>,
     delivery?: DispatchDelivery,
     begin?: () => Promise<void>,
-    origin?: { readonly topic: string; readonly byPerson: boolean }
+    origin?: { readonly topic: string; readonly byPerson: boolean },
+    handoff?: PullRequestCardHandoff
   ): Placed<DurableEffect> => {
     let tag: string = randomUUID();
     return place(
@@ -138,9 +147,14 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         if (work.isTaken()) return;
         await begin?.();
         if (work.isTaken()) return;
+        const prepared =
+          handoff === undefined ? content : handoff(typeof content === "string" ? content : "");
+        const shown = prepared instanceof Promise ? await prepared : prepared;
+        if (work.isTaken()) return;
+        if (shown === undefined) throw new SkippedChecksCard();
         const sent = unwritten.sendCard(
           sessionId,
-          content,
+          shown,
           deliverAs,
           identity,
           claim,
@@ -177,7 +191,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
       },
       rendered.delivery,
       begin,
-      { topic: message.subject, byPerson: dispatchByPerson(rendered) }
+      { topic: message.subject, byPerson: dispatchByPerson(rendered) },
+      rendered.pullRequestCardAtHandoff
     );
   };
 
@@ -293,6 +308,12 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   return {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": OMP_STOP_NOT_KNOWN },
     showsEveryEvent: host.showsEveryEvent,
+    follows: host.follows,
+    askedFollows: host.askedFollows,
+    followedAfter: host.followedAfter,
+    followAskedAt: host.followAskedAt,
+    restoreFollows: host.restoreFollows,
+    endFollows: host.endFollows,
     handOn: host.handOn,
     show,
     note: ({ identity, text }) => card(identity, "notice", () => ({ content: text, pictures: [] })),

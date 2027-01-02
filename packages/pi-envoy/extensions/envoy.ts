@@ -207,6 +207,15 @@ import {
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals";
 import {
+  type PullRequestFollowToRestore,
+  pullRequestCloseShown,
+  pullRequestReopenSeen,
+  restorePullRequestChecks,
+  retainedPullRequestCloses,
+  retryPullRequestCloses,
+  retryUnsavedPullRequestRemoval,
+} from "@legion/envoy-client/host/saved-card";
+import {
   ASKED_FILE_VAR,
   type SavedFollows,
   savedFollows,
@@ -257,6 +266,11 @@ import {
   keepNatsCredential,
 } from "@legion/envoy-client/nats-credential";
 import { logNatsOutages } from "@legion/envoy-client/nats-outage";
+import {
+  pullRequestFollowBase,
+  pullRequestMemoryOf,
+  pullRequestReopenKey,
+} from "@legion/envoy-client/pull-request-view";
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -1480,7 +1494,11 @@ interface EnvoyExtensionLater {
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
     context: SessionContext,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    closedCard?: {
+      readonly issuedAt: number | undefined;
+      readonly isPending?: (() => Promise<boolean>) | undefined;
+    }
   ) => Promise<ToolResult>;
 }
 
@@ -4111,6 +4129,7 @@ interface Relay extends SubagentMailOwner {
   readonly closing: AbortController;
   readonly removals: Removals;
   readonly followsBack: PromiseWithResolvers<void>;
+  retryClosedFollows(): Promise<void>;
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
   readonly stoppedAttempts: Set<string>;
@@ -5178,21 +5197,109 @@ function installDelivery(
     return claim;
   };
 
+  const followsOf = (session: string): readonly string[] | undefined =>
+    session === vars.sessionID ? [...followed] : undefined;
+  const endFollowsAsTool = async (
+    context: SessionContext | undefined,
+    topics: readonly string[],
+    closedAt: number | undefined,
+    isPending?: () => Promise<boolean>
+  ): Promise<void> => {
+    if (context === undefined) throw new LoggableError("the session has no context yet");
+    const { content, details, isError } = await later.execute(
+      EnvoyToolOperation.unsubscribe,
+      { topics: [...topics] },
+      context,
+      undefined,
+      { issuedAt: closedAt, isPending }
+    );
+    const [answer] = content;
+    const thrown = answer?.type === "text" ? answer.text : "";
+    const error = isError === true ? thrown : details.registration_error;
+    if (error !== undefined) throw new LoggableError(messageFor(error));
+    if (details.saved === false) throw new LoggableError(FOLLOW_NOT_SAVED);
+  };
+  const endSessionFollows = async (
+    session: string,
+    topics: readonly string[],
+    closedAt: number | undefined,
+    isPending?: () => Promise<boolean>
+  ): Promise<void> => {
+    if (session !== vars.sessionID) throw new LoggableError("the session was left");
+    await endFollowsAsTool(vars.activeSessionContext, topics, closedAt, isPending);
+  };
+  const followAskedAt = (topic: string): number | undefined =>
+    topicTurns.ownAskAt(topic, Number.POSITIVE_INFINITY);
+  const restoreSessionFollows = async (
+    session: string,
+    topics: readonly PullRequestFollowToRestore[]
+  ): Promise<void> => {
+    await inTopicTurns(
+      topics.map(({ topic }) => topic),
+      async () => {
+        if (!sessionOpen(session)) throw new LoggableError("the session was left");
+        const native = nativeOf(vars);
+        await native?.registry.sync();
+        if (!sessionOpen(session)) throw new LoggableError("the session was left");
+        const willing = topics.filter(({ topic }) => !followed.blockedPullRequestBases.has(topic));
+        for (const { topic, askedAt } of willing) {
+          if (!followed.has(topic)) followAnew(topic, askedAt ?? 0, topicTurns.newest());
+        }
+        followed.ask(willing.filter(({ named }) => named === true).map(({ topic }) => topic));
+        if ((await ledgerFollowedChanged()) === false) throw new LoggableError(FOLLOW_NOT_SAVED);
+        if (!sessionOpen(session)) throw new LoggableError("the session was left");
+        await registerSession();
+      }
+    );
+  };
+
   const renderFrame = (
     { data, subject, late }: Pick<ConsumerFrame, "data" | "subject" | "late">,
     session: string,
-    wholeBody?: WholeBody
+    wholeBody?: WholeBody,
+    reofferChecks?: (raw: string) => void
   ) =>
     renderInbound(data, session, subject, wholeBody, {
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
       late,
+      follows: followsOf(session),
+      currentFollows: () => followsOf(session),
+      reofferChecks,
+      askedFollows: session === vars.sessionID ? followed.asked() : undefined,
+      followedAfter: session === vars.sessionID ? topicTurns.isFollowedAfterClose : undefined,
     });
 
   const wentBack = returnsLog((line) => logger.warn(`envoy: ${line}`));
-  const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
+  const deliver = async (
+    owner: Relay,
+    relayed: ConsumerFrame,
+    reoffered?: string
+  ): Promise<void> => {
     const session = owner.sessionID;
     later.checkIns.inbound(relayed.data, session);
-    const rendered = renderFrame(relayed, session);
+    const rendered = renderFrame(relayed, session, undefined, (raw) => {
+      if (!relayOpen(owner)) return;
+      const id = `reinstated-check:${crypto.randomUUID()}`;
+      void deliver(
+        owner,
+        {
+          ...relayed,
+          data: raw,
+          done: () => undefined,
+          nak: () => undefined,
+          release: () => undefined,
+          claimFirstHandling: undefined,
+        },
+        id
+      ).catch((error: unknown) =>
+        logger.warn(`envoy: a reinstated check settlement was not shown: ${messageFor(error)}`)
+      );
+    });
+    const reopen = pullRequestReopenSeen(rendered);
+    if (reopen !== undefined) {
+      await owner.records.save("native-session", { pullRequestReopened: reopen });
+      await owner.retryClosedFollows();
+    }
     const eventID = rendered.envelope?.event_id;
     const movable = movedBtwFor({ movedBtwFile, rendered, relayed, session });
     const movedBtw = movedBtwReceiptStep({
@@ -5209,7 +5316,10 @@ function installDelivery(
       ? holdAttempt(owner.seen, rendered.delivery, rendered.envelope?.issued_at)
       : undefined;
     if (movedBtw !== undefined) return movedBtw.result;
-    const identity = frameIdentity(session, rendered, relayed);
+    const identity =
+      reoffered === undefined
+        ? frameIdentity(session, rendered, relayed)
+        : noticeIdentity(session, reoffered, rendered.content);
     const onNative = vars.way?.transport.untilEnded(identity);
     if (onNative !== undefined) {
       relayed.release();
@@ -5262,10 +5372,25 @@ function installDelivery(
       }
       return { admitted: admitted.promise, effect: effect.promise };
     };
+    let savedClose = false;
     const work = owner.records.deliver({
       identity,
       signal: owner.closing.signal,
       effect: handOver,
+      facts: (outcome) => {
+        const close =
+          outcome.kind === "conversation"
+            ? pullRequestCloseShown(rendered, {
+                askedFollows: () => followed.asked(),
+                followAskedAt,
+              })
+            : undefined;
+        savedClose = close !== undefined;
+        return {
+          pullRequestClose: close,
+          pullRequestChecks: rendered.pullRequestChecksEvidence?.(),
+        };
+      },
       waitsForRecords: () =>
         input === undefined ? () => undefined : owner.held.holds(input.claim),
       ...(command.isCommand && {
@@ -5290,9 +5415,15 @@ function installDelivery(
     });
     void work.effect.then(
       ({ kind }) => {
+        rendered.discardPullRequestCard?.();
         if (kind === "withdrawn") endCopy?.();
+        if (kind === "conversation" && savedClose)
+          void owner.retryClosedFollows().catch(() => undefined);
       },
-      () => endCopy?.()
+      () => {
+        rendered.discardPullRequestCard?.();
+        endCopy?.();
+      }
     );
     const frame: HandledFrame = {
       ...relayed,
@@ -5755,9 +5886,25 @@ function installDelivery(
             relayed.nak("shutdown");
             return;
           }
+          const handoff = rendered.pullRequestCardAtHandoff;
+          const prepared = handoff === undefined ? card.content : handoff(rendered.content);
+          const content = prepared instanceof Promise ? await prepared : prepared;
+          if (inputWithdrawn({ input: held })) return;
+          if (content === undefined) {
+            await claim.settle({
+              kind: "passed-over",
+              shown: false,
+              reason: "the check settlement changed before display",
+            });
+            return;
+          }
           const outcome = showCard(
-            mayBeRepeat ? withRepeatNote(card.content) : card.content,
-            rendered.delivery?.mode === "aside" ? "aside" : "card"
+            mayBeRepeat ? withRepeatNote(content) : content,
+            rendered.startsTurn === false
+              ? "inert"
+              : rendered.delivery?.mode === "aside"
+                ? "aside"
+                : "card"
           );
           if (outcome !== "closed") owner.heldInputs.delete(claim);
           if (outcome !== "closed") markPicturesShown(shownPictures(session), card.shown);
@@ -5967,10 +6114,12 @@ function installDelivery(
     named: readonly string[],
     askedAt = Number.POSITIVE_INFINITY
   ): readonly string[] =>
-    endedTopics(named, (topic) => topics.get(topic)?.isAsked === true).filter((topic) => {
-      const followedAt = topics.get(topic)?.askedAt ?? Number.NEGATIVE_INFINITY;
-      return askedAt >= followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
-    });
+    endedTopics(named, (topic) => topics.get(topic)?.isAsked === true, topics.keys()).filter(
+      (topic) => {
+        const followedAt = topics.get(topic)?.askedAt ?? Number.NEGATIVE_INFINITY;
+        return askedAt >= followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
+      }
+    );
   const followingSubagents = (mail: StoredMail): readonly SubagentTopicTarget[] =>
     reachesPrivateStreamSubject("", mail.subject)
       ? []
@@ -6188,6 +6337,7 @@ function installDelivery(
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
     isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
     async takeOut(topics, named, askedAt) {
+      followed.blockRemovedPullRequestBases(named, topics, askedAt);
       for (const topic of topics) dropFollow(topic);
       for (const target of openTargets()) {
         const ends = endedOfSubagent(target, named, askedAt);
@@ -6276,6 +6426,7 @@ function installDelivery(
             sessionID: () => (vars.shuttingDown ? undefined : transcriptSessionID()),
             followedSubjects,
             askedSubjects: () => followed.asked(),
+            blockedPullRequestBases: () => followed.blockedPullRequestBases,
             relayedSubjects: () => [
               ...pendingSubagentRemovals,
               ...openTargets().flatMap(({ topics }) => [...topics.keys()]),
@@ -6644,6 +6795,17 @@ function installDelivery(
   const routeRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     await underWay(owner.sessionID, async () => {
       const subject = legacyTwin(frame.subject) ?? frame.subject;
+      const reopen = !frame.isFollowed() ? pullRequestReopenKey(frame.data, subject) : undefined;
+      const restores =
+        reopen !== undefined &&
+        retainedPullRequestCloses(await owner.records.view(), Date.now()).some(
+          ({ key }) => key === reopen
+        );
+      if (reopen !== undefined && !restores && !vars.hasRelayedSubagentTopics) {
+        frame.done();
+        owner.delivery.persist();
+        return;
+      }
       const address = subagentAddressIn(subject);
       if (address !== undefined) {
         const rendered = renderInbound(frame.data, address, subject);
@@ -6673,11 +6835,8 @@ function installDelivery(
           subject: publicForm(frame.subject),
           storedAtMs: frame.storedAtMs,
         };
-        const forParent = isForMainConversation(
-          owner.sessionID,
-          parentFollows(owner.delivery),
-          mail
-        );
+        const forParent =
+          restores || isForMainConversation(owner.sessionID, parentFollows(owner.delivery), mail);
         let pending: Promise<void>[] | undefined;
         for (const target of followingSubagents(mail)) {
           const writing = target.deliver(frame);
@@ -6832,10 +6991,13 @@ function installDelivery(
     view: RecordView,
     ledger: DeliveryLedger
   ): Relay => {
+    restorePullRequestChecks(pullRequestMemoryOf(id), view);
     const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
     const borrowed = borrowedFollows(entries, id);
     const restored = ownFollows(savedFollows(view), borrowed);
     const unlisted = unlistedFollows(view, borrowed);
+    for (const base of (restored.state ?? unlisted)?.blockedPullRequestBases ?? [])
+      followed.blockedPullRequestBases.add(base);
     ledger.restore({
       ledger: [],
       ...(restored.state === undefined ? {} : { state: restored.state }),
@@ -6899,6 +7061,8 @@ function installDelivery(
           return tellGapNotice(notice);
         },
         isForSubagent: (mail) => followingSubagents(mail).length > 0,
+        mayHandleUnfollowed: ({ data, subject }) =>
+          pullRequestReopenKey(data, subject) !== undefined,
         mayBeListed(mail) {
           const left = ledger?.state().unfollowed ?? [];
           return (
@@ -6940,6 +7104,18 @@ function installDelivery(
     const closing = new AbortController();
     const followsBack = Promise.withResolvers<void>();
     closing.signal.addEventListener("abort", () => followsBack.resolve(), { once: true });
+    const retryCloses = retryPullRequestCloses(
+      (topics, closedAt, isPending) => endSessionFollows(id, topics, closedAt, isPending),
+      systemClock,
+      closing.signal,
+      (id) => records.save("native-session", { pullRequestCloseDone: id }),
+      records.view,
+      (line) => logger.warn(line),
+      {
+        restore: (topics) => restoreSessionFollows(id, topics),
+        save: (id) => records.save("native-session", { pullRequestRestored: id }),
+      }
+    );
     const owner: Relay = {
       sessionID: id,
       records,
@@ -6954,6 +7130,9 @@ function installDelivery(
         savedRemovals(view)
       ),
       followsBack,
+      async retryClosedFollows() {
+        retryCloses(await records.view());
+      },
       attempts: new Map(
         [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
           const { person } = identity;
@@ -6996,6 +7175,7 @@ function installDelivery(
             )
           : stopsUntoldIn(id, records, () => owner),
     };
+    void followsBack.promise.then(() => owner.retryClosedFollows()).catch(() => undefined);
     return owner;
   };
 
@@ -7150,6 +7330,12 @@ function installDelivery(
   return {
     RESUBSCRIBE_DELAY_MS,
     followed,
+    followsOf,
+    endFollowsAsTool,
+    endSessionFollows,
+    followAskedAt,
+    restoreSessionFollows,
+    followedAfter: topicTurns.isFollowedAfterClose,
     openTargets,
     subagentTargets,
     directSubagents,
@@ -7161,6 +7347,7 @@ function installDelivery(
     pendingFollows,
     releasesOnWire,
     releaseFollows,
+    releasedFollows,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -8977,6 +9164,7 @@ function installRegistration(
     releaseFollows,
     topicTurns,
     registrationFollows,
+    followed,
     drainingFollows,
     followNew,
     follow,
@@ -9207,7 +9395,8 @@ function installRegistration(
       ...registrationTopics(
         legacyAgentSubject(registeringFor),
         registrationFollows(),
-        role === undefined ? [] : [role]
+        role === undefined ? [] : [role],
+        followed.blockedPullRequestBases
       ),
       ...directSubagents.keys(),
     ];
@@ -9279,6 +9468,7 @@ function installRegistration(
       followed: registrationFollows,
       subagentTopics: () => directSubagents.keys(),
       roles: role === undefined ? [] : [role],
+      blockedPullRequestBases: () => followed.blockedPullRequestBases,
       outage: inboundOutage,
       counts: sent.counts,
       send: (topics, delivery) => {
@@ -9542,6 +9732,12 @@ function installMailHarness(
     handOnNative,
     noteInbox,
     stillHandling,
+    followed,
+    followsOf,
+    endSessionFollows,
+    followAskedAt,
+    restoreSessionFollows,
+    followedAfter,
   } = scope;
   const isController = (): boolean => publishedInterface?.roleClaim.controllerProcess === true;
 
@@ -9572,6 +9768,9 @@ function installMailHarness(
         renderInbound(JSON.stringify(envelope), session, subject, body, {
           skipNothing: isController(),
           namesRoleProject: true,
+          follows: followsOf(session),
+          askedFollows: session === vars.sessionID ? followed.asked() : undefined,
+          followedAfter: session === vars.sessionID ? followedAfter : undefined,
         });
       const known = whole === undefined ? rendered : again(whole);
       return await renderWithWholeBody(known, session, dispatch, again);
@@ -9581,6 +9780,13 @@ function installMailHarness(
       records,
       unwritten,
       showsEveryEvent: isController,
+      follows: () => followsOf(session) ?? [],
+      askedFollows: () => (session === vars.sessionID ? followed.asked() : []),
+      followedAfter: (topic, at) => session === vars.sessionID && followedAfter(topic, at),
+      followAskedAt: (topic) => (session === vars.sessionID ? followAskedAt(topic) : undefined),
+      restoreFollows: (topics) => restoreSessionFollows(session, topics),
+      endFollows: (topics, closedAt, isPending) =>
+        endSessionFollows(session, topics, closedAt, isPending),
       requireHere() {
         if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
@@ -10495,7 +10701,10 @@ function installReconcile(
       if (own.has(topic)) return "follow";
       if (roleTopics.names(topic)) return "role";
       if (isLeft(topic)) return "gone";
-      if (state?.rowTaken) return isInboxOrRoleTopic(topic) ? "lane" : "gone";
+      if (state?.unfollowed?.includes(topic)) return "gone";
+      const base = pullRequestFollowBase(topic);
+      if (state?.rowTaken && (base === undefined || !followed.blockedPullRequestBases.has(base)))
+        return isInboxOrRoleTopic(topic) ? "lane" : "gone";
       const isRetired =
         controllerRetires &&
         (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic));
@@ -10560,12 +10769,22 @@ function installReconcile(
     handle.check();
     const stillOwn = new Set(rememberedTopics(still?.topics).map(normalizeSubscriptionTopic));
     const notRememberedAsOwn = new Set(still?.unfollowed);
+    for (const base of still?.blockedPullRequestBases ??
+      restored?.state?.blockedPullRequestBases ??
+      [])
+      followed.blockedPullRequestBases.add(base);
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
       const isGone = own.has(topic) || notRememberedAsOwn.has(topic) || isLeft(topic);
       if (isGone && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
+      if (followed.blockedPullRequestBases.has(topic)) continue;
+      const base = pullRequestFollowBase(topic);
+      if (base !== undefined && !followed.blockedPullRequestBases.has(base)) {
+        if (!followed.has(base)) followSaved(base, restored);
+        roleTopicFollows.claimOwn(base);
+      }
       if (!followed.has(topic)) followSaved(topic, restored);
       roleTopicFollows.claimOwn(topic);
     }
@@ -11740,6 +11959,7 @@ function installSubagentRelays(
     registerSession,
     sharedInterestTurns,
     inTopicTurns,
+    endFollowsAsTool,
   } = scope;
   const isSubagent = subagentSessionCheck();
 
@@ -11984,10 +12204,20 @@ function installSubagentRelays(
         saves
       );
     },
-    unsubscribe(target, named, saves) {
+    unsubscribe(target, named, saves, close) {
       return inTopicTurns(
         expandSubscriptionTopics(named),
-        () => removeSubagentTopics(target, endedOfSubagent(target, named), saves),
+        () => {
+          const ended = endedOfSubagent(target, named);
+          const issuedAt = close?.issuedAt;
+          const topics =
+            issuedAt === undefined
+              ? ended
+              : ended.filter(
+                  (topic) => (target.topics.get(topic)?.askedAt ?? -Infinity) <= issuedAt
+                );
+          return removeSubagentTopics(target, topics, saves, close !== undefined);
+        },
         sharedInterestTurns,
         saves
       );
@@ -11998,7 +12228,8 @@ function installSubagentRelays(
   const removeSubagentTopics = async (
     target: SubagentTopicTarget,
     topics: readonly string[],
-    saves?: FollowSaves
+    saves?: FollowSaves,
+    retryClose = false
   ): Promise<string[]> => {
     if (!subagentTargets.has(target)) return [];
     const parentID = vars.sessionID;
@@ -12008,7 +12239,17 @@ function installSubagentRelays(
     if (removed.length === 0 || vars.shuttingDown || !isOpen || !sessionOpen(parentID))
       return removed;
     for (const topic of removed) pendingSubagentRemovals.add(topic);
-    await releaseSubagentInterests(parentID, removed, saves);
+    const release = () => releaseSubagentInterests(parentID, removed, saves);
+    if (retryClose) {
+      void retryUnsavedPullRequestRemoval(
+        () => inTopicTurns(removed, release, sharedInterestTurns),
+        () => !vars.shuttingDown && sessionOpen(parentID)
+      ).catch((error: unknown) =>
+        logger.warn("envoy: the follows of a closed pull request stay", {
+          error: messageFor(error),
+        })
+      );
+    } else await release();
     return removed;
   };
 
@@ -12048,16 +12289,15 @@ function installSubagentRelays(
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,
     open: () => !vars.shuttingDown,
+    appendChecks: (type, evidence) => pi.appendEntry(type, evidence),
     keepWhole: (identity, text) => keepWholeCard(logger, identity.sessionId, identity, text),
-    send: (content, details) =>
+    send: (content, details, startsTurn) =>
       pi.sendMessage(
+        { customType: ENVOY_MESSAGE, content, display: true, details },
         {
-          customType: ENVOY_MESSAGE,
-          content,
-          display: true,
-          details,
-        },
-        { deliverAs: "aside", triggerTurn: true }
+          deliverAs: !startsTurn && vars.subagentContext?.isIdle?.() !== false ? "steer" : "aside",
+          triggerTurn: startsTurn,
+        }
       ),
     notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
     log: (message) => logger.info(message),
@@ -12068,18 +12308,52 @@ function installSubagentRelays(
     open: () => !vars.shuttingDown,
     notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
-      const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
+      const topics = [...subagentTopicTarget.topics];
+      const follows = topics.map(([topic]) => topic);
+      const askedFollows = topics.flatMap(([topic, { isAsked }]) => (isAsked ? [topic] : []));
+      const rendered =
+        direct ??
+        renderInbound(frame.data, vars.subagentID, frame.subject, undefined, {
+          follows,
+          pullRequests: subagentInbox.pullRequests,
+          currentFollows: () => [...subagentTopicTarget.topics.keys()],
+          reofferChecks: () => {
+            if (!subagentTopicTarget.open()) return;
+            void Promise.resolve(subagentTopicTarget.deliver(frame)).catch((error: unknown) =>
+              logger.warn(
+                `envoy: a reinstated check settlement was not shown: ${messageFor(error)}`
+              )
+            );
+          },
+          askedFollows,
+          followedAfter: (topic, at) =>
+            (subagentTopicTarget.topics.get(topic)?.askedAt ?? -Infinity) > at,
+        });
       if (rendered.skip || rendered.delivery !== undefined) return;
       const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame);
       try {
-        await subagentInbox.deliver(
+        const shown = await subagentInbox.deliver(
           identity,
           rendered.content,
           direct && { mayBeRepeat: direct.mayBeRepeat === true },
           frame.subject,
-          dispatchByPerson(rendered)
+          dispatchByPerson(rendered),
+          rendered
         );
+        if (!shown) return;
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
+        const ended = rendered.afterPullRequestCardShown?.();
+        if (ended !== undefined) {
+          endFollowsAsTool(vars.subagentContext, ended, rendered.envelope?.issued_at).catch(
+            (error: unknown) => {
+              logger.warn("envoy: the follows of a closed pull request stay", {
+                topics: ended,
+                sessionID: vars.subagentID,
+                error: messageFor(error),
+              });
+            }
+          );
+        }
       } catch (error) {
         if (direct !== undefined || childRefusalOf(error) === "at-work") throw error;
         scrubbedHostLogger.warn("envoy: a topic event could not be written to its subagent", {
@@ -12087,6 +12361,8 @@ function installSubagentRelays(
           subject: frame.subject,
           error: messageFor(error),
         });
+      } finally {
+        rendered.discardPullRequestCard?.();
       }
     },
   };
@@ -12438,6 +12714,7 @@ function installSessionLifecycle(
       vars.subagentID = context.sessionManager.getSessionId();
       vars.subagentContext = context;
       const sessionFile = context.sessionManager.getSessionFile();
+      subagentInbox.restoreChecks(context);
       vars.parentTopicRelay = resolveSubagentTopicRelay(sessionFile, vars.subagentID);
       vars.workerDirectReply = createWorkerDirectReplyLink(
         sessionFile,
@@ -13449,6 +13726,7 @@ function installEnvoyToolExecute(
     followed,
     pendingSubagentRemovals,
     releaseFollows,
+    releasedFollows,
     refusedFollows,
     pendingFollows,
     childTopicHeld,
@@ -13496,7 +13774,8 @@ function installEnvoyToolExecute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
     context: SessionContext,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    closedCard?: Parameters<EnvoyExtensionLater["execute"]>[4]
   ): Promise<ToolResult> {
     const askedAt = Date.now();
     try {
@@ -13572,7 +13851,9 @@ function installEnvoyToolExecute(
             const followedBefore = new Set<string>();
             const pending: PendingFollow = { visit, subjects: new Set(), claimed: new Set() };
             const overtaken = requested.filter(waiting.isOvertaken);
-            const following = requested.filter((topic) => !overtaken.includes(topic));
+            const following = followed
+              .expand(named, askedAt)
+              .filter((topic) => !overtaken.includes(topic));
             const leftToWaiting = new Set(topicTurns.leftToWaiting());
             for (const topic of following) {
               const isNew = followAnew(topic, askedAt, waiting.turn);
@@ -13585,7 +13866,8 @@ function installEnvoyToolExecute(
             }
             const isNewlyAsked = followed.ask(
               named.filter((topic) => !waiting.isOvertaken(topic)),
-              waiting.turn
+              waiting.turn,
+              askedAt
             );
             const isChanged = pending.subjects.size > 0 || pending.claimed.size > 0;
             if (isChanged) pendingFollows.add(pending);
@@ -13650,13 +13932,17 @@ function installEnvoyToolExecute(
           refuseFollow("envoy_unsubscribe");
           const saves = new FollowSaves(signal);
           const named = namedTopicsFor(parameters);
+          const isNewerFollow = (topic: string): boolean =>
+            closedCard?.issuedAt !== undefined &&
+            topicTurns.isFollowedAfterClose(topic, closedCard.issuedAt);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             if (vars.parentTopicRelay === undefined)
               throw new Error("no parent Envoy relay was found");
             const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
               named ?? [...subagentTopicTarget.topics.keys(), ...topicTurns.awaited()],
-              saves
+              saves,
+              closedCard
             );
             return unsubscribedTopics({ removed, kept: [] }, saves);
           }
@@ -13678,7 +13964,9 @@ function installEnvoyToolExecute(
           const candidates =
             named === undefined
               ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
-              : removalTopics(named);
+              : closedCard === undefined
+                ? removalTopics(named)
+                : named;
           return await inTopicTurns(
             candidates,
             async () => {
@@ -13689,8 +13977,34 @@ function installEnvoyToolExecute(
               const notices = new Set(registrationState.pluginRoleSubjects());
               const keeps = (subject: string): boolean =>
                 notices.has(subject) || roleTopicFollows.has(subject);
-              const ended = named === undefined ? candidates : followed.endedBy(named);
+              const ended =
+                named === undefined
+                  ? candidates
+                  : closedCard === undefined
+                    ? followed.endedBy(named)
+                    : (await closedCard.isPending?.()) === false
+                      ? []
+                      : named.filter((topic) => !isNewerFollow(topic));
               const ending = ended.filter((subject) => subject !== inbox);
+              const releaseBeforeSaving =
+                closedCard !== undefined && native === undefined && vars.relay !== undefined;
+              if (releaseBeforeSaving) {
+                const staying = [...followed].filter((topic) => !ending.includes(topic));
+                const exact = ending.filter(
+                  (topic) =>
+                    !keeps(topic) &&
+                    !isInboxOrRoleTopic(topic) &&
+                    !parentTopicHeld(topic, staying) &&
+                    !childTopicHeld(topic)
+                );
+                if (exact.length > 0)
+                  await sessionRegistry().unsubscribe({
+                    sessionID: target,
+                    topics: exact,
+                    exactTopics: true,
+                    shortRegistryKeys: shortRegistryKeysFor(target),
+                  });
+              }
               const followedForRole = ending.filter(keeps);
               const leaving = topicTurns.unfollow(ending, named ?? ending, asked);
               const left = ending.filter((subject) => !leaving.includes(subject));
@@ -13706,9 +14020,14 @@ function installEnvoyToolExecute(
                 .filter((subject) => !keeps(subject))
                 .filter((subject) => dropFollow(subject) || saved.includes(subject));
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
-              const registryRemoved = expandSubscriptionTopics(publicRemoved).filter(
+              const unregistering =
+                closedCard === undefined
+                  ? expandSubscriptionTopics(publicRemoved)
+                  : ending.filter((topic) => !keeps(topic) && !isInboxOrRoleTopic(topic));
+              const registryRemoved = unregistering.filter(
                 (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
               );
+              const retryingCloseTopics = closedCard === undefined ? [] : registryRemoved;
               const unlisted = isUnread
                 ? leaving.filter(
                     (topic) =>
@@ -13729,25 +14048,34 @@ function installEnvoyToolExecute(
                 released.length > 0 ||
                 left.length > 0 ||
                 unlisted.length > 0 ||
+                retryingCloseTopics.length > 0 ||
                 registryOnly !== undefined
               )
-                await saveFollows(saves, [...publicRemoved, ...unlisted], exactShortKeys);
+                await saveFollows(
+                  saves,
+                  [...new Set([...publicRemoved, ...unlisted, ...retryingCloseTopics])],
+                  exactShortKeys
+                );
               const held = registrationState.heldRole();
               let error: string | undefined;
               if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
                 try {
                   if (target !== vars.sessionID)
                     throw new LoggableError("the session changed before unsubscribing");
-                  const sent = await releaseFollows(
-                    target,
-                    {
-                      topics: registryRemoved,
-                      shortKeys: exactShortKeys,
-                      isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
-                    },
-                    saves
-                  );
-                  if (sent.error !== undefined) throw sent.error;
+                  if (releaseBeforeSaving) {
+                    await releasedFollows(target, registryRemoved, exactShortKeys);
+                  } else {
+                    const sent = await releaseFollows(
+                      target,
+                      {
+                        topics: registryRemoved,
+                        shortKeys: exactShortKeys,
+                        isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
+                      },
+                      saves
+                    );
+                    if (sent.error !== undefined) throw sent.error;
+                  }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
                   if (target === vars.sessionID && registryRemoved.length > 0 && !isOpening()) {
                     await registerSession();

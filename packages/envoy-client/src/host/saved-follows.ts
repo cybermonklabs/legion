@@ -10,14 +10,21 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
+import { pullRequestFollowBase, pullRequestLifecycleBase } from "../pull-request-view";
 import { rememberedTopics } from "../stream-topics";
-import { expandSubscriptionTopics } from "../transport";
+import { expandSubscriptionTopics, withPullRequestFollowBases } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
 import { newsOf } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
-const LISTS = ["topics", "asked", "unfollowed", "unreleasedShortKeys"] as const;
+const LISTS = [
+  "topics",
+  "asked",
+  "unfollowed",
+  "unreleasedShortKeys",
+  "blockedPullRequestBases",
+] as const;
 
 type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
   readonly rowTaken: boolean;
@@ -42,11 +49,18 @@ function setsOf(
     asked: new Set(lists?.asked),
     unfollowed: new Set(lists?.unfollowed),
     unreleasedShortKeys: new Set(lists?.unreleasedShortKeys),
+    blockedPullRequestBases: new Set(lists?.blockedPullRequestBases),
   };
 }
 
 function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSets {
-  if (change.operation === "replace") return setsOf(change);
+  if (change.operation === "replace")
+    return setsOf({
+      ...change,
+      blockedPullRequestBases: change.blockedPullRequestBases ?? [
+        ...(sets?.blockedPullRequestBases ?? []),
+      ],
+    });
   const isRowTaken = sets?.rowTaken === true || change.rowTaken === true;
   const next = setsOf(isRowTaken ? { rowTaken: true } : undefined);
   for (const list of LISTS) {
@@ -78,11 +92,21 @@ const namesAlone = (change: FollowPayload): boolean =>
     LISTS.every((list) => list === "asked" || lists[list] === undefined)
   );
 
-export function unfollowChange(topics: readonly string[]): FollowPayload {
+export function unfollowChange(
+  topics: readonly string[],
+  named: readonly string[] = []
+): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
+  const blockedPullRequestBases = named.flatMap((topic) => {
+    const base = normalizeSubscriptionTopic(topic);
+    return pullRequestLifecycleBase(base) === base && unfollowed.has(base) ? [base] : [];
+  });
   return {
     operation: "change",
-    added: { unfollowed: [...unfollowed] },
+    added: {
+      unfollowed: [...unfollowed],
+      ...(blockedPullRequestBases.length === 0 ? {} : { blockedPullRequestBases }),
+    },
     removed: { topics: [...topics] },
   };
 }
@@ -236,8 +260,15 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
   }
+  const state = sets !== undefined && isListed ? stateOf(sets) : undefined;
   return {
-    state: sets !== undefined && isListed ? stateOf(sets) : undefined,
+    state:
+      state === undefined
+        ? undefined
+        : {
+            ...state,
+            topics: [...withPullRequestFollowBases(state.topics, sets?.blockedPullRequestBases)],
+          },
     asked: [...(sets?.asked ?? [])],
     position,
     addedAt,
@@ -255,6 +286,7 @@ function stateOf({
   asked,
   unfollowed,
   unreleasedShortKeys,
+  blockedPullRequestBases,
   rowTaken,
 }: FollowSets): LedgerState {
   return {
@@ -262,6 +294,9 @@ function stateOf({
     ...(asked.size === 0 ? {} : { asked: [...asked] }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
     ...(unreleasedShortKeys.size === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
+    ...(blockedPullRequestBases.size === 0
+      ? {}
+      : { blockedPullRequestBases: [...blockedPullRequestBases] }),
     ...(rowTaken ? { rowTaken } : {}),
   };
 }
@@ -270,7 +305,13 @@ export function followChange(
   saved: LedgerState | undefined,
   next: LedgerState
 ): FollowPayload | undefined {
-  const [before, after] = [setsOf(saved), setsOf(next)];
+  const [before, after] = [
+    setsOf(saved),
+    setsOf({
+      ...next,
+      blockedPullRequestBases: next.blockedPullRequestBases ?? saved?.blockedPullRequestBases,
+    }),
+  ];
   const missingFrom = (from: FollowSets, sets: FollowSets): FollowLists =>
     Object.fromEntries(
       LISTS.flatMap((list) => {
@@ -307,6 +348,13 @@ const AskedSchema = /* @__PURE__ */ lazySchema("AskedSchema", () =>
     .object({
       topics: z.array(z.string()).optional(),
       leaving: z.array(z.string()).optional(),
+      closing_pulls: z
+        .record(
+          z.string(),
+          z.object({ topics: z.array(z.string()), left: z.boolean().optional() }).passthrough()
+        )
+        .optional(),
+      pr_base_opt_outs: z.array(z.string()).optional(),
       refused: z.unknown().optional(),
       session: z.string().optional(),
       taken_over: z.boolean().optional(),
@@ -345,14 +393,22 @@ export async function takeFollowsOfEnvoyAgent(
   if (file === undefined) return false;
   const read = await readAsked(file);
   if (read === undefined || read.asked?.taken_over) return false;
-  const { topics: named = [], leaving = [], refused: _, ...others } = read.asked ?? {};
+  const {
+    topics: named = [],
+    leaving = [],
+    closing_pulls: closing = {},
+    refused: _,
+    ...others
+  } = read.asked ?? {};
   if (others.session !== undefined && others.session !== session) return false;
   const mark = async (): Promise<void> => {
     if (read.asked === undefined) return;
     const roles = leaving.filter(isRole);
+    const completed = Object.fromEntries(Object.entries(closing).filter(([, close]) => close.left));
     await markTaken(file, read.state, {
       ...others,
       ...(roles.length === 0 ? {} : { leaving: roles }),
+      ...(Object.keys(completed).length === 0 ? {} : { closing_pulls: completed }),
       taken_over: true,
     }).catch((error: unknown) =>
       log("the file of envoy-agent's topics is not marked; the next start tries it again", error)
@@ -375,23 +431,36 @@ export async function takeFollowsOfEnvoyAgent(
       read.error
     );
   }
-  const followed =
+  const { state, position } = savedFollows(view);
+  const blocked = new Set([
+    ...(state?.blockedPullRequestBases ?? []),
+    ...(others.pr_base_opt_outs ?? []).map(normalizeSubscriptionTopic),
+  ]);
+  const mayFollow = (topic: string): boolean => !blocked.has(normalizeSubscriptionTopic(topic));
+  const followed = (
     read.asked === undefined
       ? (registered ?? []).filter(
           (topic) => !isRole(topic) && !topic.startsWith(AGENT_TOPIC_PREFIX)
         )
-      : named.flatMap(withBase);
+      : named.flatMap(withBase)
+  ).filter(mayFollow);
   const isIn = (forms: ReadonlySet<string>, topic: string): boolean =>
     formsOf(topic).some((form) => forms.has(form));
   const again = new Set(followed.flatMap(formsOf));
-  const ending = leaving.flatMap(withBase).filter((topic) => !isIn(again, topic));
+  const pendingCloseTopics = Object.values(closing).flatMap(({ topics, left }) =>
+    left ? [] : topics
+  );
+  const ending = [...leaving, ...pendingCloseTopics]
+    .flatMap(withBase)
+    .filter((topic) => !isIn(again, topic));
   const left = new Set(ending.flatMap(formsOf));
   const inRow = registered && new Set(registered.flatMap(formsOf));
   const isKept = (topic: string): boolean =>
     topic.startsWith(AGENT_TOPIC_PREFIX) || inRow === undefined || isIn(inRow, topic);
-  const { state, position } = savedFollows(view);
   const topics = new Set(
-    [...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic))
+    [...(state?.topics.filter(isKept) ?? []), ...followed].filter(
+      (topic) => mayFollow(topic) && !isIn(left, topic)
+    )
   );
   const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
   const keptOf = (times: Readonly<Record<string, number>>) =>
@@ -406,6 +475,7 @@ export async function takeFollowsOfEnvoyAgent(
         (topic) => !isIn(again, topic) && !isRole(topic)
       ),
       unreleasedShortKeys: state?.unreleasedShortKeys,
+      ...(blocked.size === 0 ? {} : { blockedPullRequestBases: [...blocked] }),
       ...(state?.rowTaken ? { rowTaken: true } : {}),
       ...(position === undefined
         ? {}
@@ -422,7 +492,9 @@ const isRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX);
 /** `envoy-agent` and the listener take a name with a last `.>` for the topic before it as well. */
 function withBase(topic: string): readonly string[] {
   const base = topic.endsWith(".>") ? topic.slice(0, -2) : "";
-  return base.includes(".") && !/[*>]/.test(base) ? [base, topic] : [topic];
+  const pullRequest = pullRequestFollowBase(topic);
+  const bases = base.includes(".") && !/[*>]/.test(base) ? [base] : [];
+  return [...new Set([...(pullRequest === undefined ? [] : [pullRequest]), ...bases, topic])];
 }
 
 type AskedFile = { readonly state: string } & (

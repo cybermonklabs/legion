@@ -52,7 +52,7 @@ function pullRequestEnvelope(payload: Readonly<Record<string, string>>) {
     topic: "notifications.github.acme.widgets.pr.7",
     dedupe_key: "github.delivery-8",
     issued_at: Date.parse("2026-12-20T09:00:00Z"),
-    payload_summary: "PR acme/widgets#7 edited by author: A change",
+    payload_summary: "PR acme/widgets#7 reopened by author: A change",
     payload: JSON.stringify(payload),
     trace_id: "trace-8",
   };
@@ -62,7 +62,7 @@ describe("a GitHub pull request envelope with the attribution inputs of its cut 
   test("renders the card the same envelope renders without them, and hands the envelope on whole", () => {
     const cut = {
       kind: "pr",
-      action: "edited",
+      action: "reopened",
       number: "7",
       body: "The first part of a long body.",
       body_truncated: "true",
@@ -83,6 +83,7 @@ describe("a GitHub pull request envelope with the attribution inputs of its cut 
       "ses_reader",
       "notifications.github.acme.widgets.pr.7"
     );
+    expect(without.content).toContain("The first part of a long body.");
     expect(withInputs.content).toBe(without.content);
     expect(withInputs.content).not.toContain("body_inputs");
     expect(withInputs.content).not.toContain("a line past the cut");
@@ -97,7 +98,7 @@ describe("a session id only the cut body's attribution inputs name", () => {
       JSON.stringify(
         pullRequestEnvelope({
           kind: "pr",
-          action: "edited",
+          action: "reopened",
           number: "7",
           body: "The first part of a long body.",
           body_truncated: "true",
@@ -112,6 +113,7 @@ describe("a session id only the cut body's attribution inputs name", () => {
       "ses_reader",
       "notifications.github.acme.widgets.pr.7"
     );
+    expect(rendered.content).toContain("The first part of a long body.");
     expect(rendered.content).not.toContain("body names session");
     expect(rendered.content).not.toContain(session);
   });

@@ -10,6 +10,9 @@ const ROLE = "release-captain";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
 const REASON = "topic_not_in_project";
 const DOWN = "the listener takes no registration";
+const PULL_REQUEST = "notifications.github.acme.widgets.pr.7";
+const CHECKS = `${PULL_REQUEST}.checks`;
+const EVERY = `${PULL_REQUEST}.>`;
 
 export const FOLLOWED_BEFORE_THE_STOP = TOPIC;
 export const NO_NATS_SERVER = "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)";
@@ -122,6 +125,35 @@ const CASES: readonly FollowCase[] = [
       {
         tool: "envoy_unsubscribe",
         end: unsubscribed({ removed: [OTHER], kept: [inbox] }),
+        listed: [inbox],
+      },
+    ],
+  },
+  {
+    name: "a pull request that a topic of it adds, which stays while another of its topics does",
+    state: "messages on",
+    steps: ({ inbox }) => [
+      {
+        tool: "envoy_subscribe",
+        topics: ["github.acme.widgets.pr.7.checks"],
+        end: subscribed({ added: [PULL_REQUEST, CHECKS] }),
+      },
+      {
+        tool: "envoy_subscribe",
+        topics: [EVERY],
+        end: subscribed({ added: [EVERY], already: [PULL_REQUEST] }),
+        listed: [inbox, PULL_REQUEST, CHECKS, EVERY],
+      },
+      {
+        tool: "envoy_unsubscribe",
+        topics: [CHECKS],
+        end: unsubscribed({ removed: [CHECKS] }),
+        listed: [inbox, PULL_REQUEST, EVERY],
+      },
+      {
+        tool: "envoy_unsubscribe",
+        topics: [EVERY],
+        end: unsubscribed({ removed: [PULL_REQUEST, EVERY] }),
         listed: [inbox],
       },
     ],

@@ -33,6 +33,7 @@ import {
   type Placed,
   type SessionMailHarness,
   type SessionMailHostSetup,
+  SkippedChecksCard,
   type StopEnd,
   unsavedLines,
 } from "./session-mail-host";
@@ -243,7 +244,10 @@ export const REMOVED = {
   } satisfies NewRecord,
 };
 
-export function removalMessage(id = "removal"): MessageItem {
+export function removalMessage(
+  id = "removal",
+  topics: readonly string[] = [REMOVED.named]
+): MessageItem {
   const by = { kind: "user", id: "alice" };
   const notice = {
     ...message(id).envelope,
@@ -255,7 +259,7 @@ export function removalMessage(id = "removal"): MessageItem {
       created_at: new Date(T0).toISOString(),
       actor: by,
       notify: true,
-      payload: { session_id: SESSION, by, topics: [REMOVED.named] },
+      payload: { session_id: SESSION, by, topics },
     }),
   };
   return itemOf(id, notice, {});
@@ -411,6 +415,12 @@ export class World {
   writes = 0;
   kill: { readonly at: number; readonly when: "before" | "after" } | undefined;
   losesAnswerAt: number | undefined;
+  follows: readonly string[] = [];
+  readonly ended: (readonly string[])[] = [];
+  readonly restored: (readonly string[])[] = [];
+  endFollows: (topics: readonly string[]) => Promise<void> = async (topics) => {
+    this.ended.push(topics);
+  };
   #waiting: (() => void)[] = [];
   #process: Process | undefined;
   #ids = 0;
@@ -732,7 +742,8 @@ export class Process {
     identity: HandledIdentity,
     text: string,
     givenUp?: Promise<StopEnd>,
-    begin?: () => Promise<void>
+    begin?: () => Promise<void>,
+    shouldShow?: () => boolean | Promise<boolean>
   ): Placed<DurableEffect> {
     const world = this.#world;
     const admitted = Promise.withResolvers<void>();
@@ -749,9 +760,22 @@ export class Process {
     queueMicrotask(world.onPlace);
     const show = (): void => {
       if (!this.#isAlive || state !== "queued") return;
-      if (world.isNeverShown) {
+      const decision = world.isNeverShown ? false : shouldShow?.();
+      if (decision instanceof Promise) {
+        void decision.then(place, effect.reject);
+        return;
+      }
+      place(decision);
+    };
+    const place = (shown: boolean | undefined): void => {
+      if (!this.#isAlive || state !== "queued") return;
+      if (shown === false) {
         admitted.resolve();
-        effect.reject(new NeverShownError("the harness cannot show it"));
+        effect.reject(
+          world.isNeverShown
+            ? new NeverShownError("the harness cannot show it")
+            : new SkippedChecksCard()
+        );
         return;
       }
       if (world.rejects.has(text) || world.rejectsOnce.delete(text)) {
@@ -794,6 +818,13 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
+      follows: () => world.follows,
+      endFollows: (topics) => world.endFollows(topics),
+      restoreFollows: async (follows: readonly { readonly topic: string }[]) => {
+        const topics = follows.map(({ topic }) => topic);
+        world.restored.push(topics);
+        world.follows = [...new Set([...world.follows, ...topics])];
+      },
       show: (message, begin, owe) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);
@@ -801,7 +832,13 @@ export class Process {
           rendered.delivery?.body ?? rendered.envelope?.payload_summary ?? rendered.content;
         if (owe !== undefined) world.owes.set(words, owe);
         const text = wordsOf(lines, startsTurn ? words : `(card) ${words}`);
-        return this.#place(identity, text, undefined, world.savesHandOver ? begin : undefined);
+        return this.#place(
+          identity,
+          text,
+          undefined,
+          world.savesHandOver ? begin : undefined,
+          rendered.shouldShowPullRequestCard
+        );
       },
       note: ({ identity, text }) => this.#place(identity, text),
       isCommand: (text) => text.startsWith("!"),

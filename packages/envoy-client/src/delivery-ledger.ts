@@ -37,6 +37,7 @@ export const LedgerStateSchema = z.object({
   asked: z.array(z.string()).optional(),
   unfollowed: z.array(z.string()).optional(),
   unreleasedShortKeys: z.array(z.string()).optional(),
+  blockedPullRequestBases: z.array(z.string()).optional(),
   rowTaken: z.literal(true).optional(),
 });
 
@@ -102,6 +103,7 @@ export interface DeliveryLedgerHost {
   sessionID(): string | undefined;
   writeSessionID?(): string | undefined;
   followedSubjects(): readonly string[];
+  blockedPullRequestBases?(): ReadonlySet<string>;
   askedSubjects?(): readonly string[];
   relayedSubjects?(): readonly string[];
   showFailureNotice(
@@ -198,9 +200,11 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
 
   const stateWith = (owed: ReadonlySet<string>): LedgerState => {
     const named = asked.filter((topic) => topics.includes(topic));
+    const blocked = host.blockedPullRequestBases?.();
     return {
       topics: [...topics].sort(),
       ...(named.length === 0 ? {} : { asked: named.sort() }),
+      ...(blocked === undefined ? {} : { blockedPullRequestBases: [...blocked].sort() }),
       ...(owed.size === 0 ? {} : { unfollowed: [...owed].sort() }),
       ...(unreleasedShortKeys.size === 0
         ? {}
@@ -213,6 +217,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     const inbox = legacyAgentSubject(writeSession() ?? "");
     return (
       state.unfollowed === undefined &&
+      (state.blockedPullRequestBases?.length ?? 0) === 0 &&
       state.unreleasedShortKeys === undefined &&
       state.topics.every((topic) => topic === inbox)
     );

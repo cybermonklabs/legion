@@ -104,6 +104,7 @@ export interface ConsumerDeliveryHost {
   durableGap?(notice: KeyedGapNotice): Promise<void>;
   isForSubagent?(mail: StoredMail): boolean;
   readonly judgesUnfollowed?: boolean;
+  mayHandleUnfollowed?(frame: RelayFrame): boolean;
   /** A frame that is not a copy of one already taken arrived while the delivery holds (`hold`). */
   withheld?(): void;
   mayBeListed?(mail: StoredMail): boolean;
@@ -706,7 +707,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       interest === undefined
         ? undefined
         : { subject: interest, storedAt: frame.storedAt, storedAtMs: frame.storedAtMs };
-    const unfollowed = mail === undefined || !(host.judgesUnfollowed === true || isFollowed(mail));
+    const unfollowed =
+      mail === undefined ||
+      !(
+        isFollowed(mail) ||
+        host.judgesUnfollowed === true ||
+        host.mayHandleUnfollowed?.(frame) === true
+      );
     const isOfFollowedTopic = mail !== undefined && isFollowed({ ...mail, storedAtMs: undefined });
     if (mail !== undefined && !isOfFollowedTopic && host.mayBeListed?.(mail) === true) {
       send(frame.reply, "nak");

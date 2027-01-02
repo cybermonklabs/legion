@@ -67,3 +67,59 @@ test("an unfollow takes back only a name from before it, and a name keeps the tu
   expect([followed.unask(TOPIC, 4), followed.asked()]).toEqual([true, []]);
   expect([followed.unask(TOPIC, 4), followed.unask(TOPIC)]).toEqual([false, false]);
 });
+
+const PULL_REQUEST = "notifications.github.acme.widgets.pr.7";
+const CHECKS = `${PULL_REQUEST}.checks`;
+const COMMENTS = `${PULL_REQUEST}.comment`;
+const EVERY = `${PULL_REQUEST}.>`;
+
+test("a follow of a pull request's topic adds the pull request, and only that is new", () => {
+  const followed = new FollowedTopics();
+  const inbox = "notifications.agent.ses_a";
+  expect(followed.follow([CHECKS], inbox).fresh).toEqual([PULL_REQUEST, CHECKS]);
+  expect(followed.follow([EVERY], inbox)).toEqual({
+    requested: [PULL_REQUEST, EVERY],
+    followedBefore: new Set([PULL_REQUEST]),
+    fresh: [EVERY],
+  });
+});
+
+test.each([
+  ["its one topic ends it too", [CHECKS], [CHECKS], [PULL_REQUEST, CHECKS]],
+  ["a topic ends alone while another topic of it stays", [CHECKS, COMMENTS], [CHECKS], [CHECKS]],
+  ["a topic ends alone while its wide form stays", [CHECKS, EVERY], [CHECKS], [CHECKS]],
+  ["the wide form ends alone while a topic stays", [CHECKS, EVERY], [EVERY], [EVERY]],
+  [
+    "it ends with the last of its topics",
+    [CHECKS, COMMENTS],
+    [CHECKS, COMMENTS],
+    [PULL_REQUEST, COMMENTS, CHECKS],
+  ],
+  ["its own name keeps it", [PULL_REQUEST, CHECKS], [CHECKS], [CHECKS]],
+  [
+    "a topic of another pull request leaves it",
+    [CHECKS, `${PULL_REQUEST}0.checks`],
+    [CHECKS],
+    [PULL_REQUEST, CHECKS],
+  ],
+] as const)("the pull request of a removed topic: %s", (_, asked, named, ended) => {
+  expect([...following(asked).endedBy(named)].sort()).toEqual([...ended].sort());
+});
+
+test("an old restored wildcard request leaves its base off until a new part is requested", () => {
+  const followed = new FollowedTopics([EVERY]);
+  followed.blockRemovedPullRequestBases([PULL_REQUEST], [PULL_REQUEST], 20);
+  followed.ask([EVERY], 10);
+  expect(followed.blockedPullRequestBases.has(PULL_REQUEST)).toBe(true);
+  expect([...followed]).toEqual([EVERY]);
+  const added = followed.follow([CHECKS], "notifications.agent.ses_a", 30);
+  followed.ask([CHECKS], 30, 30);
+  expect(added.fresh).toEqual([PULL_REQUEST, CHECKS]);
+  expect(followed.blockedPullRequestBases.has(PULL_REQUEST)).toBe(false);
+});
+
+test("a Dispatch wildcard removal is distinct from a base opt-out", () => {
+  const followed = following([EVERY]);
+  followed.blockRemovedPullRequestBases([EVERY], [EVERY, PULL_REQUEST], 20);
+  expect(followed.blockedPullRequestBases.size).toBe(0);
+});

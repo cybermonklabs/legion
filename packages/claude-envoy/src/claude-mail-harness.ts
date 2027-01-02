@@ -5,12 +5,13 @@ import {
 } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
-import type {
-  HostMessage,
-  PersonEnd,
-  Placed,
-  SessionMailHarness,
-  TakenBack,
+import {
+  type HostMessage,
+  type PersonEnd,
+  type Placed,
+  type SessionMailHarness,
+  SkippedChecksCard,
+  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -145,7 +146,17 @@ function createClaudeMailHarness(
           async () => {
             if (message !== undefined) await beginCard(message)
           },
-          () => write(given.text, mayWrite),
+          async () => {
+            const handoff = message?.rendered.pullRequestCardAtHandoff
+            const prepared = handoff === undefined ? given.text : handoff(given.text)
+            const text = prepared instanceof Promise ? await prepared : prepared
+            work.signal.throwIfAborted()
+            if (text === undefined) {
+              forgetCard(given.identity)
+              throw new SkippedChecksCard()
+            }
+            return write(text, mayWrite)
+          },
           owe,
         ).catch((error: unknown) => {
           if (error instanceof ModRequestUnansweredError) {

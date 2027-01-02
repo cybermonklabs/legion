@@ -16,16 +16,18 @@ import (
 const sourceDispatch = "dispatch"
 
 type dispatchEvent struct {
-	Type     string            `json:"type"`
-	IssueKey *string           `json:"issue_key"`
-	Actor    dispatchActor     `json:"actor"`
-	Notify   *bool             `json:"notify"`
-	Quiet    *bool             `json:"quiet"`
-	Delivery *dispatchDelivery `json:"-"`
-	Payload  struct {
+	Type      string            `json:"type"`
+	CreatedAt string            `json:"created_at"`
+	IssueKey  *string           `json:"issue_key"`
+	Actor     dispatchActor     `json:"actor"`
+	Notify    *bool             `json:"notify"`
+	Quiet     *bool             `json:"quiet"`
+	Delivery  *dispatchDelivery `json:"-"`
+	Payload   struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
 		Topics      []string `json:"topics"`
+		Reported    bool     `json:"reported"`
 		Body        string   `json:"body"`
 		Truncated   bool     `json:"body_truncated"`
 		Omitted     bool     `json:"payload_omitted"`
@@ -153,10 +155,14 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 		return true
 	}
 	switch e.Type {
-	case "subscription.removed", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	case "subscription.removed", "subscription.remove_requested", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
 		return e.Payload.SessionID != session
 	}
 	return false
+}
+
+func (e dispatchEvent) removal() bool {
+	return !e.Payload.Reported && (e.Type == "subscription.removed" || e.Type == "subscription.remove_requested")
 }
 
 // plainWord is a session ID that a shell reads as one word, as it stands.

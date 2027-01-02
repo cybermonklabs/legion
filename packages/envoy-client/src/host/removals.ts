@@ -11,6 +11,7 @@ import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
+import { namesPullRequestTopic } from "../pull-request-view";
 import { rfc3339MillisIfSet } from "../rfc3339";
 import { isInboxOrRoleTopic, rememberedTopics } from "../stream-topics";
 import {
@@ -35,6 +36,7 @@ import {
   type RecordView,
 } from "./records";
 import type { TopicChange } from "./records-native";
+import { pullRequestFollowProtected, retainedPullRequestCloses } from "./saved-card";
 import {
   followChange,
   followsAfter,
@@ -109,6 +111,7 @@ export interface TopicTurns {
   isFollowedAgain(topic: string, turn: number): boolean;
   isLeftSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  isFollowedAfterClose(topic: string, issuedAt: number): boolean;
   ownAskAt(topic: string, leftAt: number): number | undefined;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
@@ -168,12 +171,13 @@ export function removalClaim(
   removal: Removal,
   now: number,
   askedAt = now,
-  changes: readonly TopicChange[] = []
+  changes: readonly TopicChange[] = [],
+  named: readonly string[] = []
 ): RemovalClaim {
   const leftAt = Math.min(Math.max(askedAt, 0), now);
   const own = hostRecord(binding, "removal", removal, now);
   const unfollow: FollowPayload = {
-    ...unfollowChange(removal.topics),
+    ...unfollowChange(removal.topics, named),
     ...(changes.length === 0 ? {} : { native: { changes } }),
   };
   return {
@@ -415,6 +419,9 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         ? askedAt <= followedAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    isFollowedAfterClose(topic, issuedAt) {
+      return (wishFor(topic).followedAt ?? -Infinity) > issuedAt;
+    },
     ownAskAt(topic, leftAt) {
       const { followedAt, asks, isTakenOver } = wishFor(topic);
       return isTakenOver === true ? undefined : (asks?.find((at) => at >= leftAt) ?? followedAt);
@@ -616,40 +623,53 @@ export async function claimIn(
   isKept: (topic: string) => boolean,
   changesFor: (topics: readonly string[]) => readonly TopicChange[] = () => []
 ): Promise<Removal> {
-  const endedIn = (saved: LedgerState | undefined): readonly string[] => {
+  const now = records.now();
+  const shouldCheckClosed = askedAt !== undefined && named.some(namesPullRequestTopic);
+  const endedIn = (saved: LedgerState | undefined, view?: RecordView): readonly string[] => {
+    const closed =
+      view !== undefined && shouldCheckClosed ? retainedPullRequestCloses(view, now) : [];
     const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
     const names = new Set(follows?.asked);
     const ended = new Set(
-      endedTopics(named, (topic) => names.has(topic)).filter((topic) => !isKept(topic))
+      endedTopics(named, (topic) => names.has(topic), follows?.topics).filter(
+        (topic) =>
+          !isKept(topic) &&
+          !closed.some((close) => pullRequestFollowProtected(close, topic, askedAt ?? 0))
+      )
     );
     const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
     return noLongerFollowed([...ended], (topic) => stays.has(topic));
   };
   let saved = known;
+  let current: RecordView | undefined;
   for (;;) {
-    const topics = endedIn(saved);
+    const topics = endedIn(saved, current);
     const removal: Removal = { eventId, topics, state: "taken-out" };
     const claim = removalClaim(
       records.binding,
       removal,
       records.now(),
       askedAt,
-      changesFor(topics)
+      changesFor(topics),
+      named
     );
     const newer = await refusedBy(
       records,
       claim.records,
-      (view) => claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state), topics)
+      (view) =>
+        claim.may(view) && isDeepStrictEqual(endedIn(savedFollows(view).state, view), topics)
     );
     if (newer === undefined) return removal;
     if (!claim.may(newer)) return claimedBefore(newer, removal);
     saved = savedFollows(newer).state;
+    current = newer;
   }
 }
 
 const followsIn = (state: LedgerState | undefined): LedgerState => ({
   topics: state?.topics ?? [],
   asked: state?.asked,
+  blockedPullRequestBases: state?.blockedPullRequestBases ?? [],
 });
 
 export function createFollowWriter(records: FollowRecords): FollowWriter {
@@ -738,7 +758,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         follows = await records.saved(follows);
         const unsaved = asked && followChange(follows, withClaims(asked));
         const removal = await claimIn(records, request, follows, unsaved, isKept);
-        const change = unfollowChange(removal.topics);
+        const change = unfollowChange(removal.topics, request.topics);
         unfollows.push(change);
         follows = followsAfter(follows, change);
         return removal;
@@ -749,8 +769,9 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   };
 }
 
-const isDispatchTopic = (topic: string): boolean =>
-  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
+export const mayBeRemoved = (topic: string): boolean =>
+  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX) ||
+  namesPullRequestTopic(topic);
 
 export function removalRequest(
   { data, storedAtMs }: { readonly data: string; readonly storedAtMs: number },
@@ -917,10 +938,12 @@ export function createRemovals(
   };
 
   const carryOut = async ({ eventId, topics, askedAt }: RemovalRequest): Promise<void> => {
-    const named = topics.filter(isDispatchTopic);
-    const foreign = topics.filter((topic) => topic !== "" && !isDispatchTopic(topic));
+    const named = topics.filter(mayBeRemoved);
+    const foreign = topics.filter((topic) => topic !== "" && !mayBeRemoved(topic));
     if (foreign.length > 0) {
-      host.log(`request ${eventId} names topics that are not Dispatch's: ${foreign.join(", ")}`);
+      host.log(
+        `request ${eventId} names topics that are neither Dispatch's nor a pull request's: ${foreign.join(", ")}`
+      );
       if (named.length === 0) return;
     }
     if (!known.has(eventId) && !takenOut.has(eventId)) {

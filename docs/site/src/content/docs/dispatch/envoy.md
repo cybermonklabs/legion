@@ -90,6 +90,16 @@ Of the `readiness` messages it applies a ruleset's alone: it acknowledges those 
 While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
 it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
+What an agent session is shown of a pull request depends on how it follows it.
+The plugins and `envoy-agent` show a session that follows `….pr.<n>.>`, or a wider pattern, the pull request's comments, reviews, mentions and conflicts.
+They show a `….pr.<n>` event only when its action is `closed`, `reopened` or `dequeued`.
+They show a `….pr.<n>.checks` settlement as a short card (the result, the counts and the failing checks).
+They show no card for a head that a newer head replaced, nor one whose result and failing checks equal those last shown for its commit.
+A session that follows `….pr.<n>.checks` by that exact name is shown each settlement whole.
+A follow of a literal part of a pull request, such as `….pr.<n>.checks`, also follows `….pr.<n>`, so the session learns of the close.
+After a session is shown a `closed` event, its program ends the session's follows of that pull request, unless the pull request was reopened later.
+Publication is the same for every reader: the Legion daemon and Dispatch's intake read every event.
+
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. On the delivery's own envelopes (its `pr`, `review`, `mention` and `push` topics)
 the body keeps only the fields their readers take: those Dispatch's merge window decodes, the
@@ -804,7 +814,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.dispatch.issue.<KEY>.>` | The old form, which names no project. A session that follows it gets the same events. |
-| `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
+| `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. The plugins and `envoy-agent` show a part of them and end the follow after `closed` ([How GitHub events arrive](#how-github-events-arrive)). |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |

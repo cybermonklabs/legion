@@ -111,6 +111,57 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
     expect(asked()).toEqual({ leaving: [role], taken_over: true });
   });
 
+  test("takeover keeps opted-out pull request bases out of a restored wildcard follow", async () => {
+    const base = "notifications.github.acme.widget.pr.17";
+    const wide = `${base}.>`;
+    const { take, follows } = session({
+      topics: [wide],
+      leaving: [base],
+      pr_base_opt_outs: [base],
+    });
+
+    await take([KEPT, LEFT, base, wide]);
+
+    expect(follows().state).toEqual({
+      topics: [INBOX, KEPT, LEFT, wide],
+      asked: [KEPT, LEFT, wide],
+      unfollowed: [base],
+      blockedPullRequestBases: [base],
+      rowTaken: true,
+    });
+  });
+
+  test("takeover owes pending close removals and keeps a follow requested again", async () => {
+    const base = "notifications.github.acme.widget.pr.18";
+    const comment = `${base}.comment`;
+    const checks = `${base}.checks`;
+    const completed = "notifications.github.acme.widget.pr.19";
+    const delivery = { at: 1_000, issued_at: 1_100, stream: "delivery-1", sequence: 1 };
+    const { take, follows, changes, asked } = session({
+      topics: [checks],
+      closing_pulls: {
+        "acme.widget.pr.18": { delivery, topics: [base, comment, checks] },
+        "acme.widget.pr.19": { delivery, topics: [completed], left: true },
+      },
+    });
+    changes.push({ operation: "change", added: { topics: [comment, completed] }, removed: {} });
+
+    await take([KEPT, LEFT, base, comment, checks, completed]);
+
+    expect(follows().state).toEqual({
+      topics: [INBOX, KEPT, LEFT, completed, base, checks],
+      asked: [KEPT, LEFT, checks],
+      unfollowed: [comment],
+      rowTaken: true,
+    });
+    expect(asked()).toEqual({
+      closing_pulls: {
+        "acme.widget.pr.19": { delivery, topics: [completed], left: true },
+      },
+      taken_over: true,
+    });
+  });
+
   test("a topic that it followed there and the listener has not yet stays", async () => {
     const { take, follows } = session({ topics: [NEW] });
     await take([KEPT, LEFT]);

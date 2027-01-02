@@ -155,7 +155,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l := &link{
 		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
-		dial: dial, forks: forks,
+		reports: make(chan struct{}, 1), dial: dial, forks: forks,
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
@@ -164,10 +164,13 @@ func Run(ctx context.Context, s Settings) error {
 		run = func(errand Errand) bool { return l.run(ctx, errand) }
 	}
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, RemovalAsked: l.removalAsked, EveryEvent: s.EveryEvent, Log: s.Log,
 		Run: run, Shell: shell,
-		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
-		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
+		EndFollows:     l.endFollows,
+		ReopenFollows:  l.reopenFollows,
+		CurrentFollows: func(registered []string) followSnapshot { return l.wants().followsIn(registered) },
+		Pictures:       func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
+		Refused:        func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
@@ -183,8 +186,9 @@ func Run(ctx context.Context, s Settings) error {
 	if _, err := l.hub.Subscribe(bus.DeliverSubject(session), l.mail.Receive); err != nil {
 		return err
 	}
-	for _, one := range l.asked.News {
-		if one.ID != l.asked.CutOff {
+	own := l.wants()
+	for _, one := range own.News {
+		if one.ID != own.CutOff {
 			l.say(one)
 		}
 	}
@@ -207,6 +211,9 @@ func Run(ctx context.Context, s Settings) error {
 			}
 		})
 	}
+	l.readRemovalsAtStart(ctx)
+	l.reports <- struct{}{}
+	go l.keepReporting(ctx)
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
@@ -259,16 +266,19 @@ type link struct {
 	dial     func(context.Context) (io.ReadWriteCloser, error)
 	forks    func() bool
 	changed  chan struct{}
+	reports  chan struct{}
 
 	early atomic.Bool
 
-	changing  sync.Mutex
-	wanting   time.Time
-	elsewhere time.Time
-	mu        sync.Mutex
-	asked     asked
-	saying    map[string]bool
-	trouble   error
+	changing    sync.Mutex
+	asking      sync.Mutex
+	wanting     time.Time
+	elsewhere   time.Time
+	mu          sync.Mutex
+	asked       asked
+	saying      map[string]bool
+	reopenRetry map[string]int64
+	trouble     error
 }
 
 func (l *link) connection(up bool, err error) {
@@ -354,9 +364,11 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	if err := l.hub.FlushWithContext(flushed); err != nil {
 		return answer, err
 	}
+	own := l.wants()
+	sent := own.topicForms()
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: l.capabilities(),
-		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.wants().Instance, Delivery: l.mail.Registration(),
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: sent, Capabilities: l.capabilities(),
+		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: own.Instance, Delivery: l.mail.Registration(),
 	}}, &answer)
 	if err != nil && l.refusedTopics(err, asking) {
 		return l.registerNow(ctx, asking)
@@ -367,9 +379,25 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		return answer, errors.New("the listener gives the session no consumer")
 	}
-	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
+	topics := append(sent, without(answer.Topics, sent)...)
+	complete := len(answer.Topics) != 0
+	if !complete && !l.mail.knowsFollows() {
+		lookup, stopLookup := context.WithTimeout(ctx, sessionWait)
+		listed, listErr := l.listed(lookup)
+		stopLookup()
+		if listErr == nil && !listed.FromRecord && len(listed.Topics) != 0 {
+			topics = append(topics, without(listed.Topics, topics)...)
+			complete = true
+		}
+	}
+	current := l.wants()
+	l.mail.registered(answer.Delivery, current.withoutOptedOutBases(without(topics, current.ending())), complete)
 	l.served()
-	return answer, l.leave(ctx)
+	pending := l.wants().Removals
+	if err := l.leave(ctx, answer.Topics); err != nil {
+		return answer, err
+	}
+	return answer, l.removalsLeft(pending)
 }
 
 func refusedText(reason string) string {
@@ -437,32 +465,40 @@ func (l *link) call(ctx context.Context, method, address string, body, into any)
 }
 
 func (l *link) fetch(ctx context.Context, method, address string, body any) ([]byte, error) {
+	status, raw, err := l.exchange(ctx, method, address, body)
+	if err != nil {
+		return nil, err
+	}
+	if status/100 != 2 {
+		return nil, &refusal{status: status, body: string(raw)}
+	}
+	return raw, nil
+}
+
+func (l *link) exchange(ctx context.Context, method, address string, body any) (int, []byte, error) {
 	var sent io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		sent = bytes.NewReader(raw)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, address, sent)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	response, err := l.http.Do(request)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, longestReply))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	if response.StatusCode/100 != 2 {
-		return nil, &refusal{status: response.StatusCode, body: string(raw)}
-	}
-	return raw, nil
+	return response.StatusCode, raw, nil
 }

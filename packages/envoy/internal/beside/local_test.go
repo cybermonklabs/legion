@@ -722,7 +722,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 				*told = append(*told, m)
 			}
 		},
-		takeBack: func(string) bool { return false }, forget: func(string) bool { return true }, mail: NewMail(MailConfig{}),
+		takeBack: func(string) bool { return false }, forget: func(string) bool { return true }, mail: NewMail(MailConfig{}), forks: never,
 	}
 	l.begin()
 	l.asked.Instance = ownInstance
@@ -993,6 +993,35 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	require.Contains(t, text(notice), private)
 	require.Contains(t, text(notice), "repository_not_in_project")
 	require.Equal(t, []string{team}, l.wants().Topics)
+}
+
+func TestARefusedPullRequestPartLeavesItsRegisteredBase(t *testing.T) {
+	t.Parallel()
+	const base = "notifications.github.example.private.pr.7"
+	const part = base + ".checks"
+	left := make(chan []any, 1)
+	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
+		topics, _ := body["topics"].([]any)
+		if slices.Contains(topics, any(part)) {
+			return http.StatusForbidden, listenerwire.EdgeRefusal{
+				Error: "the listener refuses " + part, Reason: "repository_not_in_project", Refused: []string{part},
+			}
+		}
+		if path == "/v1/interests/unsubscribe" {
+			left <- topics
+			return http.StatusOK, listenerwire.UnsubscribeResponse{}
+		}
+		return http.StatusOK, registeredAnswer(team, base)
+	})
+	answer, err := l.subscribe(t.Context(), []string{team, part})
+	require.NoError(t, err)
+	raw, err := json.Marshal(answer)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"added":["`+team+`"],"already":[],"refused":[{"topic":"`+part+`","reason":"repository_not_in_project"}],"warnings":[]}`, string(raw))
+	require.Len(t, left, 1)
+	require.Equal(t, []any{base}, <-left)
+	require.Equal(t, []string{team}, l.wants().Topics)
+	require.Empty(t, l.wants().Leaving)
 }
 
 func TestTheAgentHearsWhoTookItsRole(t *testing.T) {
@@ -1515,7 +1544,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	})
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
-	i.cfg.Unfollowed = l.unfollowed
+	i.cfg.RemovalAsked = l.removalAsked
 	payload, err := json.Marshal(map[string]any{
 		"id": 1, "type": "subscription.removed", "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{"notifications.dispatch.issue.INFRA-1", issue}},

@@ -13,6 +13,7 @@ export interface RelayRegistration<Result> {
   readonly followed: () => Iterable<string>;
   readonly subagentTopics?: () => Iterable<string>;
   readonly roles?: readonly string[];
+  readonly blockedPullRequestBases?: () => ReadonlySet<string>;
   readonly outage: Pick<InboundUnavailable, "noRelay" | "refused" | "accepted">;
   readonly counts: () => boolean;
   readonly send: (topics: readonly string[], delivery: DeliveryRequest) => Promise<Result>;
@@ -70,6 +71,7 @@ export async function registerWithRelay<Result>({
   followed,
   subagentTopics,
   roles,
+  blockedPullRequestBases,
   outage,
   counts,
   send,
@@ -87,7 +89,12 @@ export async function registerWithRelay<Result>({
     throw refused;
   }
   const requestedTopics = () => {
-    const topics = registrationTopics(ownAgentSubject, followed(), roles);
+    const topics = registrationTopics(
+      ownAgentSubject,
+      followed(),
+      roles,
+      blockedPullRequestBases?.()
+    );
     if (subagentTopics !== undefined) topics.push(...subagentTopics());
     return topics;
   };

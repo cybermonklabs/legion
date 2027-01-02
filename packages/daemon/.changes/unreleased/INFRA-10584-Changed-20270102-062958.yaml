@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `legion gh`'s refusal of `gh pr checks --watch` and `gh run watch`, the pod prompt and the GitHub
+  API budget rule tell a session to wait for a pull request's CI on
+  `notifications.github.<owner>.<repo>.pr.<n>.>` and its checks card for the awaited head, where
+  they named `….pr.<n>.checks`. A session that follows `….pr.<n>.checks` by that exact name is shown
+  every settlement of every head whole; the pull request follow shows a short card for the newest
+  head each time its result changes, and ends after the pull request's `closed` event.
+time: 2027-01-02T06:29:58Z
+custom:
+  Issue: INFRA-10584

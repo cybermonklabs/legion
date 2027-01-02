@@ -3,6 +3,7 @@ import type { SessionRefuseReason } from "@legion/contracts/envoy-native";
 import { lazyList, lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { DeliveryReplyArgs, DispatchDelivery } from "../delivery";
+import type { PullRequestChecksEvidence } from "../pull-request-view";
 import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
@@ -21,6 +22,8 @@ import {
   type NativeSession,
   type NativeSessionPayload,
   NativeSessionPayloadSchema,
+  PullRequestChecksEvidenceSchema,
+  PullRequestCloseSchema,
 } from "./records-native";
 
 export const WaitingGapSchema = /* @__PURE__ */ lazySchema("WaitingGapSchema", () =>
@@ -153,12 +156,23 @@ export type ImportedOutcome = {
   readonly shown: "unknown";
   readonly evidence: LegacyEvidence;
 };
+export type PullRequestClose = {
+  readonly key: string;
+  readonly at: number;
+  readonly topics: readonly string[];
+  readonly issuedAt?: number | undefined;
+  readonly asks?: FollowTimes | undefined;
+  readonly named?: readonly string[] | undefined;
+  readonly merged?: true | undefined;
+};
 export type CompletionPayload = {
   readonly identity: HandledIdentity;
   readonly messageId?: string | undefined;
   readonly logStoredAt?: number | undefined;
   readonly oldestOpenStoredAt?: number | undefined;
   readonly listConfirmedAt?: number | undefined;
+  readonly pullRequestClose?: PullRequestClose | undefined;
+  readonly pullRequestChecks?: PullRequestChecksEvidence | undefined;
 } & (
   | { readonly confirmation: "confirmed"; readonly outcome: ConfirmedOutcome | ImportedOutcome }
   | { readonly confirmation: "unconfirmed-host"; readonly outcome: UnconfirmedOutcome }
@@ -196,6 +210,7 @@ export interface FollowLists {
   readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
+  readonly blockedPullRequestBases?: readonly string[] | undefined;
 }
 export type FollowPayload = { readonly native?: NativeSessionPayload | undefined } & (
   | (FollowLists & {
@@ -646,6 +661,8 @@ const deliveryFacts = /* @__PURE__ */ lazySchema("deliveryFacts", () => ({
   logStoredAt: time.optional(),
   oldestOpenStoredAt: time.optional(),
   listConfirmedAt: time.optional(),
+  pullRequestClose: PullRequestCloseSchema.optional(),
+  pullRequestChecks: PullRequestChecksEvidenceSchema.optional(),
 }));
 export const CompletionPayloadSchema = /* @__PURE__ */ lazySchema("CompletionPayloadSchema", () =>
   z.discriminatedUnion("confirmation", [
@@ -727,6 +744,7 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
       asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
+      blockedPullRequestBases: z.array(text).optional(),
     })
     .passthrough()
 );

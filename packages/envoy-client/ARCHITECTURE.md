@@ -239,6 +239,31 @@ Each host supplies the session identity, working directory and shell environment
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
 
+- A GitHub pull request reaches the agent through one rule, `pullRequestView` (`src/pull-request-view.ts`), which `renderInbound` applies on every host.
+  Of the events on `…pr.<n>`, only `closed`, `reopened` and `dequeued` show; the others change the head that the view knows and show nothing.
+  At hand-off the current follows determine whether the session gets the short card or, for an exact `.checks` follow, every distinct settlement in full when the body is available.
+  If the body is cut, the short card uses the first readable result from run counts, check groups and the GitHub headline.
+  Every form is deduplicated by message ID, including a cut card on an exact follow.
+  A wildcard follow gets a short card with up to 20 failing checks when the result or listed failing names change.
+  The view skips a wildcard settlement for a commit when the latest `synchronize` naming it as `before` is strictly later than the latest GitHub update naming it as head.
+  It retains the latest settlement for a replaced commit and offers it again if the commit becomes head.
+  A short SHA identifies a commit only if it matches one known full SHA, including queued settlements.
+  An unknown commit can still produce a card.
+  A displayed card or a settlement skipped because it matches the displayed card advances that commit's confirmed envelope time.
+  A wildcard settlement strictly older than the confirmed time is skipped if its result or failing names differ from the displayed card.
+  An oversized notice has no publication time.
+  If the decision depends on an in-flight card, hand-off waits and checks again after that card is displayed or refused.
+  Hosts that save receipts restore the displayed result, failing names and confirmed time.
+  See [`check-settlement.md`](../../skills/envoy/references/check-settlement.md#session-checks-cards) for the settlement rules.
+  With `skipNothing`, every lifecycle action shows and exact `.checks` follows still decide which settlements show in full.
+  At hand-off a `closed` card names the follows it still ends.
+  A merged close is terminal and an unmerged close must be strictly newer than the latest reopen by GitHub update time.
+  Hosts with a journal save the removal once the card is in the conversation and retry it after restart.
+  Hosts without a journal retry a bounded number of times while the session stays open.
+  Any follow asked for after the close's envelope time stays.
+  Hosts that keep close records for restoration retain them through the stream's replay window, even after the unsubscribe succeeds.
+  A Dispatch removal checks the original ask times in those records, and a base-topic opt-out applies to that exact topic.
+
 - A host without records answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
   A ledger save waits for the one before it and is dropped once the host has left the session or stops, so each host calls `leave` first: that hands over at once what no save holds yet, frames and followed topics alike.
@@ -403,7 +428,7 @@ Each host supplies the session identity, working directory and shell environment
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A removal event without an id ends no follow, and the log names its topics.
-  It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
+  It ends only follows of topics under `notifications.dispatch.` and of one pull request (`namesPullRequestTopic`), and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.
   So a request that names one spelling ends both (`topicForms`), and a follow made again in either one stays.
   One spelling of `X.>` also leaves an `X` that the agent asked for in the other.
@@ -562,6 +587,9 @@ Each host supplies the session identity, working directory and shell environment
   Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
   From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
 
+- A follow of a literal topic of one pull request (`…pr.<n>.<rest>`, `…pr_workflow.<n>.<rest>` or `…stream.<n>.<rest>`) also follows `…pr.<n>` (`expandSubscriptionTopics`), so the session hears the `closed` event that ends its follows of that pull request.
+  A removal ends that `…pr.<n>` with the last followed topic that adds it, unless the agent asked for it by its own name (`endedTopics`).
+
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.
   A follow and an unfollow of one topic wait in different queues (`subscriptionTurns` and `sharedInterestTurns`), so their turns need not run in the order of the asks.
@@ -584,12 +612,16 @@ Each host supplies the session identity, working directory and shell environment
   The removal of `<topic>.>` names `<topic>` to the listener also where the agent had ended that one before, since a registration of an older build lists both there.
   The removal by a `task` subagent of Oh My Pi names only the topics that the subagent still followed.
 
+- A Dispatch removal that names GitHub pull request follows shows the number of distinct pull requests and the first ten in topic order.
+  When the removal also names its Dispatch owner topic, the notice includes the usual Dispatch unsubscribe line.
+  Otherwise the pull request notice starts no turn, and the host still ends the follows and reports the removal.
+
 - `src/host/follow-answers.ts` builds the answers of `envoy_subscribe` and `envoy_unsubscribe`, and decides when a session refuses them, so an agent reads the same on each host.
   `test/follow-answers-conformance.ts` holds one table of cases for a session with its messages on, with them off, and while it stops.
   The tests of Oh My Pi, Claude Code and Codex each run the whole table, so a host that leaves a case out fails.
   Oh My Pi also writes the answer as text.
   Where the session's records do not hold the change yet, Oh My Pi adds `saved: false`, and Claude Code and Codex say it in `warnings`.
-  Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
+  Claude Code's fallback server uses the same builders without `registration_error`: when the listener refuses a tool's registration, the server undoes that change and throws.
   Its unsubscribe request names `<topic>` together with `<topic>.>`, unless it still follows `<topic>` in either spelling.
 
 - A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).

@@ -9,13 +9,39 @@ import {
   LedgerSnapshotSchema,
   type LedgerState,
 } from "@legion/envoy-client/delivery-ledger"
+import {
+  PullRequestChecksEvidenceSchema,
+  PullRequestCloseSchema,
+  type PullRequestReopen,
+} from "@legion/envoy-client/host/records-native"
 import type { FollowWriter } from "@legion/envoy-client/host/removals"
-import type { z } from "zod"
+import type { PullRequestChecksEvidence } from "@legion/envoy-client/pull-request-view"
+import { z } from "zod"
 import { readKeptFile } from "./kept-file"
 import { writeAtomicStateFile } from "./session-state"
 
+const savedClose = PullRequestCloseSchema.extend({
+  id: z.string(),
+  seenAt: z.number().optional(),
+  ended: z.literal(true).optional(),
+  restored: z.literal(true).optional(),
+})
+
+export type ReplayPullRequestClose = z.infer<typeof savedClose>
+
 export const ReplayStateFileSchema = LedgerSnapshotSchema.extend({
   consumer: ConsumerDeliverySnapshotSchema.optional(),
+  pullRequestCloses: z.array(savedClose).optional(),
+  pullRequestChecks: z.array(PullRequestChecksEvidenceSchema).optional(),
+  pullRequestReopens: z
+    .array(
+      z.object({
+        key: z.string(),
+        at: z.number(),
+        eventId: z.string().optional(),
+      }),
+    )
+    .optional(),
 })
 
 export type ReplayStateFile = z.infer<typeof ReplayStateFileSchema>
@@ -39,6 +65,11 @@ export async function writeReplayState(file: string, state: ReplayStateFile): Pr
 export interface ReplayStateWriter {
   ledger(snapshot: LedgerSnapshot): Promise<LedgerState | undefined>
   readonly takeChanges?: FollowWriter["takeChanges"]
+  readonly changePullRequestCloses?: (
+    change: (pending: readonly ReplayPullRequestClose[]) => readonly ReplayPullRequestClose[],
+  ) => Promise<void>
+  readonly savePullRequestChecks?: (evidence: PullRequestChecksEvidence) => Promise<void>
+  readonly savePullRequestReopened?: (reopen: PullRequestReopen) => Promise<void>
   readonly knownTopics?: () => readonly string[]
   consumer(snapshot: ConsumerDeliverySnapshot): Promise<void>
   idle(): Promise<void>
@@ -62,10 +93,33 @@ export function replayStateWriter(file: string, restored: ReplayStateFile): Repl
   }
   return {
     async ledger(snapshot) {
-      await write(
-        current.consumer === undefined ? snapshot : { ...snapshot, consumer: current.consumer },
-      )
+      await write({
+        ...current,
+        ...snapshot,
+        state: snapshot.state,
+      })
       return undefined
+    },
+    changePullRequestCloses: (change) => {
+      const before = current.pullRequestCloses ?? []
+      const next = change(before)
+      return next === before && isDeepStrictEqual(saved.pullRequestCloses ?? [], next)
+        ? writing
+        : write({ ...current, pullRequestCloses: [...next] })
+    },
+    savePullRequestChecks(evidence) {
+      const { key, eventId } = evidence
+      const before = current.pullRequestChecks ?? []
+      const kept = before.filter((one) =>
+        key === undefined ? one.eventId !== eventId : one.key !== key,
+      )
+      return write({ ...current, pullRequestChecks: [...kept, evidence].slice(-1024) })
+    },
+    savePullRequestReopened(reopen) {
+      const before = current.pullRequestReopens ?? []
+      if (before.some(({ key, at }) => key === reopen.key && at > reopen.at)) return writing
+      const kept = before.filter(({ key }) => key !== reopen.key)
+      return write({ ...current, pullRequestReopens: [...kept, reopen].slice(-1024) })
     },
     consumer: (snapshot) => write({ ...current, consumer: snapshot }),
     async idle() {

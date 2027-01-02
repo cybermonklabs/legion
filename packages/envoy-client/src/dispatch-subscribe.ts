@@ -82,7 +82,12 @@ export function subscriptionRemoval(
     return undefined;
   }
   const parsedEvent = DispatchEventSchema.safeParse(event);
-  if (!parsedEvent.success || parsedEvent.data.type !== "subscription.removed") return undefined;
+  if (
+    !parsedEvent.success ||
+    (parsedEvent.data.type !== "subscription.removed" &&
+      parsedEvent.data.type !== "subscription.remove_requested")
+  )
+    return undefined;
   const parsedPayload = SubscriptionRemovedEventPayloadSchema.safeParse(parsedEvent.data.payload);
   if (!parsedPayload.success || parsedPayload.data.session_id !== sessionID) return undefined;
   if (parsedPayload.data.reported === true) return undefined;

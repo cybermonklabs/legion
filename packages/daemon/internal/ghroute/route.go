@@ -526,14 +526,17 @@ func ReentryRefusal(real string) error {
 func WatchRefusal(command []string) error {
 	if slices.Equal(command, []string{"pr", "checks"}) {
 		return errors.New("`gh pr checks --watch` reads the checks from GitHub again and again until they finish, so it sends nothing. " +
-			"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.pr.<n>.checks, which fires once a head's checks have all finished, and match the event's head SHA " +
-			"(write each dot in the owner and the repository as _), then read the checks once with `gh pr checks <n> -R <owner>/<repo>`")
+			"Follow `notifications.github.<owner>.<repo>.pr.<n>.checks` by name for every settlement. " +
+			"The `notifications.github.<owner>.<repo>.pr.<n>.>` card shows a head's result once per change. " +
+			"Match the event's head SHA. Replace dots in the owner and repository with `_`. " +
+			"Then read the checks once with `gh pr checks <n> -R <owner>/<repo>`")
 	}
 	return errors.New("`gh run watch` reads the run and its jobs from GitHub again and again until the run ends, so it sends nothing. " +
-		"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.workflow.<file>.completed for a run with no pull request, " +
-		"or, where the listener publishes CI copies, to notifications.github.<owner>.<repo>.ci.workflow_run.completed for any run, and match the event's run id and attempt; " +
-		"for a pull request's run with neither, notifications.github.<owner>.<repo>.pr.<n>.checks fires once the head's checks have all finished " +
-		"(write each dot in the owner, the repository and the file name as _), then read the run once with `gh run view <run_id> --attempt <attempt> -R <owner>/<repo>`")
+		"For a pull request's workflow run, follow `notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` by name with `completed` as the action. " +
+		"For a run without a pull request, follow `notifications.github.<owner>.<repo>.workflow.<file>.completed`. " +
+		"Where the listener publishes CI copies, `notifications.github.<owner>.<repo>.ci.workflow_run.completed` also carries run completions. " +
+		"Replace dots in the owner, repository and file name with `_`. Match `run_id` and `run_attempt`. " +
+		"Then read the run once with `gh run view <run_id> --attempt <attempt> -R <owner>/<repo>`")
 }
 
 var refusedCommands = map[string]string{
