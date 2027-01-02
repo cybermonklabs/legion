@@ -35,7 +35,7 @@ type handoffBodiesV2Query struct {
 }
 
 func (s *Server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
-	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
+	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"], apicode.InvalidQuery, apicode.HandoffIDInput, apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -44,7 +44,7 @@ func (s *Server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getHandoffBodiesV2(w http.ResponseWriter, r *http.Request) {
-	ids, err := parseHandoffBodyIDs([]string{core.V2Query[handoffBodiesV2Query](r).IDs})
+	ids, err := parseHandoffBodyIDs([]string{core.V2Query[handoffBodiesV2Query](r).IDs}, apicode.InvalidQuery, apicode.HandoffIDInput, apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -69,13 +69,13 @@ func (s *Server) writeHandoffBodies(w http.ResponseWriter, r *http.Request, ids 
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func parseHandoffBodyIDs(values []string) ([]string, error) {
+func parseHandoffBodyIDs(values []string, invalid, malformed, pastBound apicode.Code) ([]string, error) {
 	switch {
 	case len(values) > 1:
-		return nil, core.Errorf(apicode.InvalidQuery,
+		return nil, core.InputErrorf("ids", invalid,
 			"ids is given once, its handoff ids separated by commas")
 	case len(values) == 0 || values[0] == "":
-		return nil, core.Errorf(apicode.InvalidQuery,
+		return nil, core.InputErrorf("ids", invalid,
 			"ids is required: the handoff ids to read, separated by commas, 1 to %d of them", contracts.HandoffBodiesMaxIDs)
 	}
 	parts := strings.Split(values[0], ",")
@@ -85,7 +85,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 	for index, part := range parts {
 		id := strings.TrimSpace(part)
 		if id == "" {
-			return nil, core.Errorf(apicode.InvalidQuery, "ids holds an empty id")
+			return nil, core.InputErrorf("ids", invalid, "ids holds an empty id")
 		}
 		if parsed, err := uuid.Parse(id); err == nil {
 			id = parsed.String()
@@ -93,17 +93,17 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 			notUUID = id
 		}
 		if asked[id] {
-			return nil, core.Errorf(apicode.InvalidQuery, "ids names %s twice", id)
+			return nil, core.InputErrorf("ids", invalid, "ids names %s twice", id)
 		}
 		asked[id] = true
 		ids[index] = id
 	}
 	if len(ids) > contracts.HandoffBodiesMaxIDs {
-		return nil, core.Errorf(apicode.InvalidQuery,
+		return nil, core.InputErrorf("ids", pastBound,
 			"ids names at most %d handoff ids (%d named)", contracts.HandoffBodiesMaxIDs, len(ids))
 	}
 	if notUUID != "" {
-		return nil, core.Errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, apiform.IDPathProblem("handoff"))
+		return nil, core.InputErrorf("ids", malformed, "ids holds %q: %s", notUUID, apiform.IDPathProblem("handoff"))
 	}
 	return ids, nil
 }

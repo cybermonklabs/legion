@@ -405,11 +405,13 @@ func TestEachRefusalHasTheCodeThatThePolicyNames(t *testing.T) {
 	list := newThings(t, byName)
 	list.seed("")
 	addresses := map[apicode.Condition]string{
-		apicode.LimitOutOfBounds:           "/things?include=text&limit=21",
+		apicode.ValueInvalid:               "/things?include=text&limit=21",
 		apicode.PageTokenUnreadable:        "/things?page_token=bad",
 		apicode.ContinuationOfOtherFilters: *list.page("/things?limit=2", "").Next + "&colour=red",
 	}
-	refusals := resource.PagedBy(byName).Refusals()
+	refusals := slices.DeleteFunc(resource.PagedBy(byName).Refusals(), func(refusal apicode.Refusal) bool {
+		return refusal.Condition == apicode.QueryKeyUndeclared
+	})
 	if len(refusals) != len(addresses) {
 		t.Errorf("the policy names %d refusals, want the %d of a page", len(refusals), len(addresses))
 	}
@@ -478,6 +480,20 @@ func TestThePolicyBoundsAPageAsItsTagsDo(t *testing.T) {
 	for tag, want := range map[string]int{"minimum": least, "default": fallback, "maximum": most} {
 		if got := limit.Tag.Get(tag); got != strconv.Itoa(want) {
 			t.Errorf("the tag %s of limit is %q, and the policy says %d", tag, got, want)
+		}
+	}
+}
+
+// TestThePolicyHasTheOrderThatAPageIsReadIn holds each column of it with its direction.
+func TestThePolicyHasTheOrderThatAPageIsReadIn(t *testing.T) {
+	for _, order := range []keyset.Order{byMade, byMade.Reversed()} {
+		paging := resource.PagedBy(order)
+		page, err := paging.Open(&url.URL{Path: "/things"}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if orders := paging.Orders(); !reflect.DeepEqual(orders, []keyset.Order{order}) || !reflect.DeepEqual(page.Order, order) {
+			t.Errorf("the policy has the orders %+v and a page is read in %+v, want %+v for both", orders, page.Order, order)
 		}
 	}
 }

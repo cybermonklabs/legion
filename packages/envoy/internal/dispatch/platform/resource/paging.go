@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -13,7 +14,7 @@ import (
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
-// ListRefusals are those of every list, for its policy.
+// ListRefusals are those of every list, for the policy of a list that has no Paging.
 var ListRefusals = []apicode.Refusal{{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}}
 
 // Paging finds the pages of a list by the place of a row in the list's one order. PagedBy makes it.
@@ -36,13 +37,13 @@ func PagedBy(order keyset.Order) Paging {
 // Orders is the order of the list, for its policy.
 func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.order} }
 
-// Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
+// Refusals are ListRefusals and those of a TokenPage, for the policy of a list that embeds one.
 func (Paging) Refusals() []apicode.Refusal {
-	return []apicode.Refusal{
-		{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
+	return slices.Concat(ListRefusals, []apicode.Refusal{
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
-	}
+	})
 }
 
 // TokenPage is the part of a list's input that names a page of it: the one behind the place that

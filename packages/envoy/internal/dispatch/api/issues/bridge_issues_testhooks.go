@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	apicontext "context"
+	"github.com/sjawhar/envoy/dispatchops/handoffs"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -20,7 +21,7 @@ type EntryJSONFieldsForTest struct {
 
 type HandoffBodyForTest = handoffBody
 
-type HandoffV2ForTest = handoffV2
+type HandoffV2ForTest = handoffs.HandoffV2
 
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
