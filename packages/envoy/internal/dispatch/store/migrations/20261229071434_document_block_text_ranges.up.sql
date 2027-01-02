@@ -73,7 +73,6 @@ begin
         source := 0;
         size := octet_length(literal);
       else
-        exit follow when not op @? 'strict $ ? (@.size() == 2 && @[0] >= 0 && @[0] <= 1073741823 && @[1] >= 0 && @[1] <= 1073741823)';
         literal := null;
         source := (op -> 0)::integer;
         size := (op -> 1)::integer;
