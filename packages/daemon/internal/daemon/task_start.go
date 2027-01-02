@@ -809,6 +809,9 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 	}
 	if step.Do == taskgraph.ReplaceSession || step.Do == taskgraph.RestartProcess {
 		if free, err := s.stillFree(ctx); !free || err != nil {
+			// The replacement waits for the worker to be free (main's hold), and the pass starts nothing: it keeps the
+			// worker's ask for a later pass, so that the worker's machine does not start the process past the hold.
+			refuseTaskProcessStart(ctx, s.c.Token)
 			return true, err
 		}
 		if allowed, err := s.admits(ctx); !allowed || err != nil {

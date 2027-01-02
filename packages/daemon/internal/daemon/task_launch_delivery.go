@@ -78,10 +78,11 @@ func (pass *taskStartPass) startedClaim(token claim.Token) bool {
 	return pass.started[token]
 }
 
-// refuseTaskProcessStart notes that main's launch gate (mayLaunch) refused the start of claim token's task process in
-// the roster pass ctx carries. The pass keeps that claim's ask unanswered for a later pass (answerTaskStarts), as a
-// pass over a held issue keeps its asks: the pass started nothing, and the claim's machine must not start the process
-// past the gate. Outside a pass it notes nothing.
+// refuseTaskProcessStart notes that the roster pass ctx carries holds back the start of claim token's task process:
+// main's launch gate (mayLaunch) refused it, or a replacement waits until the worker is free (taskStart.stillFree).
+// The pass keeps that claim's ask unanswered for a later pass (answerTaskStarts), as a pass over a held issue keeps its
+// asks: the pass started nothing, and the claim's machine must not start the process past the gate or the hold.
+// Outside a pass it notes nothing.
 func refuseTaskProcessStart(ctx context.Context, token claim.Token) {
 	pass, ok := ctx.Value(taskStartPassKey{}).(*taskStartPass)
 	if !ok || pass == nil {
@@ -95,8 +96,8 @@ func refuseTaskProcessStart(ctx context.Context, token claim.Token) {
 	pass.refused[token] = true
 }
 
-// heldBack reports whether the pass keeps the ask of claim token unanswered: main's launch gate refused its start,
-// and the pass asked for no start of it.
+// heldBack reports whether the pass keeps the ask of claim token unanswered: main's launch gate refused its start, or
+// its replacement waits until the worker is free, and the pass asked for no start of it.
 func (pass *taskStartPass) heldBack(token claim.Token) bool {
 	pass.mu.Lock()
 	defer pass.mu.Unlock()
