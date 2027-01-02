@@ -4,6 +4,22 @@
 It takes the session's place in the log and its topics along.
 While a move is open nobody serves the session, and its mail is kept.
 
+## Before a session is offered the native path
+
+A session without a stored path goes to the path that its token names at its first sign-in at the hub.
+If that is the native one, it goes there without a move, also while a listener serves it.
+A listener that serves a session therefore has the old path stored for it, with each registration and each heartbeat.
+
+- Every listener that serves sessions must run the release that does so, and every copy of the sign-in service must take it from each of them.
+  A copy from before that release passes over it in silence.
+  A listener whose account lacks the right counts it on `envoy_listener_serves_untold_total`, so that metric must stay 0.
+
+- Offer a session the native path only once its path is stored: `GET /v1/nats/sessions/<session>/path` answers `legacy` and not `none`.
+  This holds until new sessions begin on the native path by themselves.
+
+- The session's program must reach the listener with the session's own token, and not with a shared one (`ENVOY_TOKEN`).
+  A request with a shared token stores no path.
+
 ## Before a move
 
 The command needs the platform identity token of the tool that moves sessions, which only an administrator can get.
@@ -110,7 +126,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | --- | --- |
 | `not_offered` | Offer the native path to the session in the stack's settings. |
 | `program_too_old` | Start or update the session's program. On the way back the move stays open until the program can run the old path. |
-| `no_path` | The session has never signed in, or not for a long time. Let it sign in. |
+| `no_path` | The session has never signed in or registered at a listener with its own token, or not for a long time. Let it do one of the two. |
 | `sign_in_too_old` | Update the sign-in service. |
 | `not_operator` | Give the login its `session-move` entry at the sign-in service. |
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |

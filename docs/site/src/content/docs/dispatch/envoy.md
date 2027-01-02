@@ -1964,6 +1964,10 @@ A listener that takes broker tokens also exports `envoy_listener_broker_token_li
 most distinct tokens whose introspection answers were live at once since it started, counted
 whether or not its answer cache had room for them, and `envoy_listener_broker_token_cache_capacity`,
 the answers that cache holds at most (44,000). The capacity must stay at least twice the peak.
+`envoy_listener_serves_untold_total` counts the registrations and relay sockets that the listener could
+not tell the auth service of, since its account lacks the right. Give its account the caller name
+`listener` when it is above 0
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path)).
 Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
 listener answer is kept until the moment the listener sent its introspection, on its own clock,
 plus `min(valid_for, 6 seconds)`.
