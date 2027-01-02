@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -364,7 +364,7 @@ func verifyRequestObject(compact string, ours func(aud string, details []Authori
 	if err != nil {
 		return RequestObject{}, fmt.Errorf("%w: %s", ErrRequestInvalid, err)
 	}
-	thumbprint, err := proof.Thumbprint(key)
+	thumbprint, err := sessionproof.Thumbprint(key)
 	if err != nil || c.Issuer == "" || c.Issuer != thumbprint {
 		return RequestObject{}, fmt.Errorf("%w: iss is not the embedded key's thumbprint", ErrRequestInvalid)
 	}

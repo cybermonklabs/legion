@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -245,7 +245,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 		return nil, err
 	}
 	identity := accountIdentity{account: s.cfg.Account, audience: audience, iamURL: s.cfg.IAMCredentialsURL, http: s.http, access: s.access}
-	key, err := proof.NewKey()
+	key, err := sessionproof.NewKey()
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +266,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 }
 
 func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.PrivateKey, credential string, fields map[string]string) (*accountSession, error) {
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	thumbprint, err := sessionproof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.Privat
 		return nil, err
 	}
 	raw, err := s.call(ctx, http.MethodPost, "/v1/enrollments", body, func(method, target string) (string, error) {
-		return proof.SignLauncher(launcher, credential, method, target, s.now())
+		return sessionproof.SignLauncher(launcher, credential, method, target, s.now())
 	})
 	if err != nil {
 		return nil, fmt.Errorf("enroll the session: %w", err)
@@ -417,7 +417,7 @@ func (s *AccountSession) release(ctx context.Context, session *accountSession, i
 
 func (s *AccountSession) sessionCall(ctx context.Context, session *accountSession, method, path string, body []byte) ([]byte, error) {
 	return s.call(ctx, method, path, body, func(method, target string) (string, error) {
-		return proof.Sign(session.key, session.enrollment, method, target, s.now())
+		return sessionproof.Sign(session.key, session.enrollment, method, target, s.now())
 	})
 }
 
