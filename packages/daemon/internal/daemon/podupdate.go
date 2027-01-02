@@ -766,9 +766,7 @@ func (s *supervision) unsentReports(ctx context.Context, issue, pod string, work
 		if !known {
 			continue
 		}
-		if superseded || retiredReportLaunch(workflow(refused.Issue), refused) {
-			held.Count--
-		}
+		_ = superseded || retiredReportLaunch(workflow(refused.Issue), refused)
 	}
 	return held.Keeps(pod)
 }
