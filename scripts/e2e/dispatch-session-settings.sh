@@ -53,8 +53,6 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
@@ -81,7 +79,6 @@ cleanup() {
   fi
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
-  stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$holder_pid"
   stop_pid "$model_pid"
   stop_pid "$nats_pid"
@@ -159,7 +156,7 @@ claim_nats_host "$work/bin" || fail "no loopback address could be claimed for NA
 start_process nats "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
 until_true 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://$nats_host:$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/logs/nats.log")"
-provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -dispatch-endpoints
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1
@@ -170,11 +167,10 @@ database_created=1
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header")
 listener() { curl -fsS -H "@$work/envoy-auth-header" "$@"; }
 envoy_port="" dispatch_port=""
-dispatch_identity_start
+machine_id=legion-e2e-session-settings-$$
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1
-  ENVOY_MACHINE_ID="legion-e2e-session-settings-$$" NATS_URLS="$nats_url"
-  "${dispatch_identity_listener_env[@]}")
+  ENVOY_MACHINE_ID="$machine_id" ENVOY_DISPATCH_ENDPOINTS=on NATS_URLS="$nats_url")
 setting_flags "${listener_settings[@]}"
 start_held listener envoy_port ENVOY_LISTEN_FD "${setting_flags[@]}" \
   --env 'PORT={port}' -- "$work/envoy-listener"
@@ -187,9 +183,7 @@ dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-  DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" ENVOY_URL="http://127.0.0.1:$envoy_port"
-  ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
-  "${dispatch_identity_dispatch_env[@]}")
+  DISPATCH_WEB_DIST="$root/packages/dispatch/web/dist" NATS_URLS="$nats_url" ENVOY_MACHINE_ID="$machine_id")
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \

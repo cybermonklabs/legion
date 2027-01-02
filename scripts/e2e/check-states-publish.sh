@@ -153,6 +153,7 @@ start_held dispatch dispatch_port DISPATCH_LISTEN_FD \
   --setting DISPATCH_INSECURE_COOKIE=1 \
   --setting DISPATCH_LISTEN_HOST=127.0.0.1 \
   --setting DISPATCH_WEB_DIST="$work/web-dist" \
+  --setting DISPATCH_TEST_ENVOY_STAND_IN="http://127.0.0.1:$envoy_port" \
   --setting ENVOY_URL="http://127.0.0.1:$envoy_port" \
   --setting NATS_URLS="$nats_url" \
   --setting ENVOY_MACHINE_ID=dispatch-local \

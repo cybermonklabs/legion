@@ -148,6 +148,7 @@ start_server() {
     --setting DISPATCH_IDENTITY=cookie --setting DISPATCH_INSECURE_COOKIE=1 \
     --setting DISPATCH_SERVER_URL="http://127.0.0.1:$port" --setting DISPATCH_TEST_HOOKS=1 \
     --setting DISPATCH_WEB_DIST="$web/web" \
+    --setting DISPATCH_TEST_ENVOY_STAND_IN="http://127.0.0.1:$envoy_port" \
     --setting ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     --setting ENVOY_URL="http://127.0.0.1:$envoy_port" --setting NATS_URLS="$nats_url" \
     --setting ENVOY_MACHINE_ID=dispatch-local \

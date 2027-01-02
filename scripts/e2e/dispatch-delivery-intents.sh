@@ -4,8 +4,8 @@
 # it. It runs the real stack in the pod: a NATS server of the run's own
 # (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed buckets
 # (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
-# (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
-# Dispatch the identity a listener takes a role-marked send from (lib/dispatch-identity.sh), and
+# (packages/envoy/cmd/listener) rather than the harness's fake one, the secrets broker that admits
+# each program to NATS (packages/envoy/cmd/cipherd) by a token of the dev OIDC issuer, and
 # envoy-dispatch on a database of its own in the loopback PostgreSQL LEGION_TEST_PG_DSN names.
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -55,16 +55,15 @@
 #   controller-feed            an event of the controller feed while no controller runs: nothing in
 #                              the stream until a session claims the role, then one copy
 #
-# The last four run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
-# NATS alone, with the endpoints of a second listener at which no session registers. Its ENVOY_URL is
-# then a server of the driver's that refuses and records every request, and a recorded request fails
-# the case, as does a message of Dispatch's to a session on the subject of the listener's send route:
+# Dispatch reaches sessions through NATS alone, with the endpoints of a second listener at which no
+# session registers. The last four fail where a message of Dispatch's to a session lies on the
+# subject of the listener's send route:
 #
-#   native-running             a message, a mention and a followed issue's event: one copy of each
-#   native-stopped             a message to a session that has stopped: one copy once it starts again
-#   native-private             a comment on a private project that mentions two sessions: one copy for
+#   running-session            a message, a mention and a followed issue's event: one copy of each
+#   stopped-session            a message to a session that has stopped: one copy once it starts again
+#   private-project            a comment on a private project that mentions two sessions: one copy for
 #                              the one whose token names the project, and none for the other
-#   native-role                two messages to a role: one copy of the one whose mode the holder
+#   role-takes-one-mode        two messages to a role: one copy of the one whose mode the holder
 #                              takes, and the other fails with the name of the holder
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
@@ -83,8 +82,9 @@
 # of this checkout's, for the numbers to read beside this build's; those numbers are judged by
 # nothing here. It takes a `git worktree` of that commit under TMPDIR, and so needs a repository
 # that holds the commit: this checkout's, or the one DELIVERY_INTENTS_E2E_BASE_REPO names, for a
-# tree extracted without its history. It is given with --timing alone: the cases of a build before
-# this change fail by design, and this script claims no negative control.
+# tree extracted without its history. The server of that commit must be one that can reach sessions
+# through NATS alone, which it is told with DISPATCH_SESSION_DELIVERY=envoy: the run gives it no
+# listener's address. --build-from is given with --timing alone: the cases are about this build.
 #
 # Inputs, each with its default:
 #   LEGION_TEST_PG_DSN                 required: a loopback PostgreSQL with pgvector and with
@@ -147,8 +147,6 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
-# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
 
 timing=''
 build_from=''
@@ -204,6 +202,7 @@ broker_database=''
 databases_created=()
 base_tree=''
 nats_pid=''
+issuer_pid=''
 broker_pid=''
 listener_pid=''
 dispatch_keeper_pid=''
@@ -222,7 +221,7 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$broker_pid"
   stop_pid "$dispatch_keeper_pid"
-  stop_pid "$dispatch_identity_issuer_pid"
+  stop_pid "$issuer_pid"
   stop_pid "$nats_pid"
   if [ -n "$base_tree" ]; then
     git -C "$base_repo" worktree remove --force "$base_tree" >/dev/null 2>&1 ||
@@ -288,7 +287,6 @@ if [ -n "$binaries" ]; then
     note "${program#*:}: $binaries/${program%%:*}"
   done
   dispatch_bin=$work/bin/envoy-dispatch
-  dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 else
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "./cmd/listener did not build"
@@ -296,6 +294,8 @@ else
     fail "./internal/testnats/cmd/natsd did not build"
   go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer ||
+    fail "./cmd/dev-oidc-issuer did not build"
   go -C "$root/packages/envoy" build -o "$work/bin/broker" ./cmd/cipherd ||
     fail "./cmd/cipherd did not build"
   go -C "$root/packages/envoy" build -o "$work/bin/role-service" ./cmd/role-service ||
@@ -316,7 +316,7 @@ else
     go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch did not build"
   fi
-  note "envoy-listener, natsd, fixturebuckets, broker and role-service built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
+  note "envoy-listener, natsd, fixturebuckets, dev-oidc-issuer, broker and role-service built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
 fi
 pass
 
@@ -346,18 +346,22 @@ FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
 note "JetStream on $nats_url, holding the operator-managed buckets, the role service's stores and what the listener's endpoints for Dispatch read"
 pass
 
-begin identity
-# Dispatch's own identity at the listener, which is what makes the listener take the role-marked
-# send of a mention of a role (lib/dispatch-identity.sh).
+begin issuer
+# The tokens that the broker admits the two listeners, Dispatch and the role service to NATS by.
 nats_audience=envoy-nats
 listener_account=system:serviceaccount:e2e:listener
 dispatch_listener_account=system:serviceaccount:e2e:dispatch-listener
+dispatch_account=system:serviceaccount:e2e:dispatch
 role_service_account=system:serviceaccount:e2e:role-service
-dispatch_identity_start \
+start_process issuer "$work/bin/dev-oidc-issuer" \
   --token "$nats_audience=$listener_account=$work/listener-nats-token" \
   --token "$nats_audience=$dispatch_listener_account=$work/dispatch-listener-nats-token" \
-  --token "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" \
+  --token "$nats_audience=$dispatch_account=$work/dispatch-nats-token" \
   --token "$nats_audience=$role_service_account=$work/role-service-nats-token"
+await_start issuer "$issuer_pid" 60 "dev-oidc-issuer to report its URL" \
+  grep -q 'issuer listening url=' "$work/logs/issuer.log"
+issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/issuer.log" | head -n1)
+note "dev-oidc-issuer at $issuer_url wrote a token for each program"
 pass
 
 begin broker
@@ -369,7 +373,7 @@ start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_DATABASE_URL="$broker_database_url" \
   BROKER_DRAIN_SECONDS=0 \
   BROKER_K8S_OIDC_AUDIENCE=envoy-broker-e2e \
-  BROKER_K8S_OIDC_ISSUER="$dispatch_identity_issuer_url" \
+  BROKER_K8S_OIDC_ISSUER="$issuer_url" \
   BROKER_LISTEN_ADDR=127.0.0.1:0 \
   BROKER_MEMORY_SECRETS_FILE="$work/broker-secrets.json" \
   BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \
@@ -378,7 +382,7 @@ start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_NATS_LEGION_PROJECTS=DIN \
   BROKER_NATS_LISTENER_MACHINE_IDS="$listener_machine_id $dispatch_machine_id" \
   BROKER_NATS_SEED_FILE="$callout/service.seed" \
-  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch-listener/$dispatch_machine_id/*=$dispatch_listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
+  BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch-listener/$dispatch_machine_id/*=$dispatch_listener_account dispatch/$dispatch_machine_id/*=$dispatch_account role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
   BROKER_NATS_URLS="$nats_url" \
   BROKER_NATS_XKEY_SEED_FILE="$callout/xkey.seed" \
   BROKER_PUBLIC_URL=http://127.0.0.1:0 \
@@ -392,18 +396,15 @@ note "NATS admits the two listeners, Dispatch and the role service through the b
 pass
 
 begin listener
-# A listener that verifies Dispatch's identity asks every caller for a credential, so the two
-# sessions present this run's own shared token (lib/dispatch-identity.sh says the two stand
-# together). It serves on a port the kernel chose, held from that choice until it serves on it
-# (lib/rig.sh's start_held). Settings pass through its environment, not process arguments; the
-# helper names descriptor 3 itself.
+# The sessions present this run's own shared token. The listener serves on a port the kernel chose,
+# held from that choice until it serves on it (lib/rig.sh's start_held). Settings pass through its
+# environment, not process arguments; the helper names descriptor 3 itself.
 set +x
 token_broker_address=${nats_address%:*}:9041
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 both_listeners=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
-  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_API_TOKEN="$listener_token" NATS_URLS="$nats_url"
-  "${dispatch_identity_listener_env[@]}")
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_API_TOKEN="$listener_token" NATS_URLS="$nats_url")
 setting_flags "${both_listeners[@]}" ENVOY_MACHINE_ID="$listener_machine_id" \
   ENVOY_AGENT_SECRETS_URL="http://$token_broker_address" \
   ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/listener-nats-token" \
@@ -451,10 +452,10 @@ dispatch_url=http://127.0.0.1:$dispatch_port
       DINTENTS_PORT="$dispatch_port" \
       DINTENTS_SERVER_URL="$dispatch_url" \
       DINTENTS_WEB_DIST="$work/web-dist" \
-      DINTENTS_ENVOY_URL="$listener_url" \
+      DINTENTS_MACHINE_ID="$dispatch_machine_id" \
       DINTENTS_NATS_URLS="$nats_url" \
-      DINTENTS_IDENTITY_ENV="$(printf '%s\n' "${dispatch_identity_dispatch_env[@]}" \
-        ENVOY_MACHINE_ID="$dispatch_machine_id" NATS_SERVICE_TOKEN_FILE="$work/dispatch-nats-token")" \
+      DINTENTS_NATS_TOKEN_FILE="$work/dispatch-nats-token" \
+      DINTENTS_BUILD_FROM="$build_from" \
       python3 -c '
 import json, os
 environment = {
@@ -474,17 +475,12 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
-    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
-    "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
+    "ENVOY_MACHINE_ID": os.environ["DINTENTS_MACHINE_ID"],
+    "NATS_SERVICE_TOKEN_FILE": os.environ["DINTENTS_NATS_TOKEN_FILE"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }
-# The identity variables lib/dispatch-identity.sh gives Dispatch, whole, and the ones of its NATS
-# connection: one NAME=VALUE a line, so a second variable that file adds reaches the server too.
-# No apostrophe may stand in this program: the shell holds it in single quotes.
-for entry in os.environ["DINTENTS_IDENTITY_ENV"].splitlines():
-    name, separator, value = entry.partition("=")
-    if separator:
-        environment[name] = value
+if os.environ["DINTENTS_BUILD_FROM"]:
+    environment["DISPATCH_SESSION_DELIVERY"] = "envoy"
 print(json.dumps(environment))
 '
   ) || exit 1

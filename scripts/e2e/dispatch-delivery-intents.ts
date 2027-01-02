@@ -19,9 +19,8 @@
 //
 // The script holds every other process - NATS, the broker that answers its auth callout, the
 // listener, the OIDC issuer - except Envoy's role service, which the cases of a
-// role start and stop here, and two stand-ins of the cases at
-// DISPATCH_SESSION_DELIVERY=envoy: the listener that Dispatch sees, which serves it no route, and the
-// broker that tells the listener what a session's token holds. It hands this driver the environment
+// role start and stop here, and the stand-in of the case of a private project: the broker that
+// tells the listener what a session's token holds. It hands this driver the environment
 // Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
 // that process's environment. Dispatch is the driver's because every case kills it at a moment only
 // the driver knows: right after a write's answer, or once the server has logged that it holds a write
@@ -167,7 +166,6 @@ const outsideSession = "dintents-outside";
 const privateProject = "DPV";
 const asideSession = "dintents-aside";
 const asideRole = "dintents-aside-role";
-const nativeCases = new Set(["native-running", "native-stopped", "native-private", "native-role"]);
 /** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
 const epoch = `dintents-${process.pid}`;
 /** What tells this run's writes from any other's in a frame the listener relayed. */
@@ -464,30 +462,6 @@ async function roleServiceFault(from: number): Promise<string | undefined> {
 
 // --- the Dispatch process -----------------------------------------------------------------------
 
-const askedOfTheListener: string[] = [];
-const noRoutes = Bun.serve({
-  fetch: (request) => {
-    askedOfTheListener.push(`${request.method} ${new URL(request.url).pathname}`);
-    return new Response("this run serves Dispatch no route of the listener", { status: 503 });
-  },
-  hostname: "127.0.0.1",
-  port: 0,
-});
-
-const ways = {
-  listener: {},
-  native: {
-    DISPATCH_PRIVATE_SWITCH: privateProject,
-    DISPATCH_SESSION_DELIVERY: "envoy",
-    ENVOY_URL: noRoutes.url.origin,
-  },
-} satisfies Record<string, Record<string, string>>;
-
-function wayOf(name: string): keyof typeof ways {
-  return nativeCases.has(name) ? "native" : "listener";
-}
-
-let way = wayOf(onlyCase);
 const dispatchEnv = JSON.parse(readFileSync(dispatchEnvFile, "utf8")) as Record<string, string>;
 let dispatch: Bun.Subprocess | undefined;
 
@@ -520,11 +494,7 @@ function recordPid(file: string, started: Bun.Subprocess): void {
 
 function spawnDispatch(extra: Record<string, string>): Bun.Subprocess {
   const log = openSync(dispatchLogFile, "a");
-  const env = {
-    ...dispatchEnv,
-    ...(mode === "timing" ? {} : ways[way]),
-    ...extra,
-  };
+  const env = { ...dispatchEnv, DISPATCH_PRIVATE_SWITCH: privateProject, ...extra };
   const started = Bun.spawn(
     [
       python,
@@ -632,8 +602,7 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return call(method, new URL(path, dispatchUrl), { "X-Dispatch-User": person }, body);
 }
 
-/** A call to the listener as a session's plugin makes it: the run's own shared token, which a
- *  listener that verifies Dispatch's identity asks every caller for. */
+/** A call to the listener as a session's plugin makes it, with the run's own shared token. */
 const sharedToken: ScopedSession = () => ({ Authorization: `Bearer ${listenerToken}` });
 
 function atListener(
@@ -980,12 +949,6 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
   const started = Date.now();
   let failure: string | undefined;
   try {
-    const wanted = wayOf(name);
-    if (way !== wanted) {
-      await stopDispatch();
-      way = wanted;
-      await startDispatch();
-    }
     failure = await body();
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -1706,18 +1669,13 @@ async function aroundFault(from: number): Promise<string | undefined> {
       !String(topic).startsWith("notifications.role.")
     );
   });
-  note(
-    `Dispatch asked the listener ${askedOfTheListener.length} times over HTTP; ${around.length} of its messages lie on notifications.agent.`
-  );
-  if (askedOfTheListener.length > 0) {
-    return `Dispatch asked the listener for ${[...new Set(askedOfTheListener)].join(", ")}`;
-  }
+  note(`${around.length} of Dispatch's own messages lie on notifications.agent.`);
   return around.length === 0
     ? undefined
     : `Dispatch's own messages lie on ${around.map((message) => message.subject).join(", ")}`;
 }
 
-async function onceEachNative(
+async function onceEachToASession(
   from: number,
   markers: string[],
   want: Record<string, number>
@@ -1742,24 +1700,24 @@ async function onceEachNative(
   return faults.length > 0 ? faults.join("; ") : aroundFault(from);
 }
 
-await runCase("native-running", async () => {
+await runCase("running-session", async () => {
   const from = await lastStored();
   const followed = await newIssue("An issue that a session follows");
   standIn(runningSession);
   await registerSession(runningSession, [`notifications.dispatch.issue.DIN.${followed}.>`]);
-  const message = markerFor("native-running-message");
-  const mention = markerFor("native-running-mention");
-  const event = markerFor("native-running-event");
+  const message = markerFor("running-session-message");
+  const mention = markerFor("running-session-mention");
+  const event = markerFor("running-session-event");
   const state = await settledState(await agentMessage(runningSession, message));
   if (state !== "sent") return `expected the message to settle sent, read ${state}`;
   await comment(issueKey, `session:${runningSession}`, mention);
   await issueEvent(followed, event);
-  return onceEachNative(from, [message, mention, event], { [runningSession]: 1, [sessionB]: 0 });
+  return onceEachToASession(from, [message, mention, event], { [runningSession]: 1, [sessionB]: 0 });
 });
 
-await runCase("native-stopped", async () => {
+await runCase("stopped-session", async () => {
   const from = await lastStored();
-  const marker = markerFor("native-stopped");
+  const marker = markerFor("stopped-session");
   const leave = standIn(stoppedSession);
   await registerSession(stoppedSession);
   await atListener("DELETE", `/v1/sessions/${encodeURIComponent(stoppedSession)}`);
@@ -1769,12 +1727,12 @@ await runCase("native-stopped", async () => {
   if (state !== "queued") return `expected the message to settle queued, read ${state}`;
   standIn(stoppedSession);
   await registerSession(stoppedSession);
-  return onceEachNative(from, [marker], { [stoppedSession]: 1, [sessionB]: 0 });
+  return onceEachToASession(from, [marker], { [stoppedSession]: 1, [sessionB]: 0 });
 });
 
-await runCase("native-private", async () => {
+await runCase("private-project", async () => {
   const from = await lastStored();
-  const marker = markerFor("native-private");
+  const marker = markerFor("private-project");
   await asPerson("POST", "/api/v2/projects", { key: privateProject, name: "Private intents" });
   const key = await newIssue("An issue of a private project", privateProject);
   await asPerson("PUT", `/api/v2/projects/${privateProject}/access`, { visibility: "private" });
@@ -1788,20 +1746,20 @@ await runCase("native-private", async () => {
       await registerSession(session, [], broker.issue(session, person, [...projects]));
     }
     await comment(key, `session:${memberSession}`, marker, `session:${outsideSession}`);
-    return await onceEachNative(from, [marker], { [memberSession]: 1, [outsideSession]: 0 });
+    return await onceEachToASession(from, [marker], { [memberSession]: 1, [outsideSession]: 0 });
   } finally {
     broker.stop();
   }
 });
 
-await runCase("native-role", async () => {
+await runCase("role-takes-one-mode", async () => {
   standIn(asideSession);
   await registerSession(asideSession, [], undefined, ["aside"]);
   await claimRole(asideSession, asideRole);
   await startRoleService();
   const from = await lastStored();
-  const taken = markerFor("native-role-taken");
-  const refused = markerFor("native-role-refused");
+  const taken = markerFor("role-takes-one-mode-taken");
+  const refused = markerFor("role-takes-one-mode-refused");
   const sent = await settledState(await roleMessage(taken, asideRole));
   if (sent !== "sent") return `expected the message to settle sent, read ${sent}`;
   const { error, state } = await settledAttempt(await roleMessage(refused, asideRole, "steer"));
@@ -1809,7 +1767,7 @@ await runCase("native-role", async () => {
   note(`the message that the holder does not take settled ${state}: ${error}`);
   if (state !== "failed" || error !== named) return `expected it failed: ${named}`;
   return (
-    (await onceEachNative(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
+    (await onceEachToASession(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
     (await onceEachFault([refused], 0, from)) ??
     (await roleServiceFault(from))
   );
@@ -1831,6 +1789,5 @@ console.log(
 );
 await killDispatch();
 await stopRoleService();
-noRoutes.stop(true);
 await nats.close();
 process.exit(failed.length === 0 ? 0 : 1);

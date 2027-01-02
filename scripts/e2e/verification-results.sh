@@ -206,6 +206,7 @@ verification_settings=(
   DISPATCH_TEST_HOOKS=1
   DISPATCH_TEST_RECONCILE_AT_START=1
   DISPATCH_WEB_DIST="$work/web-dist"
+  DISPATCH_TEST_ENVOY_STAND_IN="http://127.0.0.1:$envoy_port"
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
   ENVOY_URL="http://127.0.0.1:$envoy_port"
   NATS_URLS="$nats_url"

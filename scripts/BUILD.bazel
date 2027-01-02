@@ -546,10 +546,10 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
-    "native-running",
-    "native-stopped",
-    "native-private",
-    "native-role",
+    "running-session",
+    "stopped-session",
+    "private-project",
+    "role-takes-one-mode",
 ]
 
 # keep

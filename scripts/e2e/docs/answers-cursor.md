@@ -38,11 +38,12 @@ Each item below names an input and its default, then what it means.
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), and the server with NATS on, dev sign-in, an insecure cookie and an agent token minted for the run, in an environment holding nothing else.
+The server asks that listener about sessions and roles, and sends to them through it: a `-tags testhooks` build of this checkout at `DISPATCH_TEST_ENVOY_STAND_IN`, and a build that has no such setting at `ENVOY_URL`.
 Every one of them serves on a port the kernel picks:
 NATS (`-p -1`) on a loopback address natsd claims for itself, read back with [`lib/rig.sh`](./lib/rig.md#librigsh)'s `report_address`;
 the fake listener on port 0 of 127.0.0.1, read back with `report_port`;
 and the server on a socket the script holds until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
-The rig runs `natsd -envoy-stream` to create `ENVOY_NOTIFICATIONS`, which holds the session topic `notifications.agent.<session>` that the Dispatch outbox publishes to.
+The rig runs `natsd -envoy-stream` to create `ENVOY_NOTIFICATIONS`, which the Dispatch outbox publishes to.
 `internal/testnats/cmd/fixturebuckets` provisions the operator-managed buckets on that server.
 The server writes one access-log line for each request to its log, which the driver reads.
 

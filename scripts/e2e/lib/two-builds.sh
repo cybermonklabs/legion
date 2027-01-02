@@ -224,6 +224,7 @@ start_server() {
     DISPATCH_PORT="$port"
     DISPATCH_SERVER_URL="http://127.0.0.1:$port"
     DISPATCH_WEB_DIST="$work/web-dist"
+    DISPATCH_TEST_ENVOY_STAND_IN="http://127.0.0.1:$envoy_port"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_MACHINE_ID=dispatch-local
     ENVOY_URL="http://127.0.0.1:$envoy_port"

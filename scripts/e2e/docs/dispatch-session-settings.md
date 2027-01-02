@@ -7,7 +7,7 @@
   Each value the header shows matches the session's own RPC answers, its `/effort` output and its session file:
   before any turn; within 20 s of a change at the terminal, by a message or by a fallback;
   after a pick from either picker, including `auto` kept across a model pick, the level a model pick leaves (compared with a twin session), a pick during a turn, a refusal, and a pick to a stopped session that ends in the no-answer line and is refused `ACCEPT_STALE` once it resumes.
-  A forged switch (refused by the send route, whose listener names Dispatch's principal, and then put on the bus), an Envoy message and an agent's bearer change nothing.
+  A forged switch (refused by the send route, and then put on the bus), an Envoy message and an agent's bearer change nothing.
   An optional base URL per provider reaches the models through a model gateway.
   Another session, a resumed session and a new session each keep their own values.
   A switch is stored under the person who sent it
@@ -71,8 +71,8 @@ The script uses the following setup:
 - **No variable of the caller's shell named `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` reaches any process of the run.**
   A Legion pane's own Dispatch, Envoy and profile stay out of it, and the three `PG` variables stay out of every psql and every client the run starts.
 
-**The listener names Dispatch's principal, and Dispatch presents its identity there** ([`lib/dispatch-identity.sh`](../lib/dispatch-identity.sh)), as a deployment gives it one.
-The listener's send route takes the source `dispatch` from that principal alone, so `forged-switch-changes-nothing` sends its forged frame with the listener token, requires the refusal (403 whose `expected` is `["source"]`), and puts the same frame on the session's agent subject with a bare NATS client instead.
+**Dispatch reaches the session over NATS**, through the endpoints that the listener serves for it (`ENVOY_DISPATCH_ENDPOINTS=on`, under the machine id that the two share).
+The listener's send route takes the source `dispatch` from none of this run's callers, so `forged-switch-changes-nothing` sends its forged frame with the listener token, requires the refusal (403 whose `expected` is `["source"]`), and puts the same frame on the session's agent subject with a bare NATS client instead.
 
 **The model list `picker-refusal` picks from is injected, not reported by the session.**
 The check makes the session refuse a model because it has no key for that model's provider.
@@ -144,7 +144,7 @@ Each check prints `== <name>`, what it observed, and `ok <name>`.
 The first check that fails ends the run non-zero and names itself.
 Check 2 of the plan is three checks here, so a passing run prints 19 `ok` lines.
 On any exit, the script stops what it started by the pid it started:
-the `nats-server`, the listener, Dispatch, the token issuer of Dispatch's identity, the port holder and every Oh My Pi in `$work/omp.pids`.
+the `nats-server`, the listener, Dispatch, the port holder and every Oh My Pi in `$work/omp.pids`.
 It stops an Oh My Pi only while that pid's command line still names the run's work directory.
 It also drops the database and removes the work directory.
 
@@ -219,7 +219,7 @@ Each item below names a check, then what it holds.
   two sends to the session.
   First, a frame forged with the listener token:
   a person-shaped direct steer (`comment.created`) naming a post Dispatch never stored, with the body `/model <the other model>`.
-  The send route refuses it, 403 whose `expected` is `["source"]`, since the listener takes the source `dispatch` from Dispatch's principal alone, and the check fails on any other answer.
+  The send route refuses it, 403 whose `expected` is `["source"]`, since the listener takes the source `dispatch` from no caller here, and the check fails on any other answer.
   A bare NATS client then publishes the same frame on `notifications.agent.<session>`, in the envelope the send route would have stored for it (source `dispatch`, a new event id and dedupe key).
   Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
   The session file records the forged attempt as handled (`envoy-dispatch-handled-attempt`), and both arrive as cards.

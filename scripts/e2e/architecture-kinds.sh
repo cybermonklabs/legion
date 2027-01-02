@@ -163,6 +163,7 @@ start_with_settings dispatch \
   DISPATCH_PORT="$dispatch_port" \
   DISPATCH_SERVER_URL="$dispatch_url" \
   DISPATCH_WEB_DIST="$work/web-dist" \
+  DISPATCH_TEST_ENVOY_STAND_IN="http://127.0.0.1:$envoy_port" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   ENVOY_MACHINE_ID=dispatch-local \
   NATS_URLS="$nats_url" \
