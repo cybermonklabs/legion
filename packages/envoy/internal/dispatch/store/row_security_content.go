@@ -58,7 +58,7 @@ var contentRelations = []string{
 	"agent_sessions", "agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
-	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
+	"ask_blocks", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
 	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_acceptances", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
 	"comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "comments",
@@ -67,7 +67,7 @@ var contentRelations = []string{
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
 	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
-	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
+	"embeddings", "event_write_ids", "events", "file_text", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
 	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
@@ -202,28 +202,14 @@ func init() {
 	replay := RowSecurityClasses["request_keys"]
 	replay.Source, replay.Key, replay.EachTarget, replay.Owner = true, "subject_project", true, deploymentOwned
 	replay.Unfound = "once anything is private, the server repeats a kept answer only after it finds the item that the answer names"
-	for _, name := range []string{"going_request_sources", "going_events"} {
-		table := RowSecurityClasses[name]
-		if name == "going_request_sources" {
-			table.CopyChanges = []string{"kind", "item_id"}
-		} else {
-			table.CopyChanges = []string{"name", "data -> 'kind'", "data -> 'id'"}
-		}
-		for _, parent := range searchItemParents() {
-			if name == "going_request_sources" {
-				parent.On = strings.ReplaceAll(parent.On, "t.id", "t.item_id")
-			} else {
-				parent.On = "t.name = 'item' and " + strings.ReplaceAll(strings.ReplaceAll(parent.On,
-					"t.kind", "(t.data ->> 'kind')"), "t.id", "(t.data ->> 'id')")
-			}
-			table.Targets = append(table.Targets, parent, secondProjectOf(parent),
-				copiedRowOf(parent), copiedRowOf(secondProjectOf(parent)))
-		}
-		if name == "going_request_sources" {
-			table.Targets = append(append(table.Targets, claimantOf()...), copiedRowsOf(claimantOf())...)
-		}
-		RowSecurityClasses[name] = table
+	sources := RowSecurityClasses["going_request_sources"]
+	sources.CopyChanges = []string{"kind", "item_id"}
+	for _, parent := range searchItemParents() {
+		parent.On = strings.ReplaceAll(parent.On, "t.id", "t.item_id")
+		sources.Targets = append(sources.Targets, parent, secondProjectOf(parent), copiedRowOf(parent), copiedRowOf(secondProjectOf(parent)))
 	}
+	sources.Targets = append(append(sources.Targets, claimantOf()...), copiedRowsOf(claimantOf())...)
+	RowSecurityClasses["going_request_sources"] = sources
 	posts := RowSecurityClasses["going_request_posts"]
 	posts.CopyChanges = []string{"comment_id", "message_id"}
 	for _, parent := range slices.Clone(posts.Targets) {

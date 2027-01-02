@@ -10,7 +10,7 @@ import (
 
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := beforeDroppedCopies(source)
 	for name, table := range classes {
 		if table.Leaving > migration {
 			table.Leaving = ""

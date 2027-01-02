@@ -57,6 +57,7 @@ doc_settlements_pending 86 95
 search_items_queue 86 89
 priority_tuples 88 100
 priority_nodes 88 100
+# No table any more. Its line stays, because the files of the content policies have their numbers from this order.
 ask_followers 88 100
 question_document_revisions 88 99
 question_version_revisions 88 99

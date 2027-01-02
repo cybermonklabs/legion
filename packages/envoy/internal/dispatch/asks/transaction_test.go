@@ -221,7 +221,6 @@ func written(t *testing.T, database *store.Store) string {
 	if err := database.Pool.QueryRow(context.Background(), `
 		select jsonb_build_object(
 			'asks', (select jsonb_agg(to_jsonb(a) order by a.id) from asks a),
-			'followers', (select jsonb_agg(to_jsonb(f) order by f.ask_id, f.session_id) from ask_followers f),
 			'references', (select jsonb_agg(to_jsonb(r) order by r.from_id, r.to_kind, r.to_id) from refs r),
 			'nodes', (select jsonb_agg(to_jsonb(n) order by n.kind, n.id) from graph_nodes n),
 			'facts', (select jsonb_agg(to_jsonb(f) order by f.seq) from graph_tuples f),

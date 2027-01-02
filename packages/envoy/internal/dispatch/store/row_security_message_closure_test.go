@@ -89,7 +89,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	facts.LoadHandWrittenRows(t, database.Pool)
 	names := []string{
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
-		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
+		"events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
 		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_agent_thread_dismissed", "user_threads",
 		"workflow_tuples", "write_suggestions",
@@ -111,8 +111,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	installPropagation(t, database, classes, installed...)
 	messagesAlone(t, database)
 	seedMessageClosure(t, database, false)
-	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
-		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project)
+		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA')`, closureRequest)
 	changeRow(t, database, `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('task', 'message-closure', 'task', 'project', 'live', now(), '{"kind":"user","id":"carol","project":"ALPHA"}', 0)`)
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -173,9 +173,6 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			`where message_id = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
 		{"going_request_sources", "live and captured source", `insert into going_request_sources (request_id, kind, item_id) values ($1::uuid, 'message', $2)`,
 			`where kind = 'message' and item_id = '` + closureMessage + `'`, alpha, widened, []any{closureRequest, closureMessage}},
-		{"going_events", "live and captured frame", `insert into going_events (request_id, sequence, name, data)
-			values ($1::uuid, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
-			`where name = 'item' and data ->> 'id' = '` + closureMessage + `'`, alpha, alpha, []any{closureRequest, closureMessage}},
 	}
 	for index, kind := range []string{"message", "message_block"} {
 		id := closureMessage
@@ -261,7 +258,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		`{"target_project_keys":["ALPHA","BETA"]}`)
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from going_requests t where id = $1`, closureRequest),
 		`{"target_project_keys":["ALPHA","BETA"]}`)
-	for _, table := range []string{"going_request_posts", "going_request_sources", "going_events"} {
+	for _, table := range []string{"going_request_posts", "going_request_sources"} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), "select to_jsonb(t) from "+table+" t where request_id = $1", closureRequest),
 			`{"copied_project_keys":["ALPHA"]}`)
 	}

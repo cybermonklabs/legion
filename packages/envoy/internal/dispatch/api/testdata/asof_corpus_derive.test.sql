@@ -352,21 +352,21 @@ declare
 begin
   for ask in select * from corpus_asks order by created_at, id loop
     begin
-      insert into public.asks (id, issue_key, author, question, options, multiple, urgency, anchor, state, answer, created_at,
-                               resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id, search,
+      insert into public.asks (id, issue_key, author, question, options, multiple, urgency, anchor, state, created_at,
+                               artifact_id, edited_at, kind, approval, block_id, block_artifact_id, search,
                                written_version, asked_of, asked_of_by, asked_of_at)
       values (ask.id, ask.issue_key, ask.author, ask.question, ask.options, ask.multiple, ask.urgency, ask.anchor, ask.state,
-              ask.answer, ask.created_at, ask.resolution, ask.artifact_id, ask.edited_at, ask.kind, ask.approval, ask.block_id,
+              ask.created_at, ask.artifact_id, ask.edited_at, ask.kind, ask.approval, ask.block_id,
               ask.block_artifact_id,
               public.search_vector('', public.search_text(ask.question || ' ' || public.ask_search_suffix(ask.options, ask.answer))),
               case when ask.approval->>'version' ~ '^[1-9][0-9]{0,8}$' then (ask.approval->>'version')::integer end,
               ask.asked_of, ask.asked_of_by, ask.asked_of_at);
     exception when check_violation or unique_violation then
-      insert into public.asks (id, issue_key, author, question, options, multiple, urgency, anchor, state, answer, created_at,
-                               resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id, search,
+      insert into public.asks (id, issue_key, author, question, options, multiple, urgency, anchor, state, created_at,
+                               artifact_id, edited_at, kind, approval, block_id, block_artifact_id, search,
                                asked_of, asked_of_by, asked_of_at)
       values (ask.id, ask.issue_key, ask.author, ask.question, ask.options, ask.multiple, ask.urgency, ask.anchor, ask.state,
-              ask.answer, ask.created_at, ask.resolution, ask.artifact_id, ask.edited_at, 'question', null, null, null,
+              ask.created_at, ask.artifact_id, ask.edited_at, 'question', null, null, null,
               public.search_vector('', public.search_text(ask.question || ' ' || public.ask_search_suffix(ask.options, ask.answer))),
               ask.asked_of, ask.asked_of_by, ask.asked_of_at);
     end;
@@ -376,8 +376,8 @@ end $$;
 do $$
 begin
   perform by_hand.write('ask', ended.id::text, ended.created_at, ended.author, array[('ask', ended.id::text, null, null)::by_hand.node], '{}'),
-          by_hand.write_answer(ended.id::text, ended.state, ended.answer, ended.resolution)
-     from public.asks ended where ended.state <> 'open';
+          by_hand.write_answer(ended.id::text, ended.state, held.answer, held.resolution)
+     from public.asks ended join corpus_asks held using (id) where ended.state <> 'open';
 end $$;
 
 -- The comments: each comment a comment.created or comment.answered names, its body and its other

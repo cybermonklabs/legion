@@ -55,7 +55,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		from comments c cross join comment_event e where c.id = $1::uuid
 		union all
 		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, body, 'event', to_tsvector('english', body)
-		from asks a cross join ask_event e cross join lateral (select a.question || ' ' || ask_search_suffix(a.options, a.answer) as body) text
+		from asks a cross join ask_event e cross join lateral (select a.question || ' ' || ask_search_suffix(a.options, null) as body) text
 		where a.id = $2::uuid`, comment, ask)
 	const identity = "owner-rule"
 	apitest.SeedExec(t, database, "the window of the conversation file's ask", `

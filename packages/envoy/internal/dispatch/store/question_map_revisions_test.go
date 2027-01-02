@@ -334,9 +334,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		}
 		stay := append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("spec1", spec1)}, unrelated...)
 		assertDelta(t, ctx, pool, nil, stay, func() {
-			facts.ExecItems(t, pool, `
-				update asks set state = 'answered', answer = '{"selected":[],"note":"yes"}'::jsonb where id = $1::uuid
-			`, askID)
+			facts.Settle(t, pool, askID, "answered", `{"selected":[]}`, nil)
 		})
 		assertDelta(t, ctx, pool, nil, stay, func() {
 			execSQL(t, ctx, pool, "reword docless ask", `
@@ -358,9 +356,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			execSQL(t, ctx, pool, "reword ask", `update asks set question = 'Q2?' where id = $1::uuid`, askID)
 		})
 		assertDelta(t, ctx, pool, []watchedKey{docKey("doc1A", doc1A)}, stay, func() {
-			facts.ExecItems(t, pool, `
-				update asks set state = 'answered', answer = '{"selected":[],"note":"ok"}'::jsonb where id = $1::uuid
-			`, askID)
+			facts.Settle(t, pool, askID, "answered", `{"selected":[]}`, nil)
 		})
 	})
 
@@ -395,13 +391,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					[]watchedKey{docKey("doc1A", doc1A)},
 					append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),
 					func() {
-						facts.ExecItems(t, pool, `
-							update asks
-							set state = 'answered',
-							    answer = '{"selected":[],"note":"answered"}'::jsonb,
-							    resolution = null
-							where id = $1::uuid and state = 'open'
-						`, askID)
+						facts.Settle(t, pool, askID, "answered", `{"selected":[]}`, nil)
 					})
 			})
 		}

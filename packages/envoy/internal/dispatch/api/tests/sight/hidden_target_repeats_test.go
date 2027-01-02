@@ -251,9 +251,9 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 	rig := newPrivateAskRig(t)
 	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "An ask that a command run rewrites", nil))
 	rig.MakePrivate(t)
-	var run string
-	facts.Row(t, rig.Database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
-		values (jsonb_build_object('kind', 'user', 'id', $1::text), '', 'Rewrite the question.', now() + interval '1 hour') returning id::text`, apitest.UnlistedPerson)
+	run := facts.AddRequest(t, rig.Database.Pool, facts.Request{
+		Author: `{"kind":"user","id":"` + apitest.UnlistedPerson + `"}`, Words: "Rewrite the question.", CreatedAt: time.Now(), EndsAt: time.Now().Add(time.Hour),
+	})
 	unseen := rig.AskCallers(t)[0].Hidden
 	inTheRun := func(request *http.Request) {
 		unseen(request)
@@ -266,7 +266,7 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())
 		}
 	}
-	facts.Exec(t, rig.Database.Pool, `update going_requests set ends_at = now() where id = $1`, run)
+	facts.EndRequest(t, rig.Database.Pool, run, time.Now())
 	again, missing := rig.SendWrite(write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
 	if missing.Code != http.StatusBadRequest || !apitest.Replayed(missing) {
 		t.Fatalf("the repeat for a missing ask answers %d %s, want its kept 400", missing.Code, missing.Body.String())

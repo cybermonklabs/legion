@@ -84,7 +84,7 @@ func requireStops(t *testing.T, database *Store, version int, cases []stoppedMig
 func TestOneSourceFactsStopTheMigrationAtAFactThatTheReleaseBeforeWrites(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
-	seedCommandBar(t, database)
+	seedCopiedCommandBar(t, database)
 	seedItems(t, database)
 	copyOfMessages := func(done string) string {
 		return `drop table if exists moved_posts_copy; create table moved_posts_copy (done boolean not null); insert into moved_posts_copy values (` + done + `)`
@@ -207,7 +207,7 @@ func TestOneSourceFactsAreReadyWhereTheGuidesQueryAnswersZero(t *testing.T) {
 func TestOneSourceFactsCorrectWhoActedForTheAnswerer(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
-	seedCommandBar(t, database)
+	seedCopiedCommandBar(t, database)
 	seedItems(t, database)
 	first := func(ask string) string { return answerFactSQL(ask, "answered_at", "one", 1, true) }
 	second := func(ask string) string { return answerFactSQL(ask, "answered_at", "two", 3, true) }
@@ -255,7 +255,7 @@ func TestOneSourceFactsCorrectWhoActedForTheAnswerer(t *testing.T) {
 
 func seedUnstatedAct(t *testing.T, database *Store) {
 	t.Helper()
-	seedCommandBar(t, database)
+	seedCopiedCommandBar(t, database)
 	seedItems(t, database)
 	execFixture(t, t.Context(), database, "answer a question whose act the graph lacks",
 		answeredRowSQL(factsAsk, `{"act":`+factsFirstAct+`}`)+answerFactSQL(factsAsk, "answered_at", "one", 1, true))
@@ -424,7 +424,7 @@ func TestOneSourceFactsNameAPostAsItsRowDoes(t *testing.T) {
 		return strings.ToLower(id)
 	}
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
-	seedCommandBar(t, database)
+	seedCopiedCommandBar(t, database)
 	seedItems(t, database)
 	links := []string{
 		linkSQL("ask", plain, "followed_by", "session", "s2"),
@@ -494,8 +494,8 @@ func seedAnswers(t *testing.T, database *Store) {
 
 func TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	seedCommandBar(t, database)
+	database := openMigratedTestStore(t, itemsCompared)
+	seedCopiedCommandBar(t, database)
 	seedItems(t, database)
 	seedAnswers(t, database)
 	const comment, ask, answered, resolved = ` where id = '` + factsComment + `'`, ` where id = '` + factsAsk + `'`, ` where id = '` + factsAnsweredAsk + `'`, ` where id = '` + factsResolvedAsk + `'`
@@ -576,7 +576,7 @@ func TestOneSourceFactsMigrateStoredItems(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
-			seedCommandBar(t, database)
+			seedCopiedCommandBar(t, database)
 			seedItems(t, database)
 			seedAnswers(t, database)
 			execFixture(t, t.Context(), database, "change one side", test.write)
@@ -636,7 +636,7 @@ func TestEachDownFileOfTheItemsForgetsItsMigration(t *testing.T) {
 func TestOneSourceFactsOfItemsAreComparedBesideWrites(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
-	seedCommandBar(t, database)
+	seedCopiedCommandBar(t, database)
 	seedItems(t, database)
 	seedAnswers(t, database)
 	if err := database.migrate(t.Context(), migrationsThrough(t, itemsFollowGraph)); err != nil {

@@ -491,7 +491,7 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 		approved[index] = apitest.ReviewDocument(t, rig.handler, document.id, "alice", "approved", "").Version
 	}
 	facts.LetRowsDiffer(t, rig.database.Pool)
-	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open', answer = null where id = $1`, ask)
+	apitest.SeedExec(t, rig.database, "the question open in its row alone", `update asks set state = 'open' where id = $1`, ask)
 
 	for index, document := range documents {
 		t.Run(document.name, func(t *testing.T) {
@@ -517,12 +517,12 @@ func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.
 	alice.Must(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "UNSEEN", "name": "Unseen"}, http.StatusCreated)
 	apitest.SeedExec(t, rig.database, "the project only its members see", `update projects set visibility = 'private' where key = 'UNSEEN'`)
 
-	for _, answer := range []struct{ node, row, state string }{
-		{node: apitest.AccessRestricted, row: "alice", state: "approved"},
-		{node: "alice", row: apitest.AccessRestricted, state: "stale"},
+	for _, answer := range []struct{ by, state string }{
+		{by: apitest.AccessRestricted, state: "approved"},
+		{by: "alice", state: "stale"},
 	} {
-		t.Run("answered by "+answer.node, func(t *testing.T) {
-			issue := apitest.CreateFormIssue(t, rig.handler, tree.Outside, "A question for "+answer.node, apitest.CarrySpec("Dispatch keeps each message.")+"\n"+apitest.CarryBlock(statement))
+		t.Run("answered by "+answer.by, func(t *testing.T) {
+			issue := apitest.CreateFormIssue(t, rig.handler, tree.Outside, "A question for "+answer.by, apitest.CarrySpec("Dispatch keeps each message.")+"\n"+apitest.CarryBlock(statement))
 			rig.Settle(t, issue.PrimaryArtifactID)
 			ask := apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, rig.handler, issue.Key, "open"), "which").ID
 			copied := testserver.UploadFormDocument(t, rig.handler, issue.Key, "verification.md",
@@ -530,14 +530,13 @@ func TestACarryOverACopiedQuestionIsJudgedForWhoAnsweredItInTheGraph(t *testing.
 			rig.Settle(t, copied)
 			apitest.ReviewDocument(t, rig.handler, copied, "alice", "approved", "")
 			apitest.ReparentFormIssue(t, rig.handler, issue.Key, tree.Root)
-			apitest.OutsidePerson(answer.node).Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+			apitest.OutsidePerson(answer.by).Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
 				map[string]any{"state": "answered", "selected": []string{"Keep it"}, "expected_edited_at": nil}, http.StatusOK)
-			apitest.SeedExec(t, rig.database, "another person's answer in the row", `update asks set answer = jsonb_set(given.answer, '{user}', to_jsonb($2::text)) from ask_answers given where given.ask_id = asks.id and asks.id = $1`, ask, answer.row)
 
 			rig.Settle(t, copied)
 
 			if approval := apitest.ReadApproval(t, rig.handler, copied).Approval; approval == nil || approval.State != answer.state {
-				t.Errorf("the approval of the copy is %+v, want %s: the graph says that %s answered", approval, answer.state, answer.node)
+				t.Errorf("the approval of the copy is %+v, want %s: the graph says that %s answered", approval, answer.state, answer.by)
 			}
 		})
 	}

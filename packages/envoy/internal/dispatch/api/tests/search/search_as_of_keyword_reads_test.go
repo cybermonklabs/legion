@@ -631,26 +631,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   left join lateral (
     select case r.kind
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
-      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, case when k.node_kind is null then k.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
-			'user', (select f.to_id from (select distinct on (t.to_kind, t.to_id) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answered_by' and t.to_kind <> 'value'
-			order by t.to_kind, t.to_id, t.seq desc) f where f.asserted limit 1 offset 0),
-			'selected', coalesce(((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'selected' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb, '[]'::jsonb),
-			'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answer' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0),
-			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = k.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0)) end) from asks k where k.id = r.id::uuid)
+      when 'ask' then (select k.question || ' ' || ask_search_suffix(k.options, (select held.answer from ask_answers held where held.ask_id = k.id)) from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true
@@ -670,26 +651,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   left join lateral (select r.id as id) origin_hit on true
   left join lateral (
     select txt.text as text,
-           case when r.kind = 'ask' then (select (with answer as (select case when origin_ask.node_kind is null then origin_ask.answer when (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answer_state' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0) = 'answered' then jsonb_build_object(
-			'user', (select f.to_id from (select distinct on (t.to_kind, t.to_id) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answered_by' and t.to_kind <> 'value'
-			order by t.to_kind, t.to_id, t.seq desc) f where f.asserted limit 1 offset 0),
-			'selected', coalesce(((select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'selected' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0))::jsonb, '[]'::jsonb),
-			'text', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answer' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0),
-			'at', (select f.to_id from (select distinct on (t.kind) t.to_id, t.asserted
-			from graph_tuples t
-			where t.from_kind = 'ask' and t.from_id = origin_ask.id::text and t.kind = 'answered_at' and t.to_kind = 'value'
-			order by t.kind, t.seq desc) f where f.asserted offset 0)) end as value),
+           case when r.kind = 'ask' then (select (with answer as (select (select held.answer from ask_answers held where held.ask_id = origin_ask.id) as value),
 	options as (
 	  select value, ord from jsonb_array_elements(case when jsonb_typeof(origin_ask.options) = 'array' then origin_ask.options else '[]'::jsonb end) with ordinality as o(value, ord)
 	), selected as (

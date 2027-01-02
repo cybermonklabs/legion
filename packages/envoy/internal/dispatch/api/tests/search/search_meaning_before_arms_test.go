@@ -60,8 +60,15 @@ func readMainMeaningStatements(t *testing.T) mainMeaningStatements {
 	if err := json.NewDecoder(unzipped).Decode(&read); err != nil {
 		t.Fatalf("decode main's statements: %v", err)
 	}
+	for name, text := range read.Statements {
+		read.Statements[name] = answerOfARow.ReplaceAllString(text, `(select held.answer from ask_answers held where held.ask_id = $1.id)`)
+	}
 	return read
 }
+
+// answerOfARow is where main's statements take the answer of a question from its row. No row holds one: the view ask_answers
+// does.
+var answerOfARow = regexp.MustCompile(`\b(k|origin_ask)\.answer\b`)
 
 func (m mainMeaningStatements) statement(t *testing.T, name string) string {
 	t.Helper()

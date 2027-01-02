@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestApproverAnswerFromTheGraph(t *testing.T) {
@@ -40,7 +39,6 @@ func TestApproverAnswerFromTheGraph(t *testing.T) {
 
 			answerActAsk(t, service, artifactID, "wave", model.AskAnswer{User: "alice", Selected: []string{"One"}, At: approvedAt.Add(time.Second),
 				Act: &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: test.scopes}})
-			facts.EmptyAnswers(t, database.Pool)
 			settleCurrentGeneration(t, service, artifactID)
 
 			if reviews, approvals := carriedReviews(t, database, artifactID); (reviews == 2) != test.carries || (approvals == 1) != test.carries {
