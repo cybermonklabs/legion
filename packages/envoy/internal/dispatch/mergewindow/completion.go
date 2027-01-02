@@ -1213,45 +1213,54 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 	return worlds
 }
 
-func (w *window) differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
-	var unread facts
-	name := func(f replayFact) {
-		if f.key.kind != replayQueue {
-			unread.add(f.key.name, f.cause, f.pull)
-			return
-		}
-		for _, i := range f.members {
-			p := &w.prs[i]
-			unread.add(queueFactName(p.Number), p.UnreadCauses[UnreadQueue], p.Number)
-		}
-	}
-	if len(worlds) != 0 {
-		for k, f := range inputs {
-			decides := false
-			for m, world := range worlds {
-				left := world.choices
-				left[k] = 0
-				for n, other := range worlds[:m] {
-					right := other.choices
-					right[k] = 0
-					if kinds[m] != kinds[n] && left == right {
-						decides = true
-						break
-					}
-				}
-			}
-			if decides {
-				name(f)
-			}
-		}
-	}
+func (w *window) differingReplayFacts(inputs []replayFact, worlds []replayWorld, differ func(m, n int) bool) facts {
+	unread := w.decidingReplayFacts(inputs, worlds, differ)
 	if len(unread.names) == 0 {
 		for _, f := range inputs {
-			name(f)
+			w.nameReplayFact(&unread, f)
+		}
+		slices.SortFunc(unread.names, compareFacts)
+	}
+	return unread
+}
+
+func (w *window) decidingReplayFacts(inputs []replayFact, worlds []replayWorld, differ func(m, n int) bool) facts {
+	var unread facts
+	for k, f := range inputs {
+		decides := false
+		for m, world := range worlds {
+			left := world.choices
+			left[k] = 0
+			for n, other := range worlds[:m] {
+				right := other.choices
+				right[k] = 0
+				if left == right && differ(m, n) {
+					decides = true
+					break
+				}
+			}
+		}
+		if decides {
+			w.nameReplayFact(&unread, f)
 		}
 	}
 	slices.SortFunc(unread.names, compareFacts)
 	return unread
+}
+
+func (w *window) nameReplayFact(unread *facts, f replayFact) {
+	if f.key.kind != replayQueue {
+		unread.add(f.key.name, f.cause, f.pull)
+		return
+	}
+	for _, i := range f.members {
+		p := &w.prs[i]
+		unread.add(queueFactName(p.Number), p.UnreadCauses[UnreadQueue], p.Number)
+	}
+}
+
+func sameNames(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(name string) bool { return !slices.Contains(b, name) })
 }
 
 func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worlds []replayWorld, unread facts, held, named [][]int) map[string]int {
@@ -1529,8 +1538,11 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 				return len(worlds) == 0
 			}
+			differ := func(m, n int) bool {
+				return classes[m] != classes[n] || classes[m] == NotJudged && !sameNames(unreadIn[m], unreadIn[n])
+			}
 			if !agree {
-				unread := w.differingReplayFacts(inputs, worlds, classes[:len(worlds)])
+				unread := w.differingReplayFacts(inputs, worlds, differ)
 				original := h.judged[m]
 				asked := original.asked
 				if len(worlds) > 0 {
@@ -1566,6 +1578,10 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if first.kind == NotJudged {
 				unread := first.unread.clone()
 				first.asked = w.keepUntried(original, inputs, namedInAWorld, &unread, first.asked)
+				if deciding := w.decidingReplayFacts(inputs, worlds, differ); len(deciding.names) > 0 {
+					first.asked = mergeAsked(first.asked, w.replayAsked(x, i, inputs, worlds, deciding, held[:len(worlds)], named[:len(worlds)]))
+					unread.merge(deciding)
+				}
 				if len(unread.names) > len(first.unread.names) {
 					slices.SortFunc(unread.names, compareFacts)
 				}
