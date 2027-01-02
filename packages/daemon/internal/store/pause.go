@@ -373,10 +373,6 @@ func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue s
 		if err != nil || held.Ended() {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from project_pause_task_starts
-			where pause_id = $1 and issue = $2 and task <> all($3::text[]) and task <> all($4::text[])`, pause, issue, tasks, kept); err != nil {
-			return err
-		}
 		_, err = tx.Exec(ctx, `insert into project_pause_task_starts as previous (pause_id, issue, task, attempt, claim, since)
 			select $1, $2, start.task, start.attempt, start.claim, $6
 			from unnest($3::text[], $4::text[], $5::text[]) as start(task, attempt, claim)
