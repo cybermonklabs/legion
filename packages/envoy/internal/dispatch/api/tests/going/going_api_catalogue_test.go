@@ -425,7 +425,7 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 	}
 	schema = catalogue.Schema(schema)
 	required := map[string]bool{goingapi.TrialMember: true}
-	for _, member := range slices.Concat(operation.Needs, operation.Fills) {
+	for _, member := range slices.Concat(operation.Needs, operation.Fills, slices.Collect(maps.Keys(operation.Since.Sends))) {
 		required[member] = true
 	}
 	listed, _ := schema["required"].([]any)
@@ -447,8 +447,9 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 
 // TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares: for an issue comment, a document
 // review and a route that only this test declares, the decision model is asked of each member that
-// the served route's body may leave out, and of no other, so the schema a run reads is the server's
-// current one and no fixed list. On the route that only this test declares, the catalogue holds
+// the served route's body may leave out, but one the bar sends as the row shows it (the review's
+// version), and of no other, so the schema a run reads is the server's current one and no fixed
+// list. On the route that only this test declares, the catalogue holds
 // the words and the query its declaration gives, the plan's row says the declared words and not
 // its description's, the writing model is given berth, the one member of its type, and the
 // approved run sends the route that member and the declared query key alone. The planner reaches

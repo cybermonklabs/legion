@@ -333,3 +333,45 @@ func TestAPrefixNamesARecordMemberAndAChoiceDefaultsToOneOfItsWordedValues(t *te
 		}
 	}
 }
+
+// TestAWriteSendsWhatItsSinceReadShowedAndAPlanNeverGivesIt: a review sends as its version the
+// member of its Since read that the row showed. The catalogue refuses a declaration that sends a
+// member the read does not hold, and a plan whose body gives the version; the row shows the
+// version, which the person cannot change, and says when the read holds none.
+func TestAWriteSendsWhatItsSinceReadShowedAndAPlanNeverGivesIt(t *testing.T) {
+	t.Parallel()
+	read := Operation{Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}"}
+	review := Operation{
+		Name: "POST /api/v2/artifacts/{id}/reviews", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/reviews",
+		Words: map[string]string{"id": "document", "version": "version"},
+		Body: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["state"],` +
+			`"properties":{"state":{"type":"string"},"version":{"type":"integer"}}}`),
+		Since: Since{Read: "GET /api/v2/artifacts/{id}", Members: []string{"approval.review_version"},
+			Sends: map[string]string{"version": "approval.review_version"}},
+	}
+	catalogue, err := New([]Operation{read, review}, nil, nil)
+	if err != nil {
+		t.Fatalf("a catalogue refused a write that sends a member its Since read holds: %v", err)
+	}
+	if _, _, err := catalogue.Resolve(call(t, `{"method":"POST","path":"/api/v2/artifacts/A1/reviews","body":{"state":"approved"}}`)); err != nil {
+		t.Errorf("a plan that gives no version was refused: %v", err)
+	}
+	_, _, err = catalogue.Resolve(call(t, `{"method":"POST","path":"/api/v2/artifacts/A1/reviews","body":{"state":"approved","version":3}}`))
+	if err == nil || !strings.Contains(err.Error(), "body.version is no member a plan gives") {
+		t.Errorf("a plan that gives the version was answered %v, want a refusal", err)
+	}
+	shown := catalogue.Sent(review, json.RawMessage(`{"approval.review_version":2}`))
+	if len(shown) != 1 || shown[0].In != "body" || shown[0].Name != "version" || string(shown[0].Value) != "2" ||
+		shown[0].Type != "integer" || shown[0].Editable || shown[0].Shown != "" {
+		t.Errorf("the row shows the sent values %+v, want version 2 that the person cannot change", shown)
+	}
+	none := catalogue.Sent(review, json.RawMessage(`{"approval.review_version":null}`))
+	if len(none) != 1 || string(none[0].Value) != "null" ||
+		none[0].Shown != "none: the document's newest text is not saved as a version yet" {
+		t.Errorf("the row shows the sent values %+v where the read holds no version, want words that say so", none)
+	}
+	review.Since.Sends = map[string]string{"version": "approval.version"}
+	if _, err := New([]Operation{read, review}, nil, nil); err == nil {
+		t.Error("a catalogue took a write that sends a member its Since read does not hold")
+	}
+}

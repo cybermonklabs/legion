@@ -117,6 +117,37 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	return values
 }
 
+// Sent are the values a write sends beside its call's body, one for each body member of
+// Since.Sends by name: the value that shown, the members its Since read answered, holds for the
+// member it names. The person never changes one at review. Where the read holds none, the value
+// says that the newest text of the record the write's path names is not saved as one yet.
+func (c Catalogue) Sent(operation Operation, shown json.RawMessage) []Value {
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(shown, &members)
+	var properties map[string]any
+	var schema map[string]any
+	if json.Unmarshal(operation.Body, &schema) == nil {
+		properties, _ = c.Schema(schema)["properties"].(map[string]any)
+	}
+	var values []Value
+	for _, name := range slices.Sorted(maps.Keys(operation.Since.Sends)) {
+		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: members[operation.Since.Sends[name]]}
+		if member, declared := properties[name].(map[string]any); declared {
+			value.Type, _ = c.valueType(member)
+		}
+		if len(value.Value) == 0 || string(value.Value) == "null" {
+			noun := "record"
+			if named := placeholders(operation.Pattern); len(named) != 0 {
+				noun = cmp.Or(operation.Word(named[len(named)-1]), c.Noun(operation.Pattern, named[len(named)-1]), noun)
+			}
+			value.Value = json.RawMessage("null")
+			value.Shown = fmt.Sprintf("none: the %s's newest text is not saved as a %s yet", noun, cmp.Or(value.Label, name))
+		}
+		values = append(values, value)
+	}
+	return values
+}
+
 // TakesList is whether the query key's schema takes a list, so a call may send the key more than
 // once.
 func (c Catalogue) TakesList(parameter Parameter) bool {

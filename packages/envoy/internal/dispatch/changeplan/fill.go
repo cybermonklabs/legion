@@ -273,7 +273,8 @@ func (f *filler) fields() []field {
 	}
 	fields := slices.DeleteFunc(f.bodyFields(schema), func(field field) bool {
 		_, unfilled := f.operation.Unfilled[field.name]
-		return field.name == goingapi.TrialMember || unfilled
+		_, sent := f.operation.Since.Sends[field.name]
+		return field.name == goingapi.TrialMember || unfilled || sent
 	})
 	for _, parameter := range f.operation.Query {
 		if _, unfilled := f.operation.Unfilled[parameter.Name]; parameter.Name == goingapi.TrialMember || unfilled {

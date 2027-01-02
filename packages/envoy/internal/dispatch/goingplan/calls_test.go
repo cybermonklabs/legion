@@ -2,6 +2,8 @@ package goingplan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -515,5 +517,69 @@ func TestTheUndoOfARecordMadeUnderARecordOfTheSameNameTakesBackTheMadeRecord(t *
 	if effect.Item != "c9" || effect.Undo.Path != "/api/v2/comments/c9" || effect.Read != "/api/v2/comments/c9" {
 		t.Errorf("the landing names %q, takes it back with %s %s and reads %q, want the comment c9 it made, not the document a1 it was made under",
 			effect.Item, effect.Undo.Method, effect.Undo.Path, effect.Read)
+	}
+}
+
+// TestAReviewRowSendsTheVersionItsPersonApprovedUnderAKeyThatNamesIt: a review row shows the
+// version its Since read holds, as a value its person cannot change. The write sends the version
+// that the approved row showed, whatever the read holds by then, and a row that showed none sends
+// nothing and waits again. The request key names the version sent, and a row that sends nothing
+// beside its arguments keeps the key of its arguments alone.
+func TestAReviewRowSendsTheVersionItsPersonApprovedUnderAKeyThatNamesIt(t *testing.T) {
+	t.Parallel()
+	read := goingapi.Operation{Name: "GET /api/v2/artifacts/{id}", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}"}
+	review := goingapi.Operation{
+		Name: "POST /api/v2/artifacts/{id}/reviews", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/reviews",
+		Words: map[string]string{"id": "document", "version": "version"}, Keyed: true,
+		Body: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["state"],` +
+			`"properties":{"state":{"type":"string"},"version":{"type":"integer"}}}`),
+		Since: goingapi.Since{Read: "GET /api/v2/artifacts/{id}", Members: []string{"approval.review_version"},
+			Sends: map[string]string{"version": "approval.review_version"}},
+	}
+	catalogue, err := goingapi.New([]goingapi.Operation{read, review}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := `{"id":"A1","approval":{"state":"awaiting","review_version":2}}`
+	lookups := Lookups{Catalogue: &catalogue, Get: func(_ context.Context, target string) (int, json.RawMessage, string, error) {
+		if target != "/api/v2/artifacts/A1" {
+			return http.StatusNotFound, nil, "", nil
+		}
+		return http.StatusOK, json.RawMessage(latest), "", nil
+	}}
+	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/artifacts/A1/reviews","body":{"state":"approved"}}`)
+	shown, err := Observe(t.Context(), lookups, row)
+	if err != nil {
+		t.Fatalf("observe the review row: %v", err)
+	}
+	if !SameValue(shown.Before, json.RawMessage(`{"approval.review_version":2}`)) || !strings.Contains(shown.Says, "version 2") ||
+		slices.Contains(shown.Editable, "version") {
+		t.Fatalf("the review row shows %s and says %q, editable %v; want version 2, which its person cannot change", shown.Before, shown.Says, shown.Editable)
+	}
+	approved := row
+	approved.Observation = shown
+	latest = `{"id":"A1","approval":{"state":"awaiting","review_version":3}}`
+	calls, err := Translate(t.Context(), lookups, approved)
+	if err != nil || len(calls) != 1 || !SameValue(calls[0].Body, json.RawMessage(`{"state":"approved","version":2}`)) {
+		t.Fatalf("the approved review row sends %+v (%v), want the version 2 that its person approved", calls, err)
+	}
+	moved := approved
+	moved.Observation, err = Observe(t.Context(), lookups, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key, again := CallKey("run", 1, approved), CallKey("run", 1, approved); key != again || key == CallKey("run", 1, moved) {
+		t.Errorf("the keys of the row approved at version 2, twice, and at version 3 are %s, %s and %s; want the two the same and the third apart",
+			key, again, CallKey("run", 1, moved))
+	}
+	plain := callRow(t, 0, `{"method":"POST","path":"/api/v2/artifacts/A1/reviews","body":{"state":"approved"}}`)
+	digest := sha256.Sum256(plain.Arguments)
+	if key := CallKey("run", 1, plain); key != "going.run.1.0."+hex.EncodeToString(digest[:8]) {
+		t.Errorf("a row that sends nothing beside its arguments has the key %s, want the key of its arguments alone", key)
+	}
+	unsaved := approved
+	unsaved.Before = json.RawMessage(`{"approval.review_version":null}`)
+	if _, err := Translate(t.Context(), lookups, unsaved); !errors.Is(err, ErrNothingShown) {
+		t.Errorf("a review row that showed no version translated with %v, want ErrNothingShown", err)
 	}
 }

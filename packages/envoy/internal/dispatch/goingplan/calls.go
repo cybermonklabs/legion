@@ -155,6 +155,10 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 			shown.Tag = tag
 		}
 		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+		if len(operation.Since.Sends) != 0 {
+			shown.Values = append(shown.Values, lookups.Catalogue.Sent(operation, shown.Before)...)
+			shown.Says = goingapi.Said(operation, shown.Values)
+		}
 		nameValues(&shown, lookups, operation, pattern, record)
 		nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
 		return shown, err
@@ -494,14 +498,26 @@ func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operatio
 	}
 	kept := make(map[string]json.RawMessage, len(operation.Since.Members))
 	for _, member := range operation.Since.Members {
-		value, held := members[member]
-		if !held {
+		value := memberRaw(members, member)
+		if value == nil {
 			value = json.RawMessage("null")
 		}
 		kept[member] = value
 	}
 	shown, err := json.Marshal(kept)
 	return shown, tag, record, err
+}
+
+func memberRaw(members map[string]json.RawMessage, name string) json.RawMessage {
+	held, rest, nested := strings.Cut(name, ".")
+	if !nested {
+		return members[name]
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(members[held], &inner) != nil {
+		return nil
+	}
+	return memberRaw(inner, rest)
 }
 
 func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, string, error) {
@@ -610,10 +626,19 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 		return Call{}, err
 	}
 	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed, Outside: operation.Outside}
-	if call.Body != nil || operation.BodyRequired {
-		body := call.Body
+	if call.Body != nil || operation.BodyRequired || len(operation.Since.Sends) != 0 {
+		body := maps.Clone(call.Body)
 		if body == nil {
 			body = map[string]any{}
+		}
+		var shown map[string]json.RawMessage
+		_ = json.Unmarshal(row.Before, &shown)
+		for _, member := range slices.Sorted(maps.Keys(operation.Since.Sends)) {
+			value := shown[operation.Since.Sends[member]]
+			if len(value) == 0 || string(value) == "null" {
+				return Call{}, ErrNothingShown
+			}
+			body[member] = value
 		}
 		if translated.Body, err = json.Marshal(body); err != nil {
 			return Call{}, err
@@ -621,6 +646,10 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 	}
 	return translated, nil
 }
+
+// ErrNothingShown is a write that sends a value its row showed (Since.Sends) where the row showed
+// none, so its person approved none: the row waits for them again.
+var ErrNothingShown = errors.New("the row shows no value that its write sends")
 
 func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	if call, operation, values, kept := keptCall(lookups, row); kept {

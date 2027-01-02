@@ -146,11 +146,20 @@ func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing, calls m
 }
 
 // CallKey is the request key a call row of plan in run sends its call under: the key of the call
-// that its row was carried from, where the row still sends that call, else its own.
+// that its row was carried from, where the row still sends that call, else its own, which its
+// arguments and the values it sends beside them (Since.Sends) name.
 func CallKey(run string, plan int, row Row) string {
 	if row.CallKey != "" {
 		return row.CallKey
 	}
-	digest := sha256.Sum256(row.Arguments)
+	named := slices.Clone(row.Arguments)
+	if call, err := parseCall(row.Arguments); err == nil {
+		for _, value := range row.Values {
+			if _, given := call.Body[value.Name]; value.In == "body" && !given {
+				named = append(append(named, value.Name...), value.Value...)
+			}
+		}
+	}
+	digest := sha256.Sum256(named)
 	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))
 }

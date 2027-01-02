@@ -315,6 +315,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return unless(err, "the run's person can no longer make this change")
 	}
 	calls, err := goingplan.Translate(ctx, backend.Lookups, resolved)
+	if errors.Is(err, goingplan.ErrNothingShown) {
+		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
+	}
 	if err != nil {
 		return unless(err, "the approved row no longer translates to one route")
 	}
