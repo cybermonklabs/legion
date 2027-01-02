@@ -33,6 +33,17 @@ type rankWindow struct {
 	work   string
 	base   string
 	github *rankWindowGitHub
+	worker *rankWorker
+}
+
+// rankWorker is the conflict worker process that serves a window's origin. Its address outlives the
+// process, so Dispatch keeps the one DISPATCH_MERGE_WINDOW_WORKER_URL it booted with while a case
+// stops the worker or serves the origin with another build of it.
+type rankWorker struct {
+	address, binary string
+	cmd             *exec.Cmd
+	exited          chan struct{}
+	logs            *syncBuffer
 }
 
 func (w *rankWindow) origin() {
@@ -86,29 +97,34 @@ func (w *rankWindow) startWorker() string {
 	}
 	address := listener.Addr().String()
 	listener.Close()
+	w.worker = &rankWorker{address: address, logs: &syncBuffer{}}
+	t.Cleanup(func() {
+		w.stopWorker()
+		if t.Failed() {
+			t.Logf("conflict worker log:\n%s", w.worker.logs.String())
+		}
+	})
+	w.runWorker(binary)
+	return "http://" + address
+}
+
+// runWorker starts binary as the conflict worker on the address startWorker chose, with a git
+// directory of its own, since another build of the worker need not read the clones this one keeps.
+func (w *rankWindow) runWorker(binary string) {
+	t := w.t
+	worker := w.worker
 	cmd := exec.Command(binary)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MERGE_WINDOW_LISTEN=" + address,
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MERGE_WINDOW_LISTEN=" + worker.address,
 		"MERGE_WINDOW_GIT_DIR=" + t.TempDir(), "MERGE_WINDOW_ORIGIN=file://" + w.server, "MERGE_WINDOW_PARALLEL=2"}
-	logs := &syncBuffer{}
-	cmd.Stdout, cmd.Stderr = logs, logs
+	fmt.Fprintf(worker.logs, "=== conflict worker %s on %s\n", binary, worker.address)
+	cmd.Stdout, cmd.Stderr = worker.logs, worker.logs
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-exited:
-		case <-time.After(15 * time.Second):
-			_ = cmd.Process.Kill()
-			testwait.Receive(t, "the conflict worker to exit after its kill", exited)
-		}
-		if t.Failed() {
-			t.Logf("conflict worker log:\n%s", logs.String())
-		}
-	})
-	url := "http://" + address
+	worker.cmd, worker.exited, worker.binary = cmd, exited, binary
+	url := "http://" + worker.address
 	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
 		resp, err := pollClient.Get(url + "/livez")
 		if err != nil {
@@ -117,9 +133,25 @@ func (w *rankWindow) startWorker() string {
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}) {
-		t.Fatalf("the conflict worker did not serve %s:\n%s", url, logs.String())
+		t.Fatalf("the conflict worker did not serve %s:\n%s", url, worker.logs.String())
 	}
-	return url
+}
+
+// stopWorker ends the conflict worker process, so its address refuses every request until
+// runWorker starts one there again.
+func (w *rankWindow) stopWorker() {
+	worker := w.worker
+	if worker == nil || worker.cmd == nil {
+		return
+	}
+	_ = worker.cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-worker.exited:
+	case <-time.After(15 * time.Second):
+		_ = worker.cmd.Process.Kill()
+		testwait.Receive(w.t, "the conflict worker to exit after its kill", worker.exited)
+	}
+	worker.cmd = nil
 }
 
 type rankWindowPull struct {
