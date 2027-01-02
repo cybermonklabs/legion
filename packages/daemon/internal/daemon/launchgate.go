@@ -112,9 +112,27 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		if stopped {
 			return fmt.Errorf("Dispatch no longer allows the architect of %s to start: %w", c.Issue, supervise.ErrLaunchWaits)
 		}
+		var parents intake.AncestryRead
+		if native {
+			parents, err = w.readPlacementParents(ctx, *issue)
+			if err != nil {
+				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+			}
+		}
 		w.admissionWaits.Store(issue.Key, c.Token)
 		allowed, err := store.ReadOnly(ctx, w.pool, "read the architect's current local admission",
 			func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				if native {
+					current, err := w.records.Issue(ctx, tx, c.Issue)
+					if err != nil || current == nil || current.StoppedBy != "" ||
+						current.Tree != issue.Tree || current.Generation != issue.Generation || c.Tree != "" && current.Tree != c.Tree {
+						return false, err
+					}
+					stands, err := w.placementParentsCurrent(ctx, tx, *current, parents)
+					if err != nil || !stands {
+						return false, err
+					}
+				}
 				var allowed bool
 				err := tx.QueryRow(ctx, `select stopped_by = '' and (
 					not $2 or exists (select 1 from slots where issue = issues.key) or

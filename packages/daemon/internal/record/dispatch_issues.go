@@ -264,32 +264,80 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 	return seq, nil
 }
 
-func (s *Postgres) DispatchParentSeq(ctx context.Context, tx pgx.Tx, key string) (int64, error) {
-	var seq int64
-	if err := tx.QueryRow(ctx, `select parent_seq from dispatch_issues where key = $1`, key).Scan(&seq); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("read the newest Dispatch parent sequence of %s: %w", key, err)
-	}
-	return seq, nil
+type DispatchParent struct {
+	Seq    int64
+	Parent string
 }
 
-func (s *Postgres) PutDispatchParentReads(ctx context.Context, tx pgx.Tx, reads []DispatchReading) (bool, error) {
-	keys, revisions := make([]string, len(reads)), make([]int64, len(reads))
-	for i, read := range reads {
-		keys[i], revisions[i] = read.Key, read.Seq
-	}
-	var current bool
-	err := tx.QueryRow(ctx, `select not exists (
-		select 1 from unnest($1::text[], $2::bigint[]) observed(key, seq)
-		join dispatch_issues held on held.key = observed.key
-		where held.parent_seq > observed.seq
-	)`, keys, revisions).Scan(&current)
+const effectiveDispatchParentsSQL = `select requested.position,
+	coalesce(greatest(folded.parent_seq, published.seq), 0) as seq,
+	coalesce(case when published.seq > coalesce(folded.parent_seq, 0)
+		then published.parent else folded.parent end, '') as parent
+	from unnest($1::text[]) with ordinality requested(key, position)
+	left join dispatch_issues folded on folded.key = requested.key
+	left join published_dispatch_recovery_rows published on published.key = requested.key`
+
+func (s *Postgres) DispatchParent(ctx context.Context, tx pgx.Tx, key string) (DispatchParent, error) {
+	var held DispatchParent
+	err := tx.QueryRow(ctx, `select seq, parent from (`+effectiveDispatchParentsSQL+`) effective`, []string{key}).
+		Scan(&held.Seq, &held.Parent)
 	if err != nil {
-		return false, fmt.Errorf("compare the Dispatch parent readings to their recorded revisions: %w", err)
+		return DispatchParent{}, fmt.Errorf("read the effective Dispatch parent of %s: %w", key, err)
 	}
-	if !current {
-		return false, nil
+	return held, nil
+}
+
+// CheckDispatchParentReads compares a prepared chain to the current mirror without applying it.
+func (s *Postgres) CheckDispatchParentReads(ctx context.Context, tx pgx.Tx, reads []DispatchReading) (bool, error) {
+	_, current, err := s.compareDispatchParentReads(ctx, tx, reads, false)
+	return current, err
+}
+
+// PutDispatchParentReads records parent edges without counting a lifecycle event as applied.
+func (s *Postgres) PutDispatchParentReads(ctx context.Context, tx pgx.Tx, reads []DispatchReading) (DispatchParent, bool, error) {
+	return s.compareDispatchParentReads(ctx, tx, reads, true)
+}
+
+func (s *Postgres) compareDispatchParentReads(ctx context.Context, tx pgx.Tx, reads []DispatchReading, write bool) (DispatchParent, bool, error) {
+	if len(reads) == 0 {
+		return DispatchParent{}, false, nil
 	}
-	return true, s.PutDispatchIssues(ctx, tx, reads)
+	keys := make([]string, len(reads))
+	for i, read := range reads {
+		keys[i] = read.Key
+	}
+	rows, err := tx.Query(ctx, `select seq, parent from (`+effectiveDispatchParentsSQL+`) effective
+		order by effective.position`, keys)
+	if err != nil {
+		return DispatchParent{}, false, fmt.Errorf("read the effective Dispatch chain of %s: %w", reads[0].Key, err)
+	}
+	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DispatchParent, error) {
+		var parent DispatchParent
+		err := row.Scan(&parent.Seq, &parent.Parent)
+		return parent, err
+	})
+	if err != nil {
+		return DispatchParent{}, false, fmt.Errorf("read the effective Dispatch chain of %s: %w", reads[0].Key, err)
+	}
+	current := true
+	var newer []DispatchReading
+	for i, read := range reads {
+		switch {
+		case read.Seq <= 0 || held[i].Seq > read.Seq || held[i].Seq == read.Seq && held[i].Parent != read.Parent.Value:
+			current = false
+		case read.Seq > held[i].Seq:
+			if write {
+				newer = append(newer, read)
+			}
+			held[i] = DispatchParent{Seq: read.Seq, Parent: read.Parent.Value}
+		}
+	}
+	if len(newer) > 0 {
+		if err := s.PutDispatchIssues(ctx, tx, newer); err != nil {
+			return DispatchParent{}, false, err
+		}
+	}
+	return held[0], current, nil
 }
 
 func (s *Postgres) DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error) {

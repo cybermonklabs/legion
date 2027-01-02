@@ -69,7 +69,8 @@ func TestAnOlderFactOfDispatchLeavesTheNewerPriority(t *testing.T) {
 				if err := store.LockAdmission(ctx, tx); err != nil {
 					return err
 				}
-				_, err := admission.applySummary(ctx, tx, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 8, Listed: true, Status: "todo",
+				op := &operation{Admission: admission}
+				_, err := op.applySummary(ctx, tx, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 8, Listed: true, Status: "todo",
 					Title: key, Rank: "A", HandedOver: true, Resolved: older}, map[string]struct{}{key: {}}, false)
 				return err
 			}); err != nil {

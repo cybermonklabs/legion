@@ -24,6 +24,16 @@ func WithQueuedRootReads(ctx context.Context, reads map[string]intake.AncestryRe
 	return context.WithValue(ctx, queuedRootReadsKey{}, reads)
 }
 
+// QueuedParentReadsOwed returns the roots whose ancestry still needs an admission pass.
+func (a *Admission) QueuedParentReadsOwed() []string {
+	return a.leftUnadopted()
+}
+
+func (a *operation) needsParentRead(ctx context.Context, key string) bool {
+	read, tried := a.parentsRead[key]
+	return !read && (tried || a.UsesTypedAdmission(ctx, key))
+}
+
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
 	prepared, readPass := ctx.Value(queuedRootReadsKey{}).(map[string]intake.AncestryRead)
 	if err := a.applyReread(ctx, tx, prepared); err != nil {
@@ -46,12 +56,15 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		var queued []record.Issue
 		var unread []string
 		for _, issue := range issues {
-			if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" || !issue.HandedOver || issue.StoppedBy != "" || issue.Parent == nil {
+			if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Status != "todo" || !issue.HandedOver || issue.StoppedBy != "" {
 				continue
 			}
-			if taken, tried := a.parentsRead[issue.Key]; !taken &&
-				(tried || readPass || a.taskAdmission != nil || slices.Contains(retrying, issue.Key)) {
+			if a.needsParentRead(ctx, issue.Key) ||
+				!a.parentsRead[issue.Key] && (issue.Parent != nil && readPass || slices.Contains(retrying, issue.Key)) {
 				a.unadopted = append(a.unadopted, issue.Key)
+				continue
+			}
+			if issue.Parent == nil {
 				continue
 			}
 			queued = append(queued, issue)

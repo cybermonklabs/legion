@@ -801,9 +801,67 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 	return fact, fact.LabelSetByPerson(), nil
 }
 
+func (w *workflowRuntime) readPlacementParents(ctx context.Context, issue record.Issue) (intake.AncestryRead, error) {
+	row, err := w.dispatch.IssueRow(ctx, issue.Key)
+	if err != nil {
+		return intake.AncestryRead{}, err
+	}
+	if row.Key != issue.Key || row.Project != issue.Project || row.LastSeq < issue.LastDispatchSeq || row.LastSeq <= 0 {
+		return intake.AncestryRead{}, fmt.Errorf("Dispatch has not shown the current parent of %s at revision %d", issue.Key, issue.LastDispatchSeq)
+	}
+	return w.readAncestry(ctx, make(ancestry), issue.Key, issue.Project, intake.ParentKey(row.Parent), row.LastSeq), nil
+}
+
+func (w *workflowRuntime) placementParentsCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, read intake.AncestryRead) (bool, error) {
+	if !read.Complete || read.Seq < issue.LastDispatchSeq || read.Parent != intake.ParentKey(issue.Parent) ||
+		issue.Key != issue.Tree && !slices.Contains(read.Chain, issue.Tree) {
+		return false, nil
+	}
+	return w.records.CheckDispatchParentReads(ctx, tx, read.Parents)
+}
+
+func (w *workflowRuntime) checkAdmissionMoveParentage(ctx context.Context, r record.SlotReservation) error {
+	before, err := w.recordOf(ctx, r.Issue)
+	if err != nil {
+		return err
+	}
+	if before == nil || before.Tree != r.Tree || before.Generation != r.Generation || before.StoppedBy != "" {
+		return fmt.Errorf("the reservation of %s no longer matches its issue", r.Issue)
+	}
+	if before.Phase != phase.Admitted || before.Readmitted() != nil {
+		return nil
+	}
+	read, err := w.readPlacementParents(ctx, *before)
+	if err != nil {
+		return err
+	}
+	current, err := store.ReadOnly(ctx, w.pool, "check the parentage of the reserved issue before its status write", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := w.records.Issue(ctx, tx, r.Issue)
+		if err != nil || issue == nil || issue.StoppedBy != "" || issue.Tree != before.Tree || issue.Generation != before.Generation {
+			return false, err
+		}
+		var reserved bool
+		if err := tx.QueryRow(ctx, `select exists (select from admission_slot_reservations where issue = $1 and id = $2::uuid)`,
+			r.Issue, r.ID).Scan(&reserved); err != nil || !reserved {
+			return false, err
+		}
+		return w.placementParentsCurrent(ctx, tx, *issue, read)
+	})
+	if err != nil {
+		return err
+	}
+	if !current {
+		return fmt.Errorf("the reserved status write of %s waits for current Dispatch parentage", r.Issue)
+	}
+	return nil
+}
+
 func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
 	if !r.MoveToActive {
 		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
+	}
+	if err := w.checkAdmissionMoveParentage(ctx, r); err != nil {
+		return 0, err
 	}
 	if r.LocalRevision > r.Revision {
 		return moveToActive(ctx, client, r)
@@ -817,6 +875,9 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
 			if w.beforeAdmissionMove != nil {
 				if err := w.beforeAdmissionMove(ctx, asker.Issue, asker.Operation); err != nil {
+					return false, err
+				}
+				if err := w.checkAdmissionMoveParentage(ctx, r); err != nil {
 					return false, err
 				}
 			}

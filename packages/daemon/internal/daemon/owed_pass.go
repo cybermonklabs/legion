@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -193,6 +194,7 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 		return ctx, nil
 	}
 	var queued []record.Issue
+	retrying := w.admission.QueuedParentReadsOwed()
 	keys, err := store.ReadOnly(ctx, w.pool, "read the issues of the owed admission pass", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		live, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 		if err != nil {
@@ -206,7 +208,10 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 			if w.taskIssues != nil && !record.OutOfWorkflow(issue.Status) {
 				keys[issue.Key] = struct{}{}
 			}
-			if issue.Status == "todo" && issue.HandedOver && issue.StoppedBy == "" && issue.Key == issue.Tree && issue.Parent != nil {
+			first := issue.Status == "todo" || issue.Status == "in_progress" && issue.Phase == phase.Admitted
+			if first && issue.StoppedBy == "" &&
+				(issue.Key == issue.Tree && issue.HandedOver && (w.taskIssues != nil || issue.Parent != nil || slices.Contains(retrying, issue.Key)) ||
+					w.taskIssues != nil && issue.Key != issue.Tree && issue.Phase == phase.Admitted) {
 				queued = append(queued, issue)
 			}
 		}

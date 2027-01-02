@@ -2,15 +2,18 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,7 +88,7 @@ func (d *chainDispatch) ParkedLabelled(_ context.Context, project string) ([]dis
 }
 
 func shownUnder(key, status, parent string, handed bool) dispatch.Issue {
-	issue := dispatch.Issue{Key: key, Status: status, Title: key, Rank: "B", HandedOver: handed, ResolvedRepo: "acme/widgets", LastSeq: 1}
+	issue := dispatch.Issue{Key: key, Project: string(claim.ProjectOfKey(key)), Status: status, Title: key, Rank: "B", HandedOver: handed, ResolvedRepo: "acme/widgets", LastSeq: 1}
 	if parent != "" {
 		issue.Parent = &parent
 	}
@@ -135,15 +138,15 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 		{name: "a child already in its tree", recorded: []record.Issue{recordedOn(tree, tree, "in_progress"), recordedOn(child, tree, "todo")},
 			shown: []dispatch.Issue{shownUnder(parent, "backlog", tree, false), top}},
 		{name: "an unlabelled unrecorded todo", recorded: []record.Issue{recordedOn(tree, tree, "in_progress")}, unlabelled: true,
-			shown: []dispatch.Issue{shownUnder(child, "todo", parent, false), shownUnder(parent, "backlog", tree, false), top}},
+			shown: []dispatch.Issue{shownUnder(child, "todo", parent, false), shownUnder(parent, "backlog", tree, false), top}, want: []string{parent, tree}},
 		{name: "an unlabelled todo recorded as a root", recorded: []record.Issue{recordedOn(tree, tree, "in_progress"), recordedOn(child, child, "todo")}, unlabelled: true,
 			shown: []dispatch.Issue{shownUnder(child, "todo", parent, false), shownUnder(parent, "backlog", tree, false), top}},
 		{name: "a chain that ends with nothing recorded",
 			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", "", false)}, want: []string{parent}},
 		{name: "a chain that loops", recorded: []record.Issue{recordedOn(tree, tree, "in_progress")},
-			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", other, false), shownUnder(other, "backlog", parent, false)}, want: []string{parent, other}},
+			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", other, false), shownUnder(other, "backlog", parent, false)}, want: []string{parent, other}, fails: true},
 		{name: "a chain back to the issue", recorded: []record.Issue{recordedOn(tree, tree, "in_progress")},
-			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", child, false)}, want: []string{parent}},
+			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", child, false)}, want: []string{parent}, fails: true},
 		{name: "a failed read of the chain", recorded: []record.Issue{recordedOn(tree, tree, "in_progress")},
 			shown: []dispatch.Issue{shownUnder(child, "todo", parent, true), shownUnder(parent, "backlog", tree, false), top}, failing: parent, fails: true},
 	} {
@@ -171,16 +174,17 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 
 			got, err := w.prepareRepository(context.Background(), event)
 			if tc.fails {
-				if err == nil {
-					t.Fatalf("prepareRepository = %#v, want the failed read to fail the preparation", got)
+				if err != nil || got.AncestryComplete || len(got.AncestryReads) == 0 ||
+					got.AncestryReads[0].Key != child || got.AncestryReads[0].Parent.Value != parent {
+					t.Fatalf("prepareRepository = %#v, %v; want the directly observed parent without a certified chain", got, err)
 				}
 				return
 			}
 			if err != nil || !slices.Equal(got.Ancestry, tc.want) {
 				t.Fatalf("prepareRepository = %#v, %v; want Ancestry %q", got, err, tc.want)
 			}
-			if read := client.reads[parent] + client.reads[other] + client.reads[tree]; tc.unlabelled && read != 0 {
-				t.Fatalf("an unlabelled todo read its ancestors from Dispatch %d times, want none: it never queues", read)
+			if len(got.AncestryReads) != 0 && !got.AncestryComplete {
+				t.Fatalf("prepareRepository = %#v; want a complete read of the prepared chain", got)
 			}
 		})
 	}
@@ -543,7 +547,7 @@ func TestAMemberEventMovesTheMemberOutOfItsTreeOnlyWhereDispatchsCurrentChainSti
 			otherChild.Parent = new(elsewhere)
 			line := newAncestryLine(t, tree, running, recordedOn(elsewhere, elsewhere, "in_progress"), otherChild)
 			line.w.engine = line.engine
-			line.client.issues[member] = shownUnder(member, "in_progress", elsewhereChild, true)
+			line.client.issues[member] = observedUnder(member, "in_progress", elsewhereChild, 2, true)
 			if tc.current != nil {
 				row := line.client.issues[member]
 				tc.current(&row)
@@ -720,6 +724,175 @@ func TestAnAncestorsEventRereadsAQueuedRootsCurrentDispatchParent(t *testing.T) 
 		t.Fatalf("the old daemon's retry for %s has sequence=%d attempts=%d next=%v exhausted=%v, error=%v; want the original pending retry",
 			child, revision, attempts, nextAt, exhausted, err)
 	}
+}
+
+func TestAPublishedAncestorMoveFencesAQueuedRootBeforeTheMirrorFolds(t *testing.T) {
+	t.Parallel()
+	const tree, parent, cue, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214"
+	queued := recordedOn(root, root, "todo")
+	queued.Phase, queued.DispatchStatus, queued.Rank, queued.LastDispatchSeq = phase.Admitted, "todo", "B", 2
+	queued.Parent, queued.Ancestry = record.ParentOf(parent), []string{parent, cue, tree}
+	line := newAncestryLine(t, tree, parkedIn(parent, tree), queued)
+	w := line.w
+	w.dispatchProject, w.engine, w.admission = queued.Project, line.engine, line.admit
+	w.handlers = admit.Handlers(line.records, queued.Project, line.engine, line.admit)
+	line.client.issues[root] = observedUnder(root, "todo", parent, 2, true)
+	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 4, false)
+	ctx := t.Context()
+	captured, err := w.prepareRepository(ctx, intake.DispatchIssue{Key: cue, Seq: 3, Type: "issue.updated", Status: "backlog", Title: cue,
+		Rank: "B", ResolvedRepo: "acme/widgets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCatchUp(t, line.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutDispatchIssues(ctx, tx, []record.DispatchReading{
+			{Key: parent, Project: queued.Project, Seq: 4, Parent: record.Carry(tree)},
+		}); err != nil {
+			return err
+		}
+		generation, err := records.BeginDispatchRecovery(ctx, tx, queued.Project, "new parent")
+		if err != nil {
+			return err
+		}
+		if err := records.StageDispatchRecovery(ctx, tx, generation, []record.DispatchReading{
+			{Key: parent, Project: queued.Project, Seq: 5, Status: record.Carry("backlog"), Parent: record.Carry("")},
+		}); err != nil {
+			return err
+		}
+		if err := records.PublishDispatchRecovery(ctx, tx, generation); err != nil {
+			return err
+		}
+		rows, err := records.DispatchIssuesOf(ctx, tx, []string{parent})
+		if err != nil || len(rows) != 1 || rows[0].Parent != "" {
+			t.Fatalf("published recovery for %s = %+v, %v; want no parent before folding", parent, rows, err)
+		}
+		return nil
+	})
+	for range 2 {
+		if _, err := intake.ApplyFact(ctx, line.pool, "dispatch", "former-ancestor-before-fold", captured, w.handlers...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != 1 || startIntentsFor(t, line, root) != 0 {
+		t.Fatalf("a stale chain under %s took a slot or started %s: slot=%v, issue=%+v", tree, root, slotted, got)
+	}
+	if owed, paid, _ := w.admission.OwedPasses(); owed <= paid {
+		t.Fatalf("a published newer edge leaves %d passes owed and %d paid, want a reread still owed", owed, paid)
+	}
+
+	line.client.issues[parent] = observedUnder(parent, "backlog", "", 5, false)
+	applyOwed(t, w, "published-parent-read")
+	answerFixtureRank(t, line.pool, w.admission, line.client, w.handlers...)
+	if slotted, got := line.slotted(root); !slotted || got == nil || got.Tree != root || got.Generation != 1 ||
+		intake.ParentKey(got.Parent) != parent || got.LastDispatchSeq != 2 || startIntentsFor(t, line, root) != 1 {
+		t.Fatalf("after rereading the newer edge %s has slot=%v issue=%+v, want one independent start with parent %s", root, slotted, got, parent)
+	}
+}
+
+func TestAQueuedRootsNewDirectParentAndTodoSurviveAnOlderAncestorRead(t *testing.T) {
+	t.Parallel()
+	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
+	queued := recordedOn(root, root, "todo")
+	queued.Phase, queued.DispatchStatus, queued.Rank, queued.LastDispatchSeq = phase.Admitted, "todo", "B", 2
+	line := newAncestryLine(t, tree, parkedIn(parent, tree), queued)
+	w := line.w
+	w.dispatchProject, w.engine, w.admission = queued.Project, line.engine, line.admit
+	w.handlers = admit.Handlers(line.records, queued.Project, line.engine, line.admit)
+	ctx := t.Context()
+	line.client.issues[parent] = observedUnder(parent, "backlog", "", 4, false)
+	line.client.issues[root] = observedUnder(root, "todo", parent, 6, true)
+	captured, err := w.prepareRepository(ctx, intake.DispatchIssue{Key: root, Seq: 6, Type: "issue.updated", Status: "todo", Title: "Returned to todo",
+		Parent: parent, Rank: "B", HandedOver: true, StatusChanged: true, ResolvedRepo: "acme/widgets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedCatchUp(t, line.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutDispatchIssues(ctx, tx, []record.DispatchReading{
+			{Key: parent, Project: queued.Project, Seq: 5, Parent: record.Carry(tree)},
+		})
+	})
+	if _, err := intake.ApplyFact(ctx, line.pool, "dispatch", "queued-root-moved-and-returned", captured, w.handlers...); err != nil {
+		t.Fatal(err)
+	}
+	if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != 1 ||
+		intake.ParentKey(got.Parent) != parent || got.LastDispatchSeq != 6 || got.TodoMoveSeq != 6 || startIntentsFor(t, line, root) != 0 {
+		t.Fatalf("the stale chain left %s with slot=%v issue=%+v, want the new direct parent and todo without a start", root, slotted, got)
+	}
+	if owed, paid, _ := w.admission.OwedPasses(); owed <= paid {
+		t.Fatalf("a stale chain leaves %d passes owed and %d paid, want a reread still owed", owed, paid)
+	}
+
+	w.admission = admit.New(line.records, w.engine, 2, queued.Project, quietLogger())
+	w.handlers = admit.Handlers(line.records, queued.Project, w.engine, w.admission)
+	applyOwed(t, w, "stale-parent-read-after-restart")
+	if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != 1 || startIntentsFor(t, line, root) != 0 {
+		t.Fatalf("after restart an uncertified chain left %s with slot=%v issue=%+v, want no adoption or start", root, slotted, got)
+	}
+	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 5, false)
+	applyOwed(t, w, "current-parent-read-after-restart")
+	if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != tree || got.Generation != 2 ||
+		intake.ParentKey(got.Parent) != parent || got.LastDispatchSeq != 6 || startIntentsFor(t, line, root) != 1 {
+		t.Fatalf("without another event %s has slot=%v issue=%+v, want one adoption and child start in %s", root, slotted, got, tree)
+	}
+}
+
+func TestAReservedTodoDoesNotWriteUntilItsParentageRecertifies(t *testing.T) {
+	t.Parallel()
+	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
+	queued := recordedOn(root, root, "todo")
+	queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "todo", 6
+	queued.Parent = record.ParentOf(parent)
+	line := newAncestryLine(t, tree, queued)
+	w := line.w
+	w.dispatchProject = queued.Project
+	line.client.issues[root] = observedUnder(root, "todo", parent, 6, true)
+	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 4, false)
+	var reservation record.SlotReservation
+	seedCatchUp(t, line.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		var err error
+		reservation, err = records.ReserveAdmissionSlot(ctx, tx, queued, record.Slot{Issue: root, Index: 1, AdmittedAt: time.Now()}, 6, true)
+		if err != nil {
+			return err
+		}
+		return records.PutDispatchIssues(ctx, tx, []record.DispatchReading{
+			{Key: parent, Project: queued.Project, Seq: 5, Parent: record.Carry("")},
+		})
+	})
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		var body struct {
+			Status      string `json:"status"`
+			ExpectedSeq int64  `json:"expected_sequence"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil || request.Method != http.MethodPatch ||
+			request.URL.Path != "/api/v2/issues/"+root || body.Status != "in_progress" || body.ExpectedSeq != 6 {
+			t.Errorf("reservation sent %s %s with %+v (%v), want the fenced Todo write of %s", request.Method, request.URL.Path, body, err, root)
+			response.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writes.Add(1)
+		response.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(response, `{"key":%q,"status":"in_progress","last_seq":7,"admission_checked":true,"labels":["legion"]}`, root)
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err == nil || revision != 0 || writes.Load() != 0 {
+		t.Fatalf("older ancestry allowed the reserved status write: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
+	}
+	line.client.issues[parent] = observedUnder(parent, "backlog", "", 5, false)
+	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err != nil || revision != 7 || writes.Load() != 1 {
+		t.Fatalf("fresh ancestry did not allow the same reservation: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
+	}
+}
+
+func startIntentsFor(t *testing.T, line *ancestryLine, issue string) int {
+	t.Helper()
+	var starts int
+	if err := line.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2
+		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, issue, string(record.OutboxKindSupervise)).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	return starts
 }
 
 func TestAQueuedRootsNewestParentReadSurvivesBothApplyOrders(t *testing.T) {

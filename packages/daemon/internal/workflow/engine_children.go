@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -29,6 +30,9 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 // RecordChildAdmission gives a child its existing parent and tree in the admission records.
 func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (bool, error) {
 	if fact.Status != "todo" || fact.Parent == "" {
+		if fact.Status == "todo" && len(fact.AncestryReads) != 0 && !fact.AncestryComplete {
+			e.RereadOnCommit(ctx, fact.Key)
+		}
 		return false, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
@@ -38,6 +42,12 @@ func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intak
 	root, err := e.store.Issue(ctx, tx, parent.Tree)
 	if err != nil || root == nil {
 		return false, err
+	}
+	if len(fact.AncestryReads) != 0 && (!fact.AncestryComplete || !slices.Contains(fact.Ancestry, root.Key)) {
+		if !fact.HandedOver {
+			e.RereadOnCommit(ctx, fact.Key)
+		}
+		return false, nil
 	}
 	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
 	if err != nil || !live {
