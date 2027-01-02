@@ -183,7 +183,12 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		p.third = p.native.onListener(listenerClient(cipherclient.NewTokenTransport(client, nil)))
 	}
 	if len(settings.LoginNATSURLs)+len(settings.NativeLoginNATSURLs) != 0 {
-		p.logins = p.newLogins()
+		p.logins, err = p.newLogins(func(own string, paths ...string) (*cipherclient.Client, error) {
+			return tradingClient(deps.Getenv, own, paths...)
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }
@@ -255,10 +260,11 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
 // error, and so does a server of NativeNATSURLsSetting or of the test logins' two settings that
-// bus.Dial would refuse, before anything else. The test logins run from before the first dial of the
-// hub on, so that a hub which admits nobody is counted too. The session of NativeSessionSetting runs
-// beside all this from the subscription on. On the native path it says its goodbye once ctx ends,
-// for requestTimeout at most; what becomes of it ends nothing here.
+// bus.Dial would refuse, before anything else. The test logins begin before the first dial of the hub.
+// A hub that refuses everybody then ends Run before their second round, so none of them counts as a
+// repeated failure. The session of NativeSessionSetting runs beside all this from the subscription on.
+// On the native path it says its goodbye once ctx ends, for requestTimeout at most; what becomes of it
+// ends nothing here.
 func (p *Probe) Run(ctx context.Context) error {
 	p.ctx = ctx
 	nativeServers, err := p.nativeServers()

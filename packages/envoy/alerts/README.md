@@ -177,7 +177,7 @@ A heartbeat that stands says nothing of mail.
 The probe signs in anew every 30 seconds at each NATS server that its settings name, once as a session and, where it has a service token, once as a service, and closes each connection at once.
 The alert says at which `server` two of these logins in a row failed, of which `kind` (`session` or `service`), and the `reason` of the second one.
 Programs that are signed in already do not notice such a fault before their login ends, after at most ten minutes, so the alert can be the first sign of it.
-It fires within about 80 seconds of the first failed login, and closes 2 minutes after the last failed one.
+It fires within about 80 seconds of the first failed login, which comes up to 30 seconds after the fault, and closes 2 minutes after the last failed one.
 
 One server that takes no connection while another one of its setting does is no failure here, however long it lasts, because each server is away like that during its own restart.
 A server that comes back gets one login more, because it can refuse each login for a moment after its start.
@@ -194,7 +194,7 @@ Look first at the probe's last line with `"event":"login"` for that server and k
 | `not_connected` | No server of the setting takes a connection: whether they run, and whether the probe may reach them |
 | `no_token` | For `session` the secrets broker, which gave the probe no token. For `service` the probe's file with the service token |
 
-The rule's silence is no proof that logins work: a probe without these settings serves no such series, and `envoy_probe_stopped` reports a probe that has ended.
+The rule's silence is no proof that logins work: a probe without these settings serves no such series, and `envoy_probe_stopped` reports a probe that has ended, as one does that starts while its hub refuses everybody.
 A session of the new servers that the broker does not offer the native path, or to which it gives another list of projects than its login has, is not tried, and its `envoy_probe_logins_total` stands still.
 
 ## The read service's rules

@@ -33,8 +33,8 @@ type loginTry struct {
 	list, server, kind string
 	login              func(context.Context) (result string, err error)
 
-	failing, away bool
-	last          string
+	failing bool
+	last    string
 }
 
 type logins struct {
@@ -45,24 +45,33 @@ type logins struct {
 	tries  []*loginTry
 }
 
-func (p *Probe) newLogins() *logins {
+func (p *Probe) newLogins(trading func(session string, paths ...string) (*cipherclient.Client, error)) (*logins, error) {
 	l := &logins{clock: p.clock, log: p.log, out: p.out}
 	var service natscred.TokenReader
 	if p.settings.ServiceTokenFile != "" {
 		service = natscred.ServiceFile(p.settings.ServiceTokenFile, ServiceTokenFileSetting)
 	}
-	add := func(list string, urls []string, client *cipherclient.Client, mailPath string) {
-		names := serverNames(urls)
-		for i, connect := range p.loginConnects(urls) {
-			l.tries = append(l.tries, &loginTry{list: list, server: names[i], kind: LoginSession, login: sessionLogin(client, mailPath, connect)})
+	for _, list := range []struct {
+		setting, session, mailPath string
+		urls, paths                []string
+	}{
+		{setting: LoginNATSURLsSetting, session: p.settings.SessionID, urls: p.settings.LoginNATSURLs},
+		{setting: NativeLoginNATSURLsSetting, session: p.settings.NativeSessionID, mailPath: MailPathNative, urls: p.settings.NativeLoginNATSURLs, paths: []string{MailPathLegacy, MailPathNative}},
+	} {
+		if len(list.urls) == 0 {
+			continue
+		}
+		client, err := trading(list.session, list.paths...)
+		if err != nil {
+			return nil, err
+		}
+		names := serverNames(list.urls)
+		for i, connect := range p.loginConnects(list.urls) {
+			l.tries = append(l.tries, &loginTry{list: list.setting, server: names[i], kind: LoginSession, login: sessionLogin(client, list.mailPath, connect)})
 			if service != nil {
-				l.tries = append(l.tries, &loginTry{list: list, server: names[i], kind: LoginService, login: serviceLogin(service, connect)})
+				l.tries = append(l.tries, &loginTry{list: list.setting, server: names[i], kind: LoginService, login: serviceLogin(service, connect)})
 			}
 		}
-	}
-	add(LoginNATSURLsSetting, p.settings.LoginNATSURLs, p.session, "")
-	if p.native != nil {
-		add(NativeLoginNATSURLsSetting, p.settings.NativeLoginNATSURLs, p.native.client, MailPathNative)
 	}
 	var servers []string
 	for _, try := range l.tries {
@@ -71,7 +80,7 @@ func (p *Probe) newLogins() *logins {
 		}
 	}
 	l.series = newLoginSeries(p.registry, servers)
-	return l
+	return l, nil
 }
 
 func (p *Probe) loginServersAllowed() error {
@@ -221,7 +230,6 @@ func (l *logins) once(ctx context.Context, try *loginTry) (result string) {
 	if result == try.last {
 		return result
 	}
-	try.last = result
 	said, level := line{Event: "login", Server: try.server, Kind: try.kind, Result: result, At: new(l.clock.Now())}, slog.LevelInfo
 	if result != LoginAdmitted {
 		said.Detail, level = err.Error(), slog.LevelWarn
@@ -245,15 +253,14 @@ func (l *logins) countRepeated(results []string) {
 		if result == "" {
 			continue
 		}
-		away := result == LoginNotConnected
-		failed := result != LoginAdmitted && !try.away
-		if away {
+		failed := result != LoginAdmitted && try.last != LoginNotConnected
+		if result == LoginNotConnected {
 			failed = !reachable[try.list]
 		}
 		if failed && try.failing {
 			l.series.repeated.Inc(try.server, try.kind, result)
 		}
-		try.failing, try.away = failed, away
+		try.failing, try.last = failed, result
 	}
 }
 

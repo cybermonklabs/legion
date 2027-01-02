@@ -472,9 +472,9 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 // A probe with a session on the native path serves on /metrics exactly the series of its list: each
 // # TYPE line of its /metrics, and the series of each sample there that carries labels, its name and
 // labels without its value, is a line of testdata/served-series.txt, and each line of the file is one
-// it serves, from its start, before any send. A probe without that session, with either kind of
-// credential, serves the same list less that session's series. With -update the test writes the file
-// from what the first one served.
+// it serves, from its start, before any send. A probe without that session and without test logins,
+// with either kind of credential, serves the same list less the series of both. With -update the test
+// writes the file from what the first one served.
 func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	servedBy := func(options probeOptions) []string {
@@ -524,7 +524,7 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 		"broker credentials": {session: "ses_probe_series_traded", sender: "ses_probe_series_traded_sender", role: "probe-series-traded", env: tradesWith(t, ciphertokentest.NewTradeBroker(t, clock.Real()).Server.URL)},
 	} {
 		if without := servedBy(options); !slices.Equal(less, without) {
-			t.Errorf("the /metrics of the probe with %s and without that session serves\n%s\nwant the list less that session's series:\n%s", credential, strings.Join(without, "\n"), strings.Join(less, "\n"))
+			t.Errorf("the /metrics of the probe with %s, without that session and without test logins serves\n%s\nwant the list less the series of both:\n%s", credential, strings.Join(without, "\n"), strings.Join(less, "\n"))
 		}
 	}
 }

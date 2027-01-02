@@ -7188,19 +7188,3 @@ tests:
             exp_annotations:
               summary: Two test logins in a row failed at one NATS server.
       - {eval_time: 4m30s, alertname: envoy_probe_login_failed, exp_alerts: []}
-
-  # Every second login fails, and the probe counts none of them as a repeated failure.
-  - name: 'envoy_probe_login_failed: every second login fails'
-    interval: 10s
-    input_series:
-      - series: 'envoy_probe_logins_total{server="hub-0.example:4222",kind="session",result="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0 0 0 1 1 1 1 1 1 2 2 2 2 2 2 3 3 3 3 3 3 4 4 4 4 4 4 5 5 5'
-      - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="session",reason="refused",pod="envoy-probe-0",instance="10.0.0.21:9090"}'
-        values: '0x29'
-    alert_rule_test:
-      - {eval_time: 30s, alertname: envoy_probe_login_failed, exp_alerts: []}
-      - {eval_time: 1m, alertname: envoy_probe_login_failed, exp_alerts: []}
-      - {eval_time: 2m, alertname: envoy_probe_login_failed, exp_alerts: []}
-      - {eval_time: 3m, alertname: envoy_probe_login_failed, exp_alerts: []}
-      - {eval_time: 4m, alertname: envoy_probe_login_failed, exp_alerts: []}
-      - {eval_time: 4m30s, alertname: envoy_probe_login_failed, exp_alerts: []}

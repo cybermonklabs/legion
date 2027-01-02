@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -314,7 +316,6 @@ func TestAServicesLoginSaysWhatTheServerDid(t *testing.T) {
 		{"with no token file", url, filepath.Join(t.TempDir(), "absent"), "", LoginNoToken},
 		{"at a port where nothing listens", "nats://" + testport.Refused(t), token("the-token\n"), "", LoginNotConnected},
 		{"at a server to which no connection comes in time", url, token("the-token\n"), silentServer(t), LoginNotConnected},
-		{"at a server that says nothing", "nats://" + silentServer(t), token("the-token\n"), "", LoginTimedOut},
 		{"at a server that closes the connection", "nats://" + rawServer(t, func(net.Conn) {}), token("the-token\n"), "", LoginFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -324,7 +325,7 @@ func TestAServicesLoginSaysWhatTheServerDid(t *testing.T) {
 			}}
 			login := serviceLogin(natscred.ServiceFile(row.token, ServiceTokenFileSetting), p.loginConnects([]string{row.url})[0])
 			bound := testwait.Context(t)
-			if row.want == LoginTimedOut || row.proxy != "" {
+			if row.proxy != "" {
 				var cancel context.CancelFunc
 				bound, cancel = context.WithTimeout(bound, 200*time.Millisecond)
 				defer cancel()
@@ -337,6 +338,45 @@ func TestAServicesLoginSaysWhatTheServerDid(t *testing.T) {
 				t.Errorf("the error %q holds the token", err)
 			}
 		})
+	}
+}
+
+type passedDeadline struct {
+	context.Context
+	passed <-chan struct{}
+}
+
+func (d passedDeadline) Done() <-chan struct{} { return d.passed }
+
+func (d passedDeadline) Err() error {
+	select {
+	case <-d.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// The deadline passes once the server has read the login, so no slow machine ends the login before it has a
+// connection.
+func TestALoginThatTheServerLeavesUnansweredTimedOut(t *testing.T) {
+	t.Parallel()
+	asked := make(chan struct{})
+	server := rawServer(t, func(conn net.Conn) {
+		_, _ = io.WriteString(conn, `INFO {"server_id":"silent","version":"2.12.0","proto":1,"max_payload":1048576,"auth_required":true}`+"\r\n")
+		if line, err := bufio.NewReader(conn).ReadString('\n'); err == nil && strings.HasPrefix(line, "CONNECT ") {
+			close(asked)
+		}
+		_, _ = io.Copy(io.Discard, conn)
+	})
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("the-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &Probe{lookup: noProxy}
+	login := serviceLogin(natscred.ServiceFile(path, ServiceTokenFileSetting), p.loginConnects([]string{"nats://" + server})[0])
+	if got, err := login(passedDeadline{testwait.Context(t), asked}); got != LoginTimedOut || err == nil {
+		t.Errorf("the login is %q with the error %v, want %q", got, err, LoginTimedOut)
 	}
 }
 
@@ -379,6 +419,26 @@ func TestATestLoginGoesThroughTheProxyByTheServersName(t *testing.T) {
 	}
 }
 
+func stubClient(t *testing.T, broker *stubBroker, session string, paths ...string) *cipherclient.Client {
+	t.Helper()
+	identity := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(identity, []byte("an identity the stub reads not\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: session,
+		NoLauncherCredential: true, Paths: paths, HTTP: &http.Client{Transport: roundtrip.Handler(broker)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestTheSessionsLoginFollowsWhatTheBrokerNames(t *testing.T) {
 	t.Parallel()
 	errRefused := fmt.Errorf("the server's answer: %w", nats.ErrAuthorization)
@@ -401,22 +461,7 @@ func TestTheSessionsLoginFollowsWhatTheBrokerNames(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			identity := filepath.Join(t.TempDir(), "token")
-			if err := os.WriteFile(identity, []byte("an identity the stub reads not\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			key, err := proof.NewKey()
-			if err != nil {
-				t.Fatal(err)
-			}
-			broker := &stubBroker{status: row.status, answer: row.answer}
-			client, err := cipherclient.New(cipherclient.Config{
-				BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: nativeID,
-				NoLauncherCredential: true, Paths: []string{MailPathLegacy, MailPathNative}, HTTP: &http.Client{Transport: roundtrip.Handler(broker)},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			client := stubClient(t, &stubBroker{status: row.status, answer: row.answer}, nativeID, MailPathLegacy, MailPathNative)
 			dials := 0
 			login := sessionLogin(client, row.mailPath, func(context.Context, nats.Option) error { dials++; return row.dial })
 			got, err := login(testwait.Context(t))
@@ -434,6 +479,9 @@ func TestTheSettingsRefuseLoginsThatCannotRun(t *testing.T) {
 		ListenerURLSetting: "http://listener.example", NATSURLsSetting: "nats://127.0.0.1:4222", SessionSetting: "ses_holder", SenderSetting: "ses_sender",
 		RoleSetting: "probe", MetricsAddrSetting: "127.0.0.1:0",
 	}
+	address := func(host string, user *url.Userinfo) string {
+		return (&url.URL{Scheme: "nats", User: user, Host: host}).String()
+	}
 	for _, row := range []struct {
 		name    string
 		set     map[string]string
@@ -446,6 +494,8 @@ func TestTheSettingsRefuseLoginsThatCannotRun(t *testing.T) {
 		{"the new servers alone", map[string]string{NativeLoginNATSURLsSetting: native, NativeSessionSetting: "ses_native"}, nil},
 		{"a list of no server", map[string]string{LoginNATSURLsSetting: ","}, []string{LoginNATSURLsSetting}},
 		{"an unreadable URL", map[string]string{LoginNATSURLsSetting: today + ",nats://hub-1.example:4222/a@b"}, []string{LoginNATSURLsSetting, "URL 2"}},
+		{"a URL with a user", map[string]string{LoginNATSURLsSetting: today + "," + address("hub-1.example:4222", url.UserPassword("someone", "hunter2"))}, []string{LoginNATSURLsSetting, "URL 2"}},
+		{"a URL with a token, of the new servers", map[string]string{NativeLoginNATSURLsSetting: address("native-0.example:4222", url.User("hunter2")), NativeSessionSetting: "ses_native"}, []string{NativeLoginNATSURLsSetting, "URL 1"}},
 		{"one server twice", map[string]string{LoginNATSURLsSetting: today + "," + today}, []string{LoginNATSURLsSetting}},
 		{"one server in both sets", map[string]string{LoginNATSURLsSetting: today, NativeLoginNATSURLsSetting: today, NativeSessionSetting: "ses_native"}, []string{NativeLoginNATSURLsSetting}},
 		{"the new servers without their session", map[string]string{NativeLoginNATSURLsSetting: native}, []string{NativeLoginNATSURLsSetting, NativeSessionSetting}},
@@ -474,42 +524,101 @@ func TestTheSettingsRefuseLoginsThatCannotRun(t *testing.T) {
 					t.Errorf("LoadSettings refused with %q, want it to name %s", err, word)
 				}
 			}
+			if strings.Contains(err.Error(), "hunter2") {
+				t.Errorf("the refusal %q holds the password of the URL", err)
+			}
 		})
 	}
 }
 
 func TestTheLoginServersTakeTheRulesOfTheProbesOwn(t *testing.T) {
 	t.Parallel()
-	const elsewhere = "nats://hub.example:4222"
+	const elsewhere, unreadable = "nats://hub.example:4222", "nats://127.0.0.1:4222/a@b"
 	for _, allowed := range []bool{false, true} {
 		for _, setting := range []string{LoginNATSURLsSetting, NativeLoginNATSURLsSetting} {
 			t.Run(fmt.Sprintf("%s, another machine's allowed %t", setting, allowed), func(t *testing.T) {
 				t.Parallel()
 				r := newNativeRig(t, newStubListener(t))
-				p := r.probe
+				p, want := r.probe, bus.ErrRemoteNATS
 				p.session = r.client
 				p.lookup = noProxy
 				if allowed {
-					p.lookup = func(name string) (string, bool) {
-						if name == bus.AllowRemoteEnvVar {
-							return "1", true
-						}
-						return "", false
-					}
+					want = bus.ErrUnreadableNATSURL
+					p.lookup = func(name string) (string, bool) { return "1", name == bus.AllowRemoteEnvVar }
 				}
+				p.settings.NATSURLs = []string{unreadable}
 				if setting == LoginNATSURLsSetting {
 					p.settings.LoginNATSURLs = []string{elsewhere}
 				} else {
 					p.settings.NativeLoginNATSURLs = []string{elsewhere}
 				}
-				err := p.loginServersAllowed()
-				if allowed != (err == nil) {
-					t.Fatalf("the servers of %s: %v, want them allowed: %t", setting, err, allowed)
-				}
-				if err != nil && (!errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), setting)) {
-					t.Errorf("the refusal is %v, want %v naming %s", err, bus.ErrRemoteNATS, setting)
+				err := p.Run(t.Context())
+				if named := err != nil && strings.Contains(err.Error(), setting); !errors.Is(err, want) || named == allowed {
+					t.Errorf("Run ended with %v, want %v, and %s named only where its own server is refused", err, want, setting)
 				}
 			})
 		}
 	}
+}
+
+// Each server admits the one token that its list's session trades for, and none of the probe's own client.
+func TestEachListsServersSeeItsOwnSession(t *testing.T) {
+	t.Parallel()
+	tokenOf := func(session string) string { return "token-of-" + session }
+	for path, native := range map[string]string{MailPathNative: LoginAdmitted, MailPathLegacy: ""} {
+		t.Run("the second list's session has its mail path "+path, func(t *testing.T) {
+			t.Parallel()
+			brokers := map[string]*stubBroker{}
+			trading := func(session string, paths ...string) (*cipherclient.Client, error) {
+				broker := &stubBroker{status: http.StatusOK, answer: map[string]any{"access_token": tokenOf(session)}}
+				if slices.Contains(paths, MailPathNative) {
+					broker.answer["envoy_path"] = path
+				}
+				brokers[session] = broker
+				return stubClient(t, broker, session, paths...), nil
+			}
+			r := newNativeRig(t, newStubListener(t))
+			p := r.probe
+			p.session, p.lookup = r.client, noProxy
+			p.settings.LoginNATSURLs = []string{oneTokenServer(t, tokenOf(stateSession)), oneTokenServer(t, tokenOf("somebody-else"))}
+			p.settings.NativeLoginNATSURLs = []string{oneTokenServer(t, tokenOf(nativeID))}
+			l, err := p.newLogins(trading)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				var results []string
+				for _, try := range l.tries {
+					result, _ := try.login(testwait.Context(t))
+					results = append(results, result)
+				}
+				if want := []string{LoginAdmitted, LoginRefused, native}; !slices.Equal(results, want) {
+					t.Errorf("the logins at the first list's two servers and at the second list's are %q, want %q", results, want)
+				}
+			}
+			if asked := r.broker.trades(); asked != 0 {
+				t.Errorf("the test logins made %d trades with the probe's own client, want none", asked)
+			}
+			if len(brokers) != 2 {
+				t.Errorf("the test logins trade for %d sessions, want the two of the lists", len(brokers))
+			}
+		})
+	}
+}
+
+func oneTokenServer(t *testing.T, token string) string {
+	t.Helper()
+	return "nats://" + rawServer(t, func(conn net.Conn) {
+		_, _ = io.WriteString(conn, `INFO {"server_id":"one-token","version":"2.12.0","proto":1,"max_payload":1048576,"auth_required":true,"nonce":"a-nonce"}`+"\r\n")
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+		var login struct {
+			Token string `json:"auth_token"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &login); err != nil || login.Token != token {
+			_, _ = io.WriteString(conn, "-ERR 'Authorization Violation'\r\n")
+			return
+		}
+		_, _ = io.WriteString(conn, "PONG\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+	})
 }

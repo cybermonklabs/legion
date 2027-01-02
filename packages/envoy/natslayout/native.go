@@ -87,8 +87,8 @@ var nativeWhys = map[string]string{
 		"of the server can be aimed at another session.",
 	ProgramsAccount: "Every program that follows topics under its own name, with the read service's half of what crosses for a session. " +
 		"It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.",
-	ClientsAccount: "The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and " +
-		"the audit reader. What the read service and the role service send goes through the services that the accounts of the sessions, " +
+	ClientsAccount: "The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads, " +
+		"the audit reader and the delivery probe's test login as a service. What the read service and the role service send goes through the services that the accounts of the sessions, " +
 		"of the programs and of the move tool offer, which carry no answer of " +
 		"the server. What Dispatch sends for the live view crosses as streams, which can carry one.",
 	CatchupStoreAccount: "The read service's login for its stores alone, since a login that also answered sessions could aim a store's " +

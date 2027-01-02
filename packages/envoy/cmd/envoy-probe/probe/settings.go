@@ -163,6 +163,11 @@ func (s *Settings) loadLogins(value func(string) string) error {
 		if len(urls) == 0 {
 			return fmt.Errorf("%s is set and names no server: give the NATS URL of each server, comma separated, or leave it empty", list.setting)
 		}
+		for i, server := range natsurl.Named(urls) {
+			if parsed, err := url.Parse(server); err == nil && parsed.User != nil {
+				return fmt.Errorf("%s: URL %d carries a user or a token: a test login signs in with the broker's token or the service's, so give the server's address alone", list.setting, i+1)
+			}
+		}
 		for _, name := range serverNames(urls) {
 			if named[name] {
 				return fmt.Errorf("%s names a server that is named already: the test logins of a server are counted under its name, so name each server once in %s and %s", list.setting, LoginNATSURLsSetting, NativeLoginNATSURLsSetting)
