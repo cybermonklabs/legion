@@ -531,3 +531,31 @@ func keptGone(t *testing.T, checked string) {
 		}
 	}
 }
+
+func TestLegionGhLegionHelpGivesTheExactRateLimitRead(t *testing.T) {
+	t.Parallel()
+	stub := filepath.Join(t.TempDir(), "gh")
+	if err := execfile.Write(stub, []byte("#!/bin/sh\nprintf 'gh %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := legionGhOver(t, stub, nil, "api", "rate_limit"); got.gh != "gh api rate_limit\n" {
+		t.Fatalf("legion gh api rate_limit = exit %d, stderr %q, and the stand-in recorded %q; want its one start recorded, so that an empty record below means gh never started", got.code, got.stderr, got.gh)
+	}
+	helped := func(t *testing.T, how string, code int, stdout, stderr string) {
+		t.Helper()
+		if code != 0 || stdout != "" || !strings.Contains(stderr, "\n  gh api rate_limit\n") ||
+			!strings.Contains(stderr, "Any other form is an ordinary call") || !strings.Contains(stderr, "option, header or path prefix") {
+			t.Errorf("legion gh legion-help %s = exit %d, stdout %q, stderr %q; want exit 0 and, on standard error, the exact rate-limit read `gh api rate_limit` on its own line and that any other form, with an added option, header or path prefix, is an ordinary call", how, code, stdout, stderr)
+		}
+	}
+	got := legionGhOver(t, stub, nil, "legion-help")
+	helped(t, "with LEGION_GH_PATH set", got.code, got.stdout, got.stderr)
+	if got.gh != "" || got.checked != "" {
+		t.Errorf("legion gh legion-help with LEGION_GH_PATH set started gh as %q and the shared check as %q; want neither started", got.gh, got.checked)
+	}
+	code, stdout, stderr := legionGh(t, map[string]string{}, "legion-help")
+	helped(t, "with no LEGION_GH_PATH", code, stdout, stderr)
+	if code, _, stderr := legionGh(t, map[string]string{}, "--help"); code != 0 || !strings.Contains(stderr, "legion gh legion-help") {
+		t.Errorf("legion gh --help with no LEGION_GH_PATH = exit %d, stderr %q; want its usage to name legion gh legion-help", code, stderr)
+	}
+}

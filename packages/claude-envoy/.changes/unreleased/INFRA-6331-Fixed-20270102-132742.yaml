@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The Codex implementer's `legion` tool description again tells a task that opens or reuses a pull
+  request to give `pull_request` in its report, with `repository`, `number`, `repository_id` from
+  GitHub's `base.repo.id` and `pull_id` from `id`. It now also says to repeat the same call once
+  when the response is lost.
+time: 2027-01-02T13:27:42Z
+custom:
+    Issue: INFRA-6331

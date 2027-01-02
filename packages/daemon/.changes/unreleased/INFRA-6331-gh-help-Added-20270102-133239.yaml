@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `legion gh legion-help` (`gh legion-help` in a pod) prints the exact rate-limit read,
+  `gh api rate_limit`, also where `LEGION_GH_PATH` is set. It says that any other form, for example
+  one with an added option, header or path prefix, is an ordinary call. Legion answers it without
+  starting gh, and the usage of `legion gh` names it.
+time: 2027-01-02T13:32:39Z
+custom:
+    Issue: INFRA-6331

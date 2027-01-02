@@ -72,7 +72,7 @@
 - **Report your current attempt.** Name the required inputs you used, including indirect inputs at their revisions in their own repositories. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: no -->
 - **Report your current attempt.** When the role instructions call for completion, report as the end of your task's text says. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: yes -->
   Give the fields that the description of `handoff_complete` asks of your kind of task, and a head only where it asks for one. <!-- task_by_command: no -->
-  Report once. If its answer is lost, send the identical report once more. Otherwise send it again only after a refusal or when told to, and change it only after a refusal. Keep any new prose in it to one paragraph of up to 1,000 characters, of facts not recorded elsewhere.
+  Report once. If its answer is lost, send the identical report once more. Otherwise resend or correct it only as a refusal or your report's instructions say, or when told to. Keep any new prose in it to one paragraph of up to 1,000 characters, of facts not recorded elsewhere.
 - **On a refused report,** follow the refusal. If the attempt was replaced or stopped, read the issue's steps with `dispatch steps` before acting again. <!-- task_by_command: yes -->
 - **Wakes.** Wait for the result's wake. Do not poll or sleep, except in the shell wait for a claimed log or artifact copy under **CI reads**. You can also sleep in the shell in the rate-limit wait under **GitHub App budget**. <!-- task_by_command: no -->
 - **Wakes.** Wait for the result's wake. Do not poll. Sleep in the shell only in a wait that these instructions name. <!-- task_by_command: yes -->
@@ -125,7 +125,7 @@
   The wait lasts at least 60 s from the answer.
   If the answer has a `Retry-After` header, the wait also lasts until that time.
   If a budget shows 0 remaining, in the answer or in the rate-limit read, the wait also lasts until its reset.
-  The rate-limit read is one `gh api` read of GitHub's `rate_limit` endpoint, in the form `gh api --help` gives for an endpoint. Add no option, header or path prefix: `legion gh` takes only that bare call as the rate-limit read, and any other form is an ordinary call.
+  The rate-limit read has one exact form, which `gh legion-help` gives. Any other form is an ordinary call, under the rules for ordinary calls.
   It prints each budget's remaining calls and reset, for the issue owner's installation only.
   It spends no hourly budget, but GitHub can count it toward a secondary limit.
   An answer that starts a wait, and whose own error message has the words `API rate limit` and `exceeded`, is a primary refusal.

@@ -25,11 +25,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce; legion gh " + ghLegionHelpCommand + " gives the exact rate-limit read)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	if len(args) > 0 && args[0] == "wait-ci" {
 		return runGhWaitCI(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == ghLegionHelpCommand {
+		fmt.Fprint(stderr, ghLegionHelp())
+		return 0
 	}
 	return runGhWithPolicy(ctx, args, stdout, stderr, nil)
 }

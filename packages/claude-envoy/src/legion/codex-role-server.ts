@@ -21,6 +21,7 @@ import {
   executePhaseOp,
   phaseOpParameters,
   pluginBuildOf,
+  PULL_REQUEST_REPORT_RULE,
   replayPendingTaskReports,
   taskReportWaitPublisher,
 } from "@legion/pi-shared/legion-phase-ops"
@@ -82,8 +83,10 @@ const tool = {
     "Use prepare_working_copy to open your assigned branch. Use the returned workspace when preparation succeeds. Follow the role's recovery instructions when it fails. " +
     "Pass from when the task names a branch's starting revision, or base and merged_head when it names the merge a next change starts from. " +
     "Call handoff_complete with a summary and the implementation report as JSON text after pushing the commit you name in head on the assigned branch. " +
-    "Open or reuse a pull request only when the assignment calls for one. Give the exact pushed head and omit pull_request when the assignment calls only for a push. A refused completion moves nothing. " +
-    "Follow its remedy and retry only when the response tells you to. " +
+    "Open or reuse a pull request only when the assignment calls for one. Give the exact pushed head and omit pull_request when the assignment calls only for a push. " +
+    PULL_REQUEST_REPORT_RULE +
+    "A refused completion moves nothing. " +
+    "Follow its remedy and retry only when the response tells you to. If the response is lost, repeat the same call once. " +
     "Use request_backward_move to request an earlier phase of your own task. " +
     "Use declare_wait to tell the daemon what you are waiting on and when to wake you. " +
     "Use ready_for_update for the round named in the daemon's pod update message after pushing your work. " +

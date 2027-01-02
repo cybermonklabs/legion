@@ -16,6 +16,7 @@ import { RUN_REPORT_PULL_IDENTITY_UNAVAILABLE } from "@legion/envoy-client/dispa
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration"
 import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
+import { PULL_REQUEST_REPORT_RULE } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -718,8 +719,10 @@ Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_
       ).rejects.toThrow(`workspace stands on, ${head}`)
       expect(calls).toEqual([])
       const listed = await client.listTools()
-      expect(listed.tools.find((tool) => tool.name === "legion")?.description).toContain(
-        "Open or reuse a pull request only when the assignment calls for one",
+      const description = listed.tools.find((tool) => tool.name === "legion")?.description
+      expect(description).toContain("Open or reuse a pull request only when the assignment calls for one")
+      expect(description, "the Codex description lacks the shared pull request report rule").toContain(
+        PULL_REQUEST_REPORT_RULE,
       )
       const answer = await client.callTool({
         name: "legion",

@@ -21,6 +21,7 @@ import {
   PhaseOpArguments,
   type PhaseOpRuntime,
   phaseOpParameters,
+  PULL_REQUEST_REPORT_RULE,
   replayPendingTaskReports,
 } from "./legion-phase-ops";
 
@@ -1638,6 +1639,15 @@ test("the description sets the host's texts before and after handoff_complete's 
   const tool = placed.lastIndexOf(publish);
   expect(tool, "the Envoy publish tool is not named after `after`").toBeGreaterThan(later);
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
+});
+
+test("the shared pull request report rule names each report field and its GitHub source, and the description carries it", () => {
+  for (const name of ["pull_request", "report", "repository", "number", "repository_id", "pull_id", "base.repo.id", "id"]) {
+    expect(PULL_REQUEST_REPORT_RULE, `the rule does not name \`${name}\``).toContain(`\`${name}\``);
+  }
+  expect(PULL_REQUEST_REPORT_RULE).toMatch(/`repository_id` from `base\.repo\.id`/);
+  expect(PULL_REQUEST_REPORT_RULE).toMatch(/`pull_id` from `id`/);
+  expect(legionToolDescription({ envoyPublish: "envoy_publish" })).toContain(PULL_REQUEST_REPORT_RULE);
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {

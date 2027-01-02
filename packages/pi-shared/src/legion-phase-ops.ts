@@ -161,6 +161,14 @@ const reportPullRequest = /* @__PURE__ */ lazySchema("reportPullRequest", () =>
 
 const PULL_REQUEST_FIELDS = `The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: ${COMMIT_ID_RULE_WORDS}.`;
 
+/**
+ * How a task that opened or reused a pull request names it in its report. Each runtime's
+ * `legion` tool description carries this text: a Codex worker's description is its own, and no
+ * role line gives it.
+ */
+export const PULL_REQUEST_REPORT_RULE =
+  "When your task opens or reuses a pull request, include `pull_request` in the JSON `report`. From GitHub's answer, give its `repository`, `number`, `repository_id` from `base.repo.id` and `pull_id` from `id`. ";
+
 const SHOWN_FIELD_NAME = /^[A-Za-z_]{1,24}$/;
 const SHOWN_FIELD_NAMES_MAX = 5;
 
@@ -520,7 +528,7 @@ export function legionToolDescription(host: {
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
-    "When you open or reuse a pull request for a bound task, include `pull_request` in the JSON `report`. From GitHub's answer, give its `repository`, `number`, `repository_id` from `base.repo.id` and `pull_id` from `id`. " +
+    PULL_REQUEST_REPORT_RULE +
     "Put no `head` in `pull_request`: the report's own `head` names the commit. `task_report.pull_request` does not carry your pull request. " +
     "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +
