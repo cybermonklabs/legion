@@ -10,6 +10,7 @@ const usage = `agent-rollout-staging.ts: the calls of agent-rollout.sh on stagin
   agent-rollout-staging.ts hold on|off ISSUE
   agent-rollout-staging.ts restart AGENT N
   agent-rollout-staging.ts records AGENT DIR
+  agent-rollout-staging.ts lose ISSUE
   agent-rollout-staging.ts work ISSUE
   agent-rollout-staging.ts agents ISSUE...
   agent-rollout-staging.ts --self-test
@@ -329,7 +330,7 @@ async function call([verb, ...words]: string[]): Promise<unknown> {
       return;
     }
     case "lose":
-      throw new Error("the account of staging cannot write into the daemon's database");
+      return staging(one, "project", "roles", "set", "--lose", one);
     case "work": {
       const work = (await staging(one, "read", one, "work")) as Work;
       return named(
