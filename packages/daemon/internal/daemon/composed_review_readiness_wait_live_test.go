@@ -235,7 +235,10 @@ func (r *reviewWaitRound) stillBlocked(when string) {
 // 30 minutes ahead, and the daemon's outbox runs on a test clock. A minute before T nothing is
 // sent; a minute after T one message goes to the architect's own session and Dispatch ends the
 // wait at its deadline; at 4T there is still that one message. Through all of it there is no new
-// session, the controller hears nothing, and the review stays blocked.
+// session, the controller hears nothing, and the review stays blocked. Then, on the same issue,
+// pull, head H and authored pass, the architect ends its own task, GitHub answers the pull's
+// readiness with the checks of another commit and the round stays open; GitHub answers at H and
+// the round ends: the owner accepts at H and the protected merge of H runs once.
 //
 //nolint:paralleltest // The composed fixture sets its broker and database environment.
 func TestComposedReviewReadinessWaitLive(t *testing.T) {
@@ -386,6 +389,11 @@ func TestComposedReviewReadinessWaitLive(t *testing.T) {
 	time.Sleep(time.Second)
 	reading("at 4T", 1)
 	r.mark("the reading at 4T")
+
+	r.ownerReport("the architect's own task", "review-wait-steer-report", steering.Attempt, steering.Launch, steering.BindingID,
+		report.Facts{Summary: "The review readiness wait is handled", Verdict: "pass"})
+	r.refusesOtherRevision()
+	r.mergesAtH()
 }
 
 // TestComposedReviewReadinessMergeLive holds the same review round until GitHub's readiness of the
@@ -398,8 +406,13 @@ func TestComposedReviewReadinessWaitLive(t *testing.T) {
 //nolint:paralleltest // The composed fixture sets its broker and database environment.
 func TestComposedReviewReadinessMergeLive(t *testing.T) {
 	r := newReviewWaitRound(t, "review-pass-ci-ok-merge", false)
-	f, issue, pull := r.f, r.issue.Key, r.pull
+	r.refusesOtherRevision()
+	r.mergesAtH()
+}
 
+func (r *reviewWaitRound) refusesOtherRevision() {
+	t, f, pull := r.t, r.f, r.pull
+	t.Helper()
 	r.otherRevision.Store(true)
 	f.reviewPassChecks(r.listener, pull, []composedReviewCheck{{name: "ci-ok", state: "completed", conclusion: "success", id: 831}})
 	f.reviewPassGitHubReview(r.listener, pull, "submitted", composedPersonReview(pull.head, "approved", 814))
@@ -421,7 +434,11 @@ func TestComposedReviewReadinessMergeLive(t *testing.T) {
 		t.Fatalf("the pass at %s ended the round on readiness with the checks of %s: %s", pull.head, reviewWaitOtherRevision, premature)
 	}
 	r.mark("readiness with the checks of another commit")
+}
 
+func (r *reviewWaitRound) mergesAtH() {
+	t, f, issue, pull := r.t, r.f, r.issue.Key, r.pull
+	t.Helper()
 	r.otherRevision.Store(false)
 	f.reviewPassGitHubReview(r.listener, pull, "submitted", composedPersonReview(pull.head, "approved", 815))
 	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to confirm the readiness of the pull at H", func() bool {
@@ -434,24 +451,13 @@ func TestComposedReviewReadinessMergeLive(t *testing.T) {
 	}
 	frame := f.observeOwnerAcceptance("review-wait-owner-start", pull, r.authored, r.prompts)
 	r.mark("the owner's start after readiness at H")
-	client, session := f.architectClient(composedTeam{rig: f.home, issue: issue})
 	launch := frame.TaskLaunch
 	binding, err := composedReportBinding(frame.Message, composedWorkerStart{Attempt: launch.Attempt, Launch: launch.Launch})
 	if err != nil {
 		t.Fatal(err)
 	}
-	submission := report.Submission{Launch: launch.Launch, BindingID: binding,
-		Facts: report.Facts{Summary: "Accept the reviewed change", Commit: pull.head, Verdict: "pass"}}
-	key, err := dispatch.ForwardReportKey(issue, launch.Attempt, submission)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := f.callKeyedWith(client, "review-wait-owner-acceptance", http.MethodPut, "/api/v2/issues/"+issue+"/runs/"+launch.Attempt+"/reports",
-		key, submission, http.StatusOK)
-	var accepted report.Receipt
-	if err := json.Unmarshal(answer, &accepted); err != nil || !accepted.ForLaunch(issue, launch.Attempt, launch.Launch, session) {
-		t.Fatalf("the owner's acceptance was answered %s (%v)", answer, err)
-	}
+	r.ownerReport("the owner's acceptance", "review-wait-owner-acceptance", launch.Attempt, launch.Launch, binding,
+		report.Facts{Summary: "Accept the reviewed change", Commit: pull.head, Verdict: "pass"})
 	frame.stream.send(shimwire.AgentEnd{})
 	frame.stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
 
@@ -469,8 +475,42 @@ func TestComposedReviewReadinessMergeLive(t *testing.T) {
 	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to close "+issue+" after its protected merge", func() bool {
 		return f.readClose("review-wait-closed", issue).State == "closed"
 	})
+	var mergers []string
+	for _, raw := range r.read("review-wait-merged-once").workflow.Attempts {
+		var attempt struct {
+			ID       string            `json:"id"`
+			Task     string            `json:"task"`
+			Launches []json.RawMessage `json:"launches"`
+		}
+		if err := json.Unmarshal(raw, &attempt); err != nil {
+			t.Fatalf("decode an attempt of %s: %v", issue, err)
+		}
+		if strings.HasPrefix(attempt.Task, "generated/merger/") {
+			mergers = append(mergers, fmt.Sprintf("attempt %s launched %d times", attempt.ID, len(attempt.Launches)))
+		}
+	}
+	if want := fmt.Sprintf("attempt %s launched 1 times", merger.start.Attempt); len(mergers) != 1 || mergers[0] != want {
+		t.Fatalf("the protected merge of pull %d at %s ran as %q, want it once: %s", pull.number, pull.head, mergers, want)
+	}
 	r.mark("the close")
 	f.finish([]composedWorkerStart{r.work.start, r.reviewer.start, merger.start}, []report.Receipt{r.implementation, r.authored, merged})
+}
+
+func (r *reviewWaitRound) ownerReport(what, label, attempt string, launch uint64, binding string, facts report.Facts) report.Receipt {
+	t, f, issue := r.t, r.f, r.issue.Key
+	t.Helper()
+	client, session := f.architectClient(composedTeam{rig: f.home, issue: issue})
+	submission := report.Submission{Launch: launch, BindingID: binding, Facts: facts}
+	key, err := dispatch.ForwardReportKey(issue, attempt, submission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := f.callKeyedWith(client, label, http.MethodPut, "/api/v2/issues/"+issue+"/runs/"+attempt+"/reports", key, submission, http.StatusOK)
+	var receipt report.Receipt
+	if err := json.Unmarshal(answer, &receipt); err != nil || !receipt.ForLaunch(issue, attempt, launch, session) {
+		t.Fatalf("%s was answered %s (%v)", what, answer, err)
+	}
+	return receipt
 }
 
 func reviewWaitOtherRollup(value any, head string, checks []any) bool {
