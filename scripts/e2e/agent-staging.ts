@@ -1413,7 +1413,7 @@ function recordsIn(files: [string, string][]) {
   };
   return {
     older:
-      textOf("saved conversation", /\/claude\/projects\/.*\.jsonl$/) +
+      textOf("saved conversation", /\/claude\/projects\/(?:.*\/)?[^./][^/]*\.jsonl$/) +
       textOf("record file of the older plugin", /\/envoy-host-records-[^/]*\.ndjson$/),
     launcher: textOf("journal of the launcher", /\/agent\/journal\/state\.json$/),
   };
@@ -3321,6 +3321,9 @@ async function selfTest() {
     older: '{"a":1}\n{"b":2}\n',
     launcher: '{"v":1}\n',
   });
+  const stream: [string, string] = ["./task-1f/claude/projects/p/.1.envoy-stream.jsonl", '{"c":3}'];
+  same("the records beside the rows of the plugin", recordsIn([stream, ...disk]), recordsIn(disk));
+  refused("the rows of the plugin alone", () => recordsIn([stream, ...disk.slice(1)]));
   for (const [path] of disk)
     refused(`the records without ${path}`, () => recordsIn(disk.filter(([one]) => one !== path)));
 
