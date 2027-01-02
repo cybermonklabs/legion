@@ -287,19 +287,21 @@ such record, no stop stands: start again at step 2.
    go on only on a `200`; a stop that already stands keeps its record and its `id`. Find the record
    again and check that its `id` is the one that you noted. If it is not, start again at step 2.
 3. Check the journal and the heads, as in steps 2 and 3 of halting merging above.
-4. Read `dispatch merge-bot-stops --repo <owner/name>` back to the last time that merging was given
-   back, or to the start. Each record with a count under `SENDS REMOVED` (`removed_sends` is not
-   null) removed sends that may still reach GitHub. The count of the current stop is not enough: a
-   resume keeps the counts on the record of the stop that it cleared, and a new stop starts a new
-   record at zero.
-5. If any of those records removed sends, read the journal for each UTC day of the bot's landings
-   in that span. For each merge that the journal does not show as confirmed with its commit, check
-   on GitHub that its pull request is merged or closed, or that its head is no longer the head that
-   the journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
+4. Read every page of `dispatch merge-bot-stops --repo <owner/name>`, until the output names no next
+   page (`next` is null in `--json`).
+   Do not stop at the last handback: the list is in the order of the database's clock, so a stop
+   made after it can sort below it. Each record with a count under `SENDS REMOVED`
+   (`removed_sends` is not null) removed sends that may still reach GitHub. The count of the
+   current stop is not enough: a resume keeps the counts on the record of the stop that it cleared,
+   and a new stop starts a new record at zero.
+5. If any record removed sends, read the journal for each UTC day on which the bot landed in the
+   repository. For each merge that the journal does not show as confirmed with its commit, check on
+   GitHub that its pull request is merged or closed, or that its head is no longer the head that the
+   journal names. Each merge call of the bot names that head, and GitHub refuses the call on any
    other head. A `merge-bot` failure in the journal is not such proof: the call before it can still
    reach GitHub. Until each of those pull requests is merged, closed or pushed to, the handback is
    not confirmed: keep the requirement. You can close the pull request or push to its head to end
-   the risk.
+   the risk. The pull requests that an earlier handback checked pass at once.
 6. Right before you change the ruleset, run `dispatch merge-bot-stop` again and go on only on a
    `200`. It checks again that each registered Dispatch process obeys the stop and that no send of
    the bot that it reads is still out. Then find the record of the stop that stands and check that
