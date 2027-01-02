@@ -380,7 +380,7 @@ func splitTextLines(text string) []string {
 		case text[at] == '\n':
 			lines = append(lines, text[start:at])
 			start = at + 1
-		case text[at] == '\r' && (at+1 >= len(text) || text[at+1] != '\n'):
+		case text[at] == '\r' && at+1 < len(text) && text[at+1] != '\n':
 			lines = append(lines, text[start:at+1])
 			start = at + 1
 		}
