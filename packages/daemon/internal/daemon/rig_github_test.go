@@ -7,18 +7,20 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 type rigGitHubCore struct {
-	t          *testing.T
-	url        string
-	mu         sync.Mutex
-	parents    map[string][]string
-	refs       map[string]string
-	repository string
-	requests   *rigGitHubRequests
+	t           *testing.T
+	url         string
+	mu          sync.Mutex
+	parents     map[string][]string
+	refs        map[string]string
+	repository  string
+	requests    *rigGitHubRequests
+	scopedMints atomic.Bool
 }
 
 type rigGitHubRequests struct {
@@ -122,7 +124,24 @@ func (g *rigGitHubCore) installation(w http.ResponseWriter, _ *http.Request) {
 	g.write(w, http.StatusOK, g.installationAnswer())
 }
 
-func (g *rigGitHubCore) accessToken(w http.ResponseWriter, _ *http.Request) {
+func (g *rigGitHubCore) accessToken(w http.ResponseWriter, r *http.Request) {
+	var asked struct {
+		RepositoryIDs []int64           `json:"repository_ids"`
+		Permissions   map[string]string `json:"permissions"`
+	}
+	if g.scopedMints.Load() && json.NewDecoder(r.Body).Decode(&asked) == nil && len(asked.Permissions) != 0 {
+		permissions := map[string]string{"metadata": "read"}
+		for name, access := range asked.Permissions {
+			permissions[name] = access
+		}
+		repositories := []map[string]any{}
+		for _, id := range asked.RepositoryIDs {
+			repositories = append(repositories, map[string]any{"id": id, "full_name": g.repository})
+		}
+		g.write(w, http.StatusCreated, map[string]any{"token": doneByChecksAppToken, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"permissions": permissions, "repository_selection": "selected", "repositories": repositories})
+		return
+	}
 	g.write(w, http.StatusCreated, map[string]any{
 		"token": doneByChecksAppToken, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": doneByChecksPermissions(),
 	})

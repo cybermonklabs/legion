@@ -72,6 +72,7 @@ func newMergeScenario(t *testing.T) *mergeScenario {
 		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "merge-scenario", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+mergeScenarioWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
+		r.githubCore.scopedMints.Store(true)
 	})
 	s := &mergeScenario{t: t, r: r, client: client, listener: listener, base: r.repo.Head(t, "main"),
 		block: "dispatch://" + r.key + "/artifact/plan-md#b-", heads: map[string]string{}}
@@ -258,7 +259,12 @@ func (s *mergeScenario) ready(when, id string) {
 			attempts = append(attempts, fmt.Sprintf("%s decision %q stands %t delivered %t independent %v",
 				attempt.Definition.ID, attempt.Decision, attempt.PassStands, attempt.Delivered, attempt.Independent))
 		}
-		t.Fatalf("%s: %s did not become ready: %+v\npull requests %+v\nattempts %s", when, id, slot,
+		for line := range strings.Lines(s.r.dispatch.output.String()) {
+			if strings.Contains(line, "WARN") || strings.Contains(line, "ERROR") {
+				t.Logf("dispatch: %s", strings.TrimSpace(line))
+			}
+		}
+		t.Fatalf("%s: %s did not become ready: %+v | pull requests %+v | attempts %s", when, id, slot,
 			view.PullRequests, strings.Join(attempts, "; "))
 	}
 }
@@ -633,8 +639,19 @@ func (s *mergeScenario) protectedMerge(merger attestationTask, head string, pull
 		t.Fatalf("main at %s does not hold a distinct merge %s of %s", main, merge, head)
 	}
 	event := s.finalized(pull, head, merge, true)
-	receipt := merger.submit(t, s.client, report.Facts{Summary: "Merged the pull request.", Commit: head,
-		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: merge}})
+	facts := report.Facts{Summary: "Merged the pull request.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull, MergeCommit: merge}}
+	var receipt report.Receipt
+	var refused error
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		receipt, refused = merger.send(t, s.client, facts)
+		return refused == nil || !strings.Contains(refused.Error(), "has not verified the reviewed component content")
+	}) || refused != nil {
+		t.Fatalf("the merger's report of the protected merge %s of #%d: %v", merge, pull, refused)
+	}
+	if kept, err := s.client.RunReportReceipt(t.Context(), merger.worker.issue, merger.start.Run, receipt.ID); err != nil || kept.ID != receipt.ID || !kept.Facts.SameAs(facts) {
+		t.Fatalf("read back the merger's receipt %s = %+v (%v), want %+v", receipt.ID, kept, err, facts)
+	}
 	merger.worker.endTurn()
 	t.Logf("merger attempt %s reported %s for the protected merge %s of #%d", merger.start.Run, receipt.ID, merge, pull)
 	return merge, event
@@ -662,7 +679,7 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 	reportedB := s.finish(b, bHead, 0)
 	s.idle("after b's report", onMerge)
 	s.ready("after b's report", onReport)
-	early := s.take(onReport, claim.RoleImplementer, "")
+	early := s.take(onReport, claim.RoleImplementer, bHead)
 	requireAttestationInputs(t, s.view(), early.start.Run, []dispatch.WorkflowInput{{Attempt: reportedB.Run}})
 	if early.start.Launch != 1 || !strings.Contains(early.message, " at "+bHead+": ") {
 		t.Fatalf("%s, which names b, did not get a first assignment on b's reported %s: %q", onReport, bHead, early.message)

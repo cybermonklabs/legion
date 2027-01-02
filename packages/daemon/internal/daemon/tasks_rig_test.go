@@ -46,6 +46,7 @@ type tasksRig struct {
 	*ownerStepsRig
 	repo        *githubtest.GitRepo
 	githubURL   string
+	githubCore  *rigGitHubCore
 	root        string
 	git         fixturegit.Runner
 	pod         *tasksPod
