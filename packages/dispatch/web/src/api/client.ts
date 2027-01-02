@@ -1847,14 +1847,17 @@ export class DispatchApiClient {
     );
   }
 
-  listIssues(query: IssueFilters = {}, { signal }: { signal?: AbortSignal } = {}) {
+  listIssues(
+    query: IssueFilters = {},
+    options: { partsAfter?: Promise<void>; signal?: AbortSignal } = {}
+  ) {
     return everyIssue(
       {
         first: (page, ends) => this.listIssuePage(page, { signal: ends }),
         next: (address, ends) => this.nextIssuePage(address, { signal: ends }),
       },
       query,
-      signal
+      options
     );
   }
 

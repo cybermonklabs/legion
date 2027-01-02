@@ -85,11 +85,13 @@ function withAnswers(rows: IssueSummary[], answers: Answers): IssueSummary[] {
 
 export async function readIssueList(
   { client, queryKey, signal }: QueryFunctionContext,
-  filters: IssueFilters
+  filters: IssueFilters,
+  partsAfter?: Promise<void>
 ): Promise<IssueSummary[]> {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   const held = client.getQueryData<IssueSummary[]>(queryKey);
-  if (query === undefined || held === undefined) return api.listIssues(filters, { signal });
+  if (query === undefined || held === undefined)
+    return api.listIssues(filters, { signal, ...(partsAfter === undefined ? {} : { partsAfter }) });
 
   const named = namedRowsToRead(query);
   if (named !== undefined) {

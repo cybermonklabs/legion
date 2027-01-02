@@ -9,6 +9,8 @@ import { pageSlots } from "./whole-list";
 
 export const ISSUE_PAGE_ROWS = 200;
 
+const PARTS_WAIT_MS = 2_000;
+
 const personsPageSlot = pageSlots(8);
 const backgroundPageSlot = pageSlots(4);
 
@@ -49,7 +51,7 @@ function closeWindows(filters: IssueFilters, from: string, rows: number): IssueF
 export async function everyIssue(
   pages: IssuePages,
   filters: IssueFilters,
-  signal?: AbortSignal
+  { partsAfter, signal }: { partsAfter?: Promise<void>; signal?: AbortSignal } = {}
 ): Promise<IssueSummary[]> {
   const context = readContext();
   const failed = new AbortController();
@@ -135,9 +137,11 @@ export async function everyIssue(
     Promise.all(statuses.map((status) => readPart({ ...filters, status: [status] }, status)));
   const partsWhereLarge = async (): Promise<boolean> => {
     if (statuses.length < 2 || filters.pinned || context.purpose === "background") return false;
-    const large = (await count()).total > MAX_ISSUE_PAGE_LIMIT;
-    if (large) await inParts();
-    return large;
+    if ((await count()).total <= MAX_ISSUE_PAGE_LIMIT) return false;
+    if (partsAfter !== undefined)
+      await Promise.race([partsAfter, new Promise((done) => setTimeout(done, PARTS_WAIT_MS))]);
+    await inParts();
+    return true;
   };
   const inOrder = () => [...rows.values()].sort(inIssueListOrder);
 

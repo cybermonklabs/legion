@@ -1,7 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { ChipText, DisclosureButton } from "@legion/design/ui";
 import { usePrefetchQuery, useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
+import { memo, type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery, userStateQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
@@ -55,6 +55,11 @@ function BackLink(): ReactNode {
   );
 }
 
+function Drawn({ onDrawn }: { onDrawn: () => void }): ReactNode {
+  useEffect(onDrawn, [onDrawn]);
+  return null;
+}
+
 export function PriorityPage(): ReactNode {
   const { id = "" } = useParams();
   return <PriorityView id={id} key={id} />;
@@ -64,7 +69,8 @@ function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
   usePrefetchQuery(userStateQuery());
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
-  const work = useListingRead(listing, true, id !== "");
+  const [tableDrawn] = useState(() => Promise.withResolvers<void>());
+  const work = useListingRead(listing, true, id !== "", { partsAfter: tableDrawn.promise });
   useKeymapScope("project");
   const workRows = work.allIn ? work.data : undefined;
   const byProject = useMemo(() => {
@@ -111,6 +117,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
       byProject={byProject}
       item={item}
       listing={listing}
+      onTableDrawn={tableDrawn.resolve}
       owners={owners}
       titles={titles}
       work={work}
@@ -122,6 +129,7 @@ const PriorityShown = memo(function PriorityShown({
   byProject,
   item,
   listing,
+  onTableDrawn,
   owners,
   titles,
   work,
@@ -129,6 +137,7 @@ const PriorityShown = memo(function PriorityShown({
   byProject: ReadonlyMap<string, readonly string[]> | undefined;
   item: PriorityItem;
   listing: AdvancesListing;
+  onTableDrawn: () => void;
   owners: readonly string[];
   titles: ReadonlyMap<string, string>;
   work: ListingRead;
@@ -257,6 +266,7 @@ const PriorityShown = memo(function PriorityShown({
               priorityTitles={titles}
               stateKey={WORK_PREFIX}
             />
+            <Drawn onDrawn={onTableDrawn} />
           </Suspense>
         </section>
       </div>

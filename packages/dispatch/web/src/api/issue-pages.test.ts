@@ -363,6 +363,21 @@ test("the parts of a large list start before its first page is in", async () => 
   expect(await list).toHaveLength(1_501);
 });
 
+test("the parts of a large list wait until its page has drawn a table", async () => {
+  const dispatch = heldServer();
+  const drawn = Promise.withResolvers<void>();
+  const list = everyIssue(dispatch.pages, { open: true }, { partsAfter: drawn.promise });
+  await turn();
+  dispatch.out[1]?.resolve();
+  await turn();
+  expect(dispatch.asked).toHaveLength(2);
+  drawn.resolve();
+  await turn();
+  expect(dispatch.asked.filter((query) => query.has("status"))).toHaveLength(7);
+  await dispatch.answerEach();
+  expect(await list).toHaveLength(1_501);
+});
+
 test("a failed page fails the read at once, stops the pages that are out, and starts no later one", async () => {
   const dispatch = heldServer();
   const failure = new Error("refused");
@@ -412,7 +427,9 @@ test("a failed first page keeps its error and starts no later page", async () =>
 test("the caller's signal stops the pages that are out and every later one", async () => {
   const dispatch = heldServer();
   const caller = new AbortController();
-  const list = everyIssue(dispatch.pages, {}, caller.signal).catch((error: unknown) => error);
+  const list = everyIssue(dispatch.pages, {}, { signal: caller.signal }).catch(
+    (error: unknown) => error
+  );
   await turn();
   dispatch.out[1]?.resolve();
   await turn();

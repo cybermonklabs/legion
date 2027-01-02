@@ -657,7 +657,12 @@ export function projectIssuesQueryKey(
     : ["issues", "project", project, "labels", labels];
 }
 
-export const projectIssuesQuery = (project: string, labels: readonly string[], open = false) =>
+export const projectIssuesQuery = (
+  project: string,
+  labels: readonly string[],
+  open = false,
+  partsAfter?: Promise<void>
+) =>
   queryOptions({
     meta: { readsRows: true },
     queryKey: [...projectIssuesQueryKey(project, labels), ...(open ? ["open"] : [])],
@@ -665,11 +670,15 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
       const same = sameRead();
       await boardMovesSettled(context, project);
       return same(() =>
-        readIssueList(context, {
-          project: [project],
-          ...(labels.length ? { label: [...labels] } : {}),
-          ...(open ? { open: true } : {}),
-        })
+        readIssueList(
+          context,
+          {
+            project: [project],
+            ...(labels.length ? { label: [...labels] } : {}),
+            ...(open ? { open: true } : {}),
+          },
+          partsAfter
+        )
       );
     },
   });
@@ -708,7 +717,11 @@ export const advancesIssuesParams = (listing: AdvancesListing, open = false) => 
   ...(open ? { open: true } : {}),
 });
 
-export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
+export const advancesIssuesQuery = (
+  listing: AdvancesListing,
+  open = false,
+  partsAfter?: Promise<void>
+) =>
   queryOptions({
     meta: { readsRows: true },
     queryKey: [
@@ -720,13 +733,17 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
       ...(listing.moved ? ["moved"] : []),
       ...(open ? ["open"] : []),
     ] as unknown[],
-    queryFn: (context) => readIssueList(context, advancesIssuesParams(listing, open)),
+    queryFn: (context) => readIssueList(context, advancesIssuesParams(listing, open), partsAfter),
   });
 
-export const issueListingQuery = (listing: IssueListing, open = false) =>
+export const issueListingQuery = (
+  listing: IssueListing,
+  open = false,
+  partsAfter?: Promise<void>
+) =>
   "project" in listing
-    ? projectIssuesQuery(listing.project, [], open)
-    : advancesIssuesQuery(listing, open);
+    ? projectIssuesQuery(listing.project, [], open, partsAfter)
+    : advancesIssuesQuery(listing, open, partsAfter);
 
 export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
   infiniteQueryOptions({

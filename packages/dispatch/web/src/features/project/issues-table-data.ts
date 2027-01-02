@@ -58,9 +58,16 @@ export function useListingRead(
   listing: IssueListing,
   open: boolean,
   enabled = true,
-  { readsFirst = true, readsWhole = true }: { readsFirst?: boolean; readsWhole?: boolean } = {}
+  {
+    partsAfter,
+    readsFirst = true,
+    readsWhole = true,
+  }: { partsAfter?: Promise<void>; readsFirst?: boolean; readsWhole?: boolean } = {}
 ): ListingRead {
-  const whole = useQuery({ ...issueListingQuery(listing, open), enabled: enabled && readsWhole });
+  const whole = useQuery({
+    ...issueListingQuery(listing, open, partsAfter),
+    enabled: enabled && readsWhole,
+  });
   const first = useInfiniteQuery({
     ...listingFirstPageQuery(listing, open),
     enabled: enabled && readsFirst && whole.data === undefined,

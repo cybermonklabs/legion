@@ -654,7 +654,7 @@ test.each(readInPages)(
           next: (address, ends) => api.nextIssuePage(address, { signal: ends }),
         },
         asked,
-        signal
+        { signal }
       )
     );
     const client = pageClient();
