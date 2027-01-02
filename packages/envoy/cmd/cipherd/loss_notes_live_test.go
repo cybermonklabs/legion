@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -695,6 +696,23 @@ func TestAFullPoolKeepsNoLossOut(t *testing.T) {
 		}
 		t.Logf("the last token request without a token: %v\nthe connections to the database:\n%s", unanswered.Load(), valueOf[string](t, s.cutStand,
 			`select string_agg(concat_ws(' ', state, wait_event_type, wait_event, left(query, 160)), E'\n') from pg_stat_activity where datname = current_database()`))
+		t.Logf("the losses, the cuts and the looks:\n%s", valueOf[string](t, s.cutStand, `select concat_ws(E'\n', clock_timestamp(),
+			(select string_agg(to_jsonb(l)::text, E'\n') from access_losses l), (select string_agg(to_jsonb(c)::text, E'\n') from "broker_test"."nats_cuts" c),
+			(select string_agg(to_jsonb(k)::text, E'\n') from "broker_test"."nats_cut_looks" k), (select string_agg(to_jsonb(b)::text, E'\n') from broker_serving b))`))
+		for i, copyOf := range s.brokers {
+			_ = copyOf.Cmd.Process.Signal(syscall.SIGQUIT)
+			<-copyOf.Exited
+			said, stacks, _ := strings.Cut(copyOf.Log(), "SIGQUIT: quit")
+			lines := strings.Split(said, "\n")
+			for _, line := range lines[max(0, len(lines)-40):] {
+				t.Logf("copy %d: %s", i, line[:min(len(line), 700)])
+			}
+			for _, stack := range strings.Split(stacks, "\n\n") {
+				if strings.Contains(stack, "pgxpool") || strings.Contains(stack, "internal/cipher/") || strings.Contains(stack, "cmd/cipherd") {
+					t.Logf("copy %d: %s", i, stack[:min(len(stack), 6000)])
+				}
+			}
+		}
 	}()
 	for i, m := range rush {
 		asking.Go(func() {
