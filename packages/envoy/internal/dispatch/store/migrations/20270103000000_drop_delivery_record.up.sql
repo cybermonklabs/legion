@@ -4,6 +4,9 @@
 -- changes. delivery_pull_requests goes in the next file, because its key to issues locks that busy table too. It loses its
 -- triggers here: the delete of an issue still updates it, and the triggers would write to tables that are gone.
 --
+-- A server of an earlier release named a step of the key fill for some of these tables. No server walks such a step any more,
+-- so its row in key_fills stays as ended: while one is open, the fill does not count as done.
+--
 -- deploys, issue_facts and issue_filings stay. Each loses a key or a trigger, which is a change of the catalog alone. The
 -- file takes every lock at once or none, and the runner tries again where another transaction holds one.
 --
@@ -117,3 +120,9 @@ drop function public.delivery_change_log_pending(text, text, text, text, timesta
 -- legion-envoy-vRECORD-CODE stopped using delivery_changes_drain.
 -- squawk-ignore ban-drop-function
 drop function public.delivery_changes_drain(integer);
+
+update public.key_fills set started_at = coalesce(started_at, now()), done_at = coalesce(done_at, now())
+where table_name in ('delivery_settings', 'delivery_pull_requests', 'delivery_runs', 'delivery_run_jobs', 'delivery_run_warnings',
+    'delivery_reconcile_progress', 'delivery_session_groups', 'delivery_session_group_members', 'pull_request_deploys',
+    'delivery_changes', 'delivery_changes_pending')
+  and (started_at is null or done_at is null);

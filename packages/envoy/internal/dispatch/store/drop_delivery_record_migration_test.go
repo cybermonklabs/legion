@@ -32,8 +32,16 @@ func TestAnIssueIsDeletedBetweenTheTwoDropsOfTheDeliveryRecord(t *testing.T) {
 		insert into delivery_pull_requests (repo, number, title, url, author, issue_key, deploy_id)
 		select 'acme/widgets', n, 'feat: a change', 'https://github.com/acme/widgets/pull/' || n, 'octocat', 'ALPHA-' || n, (select id from deploys) from generate_series(1, 2) n`)
 
+	execFixture(t, ctx, store, "name three steps of the key fill", `
+		insert into key_fills (table_name, started_at, done_at) values ('delivery_runs', null, null), ('delivery_pull_requests', now(), null), ('comments', null, null)`)
+
 	if err := store.MigrateThrough(ctx, dropDeliveryRecordVersion); err != nil {
 		t.Fatalf("migrate through %d: %v", dropDeliveryRecordVersion, err)
+	}
+	var open string
+	if err := store.Pool.QueryRow(ctx, `select string_agg(table_name, ', ') from key_fills where table_name = any($1) and (started_at is null or done_at is null)`,
+		append([]string{"comments"}, droppedDeliveryTables...)).Scan(&open); err != nil || open != "comments" {
+		t.Errorf("after the first file the key fill has the open steps %q, %v; want comments alone", open, err)
 	}
 	execFixture(t, ctx, store, "delete an issue between the two files", `delete from issues where key = 'ALPHA-1'`)
 	execFixture(t, ctx, store, "delete the deploy between the two files", `delete from deploys`)
