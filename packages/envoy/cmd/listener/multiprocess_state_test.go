@@ -447,8 +447,10 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 
 	register(seen)
 	mpEventually(t, 10*time.Second, b.instance+" to hold "+seen, func() bool { return b.cachedSession(seen) != nil })
-	publisher.pauseWatches(t, bus.SessionBucket)
-	publisher.pauseWatches(t, bus.InterestBucket)
+	// A send also takes a session that the standby's copy of the known sessions records.
+	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
+		publisher.pauseWatches(t, bucket)
+	}
 	registerUnseen(target)
 	send := b.call(http.MethodPost, "/v1/messages/send", fmt.Sprintf(`{"target_session":%q,"message":"sent through the other pod","source":"agent","source_session":"ses_mp_sender"}`, target))
 	registerUnseen(claimant)
