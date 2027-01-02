@@ -321,7 +321,7 @@ type StepRead struct {
 	PullRequests []StepPullRequest
 	Document     *report.StepPlanDocument
 
-	recorded *StepPullRequest
+	recorded, attempted *StepPullRequest
 }
 
 // PlanTask is the saved task definition. A nil Needs or Attesters means the
