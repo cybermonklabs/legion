@@ -99,7 +99,7 @@ func RequireClients(t testing.TB, database *store.Store) Clients {
 func (c Clients) Dump(t testing.TB, database *store.Store) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "database.dump")
-	runClient(t, c.dump, database.Pool.Config().ConnString(), "--format=custom", "--file="+path)
+	runClient(t, c.dump, database.Pool.Config().ConnString(), "--format=custom", "--exclude-table-data=public.embedding_queue", "--file="+path)
 	return path
 }
 
