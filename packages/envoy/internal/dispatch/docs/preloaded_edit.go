@@ -184,7 +184,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	}
 	edit.read = read
 	if text, err := at.text(ctx, read.tree.Node()); err == nil {
-		edit.rendered = documentOf(text, read.tree.Node())
+		edit.rendered = documentOfText(text, read.tree.Node())
 	}
 	return true
 }

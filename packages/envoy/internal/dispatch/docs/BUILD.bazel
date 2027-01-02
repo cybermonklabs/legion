@@ -962,6 +962,7 @@ go_test(
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
         "room_sync_test.go",
+        "room_text_hooks_test.go",
         "room_tx_end_test.go",
         "roomstate_lifecycle_test.go",
         "schema_admission_sockets_hooks_test.go",

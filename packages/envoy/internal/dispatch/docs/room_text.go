@@ -96,7 +96,7 @@ func textInTransaction(ctx context.Context, at textPoint, tree *pmdoc.Node) (*ro
 	return text, renderTreeError(err)
 }
 
-func documentOf(text *roomtext.Text, tree *pmdoc.Node) *pmdoc.RenderedDocument {
+func documentOfText(text *roomtext.Text, tree *pmdoc.Node) *pmdoc.RenderedDocument {
 	document := *text.Document
 	document.Tree = tree
 	return &document

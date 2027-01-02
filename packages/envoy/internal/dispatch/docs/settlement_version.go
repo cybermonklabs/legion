@@ -140,7 +140,7 @@ func (st *settlement) storeReading() {
 		reading = pmdoc.ReadWhole(rendered.tree, rendered.markdown)
 	}
 	if text := st.text; reading.Known() && text.Document.Markdown == rendered.markdown {
-		document := documentOf(text, nil)
+		document := documentOfText(text, nil)
 		document.Layout = document.Layout.WithReading(reading)
 		st.versionedText.room.text.Publish(&roomtext.Text{Position: st.versionedAt, Document: document, Blocks: text.Blocks})
 	}

@@ -702,7 +702,7 @@ func (s *Service) renderingBefore(ctx context.Context, write *liveWrite, before 
 			if err != nil {
 				return nil, documentSchemaError(err)
 			}
-			write.rendered = documentOf(text, before.Node())
+			write.rendered = documentOfText(text, before.Node())
 			return write.rendered, nil
 		}
 		s.renderPaths.beforeRendered.Add(1)
