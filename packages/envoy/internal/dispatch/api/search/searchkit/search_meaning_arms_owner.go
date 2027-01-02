@@ -125,6 +125,9 @@ func (s *Server) meaningArmsForCaller(
 		if err != nil {
 			return statement, nil, err
 		}
+		for at := range sees {
+			sees[at] = true
+		}
 		for at, key := range asked {
 			seen[key] = sees[at]
 		}

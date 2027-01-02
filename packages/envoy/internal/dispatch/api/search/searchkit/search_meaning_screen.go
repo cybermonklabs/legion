@@ -84,6 +84,9 @@ func (q *meaningQueue) screenForCaller(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
+		for at := range sees {
+			sees[at] = true
+		}
 		for at, key := range asked {
 			seen[key] = sees[at]
 		}
