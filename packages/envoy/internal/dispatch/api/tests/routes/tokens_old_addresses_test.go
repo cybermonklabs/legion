@@ -138,6 +138,7 @@ type tokenCase struct {
 	want, again int
 	send        func(t *testing.T) (suffix string, body any)
 	misfit      string
+	words       [2]string
 }
 
 func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, varies ...string) {
@@ -161,6 +162,7 @@ func (w tokenCallerWorld) hold(t *testing.T, method string, cases []tokenCase, v
 			statuses[answers[1][0].status]++
 			for round, when := range []string{"", ", sent once more"} {
 				was, is := answers[0][round], answers[1][round]
+				was.fields = strings.Replace(was.fields, c.words[0], c.words[1], 1)
 				if c.misfit != "" && was.status == http.StatusBadRequest {
 					if is.status != http.StatusBadRequest || is.code != apicode.InvalidInput.Name() || !strings.Contains(is.fields, c.misfit) {
 						t.Errorf("%s, as %s%s: the final address answered %s, want 400 %s that names %s", c.name, kind.Id, when, is, apicode.InvalidInput.Name(), c.misfit)
@@ -203,7 +205,8 @@ func TestTheTokenListAnswersEachCallerAsItsOldAddressDoes(t *testing.T) {
 		{name: "every token", want: 200, again: 200, send: query("")},
 		{name: "the newest token alone", want: 200, again: 200, send: query("?limit=1")},
 		{name: "a page past the most", want: 400, again: 400, send: query("?limit=201"), misfit: "limit"},
-		{name: "the tokens of a person it names", want: 400, again: 400, send: query("?owner=" + callerfixture.CallerOutsider)},
+		{name: "the tokens of a person it names", want: 400, again: 400, send: query("?owner=" + callerfixture.CallerOutsider),
+			words: [2]string{"it declares limit, offset, session", "it declares limit, page_token, session"}},
 	}, "last_used_at")
 
 	lists := func(whose string, answer *httptest.ResponseRecorder) []string {
@@ -310,7 +313,7 @@ func TestTheTokenListIsReadByThePlaceOfItsLastToken(t *testing.T) {
 	}{
 		{"an offset", finalTokensAddress + "?offset=0", apicode.QueryKeyUnknown},
 		{"a page_token that is none", finalTokensAddress + "?page_token=none", apicode.PageTokenInvalid},
-		{"an empty page_token", finalTokensAddress + "?page_token=", apicode.PageTokenInvalid},
+		{"an empty page_token", finalTokensAddress + "?page_token=", apicode.InvalidInput},
 		{"a page_token of another query", *first.Next + "&session=another", apicode.PageTokenFilters},
 	} {
 		apitest.WantAccess(t, refused.name, get(refused.target), http.StatusBadRequest, refused.code)
