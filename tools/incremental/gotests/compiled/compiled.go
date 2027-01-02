@@ -137,10 +137,9 @@ type Program struct {
 	strangers []string
 	// others are, for a copy that the program can have, the other ones that it can have as well.
 	others map[int][]int32
-	// Counters are the variables that the compiler took for counters, by their names. They outlive Release.
-	Counters map[string]Counter
-	// uncounted says why nobody knows where they all are.
-	uncounted error
+	// counters are the variables that the compiler took for counters, by their names, and uncounted says why nobody knows where they all are.
+	counters  map[string]Counter
+	uncounted string
 	// mapped are the files that the kernel maps into memory, until Release.
 	mapped [][]byte
 }
@@ -165,7 +164,10 @@ type Function struct {
 // Counter is where a program has a variable of the compiler's own kind for counters. The linker leaves their names out of the program
 // (cmd/link/internal/ld/symtab.go, symtab), so the code that stores into one is what says where it is. At is 0 where no function of the program
 // leads to it: then none of those that would is in the program.
-type Counter struct{ At, Size uint64 }
+type Counter struct {
+	At   uint64 `json:"at"`
+	Size uint64 `json:"size"`
+}
 
 // countersOf finds them in the project's own files. It is an error if a function of the project was not found as the compiler made it: that one can lead
 // to a counter that stands nowhere else.
@@ -247,7 +249,9 @@ func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err er
 	p.proof = p.prove(l, whole)
 	p.proof.several()
 	p.strangers = p.proof.strangers(own)
-	p.Counters, p.uncounted = p.countersOf()
+	if p.counters, err = p.countersOf(); err != nil {
+		p.counters, p.uncounted = nil, err.Error()
+	}
 	return nil
 }
 
@@ -873,6 +877,9 @@ type Said struct {
 	Strangers []string `json:"strangers,omitempty"`
 	// Copies are things of which several packages have a copy of their own, and the program does not show which of two that differ it has. All of them count.
 	Copies []string `json:"copies,omitempty"`
+	// Counters are the variables that the compiler took for counters, by their names, and Uncounted says why nobody knows where they all are.
+	Counters  map[string]Counter `json:"counters,omitempty"`
+	Uncounted string             `json:"uncounted,omitempty"`
 	// Functions are those with a declaration, and Without those with none.
 	Functions int `json:"functions"`
 	Without   int `json:"without"`
@@ -967,7 +974,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 	if p.objects == nil {
 		return nil, errReleased
 	}
-	said = &Said{Code: make(map[string]string, len(p.functions)), Starts: map[string]string{}, Strangers: p.strangers}
+	said = &Said{Code: make(map[string]string, len(p.functions)), Starts: map[string]string{}, Strangers: p.strangers, Counters: p.counters, Uncounted: p.uncounted}
 	homes, count := make([][]string, len(p.functions)), map[string]int{}
 	for i := range p.functions {
 		f := &p.functions[i]

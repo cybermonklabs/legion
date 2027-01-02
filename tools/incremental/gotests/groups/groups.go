@@ -35,6 +35,9 @@ type Program struct {
 	Code map[string]string
 	// Unproven names what counts as changed because the program does not have it as the compiler left it, each with the reason (compiled.Said).
 	Unproven []string
+	// Counters says where the program has the bytes of what ran, and Uncounted why nobody knows it (compiled.Said). flags.Tables.Linked wants both.
+	Counters  map[string]compiled.Counter
+	Uncounted string
 	// Places says of each declaration where it stands, and Numbers which number the compiler gives to the functions in it that have no name.
 	// Both count only for a process that was told of them.
 	Places, Numbers map[string]string
@@ -110,7 +113,7 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 		return nil, err
 	}
 	maps.Copy(p.Code, said.Code)
-	p.Unproven = said.Unproven
+	p.Unproven, p.Counters, p.Uncounted = said.Unproven, said.Counters, said.Uncounted
 	if len(said.Strangers) > 0 && p.Unknown == "" {
 		p.Unknown = fmt.Sprintf("the built program has %d functions of this project that the compiler left in no file, such as %s", len(said.Strangers), said.Strangers[0])
 	}

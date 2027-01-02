@@ -211,6 +211,19 @@ func left(cmd *exec.Cmd, program string, b *analysis.Binary) (groups.Comes, erro
 	}, nil
 }
 
+// linked lets the tables know where the program has the bytes of what ran.
+func linked(tables *flags.Tables, program string, b *analysis.Binary, comes groups.Comes) error {
+	started, err := groups.Started(program)
+	if err != nil {
+		return err
+	}
+	p, err := groups.Of(b, started, comes)
+	if err != nil {
+		return err
+	}
+	return tables.Linked(program, p.Counters, p.Uncounted)
+}
+
 // buildSaid gives what the compiler made of it as well.
 func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *flags.Tables, groups.Comes) {
 	t.Helper()
@@ -229,7 +242,10 @@ func buildSaid(t *testing.T, dir string, b *analysis.Binary, race bool) (string,
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), env...)
 	comes, err := left(cmd, program, b)
-	if err = errors.Join(err, tables.Linked(program)); err != nil {
+	if err == nil {
+		err = linked(tables, program, b, comes)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	return program, tables, comes

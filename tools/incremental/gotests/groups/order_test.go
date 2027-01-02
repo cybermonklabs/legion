@@ -680,7 +680,10 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 	cmd.Dir = w.dir
 	cmd.Env = append(cmd.Environ(), env...)
 	comes, err := left(cmd, program, b)
-	if err = errors.Join(err, tables.Linked(program)); err != nil {
+	if err == nil {
+		err = linked(tables, program, b, comes)
+	}
+	if err != nil {
 		return nil, nil, "", err
 	}
 	started, err := groups.Started(program)

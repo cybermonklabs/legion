@@ -186,6 +186,9 @@ func run() error {
 	if b.program, err = groups.Of(b.was, started, comes); err != nil {
 		return err
 	}
+	if err := tables.Linked(b.base, b.program.Counters, b.program.Uncounted); err != nil {
+		return err
+	}
 	// The other checkouts are not built, so they are compared by their source.
 	was := sources(b.was)
 	if b.program.Unknown != "" {
@@ -329,9 +332,6 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 	text, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, nil, strings.TrimSpace(string(text)), err
-	}
-	if err := tables.Linked(to); err != nil {
-		return nil, nil, "", err
 	}
 	made, err := compiled.Left(work, to, groups.Own(now))
 	if err == nil && made == nil {

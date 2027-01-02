@@ -1,7 +1,6 @@
 package flags
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"debug/elf"
@@ -14,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
 
@@ -53,10 +53,10 @@ type ownPackage struct {
 	tested    bool
 }
 
-// laid is where a program has its bytes, by the file of IDs, and between which addresses its code and all its counters stand.
+// laid is where a program has its bytes, by the file of IDs, and between which addresses its code stands.
 type laid struct {
-	at                      map[string]uint64
-	text, etext, begin, end uint64
+	at          map[string]uint64
+	text, etext uint64
 }
 
 // makeFree writes the file that tells the compiler of the counters. It has the same name for all programs of a user, because the go command knows a
@@ -123,65 +123,67 @@ func symbolOf(g group, b *analysis.Binary) string {
 	return name.String() + "." + g.variable
 }
 
-// Linked looks up where the built program has its bytes. Without it, or where it finds something else than Write made, Read refuses each record.
-func (t *Tables) Linked(program string) error {
+// Linked takes where the built program has its bytes, as package compiled read it out of the code that stores into them: the linker leaves the names of
+// counters out of the program. uncounted says why nobody knows it. Without Linked, or where it finds something else than Write made, Read refuses each
+// record.
+func (t *Tables) Linked(program string, counters map[string]compiled.Counter, uncounted string) error {
 	t.laid, t.unlaid = nil, nil
 	if t.Deaf != "" {
 		return nil
 	}
-	if t.laid, t.unlaid = t.look(program); t.unlaid != nil {
+	if uncounted != "" {
+		t.unlaid = errors.New(uncounted)
+	} else {
+		t.laid, t.unlaid = t.look(program, counters)
+	}
+	if t.unlaid != nil {
 		t.unlaid = fmt.Errorf("nobody knows where %s says what it ran: %w", program, t.unlaid)
 	}
 	return t.unlaid
 }
 
-func (t *Tables) look(program string) (*laid, error) {
+func (t *Tables) look(program string, counters map[string]compiled.Counter) (*laid, error) {
+	l := &laid{at: map[string]uint64{}}
+	for name, file := range t.symbols {
+		one, ok := counters[name]
+		if !ok {
+			return nil, fmt.Errorf("the compiler made no counter of %s", name)
+		}
+		if want := uint64(len(t.IDs[file])); one.Size != want {
+			return nil, fmt.Errorf("%s has %d bytes for %d declarations", name, one.Size, want)
+		}
+		if one.At != 0 {
+			l.at[file] = one.At
+		}
+	}
+	for name := range counters {
+		if _, ok := t.symbols[name]; !ok {
+			return nil, fmt.Errorf("it has the counter %s, which nobody here made", name)
+		}
+	}
+	// A test that runs is a function of ours, so a program in which no code leads to any of them was not read.
+	if len(l.at) == 0 && len(t.symbols) > 0 {
+		return nil, errors.New("no code in it leads to any of its counters")
+	}
 	f, err := elf.Open(program)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	table, texts := f.Section(".symtab"), f.Section(".strtab")
-	if table == nil || texts == nil || f.Class != elf.ELFCLASS64 || f.ByteOrder != binary.LittleEndian {
-		return nil, errors.New("it has no table of symbols that this plug-in can read")
-	}
-	symbols, err := table.Data()
+	symbols, err := f.Symbols()
 	if err != nil {
 		return nil, err
 	}
-	names, err := texts.Data()
-	if err != nil {
-		return nil, err
-	}
-	l := &laid{at: map[string]uint64{}}
-	places := map[string]*uint64{"runtime.text": &l.text, "runtime.etext": &l.etext, "runtime.covctrs": &l.begin, "runtime.ecovctrs": &l.end}
-	sizes := map[string]uint64{}
-	for one := range slices.Chunk(symbols, elf.Sym64Size) {
-		at := binary.LittleEndian.Uint32(one)
-		if len(one) < elf.Sym64Size || uint64(at) >= uint64(len(names)) {
-			return nil, errors.New("its table of symbols is not whole")
-		}
-		name := names[at:]
-		name = name[:max(0, bytes.IndexByte(name, 0))]
-		value, size := binary.LittleEndian.Uint64(one[8:]), binary.LittleEndian.Uint64(one[16:])
-		if last := name[bytes.LastIndexByte(name, '.')+1:]; bytes.HasPrefix(last, []byte(marksPrefix)) {
-			file, ok := t.symbols[string(name)]
-			if !ok {
-				return nil, fmt.Errorf("it has %s, which nobody here made", name)
-			}
-			l.at[file], sizes[file] = value, size
-		} else if place := places[string(name)]; place != nil {
-			*place = value
+	for _, s := range symbols {
+		switch s.Name {
+		case "runtime.text":
+			l.text = s.Value
+		case "runtime.etext":
+			l.etext = s.Value
 		}
 	}
-	if l.text == 0 || l.etext == 0 || len(l.at) > 0 && l.begin == 0 {
-		return nil, errors.New("it does not say where its code and its counters begin")
-	}
-	for file, at := range l.at {
-		// The linker can name a begin that is up to three bytes late (go.dev/issue/58936).
-		if want := uint64(len(t.IDs[file])); sizes[file] != want || at+3 < l.begin || at+want > l.end {
-			return nil, fmt.Errorf("the %d bytes of %s are %d at %#x, and the counters go from %#x to %#x", want, t.IDs[file][0], sizes[file], at, l.begin, l.end)
-		}
+	if l.text == 0 || l.etext == 0 {
+		return nil, errors.New("it does not say where its code begins and ends")
 	}
 	return l, nil
 }
@@ -214,14 +216,15 @@ func (t *Tables) ranIn(name string) ([]string, error) {
 		return nil, nil
 	}
 	// A program can lie at other addresses each time (-buildmode=pie).
-	l, moved := t.laid, head[4]-t.laid.begin
-	if head[5]-moved != l.end || head[6]-moved != l.text || head[7]-moved != l.etext {
+	l, moved := t.laid, head[6]-t.laid.text
+	if head[7]-moved != l.etext {
 		return nil, fmt.Errorf("%s is of another program", name)
 	}
 	var ran []string
 	for file, at := range l.at {
 		ids, first := t.IDs[file], page+at+moved-from
-		if first < page || first+uint64(len(ids)) > uint64(len(data)) {
+		// The process says between which addresses all its counters stand. The begin can be up to three bytes late (go.dev/issue/58936).
+		if at+moved+3 < head[4] || at+moved+uint64(len(ids)) > head[5] || first < page || first+uint64(len(ids)) > uint64(len(data)) {
 			return nil, fmt.Errorf("%s does not hold the bytes of %s", name, ids[0])
 		}
 		for i, id := range ids {

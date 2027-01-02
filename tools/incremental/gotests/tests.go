@@ -78,6 +78,9 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	if a.code, err = groups.Of(a.source, started, b.comes); err != nil {
 		return nil, err
 	}
+	if err := b.tables.Linked(b.file, a.code.Counters, a.code.Uncounted); err != nil {
+		fmt.Fprintf(os.Stderr, "gotests: %s: each of its tests rests on the whole program: %v\n", of.Name, err)
+	}
 	for _, one := range a.code.Unproven {
 		fmt.Fprintf(os.Stderr, "gotests: %s: counts as changed, because the program does not have it as the compiler left it: %s\n", of.Name, one)
 	}
@@ -133,9 +136,6 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		}
 		if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 			return nil, err
-		}
-		if err := tables.Linked(b.file); err != nil {
-			fmt.Fprintf(os.Stderr, "gotests: %s: each of its tests rests on the whole program: %v\n", of.Name, err)
 		}
 		made, err := compiled.Left(work, b.file, groups.Own(source))
 		if err != nil {

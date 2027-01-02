@@ -1,6 +1,7 @@
 package groups_test
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
@@ -241,14 +243,15 @@ func TestTheFlagsForTheCompilerFromGOFLAGSStillCount(t *testing.T) {
 		}
 		program := filepath.Join(out, "m.test")
 		name, env := tables.Go()
-		cmd := exec.Command(name, append([]string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", program}, append(tables.Compile(given, dir), ".")...)...)
+		cmd := exec.Command(name, append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", program}, append(tables.Compile(given, dir), ".")...)...)
 		cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
-		if text, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("%s: %v\n%s", given, err, text)
-			continue
+		comes, err := left(cmd, program, b)
+		if err == nil {
+			err = linked(tables, program, b, comes)
 		}
-		if err := tables.Linked(program); err != nil {
+		if err != nil {
 			t.Errorf("%s: %v", given, err)
+			continue
 		}
 		names, err := exec.Command("go", "tool", "nm", program).Output()
 		if err != nil {
@@ -275,6 +278,45 @@ func TestAProcessWithoutAFileForWhatItRanSaysSo(t *testing.T) {
 		if said, err := tables.Read(ran); (err == nil) != whole || whole && !slices.Contains(said.Ran, "example.com/m/low.Small") {
 			t.Errorf("with the files %s there: %v, %v", letters, said, err)
 		}
+	}
+}
+
+// TestTablesThatDoNotKnowTheBytesRefuseEachRecord leaves out what the proof says, a part of it, or changes it. The linker gives no names to counters, so
+// a look that finds none has to be an error, and not a program in which nothing ran.
+func TestTablesThatDoNotKnowTheBytesRefuseEachRecord(t *testing.T) {
+	dir := module(t)
+	b, p := load(t, dir, analysis.Options{})
+	program, tables := build(t, dir, b, false)
+	ran := ready(t)
+	cmd := exec.Command(program, "-test.run=^TestSmall$")
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
+	if text, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if _, err := tables.Read(ran); err != nil || len(p.Counters) < 2 {
+		t.Fatalf("with all %d counters: %v", len(p.Counters), err)
+	}
+	const low = "example.com/m/low.__legionRan"
+	without, nowhere, moved, longer, more := maps.Clone(p.Counters), map[string]compiled.Counter{}, maps.Clone(p.Counters), maps.Clone(p.Counters), maps.Clone(p.Counters)
+	delete(without, low)
+	for name, one := range p.Counters {
+		nowhere[name] = compiled.Counter{Size: one.Size}
+	}
+	moved[low] = compiled.Counter{At: p.Counters[low].At + 1<<30, Size: p.Counters[low].Size}
+	longer[low] = compiled.Counter{At: p.Counters[low].At, Size: p.Counters[low].Size + 1}
+	more["example.com/m/other.__legionRan"] = compiled.Counter{At: p.Counters[low].At, Size: 1}
+	for name, counters := range map[string]map[string]compiled.Counter{"none": nil, "one missing": without, "none with an address": nowhere, "one elsewhere": moved,
+		"one longer": longer, "one that nobody made": more} {
+		err := tables.Linked(program, counters, "")
+		if said, read := tables.Read(ran); read == nil {
+			t.Errorf("with %s the record says that %v ran (%v)", name, said.Ran, err)
+		}
+		if name != "one elsewhere" && err == nil {
+			t.Errorf("with %s the tables say that they know all", name)
+		}
+	}
+	if err := tables.Linked(program, p.Counters, "nobody looked"); err == nil {
+		t.Error("where the proof says that it does not know, the tables say that they do")
 	}
 }
 
