@@ -65,6 +65,19 @@ func QueueBoundedRead(b *pgx.Batch, d time.Duration) {
 	b.Queue(StatementTimeoutConfig(d))
 }
 
+// ErrLockBound ends a transaction whose locks together took longer than it may wait for them
+// (PastLockBound).
+var ErrLockBound = errors.New("the time for all its locks together has passed")
+
+// PastLockBound is err, an ErrLockBound where the statement_timeout that bounded the locks ended the
+// statement.
+func PastLockBound(ctx context.Context, err error) error {
+	if ReadCancellation(ctx, err) != TimedOut {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrLockBound, err)
+}
+
 const defaultStatementTimeout = advisorystore.DefaultStatementTimeout
 
 // RecordDefaultStatementTimeoutQuery keeps the statement_timeout in force in
@@ -149,6 +162,8 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // An advisory lock whose key has a row in the registry goes through its take in `advisorystore`
 // instead, on a transaction and on a session alike, except the callers that still take through
 // store's helpers until they move to the registry: the take lifts the default by itself.
+// Send the statement that takes the locks of value keys (`lock_unfound_item_sources`) as any other,
+// so that the default bounds it, because a save that holds them makes new issues and links wait.
 // Send any other lock of a session, on a connection that holds no transaction, through
 // `ExecSessionLockWait`.
 // No lint finds a new lock wait that misses this rule, so a review has to.

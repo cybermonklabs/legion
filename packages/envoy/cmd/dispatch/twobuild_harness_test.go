@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,8 @@ import (
 )
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
+
+const releaseOneRelease = "42f3fd732fbc027913c1fac3ba204dd153ce5044"
 
 var previousBuildParts = []struct {
 	path string
@@ -117,7 +120,22 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 	return laneDatabaseFromSolo(t, key, earlier, current)
 }
 
-func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
+type builtByProcesses struct {
+	built storetest.Built
+}
+
+func (b builtByProcesses) open(t *testing.T) *store.Store {
+	t.Helper()
+	if holding := dispatchSlots.holding(t.Name()); holding > 0 {
+		t.Fatalf("%s opens a database that Dispatch processes build while it, or a test above it, holds %d process "+
+			"slots. The test that builds it waits for a slot, so tests that hold every slot and wait for the database "+
+			"never end: open it before dispatchSlots.reserve, and open such databases one after the other, because "+
+			"the processes that build one hold slots too", t.Name(), holding)
+	}
+	return storetest.OpenBuilt(t, b.built)
+}
+
+func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) builtByProcesses {
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
@@ -125,21 +143,21 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 	}
 	key := "solo " + file.sha256
 	t.Logf("solo template for %s is keyed %s", binary.path, key)
-	return storetest.Built{
+	return builtByProcesses{storetest.Built{
 		Key: key, From: storetest.Template1,
 		Build: func(_ context.Context, url string) error {
 			file.requirePath(t, binary.path)
 			migrateInOrder(t, url, laneStep{binary, "boot"})
 			return nil
 		},
-	}
+	}}
 }
 
 func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	solo := soloMigrationTemplate(t, earlier)
-	return storetest.OpenBuilt(t, storetest.Built{
-		Key: key, From: &solo,
+	return builtByProcesses{storetest.Built{
+		Key: key, From: &solo.built,
 		Build: func(ctx context.Context, url string) error {
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
 				return err
@@ -147,7 +165,7 @@ func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecu
 			migrateLaneDatabase(t, url, earlier, later)
 			return nil
 		},
-	})
+	}}.open(t)
 }
 
 func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nolint:unused,nolintlint // used by the twobuild rows, through laneDatabaseAfter and in the edited-migration row
@@ -181,15 +199,17 @@ type laneStep struct { //nolint:unused,nolintlint // used by the twobuild rows
 
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, false, steps)
+	runLaneSteps(t, dsn, nil, nil, steps)
 }
 
 func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
+	runLaneSteps(t, dsn, func(t *testing.T, p *dispatchProcess, dsn string) {
+		seedThroughTheEarlierBuild(t, p, dsn)
+	}, nil, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
+func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), seedEnv map[string]string, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -211,6 +231,9 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
+			if seed != nil && i == 0 {
+				options.Env = seedEnv
+			}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {
 				options.Binary = step.binary.path
@@ -223,8 +246,8 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
-			if seed && i == 0 {
-				seedThroughTheEarlierBuild(t, p, dsn)
+			if seed != nil && i == 0 {
+				seed(t, p, dsn)
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
@@ -359,6 +382,18 @@ func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit strin
 	}
 }
 
+func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	var steps []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		t.Fatalf("read the two-build order witness: %v", err)
+	}
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
+	}
+}
+
 func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild rows
 	type record struct {
 		Seq         int
@@ -418,6 +453,12 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	options := b.options(values)
 	options.WebDist = lanePage(t)
 	return b.executable.start(t, dsn, options)
+}
+
+func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }
 
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild rows

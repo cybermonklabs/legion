@@ -33,6 +33,7 @@ type RowDrive struct {
 	ExpiredLink      bool
 	Plain            *RowDrive
 	Stored           string
+	ReadsForWriter   bool
 }
 
 func StatementOf(pattern string) *regexp.Regexp {
@@ -65,6 +66,10 @@ func AccessorVersionRead(last, number string) *regexp.Regexp {
 var VersionRead = AccessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var InboxCountsStatement = StatementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
+
+var IssueMessageRootsStatement = StatementOf(`\bfrom\s+comments\s+where\s+issue_key\s*=\s*\$1\s+and\s+reply_to\s+is\s+null\s+and\s+ask_id\s+is\s+null\s+and\s+anchor\s+is\s+null\b`)
+
+var MessageThreadStatement = StatementOf(`\bwith\s+recursive\s+head\s+as\b.*?\breplies\s+as\b.*?\bfrom\s+comments\s+c\s+where\s+c\.reply_to\s*=\s*\$1\b`)
 
 var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 

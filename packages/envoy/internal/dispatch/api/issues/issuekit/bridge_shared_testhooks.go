@@ -31,6 +31,10 @@ var LockGitHubIssueLinksForTest = lockGitHubIssueLinks
 
 var LockIssueOwnersForTest = LockIssueOwners
 
+var LoadIssuesOfDerivedEventsForTest = loadIssuesOfDerivedEvents
+
+var LockPatchOwnersAndParentForTest = lockPatchOwnersAndParent
+
 var LockPatchOwnersForTest = LockPatchOwners
 
 var NewLensForTest = NewLens
@@ -77,3 +81,15 @@ var WriteReasoningNodesForTest = WriteReasoningNodes
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+type ConstraintReadForTest = ConstraintRead
+
+type IssueRoleHolderForTest = IssueRoleHolder
+
+type LensFindingForTest = LensFinding
+
+type LensInvokedForTest = LensInvoked
+
+type NodeStateWrittenForTest = NodeStateWritten
+
+type RiskWrittenForTest = RiskWritten

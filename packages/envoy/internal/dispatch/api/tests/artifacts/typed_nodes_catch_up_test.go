@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -275,7 +275,7 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 			if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 0 {
 				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session as its one writer", apitest.TuplesText(held), seeded.written, row.authors)
 			}
-			var entry *issues.DecisionEntryForTest
+			var entry *nodes.DecisionEntryForTest
 			view := testserver.ReadIssueDecisions(t, seeded.handler, seeded.issueKey)
 			for index := range view.Entries {
 				if held := &view.Entries[index]; held.Document != nil && held.Document.BlockID == "d2" {
@@ -300,8 +300,8 @@ func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testi
 	ctx := context.Background()
 	first := seeded.written - 1
 	if tag, err := database.Pool.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, text)
-		select artifact_id, block_id, $3, text from document_block_texts
+		insert into document_block_texts (artifact_id, block_id, version, kept_text)
+		select artifact_id, block_id, $3, text from document_block_history
 		where artifact_id = $1::uuid and block_id = any($2::text[]) and version = $4
 	`, spec.Id, []string{"d2", "g2"}, first, seeded.written); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("copy the texts of d2 and g2 at version %d to version %d: %d rows (%v), want 2", seeded.written, first, tag.RowsAffected(), err)

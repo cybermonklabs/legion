@@ -292,7 +292,7 @@ func storedKindSQL(kindExpr string) string {
 // one and by ref_key where it is written at, and the store holds it under the ref_key its
 // `dispatch://` address spells.
 func artifactStoreAddress(expr string) string {
-	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
+	return `(select store_artifact.ref_key from ` + store.RowByKey(`artifacts`, `store_artifact`, `id`, store.CanonicalUUID(expr)) + `)`
 }
 
 // VisibilityMarker opens every predicate the registry renders and names the kinds that
@@ -377,17 +377,17 @@ const StoredState = storedNodeAlias + ".stored_state"
 // of the same row. The block loader answers thousands - every block of an 8,001-block document,
 // the 5,000 blocks a list of links points from - where the second probe cost a read of 5,001
 // blocks a fifth of its time (check c-read-cost), so it reads both from one probe
-// (visibleStoredKind), as the loaders of an item's and a message's blocks do. The loaders of
-// issues, documents, comments, asks and messages read both for their whole list at once, from the
-// rows that are not live or not visible to the project (visibleStoredRows).
+// (visibleStoredKind), as the loader of an item's blocks does. The loaders of issues, documents,
+// comments and asks read both for their whole list at once, from the rows that are not live or not
+// visible to the project (visibleStoredRows).
 func storedNode(kind, address string) (join, columns string) {
 	return StoredNodeJoin(`'`+StoredKindOf(kind)+`'`, address)
 }
 
 // visibleStoredKind is VisibleKind and storedNode of the node of kind whose id address names,
 // read in one probe of the node's `graph_nodes` row rather than two, for a loader that answers
-// many nodes at once: the block loader (loadBlockNodes), the loader of an item's blocks
-// (itemBlockNodes) and the loader of a message's blocks (loadMessageBlockNodes). It answers the
+// many nodes at once: the block loader (loadBlockNodes) and the loader of an item's blocks
+// (itemBlockNodes). It answers the
 // lateral join over that row the loader adds to its from list, after every relation address
 // names; the two columns that answer storedNode's state and visibility from it (StoredRowOf),
 // null where the store holds no row; and the predicate over it, VisibleKind's test of the same row
@@ -462,7 +462,7 @@ func unlikeAbsentRow(kind, alias string) string {
 // where the store holds no row of it (StoredNode, setStored), the state named StoredState. The
 // component and result loaders and the read of one removed block add it for their own kind
 // (storedNode), the loaders of blocks read the same two columns with the kind's predicate in one
-// probe of the row instead (visibleStoredKind), the issue, artifact, ask, comment and message
+// probe of the row instead (visibleStoredKind), the issue, artifact, ask and comment
 // loaders read both once for their list (visibleStoredRows), and a read outside this package that
 // answers rows of several kinds - api's person page - adds it with the kind as its own SQL.
 // It reads `visibility` once, opened by StoredNodeMarker.

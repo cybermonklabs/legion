@@ -47,13 +47,14 @@ func startLeftoverHub(t *testing.T) (*commandHub, string) {
 	earlierUser, earlierSeedFile := login(earlier)
 	adminSeed, adminKey := testnats.User(t)
 	config := fmt.Sprintf("authorization { users: [ { nkey: %q }, %s, %s ] }\n", adminKey, user, earlierUser)
-	url := testnats.LargeFileStoreLimit.StartNamedCluster(t, "envoy-test", 3, config, adminSeed).Servers[0].URL()
+	cluster := testnats.LargeFileStoreLimit.StartNamedCluster(t, "envoy-test", 3, config, adminSeed)
+	url := cluster.Servers[0].URL()
 	conn, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	return &commandHub{url: url, adminConn: conn, admin: js, seedFile: seedFile}, earlierSeedFile
+	return &commandHub{url: url, cluster: cluster, adminConn: conn, admin: js, seedFile: seedFile}, earlierSeedFile
 }
 
 func (h *commandHub) addRevisions(t *testing.T, readers ...string) {
@@ -90,21 +91,20 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 		stays  = stream + " is a leftover and stays: "
 	)
 	h, earlierSeedFile := startLeftoverHub(t)
-	addNotifications(t, h.admin)
-	require.Equal(t, setRun{stdout: madeLines()}, h.run(t, "apply"))
+	addUnmade(t, h.admin)
+	require.Equal(t, setRun{stdout: appliedLines()}, h.run(t, "apply"))
 	h.settle(t)
 	watch := h.watchWrites(t)
 	leaves := func(t *testing.T, lines ...string) {
 		t.Helper()
 		watch.take(t)
-		for _, word := range []string{"check", "apply"} {
-			require.Equal(t, setRun{stdout: lines}, h.run(t, word), word)
-		}
+		require.Equal(t, setRun{stdout: lines}, h.run(t, "check"))
+		require.Equal(t, setRun{stdout: append([]string{logHolds}, lines...)}, h.run(t, "apply"))
 		require.Empty(t, watch.take(t))
 	}
 	drop := func(t *testing.T) {
 		t.Helper()
-		require.NoError(t, h.admin.DeleteStream(revisions, nats.Context(testwait.Context(t))))
+		h.delete(t, revisions)
 	}
 
 	t.Run("used_in_the_past", func(t *testing.T) {
@@ -136,10 +136,10 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 		watch.take(t)
 		earlier := *h
 		earlier.seedFile = earlierSeedFile
-		for _, word := range []string{"check", "apply"} {
+		for word, printed := range map[string][]string{"check": nil, "apply": {logHolds}} {
 			got := earlier.run(t, word)
 			require.Equal(t, 0, got.code, "%s: %s", word, got.stderr)
-			require.Empty(t, got.stdout)
+			require.Equal(t, printed, got.stdout, word)
 			require.Len(t, lines(got.stderr), 1, got.stderr)
 			require.Contains(t, got.stderr, "$JS.API.STREAM.INFO."+revisions)
 		}
@@ -152,7 +152,7 @@ func TestTopologyDeletesTheLeftoverStreamOnlyIfItWasNeverUsed(t *testing.T) {
 		require.Equal(t, setRun{}, h.run(t, "apply", "--stores", topology.MeasureStream))
 		require.Equal(t, setRun{stdout: []string{stream + " is a leftover that was never used: apply deletes it"}}, h.run(t, "check"))
 		require.Empty(t, watch.take(t))
-		require.Equal(t, setRun{stdout: []string{"deleted " + stream + ": a leftover that was never used"}}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: []string{logHolds, "deleted " + stream + ": a leftover that was never used"}}, h.run(t, "apply"))
 		require.Equal(t, []string{"$JS.API.STREAM.DELETE." + revisions}, watch.take(t))
 		require.NotContains(t, h.streams(t), revisions)
 		leaves(t)

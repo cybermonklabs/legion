@@ -3,6 +3,7 @@ import { decode, encode } from "@toon-format/toon";
 
 export interface InboundCard {
   readonly id?: string | undefined;
+  readonly postId?: string | undefined;
   readonly sessionId?: string | undefined;
   readonly from: string | undefined;
   readonly dispatch: boolean;
@@ -32,17 +33,8 @@ function fieldOf(value: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Whether no issue or document owns a comment: it is a post of a session's direct conversation,
- *  or a post to a role that no session owns yet. */
-export function isDirectPost(comment: {
-  readonly direct_session_id?: unknown;
-  readonly issue_key?: unknown;
-  readonly artifact_id?: unknown;
-}): boolean {
-  return (
-    typeof comment.direct_session_id === "string" ||
-    (comment.issue_key === null && comment.artifact_id === null)
-  );
+export function isDirectPost(comment: { readonly direct_session_id?: unknown }): boolean {
+  return typeof comment.direct_session_id === "string";
 }
 
 function senderSession(envoy: unknown, from: string): string | undefined {
@@ -56,6 +48,15 @@ function senderSession(envoy: unknown, from: string): string | undefined {
   const isSource = ENVELOPE_SOURCES.some((source) => source === from);
   const wantsNoReply = fieldOf(envoy, "expects_reply") === false;
   return isSource && !wantsNoReply ? undefined : from.replace(/ \([\s\S]*\)$/, "");
+}
+
+function targetedPostId(dispatch: unknown): string | undefined {
+  if (fieldOf(dispatch, "attempt") === undefined) return undefined;
+  const id =
+    fieldOf(dispatch, "comment") ??
+    fieldOf(dispatch, "message") ??
+    fieldOf(fieldOf(dispatch, "payload"), "id");
+  return typeof id === "string" ? id : undefined;
 }
 
 export function readInboundCard(text: string): InboundCard | undefined {
@@ -95,11 +96,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
       typeof type === "string" &&
       (type.startsWith("message.") ||
         (type.startsWith("comment.") &&
-          isDirectPost({
-            direct_session_id: fieldOf(payload, "direct_session_id"),
-            issue_key: fieldOf(payload, "issue_key") ?? owner ?? null,
-            artifact_id: fieldOf(payload, "artifact_id") ?? null,
-          })))
+          isDirectPost({ direct_session_id: fieldOf(payload, "direct_session_id") })))
     ) {
       words = wordsAt(3, "body", fieldOf(payload, "body"));
     }
@@ -112,12 +109,14 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const actorId = fieldOf(actor, "id");
   const actorKind = fieldOf(actor, "kind");
   const sessionTitle = fieldOf(fieldOf(actor, "origin"), "session_title");
+  const postId = targetedPostId(dispatch);
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
     ...(typeof printedId === "string" && printedId !== "" && printedId !== "unknown"
       ? { id: printedId }
       : {}),
     dispatch: dispatch !== undefined,
+    ...(postId === undefined ? {} : { postId }),
     from: typeof from === "string" ? from : undefined,
     ...(sessionId === undefined ? {} : { sessionId }),
     note: typeof note === "string" ? note : undefined,

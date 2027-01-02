@@ -71,7 +71,7 @@ func NewIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	}
 	payload := model.NewIssueEventPayload(issue, changes)
 	payload.Changed = changed
-	payload.Ancestors = ancestors.ForEvent()
+	payload.Ancestors = ancestors.Every()
 	return payload, nil
 }
 

@@ -26,6 +26,9 @@ const (
 
 	TypeLauncherAdmission       = "launcher_admission"
 	TypeLauncherAdmissionAnswer = "launcher_admission_answer"
+
+	TypeLauncherTaskWaits       = "launcher_task_waits"
+	TypeLauncherTaskWaitsAnswer = "launcher_task_waits_answer"
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
@@ -37,17 +40,22 @@ const (
 	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
-// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
-// and LauncherAdmission.
+// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact,
+// LauncherAdmission and LauncherTaskWaits.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
 	LauncherOrderAdmission  = "admission"
+	LauncherOrderTaskWaits  = "task-waits"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
 // its order. The launcher then ends the program, and opens no other conversation in its place.
 const LauncherExitConversationUnknown = -4
+
+// LauncherReconnectCap is the longest pause of a launcher between two tries to reach the daemon. A daemon that
+// starts can take the silence of a launcher as an answer only after it.
+const LauncherReconnectCap = 30 * time.Second
 
 // LauncherAgentOrder orders one run of an agent whose program the launcher speaks to itself. The
 // command that starts the program is the start's argv.
@@ -60,6 +68,10 @@ const LauncherExitConversationUnknown = -4
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
+//
+// CutTurn says that the agent owes a turn: a turn of it asked the model, and the daemon has not heard that it ended or
+// that somebody stopped it or its work. The launcher goes on with that turn when its journal does not know the
+// conversation, as on a new disk. An older launcher ignores it.
 //
 // Effort is how much the model thinks, in the program's own words, and is empty for the program's own
 // choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
@@ -85,6 +97,7 @@ type LauncherAgentOrder struct {
 	SkillInstaller string                `json:"skillInstaller,omitempty"`
 	ProviderEnvDir string                `json:"providerEnvDir,omitempty"`
 	NewTries       int                   `json:"newTries,omitempty"`
+	CutTurn        bool                  `json:"cutTurn,omitempty"`
 	Beside         [][]string            `json:"beside,omitempty"`
 	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
 }
@@ -123,6 +136,10 @@ type LauncherToolServer struct {
 // /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
 // it asks: each turn then counts as one that asks from its start.
 //
+// Stopped says that somebody stopped this turn and that it has not ended yet. The launcher says the state again with it
+// at the stop. When the process and its disk end before the turn does, the daemon then asks for no work of that turn. A
+// launcher from before this field leaves it out.
+//
 // LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
 // daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
 // before this field leaves it out.
@@ -139,6 +156,7 @@ type LauncherAgent struct {
 	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 	Compacting   bool   `json:"compacting,omitempty"`
 	Unasked      bool   `json:"unasked,omitempty"`
+	Stopped      bool   `json:"stopped,omitempty"`
 	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
@@ -193,8 +211,10 @@ type LauncherTurnEnded struct {
 // or a wait, although the launcher had asked it. Its Attempt is empty when the launcher knows only that the
 // agent did not start the task that waits for it. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
-// LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
-// error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
+// LastTry says that the launcher does not try again by itself after a failed turn that saved nothing: the turn
+// used up the new tries after a model error, or its error is one that no new try clears, such as a bad request
+// or a refusal of the content by the model.
+// Compaction says that the turn was a compaction of the
 // conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
 // the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
 // out. Overdue is the call for which the launcher cancelled the turn. It starts a new turn that names the call.
@@ -215,6 +235,12 @@ type LauncherTurnEnd struct {
 	Compaction bool                 `json:"compaction,omitempty"`
 	Unasked    bool                 `json:"unasked,omitempty"`
 	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
+}
+
+// Settles says that the launcher owes the agent nothing more for the turn: the turn asked the model, and it completed, was
+// stopped, or failed with no new try to come.
+func (e LauncherTurnEnd) Settles() bool {
+	return !e.Unasked && !e.Compaction && e.Overdue == nil && e.NextTry.IsZero() && e.Reason != launcherwire.EndReasonInterrupted
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -291,6 +317,24 @@ type LauncherCompactAnswer struct {
 	Compacted *bool               `json:"compacted,omitempty"`
 	Reason    string              `json:"reason,omitempty"`
 	Error     *LauncherOrderError `json:"error,omitempty"`
+}
+
+// LauncherTaskWaits says that Envoy took the daemon's notice that Launch waits for the agent of Session. The
+// agent's own Envoy plugin can deliver that notice, so the launcher does not always see it. It treats the
+// launch as one that it heard of itself: a turn that the agent ends by itself without a start of that launch
+// gets one question about it, and the next such turn names it as silent.
+type LauncherTaskWaits struct {
+	ID         string             `json:"id"`
+	Generation uint64             `json:"generation"`
+	Session    string             `json:"session"`
+	Launch     LauncherTaskLaunch `json:"launch"`
+}
+
+// LauncherTaskWaitsAnswer has either Heard or an Error.
+type LauncherTaskWaitsAnswer struct {
+	ID    string              `json:"id"`
+	Heard *bool               `json:"heard,omitempty"`
+	Error *LauncherOrderError `json:"error,omitempty"`
 }
 
 // LauncherAdmission orders the agent's runner of Generation to close or open its turn admission, or
@@ -376,6 +420,8 @@ func (LauncherCompact) FrameType() string          { return TypeLauncherCompact 
 func (LauncherCompactAnswer) FrameType() string    { return TypeLauncherCompactAnswer }
 func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
 func (LauncherAdmissionAnswer) FrameType() string  { return TypeLauncherAdmissionAnswer }
+func (LauncherTaskWaits) FrameType() string        { return TypeLauncherTaskWaits }
+func (LauncherTaskWaitsAnswer) FrameType() string  { return TypeLauncherTaskWaitsAnswer }
 
 func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
 	type plain LauncherCancelTurn
@@ -405,6 +451,16 @@ func (f LauncherAdmission) MarshalJSON() ([]byte, error) {
 func (f LauncherAdmissionAnswer) MarshalJSON() ([]byte, error) {
 	type plain LauncherAdmissionAnswer
 	return marshalFrame(TypeLauncherAdmissionAnswer, plain(f))
+}
+
+func (f LauncherTaskWaits) MarshalJSON() ([]byte, error) {
+	type plain LauncherTaskWaits
+	return marshalFrame(TypeLauncherTaskWaits, plain(f))
+}
+
+func (f LauncherTaskWaitsAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherTaskWaitsAnswer
+	return marshalFrame(TypeLauncherTaskWaitsAnswer, plain(f))
 }
 
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
@@ -557,6 +613,20 @@ func (f LauncherAdmissionAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
 	}
 	return nil
+}
+
+func (f LauncherTaskWaits) Validate() error {
+	if err := validateAgentRequest(TypeLauncherTaskWaits, f.ID, f.Generation, f.Session); err != nil {
+		return err
+	}
+	if !f.Launch.whole() {
+		return fmt.Errorf("%w: launcher_task_waits has a launch that lacks a field", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherTaskWaitsAnswer) Validate() error {
+	return validateOrderAnswer(TypeLauncherTaskWaitsAnswer, f.ID, "heard", f.Heard, f.Error)
 }
 
 func validateOrderAnswer(kind, id, field string, outcome *bool, failure *LauncherOrderError) error {

@@ -4,8 +4,8 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import {
   type QuoteTarget,
   quotableSelection,

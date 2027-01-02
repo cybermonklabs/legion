@@ -11,15 +11,14 @@ import (
 )
 
 const (
-	ciFetchMax           = 100
+	ciFetchMax           = 400
 	ciFetchWait          = 5 * time.Second
 	ciRetryLaterDelay    = time.Minute
 	ciRepeatedDeliveries = 5
 	ciConflictParkAge    = time.Hour
 	ciFailureBackoff     = time.Second
 	ciFailureBackoffCap  = 30 * time.Second
-	// ciReplayRetryPause is the least time between a replay batch that failed and the next try.
-	ciReplayRetryPause = 30 * time.Second
+	ciReplayRetryPause   = 30 * time.Second
 )
 
 type ciIntakeTuning struct {
@@ -51,6 +50,7 @@ type ciIntakeMetrics struct {
 	parked        *metrics.Counter
 	replayed      *metrics.Counter
 	refused       *metrics.Counter
+	oneByOne      *metrics.Counter
 	repairAnswers *metrics.Counter
 }
 
@@ -98,6 +98,8 @@ func registerCIIntakeMetrics(registry *metrics.Registry, attempts func() map[str
 			"Replay messages (parked messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
 			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
+		oneByOne: registry.NewCounter("envoy_dispatch_ci_intake_one_by_one_batches_total",
+			"Batches of CI-lane messages that went back to their savepoint, by reason (refused or overtaken). A batch of up to 100 messages is then applied one message at a time, and a larger one in pieces of 100"),
 		repairAnswers: cievents.RepairAnswers(registry),
 	}
 }
@@ -110,9 +112,13 @@ func ciBatchSize(n int) string {
 		return "2-9"
 	case n < 50:
 		return "10-49"
-	case n < ciFetchMax:
+	case n < 100:
 		return "50-99"
-	default:
+	case n == 100:
 		return "100"
+	case n < ciFetchMax:
+		return "101-399"
+	default:
+		return "400"
 	}
 }

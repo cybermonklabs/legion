@@ -37,9 +37,18 @@ import {
   seedInbox,
 } from "./inbox-search";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request: "GET //stub/api/v2/me/inbox",
+  row: "inbox search › Clear agent filter keeps the typed text and the list it narrows",
+});
+
 const test = stubbed(seedInbox);
+
+test.use({ abortsUnanswered });
 
 test.describe("inbox search", () => {
   test("the header holds one Search asks box, which `f` puts the focus in", async ({

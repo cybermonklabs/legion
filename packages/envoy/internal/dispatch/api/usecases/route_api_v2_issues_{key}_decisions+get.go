@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -55,7 +56,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
 		Query:    apiissues.IssueDecisionsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: nodes.IssueDecisionsV2{}},
 		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

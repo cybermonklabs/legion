@@ -20,14 +20,14 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useReadAgainFocus } from "../doc/read-again-focus";
-import { blockFragment } from "./block-reference";
+import { blockExcerpt, blockFragment } from "./block-reference";
 import { edgeCase } from "./edge-names";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery } from "./reference-queries";
-import { standsFailed, useNewIssuePageFreshness } from "./reference-target";
+import { useNewIssuePageFreshness, useReadFailure } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import { blockItem, edgesBySource, referencedByRowKey } from "./referenced-by-keys";
 import { drawsEdge, NODE_LABELS } from "./referenced-by-kinds";
@@ -296,19 +296,20 @@ interface ReferencedByProps extends ListPlace {
 
 export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const query = useQuery({ ...referencesQuery(reference), ...freshness });
+  const read = referencesQuery(reference);
+  const query = useQuery({ ...read, ...freshness });
   const edges = query.data?.edges?.filter(drawsEdge);
-  const unavailable = standsFailed(query) || query.isError;
+  const failure = useReadFailure(read.queryKey, query);
   return (
     <ListDrawing
       {...drawing}
       edges={edges}
       empty={edges?.length === 0}
       heading={edges?.length}
-      loading={query.isPending && !unavailable}
+      loading={query.isPending && failure === undefined}
       page={false}
       retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
-      unavailable={unavailable ? { error: query.error, retrying: query.isFetching } : undefined}
+      unavailable={failure && { error: failure.error, retrying: query.isFetching }}
     />
   );
 }
@@ -481,6 +482,7 @@ export function ListDrawing({
                       : referencePath(edge.node.ref, edge.excerpt?.block_id);
                   const cited = referencePath(edge.block?.ref);
                   const deleted = postDeletion(edge.node);
+                  const shown = blockExcerpt(edge.excerpt, edge.excerpt?.block_id !== undefined);
                   return (
                     <li
                       data-reference-row={referencedByRowKey(edge)}
@@ -521,13 +523,13 @@ export function ListDrawing({
                       </div>
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
-                      ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
+                      ) : shown.markdown === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}
                           source={excerptSource(edge.node)}
-                          text={edge.excerpt.text}
+                          text={shown.markdown}
                           tokens={tokens}
-                          tree={edge.excerpt.text_tree}
+                          tree={shown.tree}
                           whole={page}
                           wholeText={excerptIsWholeText(edge)}
                         />

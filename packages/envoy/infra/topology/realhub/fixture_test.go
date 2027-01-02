@@ -108,6 +108,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
 	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
 		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+		DenyDelete: true, DenyPurge: true,
 	}, nil)
 	return h
 }
@@ -764,7 +765,8 @@ func (h *hub) settle(t *testing.T) {
 }
 
 func cleanEnvironment() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
+	return append(env, "ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups")
 }
 
 type result struct {

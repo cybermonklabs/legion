@@ -21,13 +21,13 @@ type AskFollowersRead struct {
 	Followers []model.AskFollower `json:"followers"`
 }
 
-// ListFollowers lists the sessions that follow an ask, on /api/v1.
+// ListFollowers lists the sessions that follow an ask and that the caller may see, on /api/v1.
 func (h *Routes) ListFollowers(w http.ResponseWriter, r *http.Request) {
 	id, ok := h.askID(w, r)
 	if !ok {
 		return
 	}
-	followers, err := h.Asks.Reads.FollowersOfHeldUnchecked(r.Context(), id)
+	followers, err := h.Asks.Followers(r.Context(), id)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -47,7 +47,10 @@ func (h *Routes) changeFollower(w http.ResponseWriter, r *http.Request, follows 
 		return
 	}
 	session, who, ok := h.Follower(w, r, follows)
-	if ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
+	if !ok || follows && !h.holds(w, r, id, asks.ErrNone) {
+		return
+	}
+	if h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, nil) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -154,6 +157,12 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
+	if follow.Follows {
+		if err := h.Kit.MayFollow(r, follow.Session); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return false
+		}
+	}
 	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)

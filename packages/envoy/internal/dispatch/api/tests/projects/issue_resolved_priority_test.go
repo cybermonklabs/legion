@@ -335,8 +335,9 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 }
 
-// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under the shared token, which holds no scope, each
-// from a fresh seed, a write that makes the written issue, or an issue under it that takes its
+// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under the shared token, which holds no scope, on
+// one seed, of which no step changes an issue that a later step reads, a write that makes the
+// written issue, or an issue under it that takes its
 // priority from it, go from a resolved priority that is not 0 to 0 is refused 403
 // OAUTH_SCOPE_REQUIRED naming p0 (requireP0Refusal), and leaves each issue's parent, status, own
 // priority, last_seq and resolved priority as they were: an own priority of 0 on C; a move of Y
@@ -353,13 +354,14 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testserver.TestServerOptions{})
 	shared := rig.Credential(t, apitest.LegionSharedToken)
-	refused := func(t *testing.T, seed testserver.ResolvedSeed, key string, body map[string]any, kept ...string) {
+	seed := rig.FreshSeed(t)
+	refused := func(t *testing.T, key string, body map[string]any, kept ...string) {
 		t.Helper()
 		before := rig.ReadResolvedStates(t, kept...)
 		apitest.RequireP0Refusal(t, shared.Send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
 		rig.RequireResolvedStatesKept(t, seed.IssueNames, before)
 	}
-	written := func(t *testing.T, seed testserver.ResolvedSeed, key string, body map[string]any, wants ...apitest.ResolvedWant) {
+	written := func(t *testing.T, key string, body map[string]any, wants ...apitest.ResolvedWant) {
 		t.Helper()
 		apitest.RequireTaken(t, "the shared token's PATCH of "+seed.Name(key), shared.Send(t, http.MethodPatch, "/api/v1/issues/"+key, body), http.StatusOK)
 		for _, want := range wants {
@@ -369,57 +371,47 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	}
 
 	t.Run("an own priority of 0 on C", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
-		refused(t, seed, seed.C, map[string]any{"priority": 0}, seed.C, seed.G)
+		refused(t, seed.C, map[string]any{"priority": 0}, seed.C, seed.G)
 	})
 	t.Run("a move of Y, whose child Yc has none, under A", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
 		y, yc := rig.InheritingPair(t, seed, "Y", "")
-		refused(t, seed, y, map[string]any{"parent": seed.A}, y, yc)
+		refused(t, y, map[string]any{"parent": seed.A}, y, yc)
 	})
 	t.Run("a move of Y, whose child Yc has none, under M0", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
 		y, yc := rig.InheritingPair(t, seed, "Y", "")
-		refused(t, seed, y, map[string]any{"parent": seed.M0}, y, yc)
+		refused(t, y, map[string]any{"parent": seed.M0}, y, yc)
 	})
 	t.Run("a move of Y, whose child Yc has none, under M2 writes", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
 		y, yc := rig.InheritingPair(t, seed, "Y", "")
-		written(t, seed, y, map[string]any{"parent": seed.M2},
+		written(t, y, map[string]any{"parent": seed.M2},
 			apitest.ResolvedWant{Key: y, Resolved: new(2), From: seed.M2}, apitest.ResolvedWant{Key: yc, Resolved: new(2), From: seed.M2})
 	})
 	t.Run("a move under A of Z, at its own P2, whose child Zc has none, writes", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
 		z := rig.PersonIssue(t, map[string]any{"priority": 2}).Key
 		zc := rig.PersonIssue(t, map[string]any{"parent": z}).Key
 		seed.IssueNames[z], seed.IssueNames[zc] = "Z", "Zc"
-		written(t, seed, z, map[string]any{"parent": seed.A},
+		written(t, z, map[string]any{"parent": seed.A},
 			apitest.ResolvedWant{Key: z, Own: new(2), Resolved: new(2)}, apitest.ResolvedWant{Key: zc, Resolved: new(2), From: z})
 	})
 	t.Run("a move under A of a leaf L at its own P2 writes", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
 		leaf := rig.PersonIssue(t, map[string]any{"priority": 2}).Key
 		seed.IssueNames[leaf] = "L"
-		written(t, seed, leaf, map[string]any{"parent": seed.A}, apitest.ResolvedWant{Key: leaf, Own: new(2), Resolved: new(2)})
+		written(t, leaf, map[string]any{"parent": seed.A}, apitest.ResolvedWant{Key: leaf, Own: new(2), Resolved: new(2)})
 	})
 	t.Run("a move of Y from under C0, at its own P0, to under A writes", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
 		y, yc := rig.InheritingPair(t, seed, "Y", seed.C0)
-		written(t, seed, y, map[string]any{"parent": seed.A},
+		written(t, y, map[string]any{"parent": seed.A},
 			apitest.ResolvedWant{Key: y, Resolved: new(0), From: seed.A}, apitest.ResolvedWant{Key: yc, Resolved: new(0), From: seed.A})
 	})
 	t.Run("a clear of M2's own priority", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
-		refused(t, seed, seed.M2, map[string]any{"priority": nil}, seed.M2, seed.M2c)
+		refused(t, seed.M2, map[string]any{"priority": nil}, seed.M2, seed.M2c)
 	})
 	t.Run("a clear of M0's own priority writes", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
-		written(t, seed, seed.M0, map[string]any{"priority": nil},
+		written(t, seed.M0, map[string]any{"priority": nil},
 			apitest.ResolvedWant{Key: seed.M0, Resolved: new(1), From: seed.B}, apitest.ResolvedWant{Key: seed.M0c, Resolved: new(1), From: seed.B})
 	})
 	t.Run("a clear of C0's own P0 writes", func(t *testing.T) {
-		seed := rig.FreshSeed(t)
-		written(t, seed, seed.C0, map[string]any{"priority": nil}, apitest.ResolvedWant{Key: seed.C0, Resolved: new(0), From: seed.A})
+		written(t, seed.C0, map[string]any{"priority": nil}, apitest.ResolvedWant{Key: seed.C0, Resolved: new(0), From: seed.A})
 	})
 	t.Run("a move under a public child of a private project's P0 root, by a credential scoped to the public project", func(t *testing.T) {
 		private := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -499,60 +491,51 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 	t.Parallel()
 	rig := newResolvedRig(t, testserver.TestServerOptions{})
 	shared := rig.Credential(t, apitest.LegionSharedToken)
-	roled := func(t *testing.T) testserver.ResolvedSeed {
-		t.Helper()
-		seed := rig.FreshSeed(t)
-		rig.PublishSeedRoles(t, seed)
-		return seed
-	}
+	seed := rig.FreshSeed(t)
+	rig.PublishSeedRoles(t, seed)
 	refused := func(t *testing.T, project, parent, session string) {
 		t.Helper()
 		title, response := rig.FileChild(t, shared.Send, project, parent, session, nil)
 		apitest.RequireP0Refusal(t, response)
 		testserver.RequireNoIssueTitled(t, rig.BrokerTokenRig, title)
 	}
-	filed := func(t *testing.T, seed testserver.ResolvedSeed, project, parent, session string, fields map[string]any, want apitest.ResolvedWant) {
+	filed := func(t *testing.T, project, parent, session string, fields map[string]any, want apitest.ResolvedWant) {
 		t.Helper()
 		_, response := rig.FileChild(t, shared.Send, project, parent, session, fields)
 		seed.RequireFiledAs(t, rig.Handler, "the new child of "+seed.IssueNames[parent], response, want)
 	}
 
 	t.Run("under A by A's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.A, apitest.ArchitectOfA, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.A})
+		filed(t, apitest.BrokerTestProject, seed.A, apitest.ArchitectOfA, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.A})
 	})
 	t.Run("under M0 by M0's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
+		filed(t, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
 	})
 	t.Run("under C by a session that is no architect of C", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).C, holdsNoRole)
+		refused(t, apitest.BrokerTestProject, seed.C, holdsNoRole)
 	})
 	t.Run("under M0 by a session that holds no role", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, holdsNoRole)
+		refused(t, apitest.BrokerTestProject, seed.M0, holdsNoRole)
 	})
 	t.Run("under M0 by M0's implementer", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ImplementerOfM0)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ImplementerOfM0)
 	})
 	t.Run("under M0 by the holder of M0's claim", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ClaimantOfM0)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ClaimantOfM0)
 	})
 	t.Run("under M0 by B's architect", func(t *testing.T) {
-		refused(t, apitest.BrokerTestProject, roled(t).M0, apitest.ArchitectOfB)
+		refused(t, apitest.BrokerTestProject, seed.M0, apitest.ArchitectOfB)
 	})
 	t.Run("a new issue of the second project under M0 by M0's architect", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.LegionOtherProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
+		filed(t, apitest.LegionOtherProject, seed.M0, apitest.ArchitectOfM0, nil, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})
 	})
 	t.Run("a new issue of the second project under M0 by a session that holds no role", func(t *testing.T) {
-		refused(t, apitest.LegionOtherProject, roled(t).M0, holdsNoRole)
+		refused(t, apitest.LegionOtherProject, seed.M0, holdsNoRole)
 	})
 	t.Run("a create with its own priority 1 under M0 by a session that holds no role", func(t *testing.T) {
-		seed := roled(t)
-		filed(t, seed, apitest.BrokerTestProject, seed.M0, holdsNoRole, map[string]any{"priority": 1}, apitest.ResolvedWant{Own: new(1), Resolved: new(1)})
+		filed(t, apitest.BrokerTestProject, seed.M0, holdsNoRole, map[string]any{"priority": 1}, apitest.ResolvedWant{Own: new(1), Resolved: new(1)})
 	})
 	t.Run("a create under M0 by a credential that holds p0 and no role", func(t *testing.T) {
-		seed := roled(t)
 		holder := rig.Bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopeP0), apitest.SessionActor())
 		_, response := rig.FileChild(t, holder, apitest.BrokerTestProject, seed.M0, "", nil)
 		seed.RequireFiledAs(t, rig.Handler, "the p0 holder's new child of M0", response, apitest.ResolvedWant{Resolved: new(0), From: seed.M0})

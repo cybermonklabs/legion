@@ -32,6 +32,10 @@ func setWatched(_ testing.TB, tuning *ciIntakeTuning, hook *func()) {
 	tuning.watched.Store(hook)
 }
 
+func setViewsRead(_ testing.TB, window *CIWindow, hook func()) {
+	window.viewsRead = hook
+}
+
 func setRecordWatchAttached(_ testing.TB, tuning *intakeTuning, hook *func()) {
 	tuning.recordWatchAttached.Store(hook)
 }

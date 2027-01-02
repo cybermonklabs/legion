@@ -37,6 +37,7 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_transfers",
 		"made stream KV_envoy_session_records",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
@@ -48,12 +49,28 @@ func madeLines() []string {
 		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
 	}
 	made = append(made, "made stream KV_envoy_fanout_liveness", "made stream ENVOY_MAILBOXES", "made consumer catchup-old-mail on stream ENVOY_MAILBOXES")
+	made = append(made,
+		"made stream KV_envoy_role_groups",
+		"made stream KV_envoy_role_groups_copy",
+		`stream KV_envoy_role_groups: set metadata.envoy_group_keys from "unwritten" to absent`,
+		"made stream KV_envoy_role_leases",
+		"made stream KV_envoy_role_succession",
+		"made stream KV_envoy_role_outcomes",
+		"made stream ENVOY_ROLE_MAILBOXES_0",
+		"made stream ENVOY_ROLE_MAILBOXES_1",
+		"made stream ENVOY_ROLE_MAILBOXES_2",
+		"made stream ENVOY_ROLE_MAILBOXES_3",
+	)
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
 			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
 	}
 	return made
 }
+
+const logHolds = "stream ENVOY_NOTIFICATIONS holds deny_delete and deny_purge: nothing to set"
+
+func appliedLines() []string { return append(madeLines(), logHolds) }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
 	t.Parallel()
@@ -102,7 +119,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology")).want(t, 0, madeLines()...)
+			h.topology(t, "apply", user("topology")).want(t, 0, appliedLines()...)
 			h.settle(t)
 			h.topology(t, "check", user("topology")).want(t, 0)
 		}) {
@@ -130,20 +147,42 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			}
 			before := held()
 			run("check").want(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
-			run("apply").want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))
+			run("apply").want(t, 0, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)), logHolds)
 			after := held()
 			require.NotEqual(t, before["subjects"], after["subjects"])
 			delete(before, "subjects")
 			delete(after, "subjects")
 			require.Equal(t, before, after)
-			run("apply").want(t, 0)
+			run("apply").want(t, 0, logHolds)
 			run("check").want(t, 0)
+		})
+		t.Run("step_09_set_the_denials_of_a_log_that_has_neither", func(t *testing.T) {
+			admin := h.open(t, user("admin"))
+			log := admin.stream(t, bus.Stream).Config
+			log.DenyDelete, log.DenyPurge = false, false
+			admin.api(t, jsAPI+"STREAM.DELETE."+bus.Stream, nil, nil)
+			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, log, nil)
+			var missing, made []string
+			for _, line := range madeLines() {
+				if strings.HasSuffix(line, " on stream "+bus.Stream) {
+					made = append(made, line)
+					missing = append(missing, strings.TrimPrefix(line, "made ")+" is missing")
+				}
+			}
+			h.topology(t, "check", user("topology")).want(t, 1, append(missing,
+				"stream ENVOY_NOTIFICATIONS: deny_delete is false, declared true", "stream ENVOY_NOTIFICATIONS: deny_purge is false, declared true")...)
+			h.topology(t, "apply", user("topology")).want(t, 0, append(made,
+				"stream ENVOY_NOTIFICATIONS: set deny_delete from false to true", "stream ENVOY_NOTIFICATIONS: set deny_purge from false to true")...)
+			h.topology(t, "apply", user("topology")).want(t, 0, logHolds)
+			h.topology(t, "check", user("topology")).want(t, 0)
+			log.DenyDelete, log.DenyPurge = true, true
+			require.Equal(t, log, admin.stream(t, bus.Stream).Config)
 		})
 	})
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
 		t.Parallel()
 		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
-		want := madeLines()
+		want := appliedLines()
 		afterRedelivery := slices.Index(want, "made stream KV_envoy_webhook_redelivery") + 1
 		want = slices.Insert(want, afterRedelivery, "made stream "+handledStream)
 		end, bounded := testwait.GiveUpAt(t)
@@ -202,7 +241,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 func stepApplyCheck(t *testing.T, h *hub) {
 	h.initialApply(t)
 	h.topology(t, "check", service("topology")).want(t, 0)
-	h.topology(t, "apply", service("topology")).want(t, 0)
+	h.topology(t, "apply", service("topology")).want(t, 0, logHolds)
 }
 
 func stepDeclaredSettings(t *testing.T, h *hub) {
@@ -269,6 +308,15 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowRollup, "rollup headers")
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_transfers", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_transfers.>"}, got.Subjects, "subjects")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.EqualValues(t, 1<<30, got.MaxBytes, "byte limit")
+			require.EqualValues(t, 98_445, got.MaxMsgSize, "message size")
 		}},
 		{"KV_envoy_session_records", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_session_records.>"}, got.Subjects, "subjects")
@@ -358,7 +406,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, append(names, bus.Stream), admin.streamNames(t), "the streams the hub holds after default apply")
+	require.ElementsMatch(t, slices.Concat(names, natsgrant.RoleServiceStores(), []string{bus.Stream}), admin.streamNames(t), "the streams the hub holds after default apply")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
@@ -428,7 +476,7 @@ func stepDrift(t *testing.T, h *hub) {
 		lowered, `stream ENVOY_MEASURE: sources is ["KV_legion_tasks"], declared none`)
 	h.topology(t, "apply", service("topology")).want(t, 0,
 		"stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576",
-		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`)
+		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`, logHolds)
 	h.topology(t, "check", service("topology")).want(t, 0)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 })
 	refused := h.topology(t, "apply", service("topology"))
@@ -454,7 +502,7 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	measure.MaxBytes = 512 << 10
 	h.open(t, service("topology")).api(t, jsAPI+"STREAM.UPDATE."+topology.MeasureStream, measure, nil)
 	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
-	h.topology(t, "apply", service("topology")).want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576")
+	h.topology(t, "apply", service("topology")).want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576", logHolds)
 	require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
 	const listenerState = "KV_" + topology.ListenerStateBucket
 	config := reader.stream(t, listenerState).Config
@@ -661,7 +709,7 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology")).want(t, 0, madeLines()...)
+	h.topology(t, "apply", service("topology")).want(t, 0, appliedLines()...)
 	h.settle(t)
 }
 

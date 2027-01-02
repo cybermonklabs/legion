@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `aws:NatsService` and `envoy-infra render nats-start-script` refuse `noAuthUser` beside `callout` in the
+  authorization. Such a hub let in a client that presents no credential, and the auth service never saw it.
+  Before you update a stack with both, remove `noAuthUser` and give each client that uses it a credential.
+time: 2027-01-02T04:00:00Z
+custom:
+    Issue: INFRA-10180

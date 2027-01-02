@@ -116,8 +116,6 @@ func subjectKind(raw Raw) string {
 	return ""
 }
 
-// The parked record has no transport column. Only the dedicated lanes use
-// these subject prefixes; the remaining parked messages came from notifications.
 func parkedStream(subject string) string {
 	switch {
 	case strings.HasPrefix(subject, cievidence.CopiesSubjectPrefix):
@@ -200,7 +198,6 @@ func Decode(raw Raw) (Message, error) {
 				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt has no CI copy stream incarnation")}
 			}
 		case bus.Stream:
-			// A legacy fixture stores both messages in the notification stream.
 			if r.RawStream != "" || r.RawEpoch != 0 || r.RawSequence >= msg.StreamSeq {
 				return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("legacy receipt does not follow its raw copy")}
 			}
@@ -269,32 +266,74 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
-// claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
-// undecodable message is parked undecodable; a kind with no handler parks its message no_handler
-// with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
-// integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
-// poison with the error text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls
-// back to the savepoint and hands the message back later. A parked repair answer that names its
-// object records its read (RecordParkedRead). Any other error, a lock conflict among them, is the
-// whole batch's, which the caller hands back: its transaction has to be rolled back.
-func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
+// ApplyBatch applies batch in stream order in tx, a transaction of pool. Before its first CI row it
+// locks for key share the pull request heads at the commits of the rows it writes, in the order that
+// the rows' stamps lock them: a head's write takes the head before those rows, and a batch that took
+// them after a row would deadlock with it. The messages whose kind has
+// one handler with a Plan go out in groups of statements, each group in one round trip: in rounds,
+// where a message is in a later round than each earlier message of the same delivery or object. The
+// receipts that follow each other are one insert (applyReceipts). Every other message stands alone
+// between two groups (applyOne), under a savepoint of its own: its claim
+// of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An undecodable
+// message is parked undecodable; a kind with no handler parks its message no_handler with its whole
+// envelope; a handler's ErrPoison, or a write Postgres refused with a data or integrity error
+// (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it poison with the error
+// text, unless the error holds a lock conflict (ApplyAlone); RetryLater rolls back to the savepoint
+// and hands the message back later. A parked repair answer that names its object records its read
+// (RecordParkedRead).
+//
+// Where Postgres refuses a statement of a group, or another transaction stored a row or a claim of
+// it first, the batch goes back to the savepoint before its first group. From there a batch of more
+// than batchPiece messages is applied in pieces of that many, each as a batch of its own, and a
+// smaller one message by message, so one refused message sends at most its own piece the slow way.
+// back is then the reason (BackRefused, BackOvertaken) of the first return, and otherwise "". Any
+// other error, a lock conflict among them, is the whole batch's, which the caller hands back: its
+// transaction has to be rolled back.
+func ApplyBatch(ctx context.Context, pool *store.Pool, tx pgx.Tx, registry *Registry, batch []Raw) (results []Result, back string, err error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
 		messages[i] = decodeRaw(raw)
 	}
 	if err := lockBatch(ctx, tx, registry, messages); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	results := make([]Result, 0, len(batch))
-	for _, d := range messages {
-		result, err := applyOne(ctx, tx, registry, d, false)
-		if err != nil {
-			return nil, err
+	results = make([]Result, len(messages))
+	if back, err = applyMessages(ctx, pool, tx, registry, messages, results); err != nil {
+		return nil, back, err
+	}
+	return results, back, nil
+}
+
+const batchPiece = 100
+
+func applyMessages(ctx context.Context, pool *store.Pool, tx pgx.Tx, registry *Registry, messages []decoded, results []Result) (back string, err error) {
+	apply := &batchApply{pool: pool, tx: tx, registry: registry, messages: messages, results: results, after: map[string]int{}}
+	err = apply.inGroups(ctx)
+	if err == nil {
+		return "", nil
+	}
+	gone, ok := errors.AsType[*goneBack](err)
+	if !ok || ctx.Err() != nil || lockConflict(ctx, err) {
+		return "", err
+	}
+	if restoreErr := apply.savepoint.Rollback(ctx); restoreErr != nil {
+		return "", errors.Join(err, restoreErr)
+	}
+	for at := apply.saved; at < len(messages); {
+		if len(messages) <= batchPiece {
+			if results[at], err = applyOne(ctx, tx, registry, messages[at], false); err != nil {
+				return gone.reason, err
+			}
+			at++
+			continue
 		}
-		results = append(results, result)
+		end := min(at+batchPiece, len(messages))
+		if _, err := applyMessages(ctx, pool, tx, registry, messages[at:end], results[at:end]); err != nil {
+			return gone.reason, err
+		}
+		at = end
 	}
-	return results, nil
+	return gone.reason, nil
 }
 
 type decoded struct {
@@ -338,9 +377,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	result := Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
 	if msg.Receipt != nil {
-		applied, err := applyReceipt(ctx, tx, msg)
-		if applied.Changed {
-			result.Applied = append(result.Applied, applied)
+		applied, err := applyReceipts(ctx, tx, []Message{msg})
+		if applied[0].Changed {
+			result.Applied = applied
 		}
 		return result, err
 	}
@@ -361,7 +400,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, applyErr := applyHandlers(ctx, savepoint, handlers, msg)
+	var applied []Applied
+	var applyErr error
+	if parkAny {
+		applyErr = lockHeads(ctx, savepoint, registry, []decoded{d})
+	}
+	if applyErr == nil {
+		applied, applyErr = applyHandlers(ctx, savepoint, handlers, msg)
+	}
 	switch {
 	case applyErr == nil:
 		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
@@ -410,15 +456,37 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		if err != nil {
 			return nil, err
 		}
-		if msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
-			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
-				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
+		if readsDebt(msg, handler.Effect, changed) {
+			if err := changed.coversDebt(tx.QueryRow(ctx, readDebt, msg.ID, msg.Kind)); err != nil {
 				return nil, err
 			}
 		}
 		applied = append(applied, changed)
 	}
 	return applied, nil
+}
+
+const readDebt = `select repo, head_sha from ci_receipt_debts where delivery_guid = $1
+	and kind = $2 and raw_seq > answered_through limit 1`
+
+func readsDebt(msg Message, effect string, changed Applied) bool {
+	return msg.Repair == nil && effect == "ci_"+msg.Kind && !changed.EvidenceChanged()
+}
+
+func (a *Applied) coversDebt(row pgx.Row) error {
+	var repo, sha string
+	err := row.Scan(&repo, &sha)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if a.SHA == "" {
+		a.Repo, a.SHA = repo, sha
+	}
+	a.Changed = true
+	return nil
 }
 
 const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)

@@ -57,6 +57,7 @@ const SHAPE = `${BOX} rounded-full border`;
 const ONE_LINE = "shrink-0 whitespace-nowrap";
 const WRAPPING = "min-w-0 text-left wrap-anywhere";
 const WRAPPED = `min-h-9 py-1 md:min-h-7 ${WRAPPING}`;
+const CHOICE_WRAPPED = "min-h-9! min-w-0! py-0.5 text-left wrap-anywhere md:min-h-7!";
 const IN_LINE = `${BOX} rounded-xl border px-2`;
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
@@ -81,7 +82,8 @@ function lookOf({ selected, size, smallOnPhone = false, tone, wrap }: Look): str
   }
   const words = smallOnPhone ? SMALL_ON_PHONE : CHOICE_WORDS;
   const colours = PAGE_CHOICE[tone]?.[selected ? "chosen" : "resting"];
-  return `${face} ${APP_FLOOR_OFF} ${words} font-semibold ${edge} ${colours}`;
+  const choiceFace = wrap ? CHOICE_WRAPPED : `${face} ${APP_FLOOR_OFF}`;
+  return `${choiceFace} ${words} font-semibold ${edge} ${colours}`;
 }
 
 interface WordsProps {
@@ -176,7 +178,7 @@ export type ChipProps = Omit<
         readonly smallOnPhone?: boolean;
         readonly tone?: ChoiceTone | undefined;
         readonly value?: MarkedValue | undefined;
-        readonly wrap?: never;
+        readonly wrap?: boolean;
       }
     | ({
         readonly selected?: never;

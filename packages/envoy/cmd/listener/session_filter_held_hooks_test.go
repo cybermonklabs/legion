@@ -65,6 +65,24 @@ func TestAHeldInterestRowSkipsNoFollowedMessageOnAnyRebuild(t *testing.T) {
 			})
 		}
 	}
+	for _, writer := range heldRebuildCases {
+		if !writer.takesReturns {
+			continue
+		}
+		writer.returned = true
+		for _, cause := range []int{0, 2} {
+			cause := missingRowCauses[cause]
+			t.Run("a session that came back/"+writer.name+"/"+cause.name, func(t *testing.T) {
+				t.Parallel()
+				sessionID := "ses_held_back_" + strings.NewReplacer(" ", "_", "'", "").Replace(writer.name+"_"+cause.name)
+				if writer.restart {
+					requireRestartHeld(t, writer, cause.cause, sessionID, cause.lose)
+				} else {
+					requirePullingHeld(t, writer, cause.cause, sessionID, cause.lose)
+				}
+			})
+		}
+	}
 	for _, restart := range heldRebuildCases {
 		if !restart.settles {
 			continue

@@ -213,7 +213,7 @@ func (r indexReport) skips() int {
 
 type indexException struct{ table, function, reason, sizeBound string }
 
-var indexExceptions = append([]indexException{
+var indexExceptions = append(slices.Concat(namedRepositoryReads(), eventKeyExceptions()), []indexException{
 	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project, and otherwise it says whether they are", sizeBound: "one row per project, created by a person"},
@@ -224,17 +224,31 @@ var indexExceptions = append([]indexException{
 	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
-	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_items_terms", reason: "its proof takes the items that dispatch_search_items finds, which asks dispatch_search_sees_every_project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads the versions that still lack their search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "it reads at most 200 of them"},
-}, eventKeyExceptions()...)
+}...)
+
+func namedRepositoryReads() []indexException {
+	var reads []indexException
+	for table, bound := range map[string]string{
+		"architecture_sources":       "one row per source of a project, added by a person",
+		"merge_bot_staging_left":     "the departures that nobody was told of, which merge_bot_staging_left_untold holds",
+		"merge_bot_stagings":         "the batches with a member that nobody was told of, which merge_bot_stagings_untold_members holds",
+		"merge_window_stack_lending": "one row per stack that lends its rank at present",
+		"projects":                   "one row per project, created by a person",
+		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
+		"spec_sources":               "one row per source of a project, added by a person",
+	} {
+		for _, function := range []string{"pull_request_item_admission", "pull_request_items_admission"} {
+			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a hidden project names", sizeBound: bound})
+		}
+	}
+	return reads
+}
 
 func eventKeyExceptions() []indexException {
 	var exceptions []indexException
@@ -254,7 +268,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
-	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.(*Reads).saidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
@@ -262,8 +276,10 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
-	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
-	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
+	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "session_owners"},
+
+	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
+	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {

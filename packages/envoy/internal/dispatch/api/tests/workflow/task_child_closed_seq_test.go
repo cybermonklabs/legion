@@ -5,6 +5,7 @@ package workflow_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,8 +19,10 @@ import (
 // TestATaskSlotNamesTheEventThatClosedItsChild reads the child_closed_seq of a task slot bound to a
 // child through the workflow route. It is the seq of the issue.closed event that closed the child,
 // while the child is done, so a reader can tell one closure from the next: a write the closed child
-// takes after its close keeps it, and a reopen and a second close give a new one. The write after
-// the close is a comment, which a closed issue takes and which appends an event of the child: a
+// takes after its close keeps it, and a reopen and a second close give a new one. The seq the test
+// wants at each close is the one the test's own close write answers as the child's last_seq, and the
+// child's event route must show an issue.closed event at each such place and at no other. The write
+// after the close is a comment, which a closed issue takes and which appends an event of the child: a
 // child_closed_seq read as the child's latest event would move with it, and the test fails if the
 // comment appends none, since then the step shows nothing. The field is read off the response body
 // by its wire name, as the Legion daemon decodes it, not through the type the handler encodes, so a
@@ -74,15 +77,48 @@ func TestATaskSlotNamesTheEventThatClosedItsChild(t *testing.T) {
 		t.Fatalf("%s the workflow of %s has no delegate slot", stage, parentIssue.Key)
 		return nil
 	}
-	// lastClose reads the child's newest issue.closed event and its newest event of any type.
-	lastClose := func(stage string) (closed, last int64) {
+	// closeChild moves the child to done and returns the last_seq the close answers: the child's place
+	// in its log right after the close this test made. The close names no reason, so the issue.closed
+	// event it appends is the last event it appends to the child, and wantClosures checks that it is.
+	closeChild := func(stage string) int64 {
 		t.Helper()
-		if err := tour.Database.Pool.QueryRow(t.Context(), `
-			select coalesce((select max(seq)::bigint from events where issue_key = $1 and type = 'issue.closed'), 0), last_seq
-			from issues where key = $1`, child.Issue.Key).Scan(&closed, &last); err != nil {
-			t.Fatalf("%s read the child's last issue.closed event and last_seq: %v", stage, err)
+		closed := apitest.DecodeBody[struct {
+			Status  string `json:"status"`
+			LastSeq int64  `json:"last_seq"`
+		}](t, apitest.WantStatus(t, stage+": close the child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+			map[string]string{"status": "done"}), http.StatusOK))
+		if closed.Status != "done" || closed.LastSeq <= 0 {
+			t.Fatalf("%s the close answered status %q at last_seq %d, want done at a sequence", stage, closed.Status, closed.LastSeq)
 		}
-		return closed, last
+		return closed.LastSeq
+	}
+	// wantClosures reads the child's log through its event route and fails the test unless its
+	// issue.closed events sit at want, oldest first: one at the place each close of this test answered.
+	// It returns the seq of the child's newest event of any type.
+	wantClosures := func(stage string, want ...int64) (last int64) {
+		t.Helper()
+		page := apitest.DecodeBody[struct {
+			Items []struct {
+				Seq  int64  `json:"seq"`
+				Type string `json:"type"`
+			} `json:"items"`
+			Total int `json:"total"`
+		}](t, apitest.WantStatus(t, stage+": read the child's events", child.Call(t, http.MethodGet, "/events", testserver.TourPerson("alice"), nil), http.StatusOK))
+		if len(page.Items) == 0 || len(page.Items) != page.Total {
+			t.Fatalf("%s the child's event route gave %d of its %d events, want them all on one page", stage, len(page.Items), page.Total)
+		}
+		var closed []int64
+		for _, event := range page.Items {
+			if event.Type == "issue.closed" {
+				closed = append(closed, event.Seq)
+			}
+			last = max(last, event.Seq)
+		}
+		slices.Sort(closed)
+		if !slices.Equal(closed, want) {
+			t.Fatalf("%s the child's issue.closed events are at %v, want one at each place a close of this test answered: %v", stage, closed, want)
+		}
+		return last
 	}
 	setStatus := func(status string) {
 		t.Helper()
@@ -103,20 +139,13 @@ func TestATaskSlotNamesTheEventThatClosedItsChild(t *testing.T) {
 	if got := closedSeq("while the child is open"); got != nil {
 		t.Fatalf("while the child is open the slot's child_closed_seq is %d, want none", *got)
 	}
-	setStatus("done")
-	first, _ := lastClose("at the first close")
-	if first == 0 {
-		t.Fatal("the first close recorded no issue.closed event of the child")
-	}
+	first := closeChild("at the first close")
+	wantClosures("at the first close", first)
 	wantSeq("at the first close", first)
 
 	apitest.CreateThreadComment(t, tour.Handler, child.Issue.Key, map[string]any{"body": "A comment after the close."}, "alice")
-	again, last := lastClose("after a comment on the closed child")
-	if last <= first {
-		t.Fatalf("control: the comment left the child's last_seq at %d, not past its close %d, so it shows nothing about a child_closed_seq read as the latest event", last, first)
-	}
-	if again != first {
-		t.Fatalf("the comment recorded an issue.closed event %d after %d, want none", again, first)
+	if last := wantClosures("after a comment on the closed child", first); last <= first {
+		t.Fatalf("control: the comment left the child's newest event at %d, not past its close %d, so it shows nothing about a child_closed_seq read as the latest event", last, first)
 	}
 	wantSeq("after a comment on the closed child", first)
 
@@ -124,11 +153,11 @@ func TestATaskSlotNamesTheEventThatClosedItsChild(t *testing.T) {
 	if got := closedSeq("after the child is reopened"); got != nil {
 		t.Fatalf("after the child is reopened the slot's child_closed_seq is %d, want none", *got)
 	}
-	setStatus("done")
-	second, _ := lastClose("at the second close")
+	second := closeChild("at the second close")
 	if second <= first {
-		t.Fatalf("the second close recorded issue.closed %d, want one after the first, %d", second, first)
+		t.Fatalf("the second close answered last_seq %d, want one after the first close's %d", second, first)
 	}
+	wantClosures("at the second close", first, second)
 	wantSeq("at the second close", second)
 }
 

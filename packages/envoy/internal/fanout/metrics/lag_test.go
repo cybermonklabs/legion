@@ -170,6 +170,24 @@ func TestAForgedMessageIsCountedByItsReason(t *testing.T) {
 	}
 }
 
+func TestASessionSetAsideIsCountedByItsCause(t *testing.T) {
+	registry := metrics.New()
+	s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &hourlyLog{first: 1, last: 90, hour: 100})
+	want := map[string]float64{}
+	for i, cause := range slice.SetAsideCauses {
+		want[cause] = float64(i + 3)
+		for _, sessions := range []int64{int64(i) + 1, 2} {
+			s.Runs(&fakeSlice{counts: slice.Counts{SetAside: map[string]int64{cause: sessions}}}, noPass)
+			s.Runs(nil, nil)
+		}
+	}
+	for cause, sessions := range want {
+		if got := served(t, registry)[fmt.Sprintf("envoy_fanout_partition_sessions_set_aside_total{partition=\"3\",cause=%q}", cause)]; got != sessions {
+			t.Errorf("after two runs %v sessions are counted as set aside for %s, want %v", got, cause, sessions)
+		}
+	}
+}
+
 type countedLog struct {
 	*hourlyLog
 	asked chan struct{}
