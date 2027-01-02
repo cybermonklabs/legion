@@ -221,3 +221,86 @@ test_filter='-^TestFirst$' unsharded_fails 'no tests matched filter ^TestFirst$ 
 out=$(bazel_shards=3 inner_all=1 test_filter='-^TestFirst$' unsharded_wrapper) || { echo 'a shard of shard_count whose tests a skip-only --test_filter skips failed' >&2; exit 1; }
 [[ $out == shards=3 ]]
 test_filter=',' unsharded_fails 'no tests matched filter ,'
+
+cat >"$work/select-inner" <<'SH'
+#!/usr/bin/env bash
+# Reads its selection as rules_go's test main does: Bazel's --test_filter, then the flags up to --,
+# each of which replaces the last. A benchmark is listed, and -test.run never runs one.
+tests=(TestMine TestOther TestThird)
+if [[ ${1:-} == -test.list ]]; then
+  for name in "${tests[@]}" BenchmarkMine; do
+    [[ ! $name =~ $2 ]] || printf '%s\n' "$name"
+  done
+  exit 0
+fi
+run='' skip=''
+IFS=, read -ra filters <<<"${TESTBRIDGE_TEST_ONLY:-}"
+for filter in "${filters[@]}"; do
+  if [[ $filter == -* ]]; then skip=${skip:+$skip|}${filter#-}; else run=${run:+$run|}$filter; fi
+done
+while (($#)); do
+  case $1 in
+    --) break ;;
+    -test.run) run=$2 && shift ;;
+    -test.run=*) run=${1#*=} ;;
+    -test.skip) skip=$2 && shift ;;
+    -test.skip=*) skip=${1#*=} ;;
+  esac
+  shift
+done
+ran=()
+for name in "${tests[@]}"; do
+  [[ -z $run || $name =~ ${run%%/*} ]] || continue
+  [[ -z $skip || ! $name =~ $skip ]] || continue
+  ran+=("$name")
+done
+printf 'ran=%s\nskip=%s\n' "${ran[*]}" "$skip"
+{
+  for name in "${ran[@]}"; do printf '{"case":"%s","status":"pass","seconds":0}\n' "$name"; done
+  printf '{"complete":true}\n'
+} >"$LEGION_GO_CASE_RECORD"
+SH
+cat >"$work/tagged-tests" <<'SH'
+#!/bin/sh
+printf '%s\n' '^(TestMine)$'
+SH
+chmod +x "$work/select-inner" "$work/tagged-tests"
+select_wrapper() {
+  local outputs run_env=()
+  outputs=$(mktemp -d "$work/select.XXXXXX")
+  mkdir "$outputs/casecap"
+  [[ -z ${select_filter:-} ]] || run_env+=(TESTBRIDGE_TEST_ONLY="$select_filter")
+  env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
+    TEST_TMPDIR="$work" LEGION_GO_TARGET_ARG_COUNT="$1" "${run_env[@]}" "$wrapper" "${@:2}"
+}
+select_runs() {
+  local want=$1 got
+  shift
+  got=$(select_wrapper "$@" 2>"$work/select.err") ||
+    { echo "a run that had to print '$want' failed:" >&2; cat "$work/select.err" >&2; exit 1; }
+  if [[ $got != "$want" ]]; then
+    printf 'the inner printed:\n%s\nwant:\n%s\n' "$got" "$want" >&2
+    cat "$work/select.err" >&2
+    exit 1
+  fi
+}
+own=("$work/select-inner" -test.paniconexit0 -test.run '^(TestMine)$')
+select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$'
+grep -qxF "wrapper.sh: //fixture:go_test: of the tests that -test.run ^(TestMine|TestOther)\$ selects, the target's own -test.run ^(TestMine)\$ leaves out 1, which -test.skip leaves out too" "$work/select.err"
+select_runs '' 3 "${own[@]}" '-test.run=^TestOther$'
+grep -qxF "wrapper.sh: //fixture:go_test: the target's own selection holds none of the tests that -test.run ^TestOther\$ selects, so no test ran" "$work/select.err"
+if select_wrapper 3 "${own[@]}" -test.run '^TestNothing$' >"$work/select.out" 2>"$work/select.err"; then
+  echo 'a caller -test.run that selects no test of the binary passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestNothing$' "$work/select.err"
+select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$/sub'
+select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}" -test.run '^(TestMine|TestOther)$' -- -test.skip '^(TestMine)$'
+select_runs $'ran=TestMine\nskip=^(TestOther)$' 1 --tagged "$work/tagged-tests" fixture . "$work/select-inner" -test.paniconexit0 -test.run '^(TestMine|TestOther)$'
+both=("$work/select-inner" -test.paniconexit0 -test.run '^(TestMine|TestOther)$')
+select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${both[@]}" -test.run Test -test.skip '^(TestOther)$'
+select_filter='-^TestOther$' select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${both[@]}" -test.run Test
+skips=("$work/select-inner" -test.paniconexit0 -test.skip '^(TestThird)$')
+select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${skips[@]}" -test.skip '^(TestOther)$'
+select_runs '' 3 "${skips[@]}" -test.run '^(TestThird)$'
+select_runs $'ran=TestOther\nskip=' 1 "$work/select-inner" -test.paniconexit0 -test.run '^TestOther$'
