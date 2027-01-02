@@ -1,0 +1,12 @@
+Fault: when it starts, the Dispatch outbox empties its delivery queue, so an event committed but not yet sent before a crash is never sent
+Expect: scratch Dispatch put the todo event dispatch-[0-9]+ of [^ ]+ on the stream 0 times after its restart, want 1
+diff --git a/packages/envoy/internal/dispatch/outbox/lease.go b/packages/envoy/internal/dispatch/outbox/lease.go
+index 730d4dc14f67..cb7b00064fed 100644
+--- a/packages/envoy/internal/dispatch/outbox/lease.go
++++ b/packages/envoy/internal/dispatch/outbox/lease.go
+@@ -297,4 +297,5 @@ func (o *Outbox) Run(ctx context.Context) {
+ 	// rather than left to deadlock the pool (poolguard.ErrNestedAcquire).
+ 	publishing := poolguard.WithTransactionTracking(ctx)
++	_, _ = o.deps.Store.Pool.Exec(ctx, "delete from event_delivery_queue")
+ 	for {
+ 		hold := o.standby(publishing)

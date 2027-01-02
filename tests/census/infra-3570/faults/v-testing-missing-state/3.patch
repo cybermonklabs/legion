@@ -1,12 +1,12 @@
 Fault: a bound tester's report that names no commit falls back to the launch revision when the assigned pull has no usable head, instead of waiting for that head
 Expect: bound tester report used the launch revision without a head for its pull
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
-index ac4fe4a29642..c9308bb8ad35 100644
+index ae12ae842d5a..557e58c0b42c 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
-@@ -31,7 +31,6 @@ func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string
- 				return pull.Head
- 			}
+@@ -28,7 +28,6 @@ func CompletionHead(placement *report.Placement, commit string, pull TaskPullHea
+ 		if pull.RepositoryID == placement.RepositoryID && pull.PullRequestID == placement.PullID && usableTestingPullHead(pull) {
+ 			return pull.Head
  		}
 -		return ""
  	}

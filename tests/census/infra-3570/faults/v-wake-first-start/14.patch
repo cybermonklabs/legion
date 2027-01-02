@@ -1,5 +1,5 @@
 Fault: the task-ready notice goes out while the agent's declared wait still stands
-Expect: during the wait$
+Expect: during the wait
 diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
 index 95947c2..dedadfd 100644
 --- a/packages/daemon/internal/daemon/taskway_notice.go

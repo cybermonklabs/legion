@@ -16,8 +16,10 @@ cp -RL "$TEST_SRCDIR/_main/." "$root/"
 chmod -R u+w "$root"
 cd "$root/$directory"
 # -B: the copy is new in each run, so bytecode written into it would never be read again.
-[ "$parts" -gt 1 ] || exec python3 -B -m unittest -v "$@"
+reporter=${PYTHON_UNITTEST_REPORTER:+$root/$PYTHON_UNITTEST_REPORTER}
+[ "$parts" -gt 1 ] || [ -n "$reporter" ] || exec python3 -B -m unittest -v "$@"
 exec python3 -B -c '
+import runpy
 import sys
 import unittest
 
@@ -30,9 +32,10 @@ def cases(suite):
             yield test
 
 
-part, parts, *names = sys.argv[1:]
+part, parts, reporter, *names = sys.argv[1:]
 tests = list(cases(unittest.defaultTestLoader.loadTestsFromNames(names)))
 mine = tests[int(part) - 1::int(parts)]
-result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(mine))
+resultclass = runpy.run_path(reporter)["ProofSelectionResult"] if reporter else unittest.TextTestResult
+result = unittest.TextTestRunner(verbosity=2, resultclass=resultclass).run(unittest.TestSuite(mine))
 sys.exit(not tests or not result.wasSuccessful())
-' "$part" "$parts" "$@"
+' "$part" "$parts" "$reporter" "$@"

@@ -1,0 +1,10 @@
+Fault: the retained-wait lookup truncates the stored identifier at the slash, so the news of the whole retained identifier misses its wait
+Expect: news from ci for wait "checks/ci/the-imported-result" = 200 \{"ended":false\}
+diff --git a/packages/daemon/internal/api/task_wait.go b/packages/daemon/internal/api/task_wait.go
+--- a/packages/daemon/internal/api/task_wait.go
++++ b/packages/daemon/internal/api/task_wait.go
+@@ -134,3 +134,3 @@
+ 			where i.issue = $1 and i.imported_at is not null and run->>'claim' = $2 and run->>'run' = 'open'
+-			and run->'declared_wait'->>'session' = $3 and run->'declared_wait'->>'id' = $4
++			and run->'declared_wait'->>'session' = $3 and split_part(run->'declared_wait'->>'id', '/', 1) = $4
+ 			and run->'declared_wait'->>'endedAt' is null

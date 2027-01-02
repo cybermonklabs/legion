@@ -1,5 +1,5 @@
 Fault: the troubleshooting guide goes back to the lines that do not say who can register the version, or that the archive is a remote tag that reaches the reported commit and the pull request head
-Expect: ^error: docs/site/src/content/docs/legion/troubleshooting\.md does not tell: only the holder can amend the selected task plan; the archive is a remote tag that reaches the reported commit; with no report, the archive tag reaches the head of the task's pull request$
+Expect: ^error: docs/site/src/content/docs/legion/troubleshooting\.md does not tell: only the holder can amend the selected task plan; the archive is a remote tag that reaches the reported commit; with no report, the archive tag reaches the head of the task's pull request
 diff --git a/docs/site/src/content/docs/legion/troubleshooting.md b/docs/site/src/content/docs/legion/troubleshooting.md
 index bd88a9fc27c8..ba51367933a5 100644
 --- a/docs/site/src/content/docs/legion/troubleshooting.md

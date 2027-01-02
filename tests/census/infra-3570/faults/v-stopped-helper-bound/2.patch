@@ -1,5 +1,5 @@
 Fault: the daemon lets go of the store lock only 50 s after the stopped helper's act ended, so in an otherwise good trace the second act takes the lock after the cutoff
-Expect: gave up waiting for the second act's answer after .*before the test binary's deadline
+Expect: the second act took the store lock at \+[0-9.]+s, [0-9.]+s after the cutoff at \+45\.000s
 diff --git a/packages/daemon/internal/daemon/paneacts.go b/packages/daemon/internal/daemon/paneacts.go
 index a3eee73..bdda4cf 100644
 --- a/packages/daemon/internal/daemon/paneacts.go

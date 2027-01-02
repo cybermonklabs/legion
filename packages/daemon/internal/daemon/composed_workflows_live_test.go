@@ -48,6 +48,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"child-wait-defaults":           func(t *testing.T) { composedChildWaitDefaults(t, true) },
 		"needs":                         composedNeeds,
 		"unplanned-takeover":            composedUnplannedTakeover,
+		"public-take":                   composedPublicTake,
 		"handover":                      composedHandover,
 		"subset":                        composedSubset,
 		"outside-verified-close":        composedOutsideGrantDeliversVerifiedClose,

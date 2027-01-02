@@ -10,11 +10,27 @@ reason (`missing`). Each test name of a script that a Bazel test runs names a te
 SCRIPT_PACKAGES, or has a `missing` row. A row whose test a selection runs again is no error.
 """
 
+import json
+import os
 import re
+import subprocess
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
+from e2e.lib import driver_junit_test
+from proof_selection_graph import (
+    OWNER_PARTS,
+    candidate_selections,
+    go_definitions,
+    protected_selections,
+    replacement_selections,
+    required_selections,
+)
+from proof_selection_live import TARGETS, case_outcome, run_targets
+from proof_selection_report import ProofSelectionResult
+
+ROOT = Path(__file__).absolute().parents[1]
 DISPOSITIONS = ROOT / "scripts/proof-selection.tsv"
 KINDS = ("unrun", "bazel", "missing")
 
@@ -199,6 +215,116 @@ class ProofSelectionTest(unittest.TestCase):
                 unknown.append(name)
         self.assertEqual([], unknown, f"these rows of {DISPOSITIONS.name} name no live test or case")
 
+    def test_protected_proof_graph_runs_every_retained_case(self):
+        protected = protected_selections(ROOT)
+        candidate = candidate_selections(ROOT)
+        packages = {selection.package for selection in candidate if selection.package}
+        definitions = go_definitions(ROOT, packages)
+        unknown = [f"{selection.describe()} in {selection.package} via {selection.script}"
+                   for selection in sorted(candidate)
+                   if selection.test and selection.test not in definitions[selection.package]]
+        self.assertFalse(unknown, "Bazel proof selector has no definition in its driver package")
+
+        removals = replacement_selections(ROOT)
+
+        removed = {(s.target, s.script, s.test, s.case): s for s in protected.keys() - candidate}
+        missing = [s.describe() for key, s in sorted(removed.items()) if key not in removals]
+        self.assertFalse(missing, "retained proof selection missing from its exact Bazel target")
+        self.assertEqual(set(removals), set(removed), "proof dispositions must account for actual deletions")
+        for selection in sorted(required_selections(protected, removals) - candidate):
+            self.fail(f"restored proof selection missing: {selection.test} ({selection.target}), "
+                      f"expected part {selection.case}")
+
+        owner_file = definitions.get(PACKAGES[0], {}).get("TestOwnerStepsClientLive")
+        self.assertIsNotNone(owner_file, "restored owner proof has no driver definition")
+        parts = OWNER_PARTS.search(text(ROOT / owner_file))
+        self.assertIsNotNone(parts, "owner proof driver declares no parts")
+        driver_parts = set(re.findall(r'"([^"]+)"', parts[1]))
+        self.assertEqual(driver_parts, {s.case for s in candidate if s.test == "TestOwnerStepsClientLive"},
+                         "owner proof driver parts differ from selected Bazel parts")
+
+        with TemporaryDirectory() as scratch:
+            cases = Path(scratch)
+            (cases / "cases.txt").touch()
+            report = subprocess.run(
+                ["python3", "-B", str(ROOT / "scripts/e2e/lib/driver-junit.py"),
+                 str(cases), str(cases / "test.xml"), "0"],
+                check=False, capture_output=True, timeout=5,
+            )
+            self.assertEqual(report.returncode, 1, report.stderr)
+            self.assertIn(b"expected at least one case", report.stderr)
+            self.assertFalse((cases / "test.xml").exists())
+        for name in (
+            "test_does_not_publish_an_apparently_successful_partial_report",
+            "test_keeps_the_original_failure_when_the_last_child_left_no_xml",
+        ):
+            driver_junit_test.DriverReportTest(name).debug()
+        with TemporaryDirectory() as scratch:
+            work = Path(scratch)
+            (work / "casecap").mkdir()
+            driver = work / "driver"
+            driver.write_text("#!/bin/sh\nprintf '%s\\n' '{\"complete\":true}' >\"$LEGION_GO_CASE_RECORD\"\n")
+            driver.chmod(0o755)
+            (work / "checker").symlink_to("/bin/true")
+            wrapper = subprocess.run(
+                ["bash", str(ROOT / "bazel/go/wrapper.sh"), str(driver), "-test.run=^TestDoesNotExist$"],
+                env=dict(os.environ, LEGION_GO_CASE_RUNFILES=scratch, LEGION_CASE_CAP_CHECK="checker",
+                         LEGION_CASE_CAPS="default", LEGION_CASE_CAP_TARGET="//fixture:go_test",
+                         TEST_UNDECLARED_OUTPUTS_DIR=scratch),
+                check=False, capture_output=True, text=True, timeout=5,
+            )
+            self.assertNotEqual(0, wrapper.returncode, "an unsharded run whose selector matched no test passed")
+            self.assertIn("no tests matched filter ^TestDoesNotExist$", wrapper.stderr)
+
+
+class ProofSelectionLiveTest(unittest.TestCase):
+    maxDiff = None
+
+    def test_retained_proof_runs_report_each_case(self):
+        protected = protected_selections(ROOT)
+        required = {s for s in required_selections(protected, replacement_selections(ROOT)) if s.target in TARGETS}
+        self.assertEqual(TARGETS, {s.target for s in required}, "live proof selection does not cover all retained targets")
+        invocation = json.loads(text(Path(os.environ["PROOF_SELECTION_RUNS"])))
+        self.assertEqual(TARGETS, invocation.keys(), "Bazel did not supply every retained test executable")
+        with TemporaryDirectory(dir=os.environ["TEST_TMPDIR"], ignore_cleanup_errors=True) as scratch:
+            results = run_targets(ROOT, Path(scratch), invocation)
+            outcomes = {
+                s: case_outcome(s, results[s.target][1],
+                                {peer.case for peer in required if peer.target == s.target
+                                 and peer.test != "TestParentWaitsTemplate"})
+                for s in sorted(required)
+            }
+            failures = []
+            for selection, outcome in outcomes.items():
+                if outcome is None:
+                    print(f"{selection.describe()}: named run passed")
+                    continue
+                if selection.case == "closed-root-child" and outcome in {"missing case start", "timed out"}:
+                    siblings_passed = any(s.target == selection.target and s.case == "released-child"
+                                          and result is None for s, result in outcomes.items())
+                    status = results[selection.target][0]
+                    if siblings_passed and (status == 0 if outcome == "missing case start" else status != 0):
+                        outcome += " after released-child passed"
+                    else:
+                        outcome = f"mixed-target control prerequisites failed ({outcome}, status {status})"
+                failures.append(f"{selection.describe()}: {outcome}")
+            if output := os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR"):
+                for target, (status, log) in results.items():
+                    (Path(output) / (target.split(":")[1] + ".log")).write_text(log)
+            self.assertFalse(failures, "retained cases without passing run events")
+            failed_targets = {label: status for label, (status, _) in results.items() if status}
+            self.assertEqual({}, failed_targets, "Bazel test launchers returned failure")
+
+
+def load_tests(loader, tests, pattern):
+    return loader.loadTestsFromTestCase(ProofSelectionTest)
+
+
+def main():
+    unittest.main(module=__name__, testRunner=unittest.TextTestRunner(
+        verbosity=2, resultclass=ProofSelectionResult,
+    ))
+
 
 if __name__ == "__main__":
-    unittest.main()
+    main()

@@ -1,5 +1,5 @@
-Fault: a stale-plugin relaunch is allowed while the agent runs a turn: the working claim is relaunched at once instead of holding the relaunch until the turn ends
-Expect: while its worker runs a turn, want it left working
+Fault: the stale-plugin hold for an open turn is removed, so a restored worker's turn holds no relaunch and its process would move before the turn ends
+Expect: no relaunch is held for the turn
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
 index 3d2cc46e69d..6dc634ad7b9 100644
 --- a/packages/daemon/internal/supervise/plugin.go

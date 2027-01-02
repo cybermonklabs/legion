@@ -1,10 +1,12 @@
 """Exercise the evidence commands with a positive fixture and one change per error."""
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -13,6 +15,13 @@ FIXTURE = SCRIPTS / "testdata" / "evidence"
 EXAMPLE_HEAD = "a" * 40
 SECOND_HEAD = "b" * 40
 PREVIOUS_HEAD = "d" * 40
+INVENTORY_FIXTURE = SCRIPTS / "testdata" / "evidence-inventory"
+REPAIR_HEAD = "c" * 40
+COMPARISON_HEAD = "617db7a92a6e37597222da0f251469517f7f6098"
+DAEMON = "//packages/daemon/internal/daemon:daemon_test_shard_1"
+WORKFLOW = "//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1"
+DAEMON_REPORT = "run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml"
+FIXTURE_RUN = "20270102T120000Z-cccccccccccc-f1x7"
 
 
 class EvidenceTest(unittest.TestCase):
@@ -560,3 +569,247 @@ class EvidenceTest(unittest.TestCase):
         command = self.subjects()
         self.assertEqual(command.returncode, 2, command.stderr)
         self.assertIn("JSON object", command.stderr)
+
+
+class EvidenceInventoryTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.root = self.work / "evidence-inventory"
+        shutil.copytree(INVENTORY_FIXTURE, self.root)
+
+    def record(self):
+        return json.loads((self.root / "run" / "run-record.json").read_text())
+
+    def write_record(self, record):
+        (self.root / "run" / "run-record.json").write_text(json.dumps(record))
+
+    def events(self):
+        path = self.root / "run" / "artifacts" / "ordinary" / "bep.json"
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def write_events(self, events):
+        path = self.root / "run" / "artifacts" / "ordinary" / "bep.json"
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+
+    def result_of(self, events, label):
+        return next(event for event in events if event["id"].get("testResult", {}).get("label") == label)
+
+    def drop_suite(self, test):
+        path = self.root / DAEMON_REPORT
+        lines = path.read_text().splitlines(keepends=True)
+        start = next(number for number, line in enumerate(lines) if line.strip().endswith(f'.{test}" timestamp="2027-01-02T12:00:00.000Z">'))
+        end = next(number for number in range(start, len(lines)) if lines[number].strip() == "</testsuite>")
+        path.write_text("".join(lines[:start] + lines[end + 1:]))
+
+    def move_to(self, commit):
+        record = self.record()
+        record["test_run"]["commit"] = commit
+        record["test_run"]["flags"] = [flag.replace(REPAIR_HEAD, commit) for flag in record["test_run"]["flags"]]
+        self.write_record(record)
+        text = (self.root / "run" / "artifacts" / "ordinary" / "bep.json").read_text()
+        (self.root / "run" / "artifacts" / "ordinary" / "bep.json").write_text(text.replace(REPAIR_HEAD, commit))
+
+    def pack(self, name="run"):
+        directory = self.work / "runs" / name
+        directory.mkdir(parents=True)
+        archive = directory / "artifacts.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(self.root / "run" / "artifacts", arcname=".")
+        record = self.record()
+        record["test_run"]["evidence"]["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (directory / "run-record.json").write_text(json.dumps(record))
+        return directory
+
+    def check(self, *runs, revision=REPAIR_HEAD):
+        runs = runs or (self.pack(),)
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "evidence-inventory.py"), "--inventory", str(self.root / "inventory.tsv"),
+             "--revision", revision, *[argument for run in runs for argument in ("--run", str(run))]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def statuses(self, command):
+        lines = command.stdout.splitlines()
+        self.assertEqual(lines[:1], ["case\ttarget\tpath\tstatus\trun"], command.stdout + command.stderr)
+        return {case: (path, status, run) for case, _, path, status, run in (line.split("\t") for line in lines[1:])}
+
+    def assert_case(self, statuses, case, want):
+        path, status, run = statuses.get(case, ("?", "ABSENT", "-"))
+        self.assertEqual(status, want, f"{case} {path} is {status} in {run}, not {want}")
+
+    def assert_others_pass(self, statuses, *cases):
+        for case in statuses:
+            if case not in cases:
+                self.assert_case(statuses, case, "PASS")
+
+    def test_the_complete_run_at_the_repair_revision_passes(self):
+        command = self.check()
+        self.assertNotIn("no test result of any run was read", command.stderr, command.stderr)
+        statuses = self.statuses(command)
+        for case in ("o02.1", "o02.2", "o04.3", "o21.2", "o36.29", "o42.1", "s1.1", "s2.1"):
+            self.assert_case(statuses, case, "PASS")
+        self.assertEqual({run for _, _, run in statuses.values()}, {FIXTURE_RUN})
+        self.assertEqual(command.returncode, 0, command.stdout + command.stderr)
+        self.assertIn(f"8 of 8 inventory cases PASS at {REPAIR_HEAD}", command.stderr)
+
+    def test_a_run_without_pause_holds_across_restart_fails_on_that_original(self):
+        self.drop_suite("TestPauseHoldsAcrossRestart")
+        command = self.check()
+        statuses = self.statuses(command)
+        self.assert_case(statuses, "o42.1", "MISSING")
+        self.assert_others_pass(statuses, "o42.1")
+        self.assertEqual(command.returncode, 1, command.stdout + command.stderr)
+
+    def test_a_run_without_the_waiting_child_supplement_fails_on_it(self):
+        self.drop_suite("TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest")
+        command = self.check()
+        statuses = self.statuses(command)
+        self.assert_case(statuses, "s1.1", "MISSING")
+        self.assert_others_pass(statuses, "s1.1")
+        self.assertEqual(command.returncode, 1, command.stdout + command.stderr)
+
+    def test_a_run_without_the_grant_supplement_fails_on_it(self):
+        self.drop_suite("TestTaskAdmissionGrantWakesCurrentIssueAfterCommit")
+        command = self.check()
+        statuses = self.statuses(command)
+        self.assert_case(statuses, "s2.1", "MISSING")
+        self.assert_others_pass(statuses, "s2.1")
+        self.assertEqual(command.returncode, 1, command.stdout + command.stderr)
+
+    def test_a_run_of_the_comparison_revision_is_refused_before_any_result_is_counted(self):
+        self.move_to(COMPARISON_HEAD)
+        command = self.check()
+        self.assertEqual(command.stdout, "", "the checker counted results of a run at another revision")
+        self.assertIn(f"run {FIXTURE_RUN}: test_run.commit {COMPARISON_HEAD} is not the named revision {REPAIR_HEAD}",
+                      command.stderr)
+        self.assertIn("no test result of any run was read", command.stderr)
+        self.assertEqual(command.returncode, 1, command.stderr)
+
+    def test_the_identity_check_reads_no_test_result(self):
+        self.move_to(COMPARISON_HEAD)
+        (self.root / DAEMON_REPORT).write_text("<testsuites")
+        command = self.check()
+        self.assertEqual(command.returncode, 1, command.stderr)
+        self.assertIn(f"test_run.commit {COMPARISON_HEAD} is not the named revision", command.stderr)
+
+    def test_a_run_whose_build_events_name_another_commit_is_refused(self):
+        text = (self.root / "run" / "artifacts" / "ordinary" / "bep.json").read_text()
+        (self.root / "run" / "artifacts" / "ordinary" / "bep.json").write_text(text.replace(REPAIR_HEAD, COMPARISON_HEAD))
+        command = self.check()
+        self.assertEqual(command.stdout, "")
+        self.assertIn(f"names COMMIT_SHA {COMPARISON_HEAD}, not {REPAIR_HEAD}", command.stderr)
+        self.assertEqual(command.returncode, 1, command.stderr)
+
+    def test_a_cached_target_is_refused(self):
+        events = self.events()
+        self.result_of(events, DAEMON)["testResult"]["cachedLocally"] = True
+        self.write_events(events)
+        command = self.check()
+        statuses = self.statuses(command)
+        self.assert_case(statuses, "o02.1", "CACHED")
+        for case in ("o02.2", "o04.3", "o21.2", "o42.1", "s1.1", "s2.1"):
+            self.assert_case(statuses, case, "CACHED")
+        self.assert_case(statuses, "o36.29", "PASS")
+        self.assertEqual(command.returncode, 1, command.stdout + command.stderr)
+
+    def test_a_remotely_cached_target_is_refused(self):
+        events = self.events()
+        self.result_of(events, WORKFLOW)["testResult"]["executionInfo"]["cachedRemotely"] = True
+        self.write_events(events)
+        statuses = self.statuses(self.check())
+        self.assert_case(statuses, "o36.29", "CACHED")
+        self.assert_others_pass(statuses, "o36.29")
+
+    def test_a_target_bazel_attempted_twice_is_refused(self):
+        events = self.events()
+        final = self.result_of(events, DAEMON)
+        first = json.loads(json.dumps(final))
+        first["testResult"]["status"] = "FAILED"
+        first["testResult"]["testActionOutput"] = [
+            {**output, "uri": output["uri"].replace("/daemon_test_shard_1/", "/daemon_test_shard_1/test_attempts/")
+             .replace("/test.xml", "/attempt_1.xml").replace("/test.log", "/attempt_1.log")}
+            for output in first["testResult"]["testActionOutput"]
+        ]
+        final["id"]["testResult"]["attempt"] = 2
+        summary = next(event for event in events if event["id"].get("testSummary", {}).get("label") == DAEMON)
+        summary["testSummary"].update(overallStatus="FLAKY", attemptCount=2)
+        events.insert(events.index(final), first)
+        self.write_events(events)
+        command = self.check()
+        statuses = self.statuses(command)
+        self.assert_case(statuses, "o02.1", "RETRIED")
+        self.assert_case(statuses, "o42.1", "RETRIED")
+        self.assert_case(statuses, "o36.29", "PASS")
+        self.assertEqual(command.returncode, 1, command.stdout + command.stderr)
+
+    def test_a_target_in_two_runs_is_not_credited_twice(self):
+        first = self.pack("first")
+        second = self.pack("second")
+        statuses = self.statuses(self.check(first, second))
+        self.assert_case(statuses, "o42.1", "RETRIED")
+        self.assertEqual(statuses["o42.1"][2], f"{FIXTURE_RUN},{FIXTURE_RUN}")
+
+    def test_a_run_that_could_reuse_results_is_refused(self):
+        record = self.record()
+        record["test_run"]["flags"].remove("--nocache_test_results")
+        self.write_record(record)
+        command = self.check()
+        self.assertEqual(command.stdout, "")
+        self.assertIn("has no --nocache_test_results", command.stderr)
+        self.assertEqual(command.returncode, 1, command.stderr)
+
+    def test_artifacts_other_than_the_recorded_ones_are_refused(self):
+        run = self.pack()
+        record = json.loads((run / "run-record.json").read_text())
+        record["test_run"]["evidence"]["sha256"] = "0" * 64
+        (run / "run-record.json").write_text(json.dumps(record))
+        command = self.check(run)
+        self.assertEqual(command.stdout, "")
+        self.assertIn(f"and the record names {'0' * 64}", command.stderr)
+        self.assertEqual(command.returncode, 1, command.stderr)
+
+    def test_a_failed_or_skipped_subtest_is_not_a_pass(self):
+        path = self.root / DAEMON_REPORT
+        text = path.read_text()
+        text = text.replace('a_linger_that_has_run_out" time="0.120"></testcase>',
+                            'a_linger_that_has_run_out" time="0.120"><failure message="Failed"></failure></testcase>')
+        text = text.replace('architect_works" time="0.120"></testcase>',
+                            'architect_works" time="0.120"><skipped message="Skipped"></skipped></testcase>')
+        path.write_text(text)
+        statuses = self.statuses(self.check())
+        self.assert_case(statuses, "o02.2", "FAIL")
+        self.assert_case(statuses, "o04.3", "SKIPPED")
+        self.assert_others_pass(statuses, "o02.2", "o04.3")
+
+    def test_a_subtest_whose_name_holds_a_comma_is_one_case(self):
+        path = self.root / DAEMON_REPORT
+        whole = '<testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/a_retained_event,_applied_from_the_record" time="0.120"></testcase>'
+        parts = ('<testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/a_retained_event" time="0.120"></testcase>'
+                 '<testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/_applied_from_the_record" time="0.120"></testcase>')
+        path.write_text(path.read_text().replace(whole, parts))
+        statuses = self.statuses(self.check())
+        self.assert_case(statuses, "o21.2", "MISSING")
+        self.assert_others_pass(statuses, "o21.2")
+
+    def test_a_target_no_run_holds_is_missing(self):
+        self.write_events([event for event in self.events()
+                           if WORKFLOW not in json.dumps(event["id"])])
+        statuses = self.statuses(self.check())
+        self.assertEqual(statuses["o36.29"][1:], ("MISSING", "-"))
+        self.assert_others_pass(statuses, "o36.29")
+
+    def test_an_abbreviated_revision_is_refused(self):
+        command = self.check(revision=REPAIR_HEAD[:12])
+        self.assertEqual(command.returncode, 2, command.stderr)
+        self.assertIn("is not a full commit", command.stderr)
+
+    def test_an_inventory_without_its_header_is_refused(self):
+        path = self.root / "inventory.tsv"
+        path.write_text("\n".join(path.read_text().splitlines()[1:]) + "\n")
+        command = self.check()
+        self.assertEqual(command.returncode, 2, command.stderr)
+        self.assertIn("the header must be case kind target test subtests original", command.stderr)

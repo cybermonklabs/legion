@@ -31,13 +31,38 @@
     `dispatch issue` exited 0, Dispatch answered 201 and holds ICPROBE-2 titled 'issue-create probe'), then
     closed ICPROBE-2 with `--status done` and a reason that names the probe. So the fault 1
     control_case row is shown.
-  - `--- FAIL: TestIssueCreateProductionKind/candidate (77.35s)`: the candidate arm passed
-    architect-create-refused (403 ISSUE_CREATE_SCOPE_REQUIRED), architect-list-holds-no-probe,
-    controller-issue-created, controller-issue-actor and controller-whoami, and failed at
-    architect-whoami: the architect's `dispatch api --path /api/v1/whoami` answered the session of
-    the issue pod's second role (place-1), which registered with the broker in the same pod 0.5 s after the
-    architect, not the architect's recorded session. This is the treatment row, not the fault's row;
-    it is reported to the lead as a product finding, with no repair here.
+  - `--- FAIL: TestIssueCreateProductionKind/candidate (77.35s)`, at architect-whoami: the whoami
+    answered the session of place-1, the issue pod's other role. The cause was the test's model stand-in,
+    not the product. Every role's addressing names its own role topic and then its architect's, and the
+    stand-in gave a request the script of the first scripted topic its system prompt named. So place-1's
+    own task turn (the only turn in that window; the architect's queued probe was dropped and it took no
+    turn) got the architect's script and ran it with place-1's credential. The broker registered the two
+    sessions of the pod with two thumbprints (architect jVGMB0Ccyi... generation 2, place-1
+    vMcp3MmISR... generation 1).
+- Second run, 09:36Z to 09:51Z, same commit and image, with the stand-in repaired in
+  issue_create_kind_support_test.go (a request takes a script only for its own role topic, the one named
+  after "your role topic is"): `--- PASS: TestIssueCreateProductionKind (239.45s)`, control 129.85 s and
+  candidate 109.60 s; "CHECK v-issue-create-production control: FAIL at architect-create-refused" and
+  "CHECK v-issue-create-production candidate: PASS". The architect's scripted calls ran in the
+  architect's own turn, and its whoami answered the architect's recorded session.
   - The script must run under the system bash with a work directory that the Docker daemon can see:
     its default, XDG_RUNTIME_DIR, is not visible to a Docker daemon in another container, so the run
     set RUNNER_TEMP to a directory on the shared work volume.
+- Fault 2 (the close loses its reason):
+  - Mutant 2.patch changes packages/envoy-client/src/dispatch-commands/issues.ts so that
+    `dispatch issue-update --status done --reason` skips the comment that carries the reason and
+    still sends the close. The CLI exits 0 and the issue reads done, so the status read alone
+    cannot see the loss.
+  - TestIssueCreateProductionKind's control arm now reads the probe issue's event log
+    (GET /api/v1/issues/<key>/events, a route the pre-scope control build also serves) after the
+    close, and requires a comment.created event whose body holds the close reason, followed by an
+    issue.closed event by the same actor. Under the mutant it fails with "holds no stored reason
+    for its close". The Dispatch server of the control arm is the older build, so the mutant is in
+    the CLI, which the worker image bundles from this checkout: the hosted run must use a worker
+    image built from the patched head.
+  - Its row is a none control row for the same reason as the kind treatment: no Bazel target runs
+    the kind proof, and the proof program runs only bazel rows.
+- Fault 1 replay (2027-01-02): the patch applied on d4860c2e and run with the row's subtest filter
+  fails both named subtests at "want 403 ISSUE_CREATE_SCOPE_REQUIRED" on issues_test_shard_1 and on
+  issues_test_shard_2 (cases.py VERDICT OK for each), and the unpatched base passes on both, so the
+  candidate's shard_1 row and this twin's shard_2 row are both right.

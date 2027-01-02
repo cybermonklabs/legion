@@ -303,10 +303,15 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
 		rig.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
 	}
-	rig.boundAndGiven(2)
+	taken := rig.boundAndGiven(2)
 	work, _, marked := strings.Cut(task, "\n\nTask report identity: ")
 	if !marked {
 		t.Fatalf("the task's brief names no report identity: %q", task)
+	}
+	if again, _, marked := strings.Cut(taken.Task, "\n\nTask report identity: "); !marked || again != work ||
+		taken.TaskLaunch.Issue != first.Issue || taken.TaskLaunch.Task != first.Task || taken.TaskLaunch.Attempt != first.Attempt {
+		t.Fatalf("the new process holds launch %+v with the brief %q, want launch 2 of the unchanged task %s/%s/%s with its brief %q",
+			*taken.TaskLaunch, taken.Task, first.Issue, first.Task, first.Attempt, work)
 	}
 	var given []string
 	for _, sent := range conn.Prompts() {

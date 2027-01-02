@@ -1,5 +1,5 @@
 Fault: Suppress the seeded task own from the Dispatch steps route.
-Expect: named task return not counted
+Expect: expect\(received\)\.toEqual\(expected\)\n(?:.*\n)*?-   "own",\n
 diff --git a/packages/pi-legion/scripts/forward-count/forward-count.test.ts b/packages/pi-legion/scripts/forward-count/forward-count.test.ts
 --- a/packages/pi-legion/scripts/forward-count/forward-count.test.ts
 +++ b/packages/pi-legion/scripts/forward-count/forward-count.test.ts
