@@ -1,0 +1,15 @@
+# nats-session-path-old-path-ends-without-the-lock: the end of the old path reads the paths without the lock that each sign-in on it waits for.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheEndOfTheOldPathAndASignInWaitForEachOther
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -117,9 +117,6 @@
+ 		if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+ 			return false, fmt.Errorf("sessionpath: bound the wait for the paths: %w", err)
+ 		}
+-		if _, err := tx.Exec(ctx, `lock table `+s.table("session_paths")+` in share row exclusive mode`); err != nil {
+-			return false, fmt.Errorf("sessionpath: hold the paths: %w", err)
+-		}
+ 		if left, err = s.leftOnTheOldPath(ctx, tx); err != nil || len(left) > 0 {
+ 			return false, err
+ 		}

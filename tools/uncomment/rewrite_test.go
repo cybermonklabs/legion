@@ -274,6 +274,37 @@ func TestKeepsBrittleTestMarker(t *testing.T) {
 		"# "+marker+"\nfilegroup(name = \"x\")\n")
 }
 
+func TestKeepsArchitectureLabel(t *testing.T) {
+	t.Parallel()
+	const sends = `arch: sends id=a in="A" to="B" via="HTTP" crosses="Rows"`
+	const receives = `arch: receives id=a at="B"`
+	const spaced = "arch:  receives  id=a"
+	checkRewrite(t, "example.go",
+		"package example\n\nfunc sample() {\n\t// Delete.\n\t// "+sends+"\n\t// "+receives+"\n\t//"+spaced+"\n\trun()\n}\n",
+		"package example\n\nfunc sample() {\n\t// "+sends+"\n\t// "+receives+"\n\t//"+spaced+"\n\trun()\n}\n")
+	checkRewrite(t, "example.sh",
+		"#!/usr/bin/env bash\n# Delete.\n# "+sends+"\n#"+spaced+"\ntrue\n",
+		"#!/usr/bin/env bash\n# "+sends+"\n#"+spaced+"\ntrue\n")
+	checkRewrite(t, "BUILD.bazel",
+		"# Delete.\n# "+sends+"\nfilegroup(name = \"x\")\n",
+		"# "+sends+"\nfilegroup(name = \"x\")\n")
+}
+
+func TestRemovesNearMissArchitectureLabels(t *testing.T) {
+	t.Parallel()
+	const sends = `arch: sends id=a in="A" to="B" via="HTTP" crosses="Rows"`
+	const prose = "arch: sends this sentence is prose."
+	checkRewrite(t, "example.go",
+		"package example\n\nfunc sample() {\n\t// "+prose+"\n\t/// "+sends+"\n\t/* "+sends+"\n\tmore */\n\trun() // "+sends+"\n}\n",
+		"package example\n\nfunc sample() {\n\trun()\n}\n")
+	checkRewrite(t, "example.sh",
+		"#!/usr/bin/env bash\n# "+prose+"\n## "+sends+"\ntrue # "+sends+"\n",
+		"#!/usr/bin/env bash\ntrue\n")
+	checkRewrite(t, "BUILD.bazel",
+		"# "+prose+"\n## "+sends+"\nfilegroup(name = \"x\")  # "+sends+"\n",
+		"filegroup(name = \"x\")\n")
+}
+
 func TestRepositoryCommentConsumers(t *testing.T) {
 	t.Parallel()
 	checkRewrite(t, "packages/daemon/internal/api/contract_20261222000000_sample.go", "// Contract fixture.\n", "// Contract fixture.\n")

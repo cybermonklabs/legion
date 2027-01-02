@@ -27,12 +27,10 @@ import (
 
 func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store {
 	t.Helper()
-	database := apitest.OpenMovedPostsBase(t)
+	database := storetest.Open(t)
+	carry := storetest.BeforeTheBridge(t, database)
 	base(database)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
-	}
-	storetest.CopyMovedPosts(t, database)
+	carry()
 	return database
 }
 
@@ -184,7 +182,7 @@ func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 }
 
 // The mark of kind message on a direct conversation, GET /api/v2/me/marks/message/{id}, reads the
-// conversation's dismissal on the comment side (user_agent_comment_thread_dismissed): a
+// conversation's dismissal in the person's own rows (user_threads): a
 // conversation the release before this one wrote and alice dismissed there, which the copy
 // carried, and one this release began and alice dismissed, which has no message side, each read
 // as dismissed, by id and in the list of her message marks. Production change that fails it: the
@@ -211,7 +209,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	resttest.ExecAll(t, database, "answer and dismiss this release's conversation",
 		[]any{`insert into comments (direct_session_id, reply_to, author, body)
 		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
-		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
+		[]any{`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) values ('alice', $1, 'comment', 's1', now(), now())`, begun},
 	)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	listed := map[string]bool{}
@@ -397,7 +395,7 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 // A moved post's reference, dispatch://<key>/message/<id>, and its web address,
 // <origin>/issues/<key>/messages/<id>, each written before release 1, open the comment with its
 // id: the reference reads answer that comment's node and its words, and the post read at a cut
-// before release 1's migrations answers it as the message stood then. Production change that
+// before release 1's copy answers it as the message stood then. Production change that
 // fails it: the reference reads resolving kind message to the message tables, which release 1 does
 // not read, or the post read at a cut reading the moved post's comment from its comment.* events
 // alone, of which it has none.
@@ -461,7 +459,7 @@ func TestAMovedPostsReferenceAndWebAddressOpenItsComment(t *testing.T) {
 	for _, read := range []string{"/api/v1/comments/" + movedIssueRoot, "/api/v1/issues/" + key + "/messages/" + movedIssueRoot} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOfValue(t, read, cutBefore), nil, "alice")
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), words) || !strings.Contains(response.Body.String(), movedIssueRoot) {
-			t.Errorf("%s at a cut before the migration: status=%d body=%s, want the post as it stood", read, response.Code, response.Body.String())
+			t.Errorf("%s at a cut before the copy: status=%d body=%s, want the post as it stood", read, response.Code, response.Body.String())
 		}
 	}
 }

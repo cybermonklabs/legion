@@ -496,7 +496,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3", "OTHR-1"},
 		},
 		{
-			name: "a pull_request_former_heads row inserted marks the issue of its pull request and the issue linking it", issues: 3,
+			name: "a commit that a push replaced marks the issue of its pull request and the issue linking it", issues: 3,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
 				r.Exec(t, `update issues set repo = $1 where key = 'ACME-2'`, marksLinkedRepo)
@@ -508,7 +508,7 @@ func markRows() []markRow {
 			marked: []string{"ACME-1", "ACME-2"}, unmarked: []string{"ACME-3"},
 		},
 		{
-			name: "a pull_request_former_heads row deleted while its pull request is open, as a reopen prunes it, " +
+			name: "a replaced commit that a reopen takes back while its pull request is open " +
 				"marks the issue of its pull request and the issue linking it", issues: 2,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "open", "ACME-1")
@@ -517,12 +517,12 @@ func markRows() []markRow {
 				r.FormerHead(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit)
 			},
 			write: func(t *testing.T, r *testserver.MarksRig) {
-				r.Exec(t, `delete from pull_request_former_heads where number = 70`)
+				r.Exec(t, `update pull_request_item_heads set left_at = null, left_event_at = null where number = 70`)
 			},
 			marked: []string{"ACME-1", "ACME-2"},
 		},
 		{
-			name: "a pull_request_former_heads row of a pull request that is not open marks none", issues: 1,
+			name: "a replaced commit of a pull request that is not open marks none", issues: 1,
 			seed: func(t *testing.T, r *testserver.MarksRig) {
 				r.Head(t, apitest.MarksOwnRepo, 70, apitest.NewHeadCommit, "closed", "ACME-1")
 			},
@@ -706,7 +706,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		rig.Exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, apitest.CiJobRepository)
 		pushHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, eachHeadH4, rig.Issue, time.Now())
 		var formers int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_former_heads where repo = $1 and number = 70 and head_sha = $2`,
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(distinct head_sha) from pull_request_item_heads where repo = lower($1) and number = 70 and head_sha = $2 and left_at is not null`,
 			apitest.CiJobRepository, apitest.EachHeadH1).Scan(&formers); err != nil || formers != 1 {
 			t.Fatalf("#70 holds %d former heads at H1 (%v) after the push to H4, want one", formers, err)
 		}

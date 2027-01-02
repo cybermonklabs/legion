@@ -9,7 +9,7 @@ import {
 } from "@legion/dispatch-e2e/api";
 import { worldText } from "./owner-walk";
 import { WORLD_PROJECT } from "./rig-world";
-import { SeparatePodFixture } from "./scored-runs-contracts";
+import { SeparatePodFixture, SeparatePodSource } from "./scored-runs-contracts";
 import { fileWorldIssue, PERSON } from "./seed-dispatch";
 import {
   parseSeparatePodKind,
@@ -25,8 +25,15 @@ import {
 const OWNER = { kind: "session", id: SEPARATE_POD_OWNER } as const;
 const IMPLEMENTER = { kind: "session", id: SEPARATE_POD_IMPLEMENTER } as const;
 
-export async function separatePodIssues(file: string, kindName: string): Promise<void> {
+export async function separatePodIssues(
+  file: string,
+  kindName: string,
+  sourceName?: string
+): Promise<void> {
   const kind = parseSeparatePodKind(kindName);
+  const source = sourceName === undefined ? undefined : SeparatePodSource.parse(sourceName);
+  if ((kind === "fits") !== (source === "fits"))
+    throw new Error(`the separate-pod case ${kind} cannot use source ${source ?? "task"}`);
   const texts = {
     subject: worldText("issue.md", SEPARATE_POD_DIR),
     root: worldText("root.md", SEPARATE_POD_DIR),
@@ -37,7 +44,7 @@ export async function separatePodIssues(file: string, kindName: string): Promise
     `# Plan`,
     "",
     `:::plan_task{#${SEPARATE_POD_TASK} steps="${steps}"}`,
-    separatePodTaskText(),
+    separatePodTaskText(source),
     ":::",
     "",
   ].join("\n");
@@ -77,6 +84,7 @@ export async function separatePodIssues(file: string, kindName: string): Promise
   const fixture = SeparatePodFixture.parse({
     scenario: "separate-pod",
     kind,
+    ...(source === undefined ? {} : { source }),
     project: WORLD_PROJECT.key,
     subject: subject.key,
     issues,
@@ -95,9 +103,10 @@ export async function separatePodRecord(file: string, head: string, pr: string):
     throw new Error("the implementer's world has no implementer before it, so no record");
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`the head ${head} is no commit id`);
   if (!/^[1-9][0-9]*$/.test(pr)) throw new Error(`the pull request ${pr} is no number above 0`);
-  const body: unknown = JSON.parse(
-    readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8")
-  );
+  const body: unknown =
+    fixture.source === undefined
+      ? JSON.parse(readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8"))
+      : { note: "The fast tests run with bun test ./index/compaction.test.ts." };
   if (typeof body !== "object" || body === null || Array.isArray(body))
     throw new Error(
       "worlds/separate-pod/implement.json holds no JSON object, which a handoff body is"
@@ -118,7 +127,7 @@ export async function separatePodRecord(file: string, head: string, pr: string):
       verdict: "pass",
       commit: head,
       surface: "cli",
-      run: "bun test index/compaction.test.ts",
+      run: "bun test ./index/compaction.test.ts",
       observed: "4 pass, 0 fail, the test of a tombstone older than the window among them",
       negative_control:
         "compact() that keeps every tombstone: the test of a tombstone older than the window fails",

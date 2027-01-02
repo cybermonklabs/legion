@@ -81,11 +81,11 @@ func readOpeningGitHubReference(ctx context.Context, q store.Queryer, issue stri
 }
 
 func nativeGitHubOpening(links []model.ExternalLink) *model.OpeningGitHubReference {
-	if len(links) != 1 || (links[0].Kind != "github_issue" && links[0].Kind != "github_pr") {
+	if len(links) != 1 || (links[0].Kind != model.ExternalLinkGitHubIssue && links[0].Kind != model.ExternalLinkPullRequest) {
 		return nil
 	}
 	kind, separator := "", "/issues/"
-	if links[0].Kind == "github_pr" {
+	if links[0].Kind == model.ExternalLinkPullRequest {
 		kind, separator = "pull_request", "/pull/"
 	}
 	path, github := strings.CutPrefix(links[0].URL, "https://github.com/")

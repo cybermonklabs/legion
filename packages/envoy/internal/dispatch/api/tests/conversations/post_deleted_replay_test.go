@@ -45,7 +45,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Before the edit."}, "alice")
 			return func(key string) *httptest.ResponseRecorder {
 					return apitest.KeyedRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
-						map[string]any{"body": "Edited, " + phrase + "."}, "alice", key)
+						map[string]any{"body": "Edited, " + phrase + ".", "words_revision": nil}, "alice", key)
 				}, func(*httptest.ResponseRecorder) {
 					apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 				}

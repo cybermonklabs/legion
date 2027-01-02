@@ -150,7 +150,8 @@ git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
 git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
-git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
+mapfile -t trees < <(git -C "$work/baseline-git" ls-tree --name-only "$baseline" packages/envoy dispatch)
+git -C "$work/baseline-git" archive "$baseline" "${trees[@]}" | tar -x -C "$work/baseline-src" ||
   fail "could not take packages/envoy out of the baseline $baseline"
 go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
@@ -300,9 +301,10 @@ start_stack() {
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
-    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" -- "$server"
+    start_kept dispatch dispatch_port_keeper DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+      -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$server"
   else
-    start_with_settings dispatch "${settings[@]}" -- "$server"
+    start_with_settings dispatch "${settings[@]}" -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$server"
   fi
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"

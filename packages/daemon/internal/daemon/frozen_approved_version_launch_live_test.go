@@ -134,8 +134,8 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	f.proxy.forward(relay.URL)
 
 	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
-	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
+	dispatchCallAs(t, r.baseURL, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
+		map[string]any{"gated_steps": []string{"criteria"}}, nil, asSession)
 	verification := r.uploadDocument(issue.Key, "verification.md",
 		":::check{#read-limit surface=\"api\" run=\"Read a request.\"}\nThe read includes every record.\n:::\n")
 	r.boot()
@@ -265,7 +265,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	}
 	if requestV3 {
 		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			withSessionActor(t, map[string]any{"summary": "Review the requirement to read three records."}), asSession)
 		if status != http.StatusCreated {
 			t.Fatalf("open the explicit Spec v3 request: HTTP %d %s", status, answer)
@@ -300,8 +300,8 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	// The issue-level scheduler reads the approved Verification requirement.
 	// The task take independently reads U's published Spec hold.
 	r.cfg.Gates.Design = []record.DesignStep{record.DesignStepCriteria}
-	dispatchCallAs(t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps",
-		map[string]any{"steps": []string{"criteria"}}, nil, asSession)
+	dispatchCallAs(t, r.baseURL, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
+		map[string]any{"gated_steps": []string{"criteria"}}, nil, asSession)
 	verification := r.uploadDocument(issue.Key, "verification.md",
 		":::check{#read-limit surface=\"api\" run=\"Read a request.\"}\nThe read includes every record.\n:::\n")
 	r.boot()
@@ -316,7 +316,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 		var listed struct {
 			DesignGates []dispatch.DesignGateDocument `json:"design_gates"`
 		}
-		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &listed, asPerson)
+		dispatchCallAs(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"?include=design_gates", nil, &listed, asPerson)
 		if len(listed.DesignGates) != 1 || listed.DesignGates[0].Step != "spec" ||
 			listed.DesignGates[0].ArtifactID != issue.PrimaryArtifactID ||
 			listed.DesignGates[0].Holds == nil || !*listed.DesignGates[0].Holds {

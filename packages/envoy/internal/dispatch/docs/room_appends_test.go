@@ -729,7 +729,7 @@ func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 				t.Errorf("the store's head is %d, want %d: one row for each update", head, before+2)
 			}
 			record.mu.Lock()
-			queued, pending, durable := len(record.updateClasses), record.pendingUpdates, record.durableAppends.Load()
+			queued, pending, durable := len(record.updateClasses), record.pendingUpdates.Load(), record.durableAppends.Load()
 			record.mu.Unlock()
 			if queued != 0 || pending != 0 || durable != 0 {
 				t.Errorf("the room's record holds %d queued classes, %d pending updates and %d durable appends, want none", queued, pending, durable)

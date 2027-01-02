@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package envoy
 
 import (
@@ -8,16 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// answered is what a caller can tell of an answer: the kinds of its error, or its value.
 func answered(t *testing.T, value any, err error) string {
 	t.Helper()
 	if err != nil {
@@ -77,7 +81,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	)
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
 	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
-	direct := NewDirect(client, server.DispatchSessions(t))
+	direct := NewDirect(client, server.DispatchSessions(t), nil, nil)
 
 	stands := map[string]*listenerservertest.Session{}
 	for id, topics := range map[string][]string{
@@ -130,7 +134,6 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	follows := func(id string, topics ...string) string {
 		return answered(t, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: id, Topics: append([]string{}, topics...)}}, nil)
 	}
-	// Each of these is a difference that no caller of a Directory acts on.
 	type pair struct{ client, direct string }
 	meant := map[string]pair{
 		"SessionsByID " + running:          {byID(client, running, live), byID(client, live)},
@@ -143,9 +146,8 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		"Interest " + unfit:                {notFound, follows(unfit)},
 	}
 	for _, method := range []struct {
-		name string
-		ask  func(ctx context.Context, directory Directory, id string) string
-		// holds is what the Client's answer about a session holds, so that the two are not equal for want of an answer.
+		name  string
+		ask   func(ctx context.Context, directory Directory, id string) string
 		holds map[string]string
 	}{
 		{"Session", func(ctx context.Context, directory Directory, id string) string {
@@ -225,7 +227,6 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		row, err := client.Interest(t.Context(), id, subject)
 		return answered(t, row.Topics, err)
 	}
-	// A removal answers the topics that it was asked to end, also where the session did not follow them.
 	for _, step := range []struct {
 		name  string
 		topic string
@@ -253,5 +254,117 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 		if got := (pair{remove(client), remove(direct)}); got != want {
 			t.Errorf("a removal from %q: the Client answers %s and Direct %s, want %s and %s", id, got.client, got.direct, want.client, want.direct)
 		}
+	}
+}
+
+func connectPublisher(t *testing.T, server *listenerservertest.Server) *envoybus.Publisher {
+	t.Helper()
+	publisher, err := envoybus.ConnectPublisher(t.Name(), []string{server.NATSURL()}, testnats.SeedOnly(""),
+		natsgrant.DispatchPublisherReplyPrefix("dispatch-test"), envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect Dispatch's publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	return publisher
+}
+
+func connectStream(t *testing.T, server *listenerservertest.Server) nats.JetStreamContext {
+	t.Helper()
+	stream, err := testnats.Connect(t, server.NATSURL()).JetStream()
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	return stream
+}
+
+func storedFor(t *testing.T, stream nats.JetStreamContext, id string) map[string]uint64 {
+	t.Helper()
+	info, err := stream.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
+	if err != nil {
+		t.Fatalf("read what the stream holds: %v", err)
+	}
+	maps.DeleteFunc(info.State.Subjects, func(subject string, _ uint64) bool { return !strings.HasSuffix(subject, "."+id) })
+	return info.State.Subjects
+}
+
+func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
+	direct := NewDirect(client, server.DispatchSessions(t), connectPublisher(t, server), nil)
+	stream := connectStream(t, server)
+	for id, row := range map[string]struct {
+		ways   [2]Directory
+		stored string
+	}{
+		"ses_listener_first": {[2]Directory{client, direct}, "notifications.agent."},
+		"ses_envoy_first":    {[2]Directory{direct, client}, "notifications.dispatch.agent.TEST."},
+	} {
+		server.Register(t, id, "The session "+id, "steer")
+		input := SendInput{
+			TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST",
+			Payload: json.RawMessage(`{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`),
+		}
+		for try, way := range row.ways {
+			sent, err := way.Send(t.Context(), input)
+			if err != nil || sent.Recipient != id || sent.Duplicate != (try == 1) {
+				t.Errorf("try %d to send to %s is %+v (%v), want it sent, and a duplicate: %t", try+1, id, sent, err, try == 1)
+			}
+		}
+		if stored, want := storedFor(t, stream, id), map[string]uint64{row.stored + id: 1}; !maps.Equal(stored, want) {
+			t.Errorf("after both tries the stream holds %v of %s, want %v", stored, id, want)
+		}
+	}
+}
+
+type losesFirstAcknowledgement struct {
+	PublisherClient
+	lost bool
+}
+
+func (p *losesFirstAcknowledgement) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, id string) (envoybus.StoredAck, error) {
+	ack, err := p.PublisherClient.PublishStoredAck(ctx, subject, item, id)
+	if err == nil && !p.lost {
+		p.lost = true
+		return envoybus.StoredAck{}, fmt.Errorf("%w: the answer was lost", envoybus.ErrUnacknowledged)
+	}
+	return ack, err
+}
+
+func TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry(t *testing.T) {
+	t.Parallel()
+	const agent, command = "ses_agent_stops_between_tries", "ses_command_stops_between_tries"
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	sessions, publisher, stream := server.DispatchSessions(t), connectPublisher(t, server), connectStream(t, server)
+	server.RecordLegionAgent(t, agent, "TEST-4", "implementer")
+	for id, connectedOnly := range map[string]bool{agent: false, command: true} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			direct := NewDirect(New(server.URL), sessions, &losesFirstAcknowledgement{PublisherClient: publisher}, nil)
+			server.Register(t, id, "The session "+id, "steer")
+			input := SendInput{
+				TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST", ConnectedOnly: connectedOnly,
+				Payload: json.RawMessage(`{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`),
+			}
+			if sent, err := direct.Send(t.Context(), input); !errors.Is(err, ErrStoreUnconfirmed) {
+				t.Fatalf("control: the first try is %+v (%v), want %v", sent, err, ErrStoreUnconfirmed)
+			}
+			testwait.Until(t, "the listener to take the copy while the session runs", func() (string, bool) {
+				taken, err := stream.ConsumerInfo(bus.Stream, bus.ListenerDurable("test-machine"))
+				if err != nil {
+					return err.Error(), false
+				}
+				return fmt.Sprintf("%d not taken and %d not settled", taken.NumPending, taken.NumAckPending), taken.NumPending == 0 && taken.NumAckPending == 0
+			})
+			server.EndSession(t, id)
+
+			sent, err := direct.Send(t.Context(), input)
+			if err != nil || sent.Recipient != id || sent.State != SendStateStopped || !sent.Duplicate {
+				t.Errorf("the next try is %+v (%v), want it sent to the stopped session %s as a duplicate", sent, err, id)
+			}
+			if stored, want := storedFor(t, stream, id), map[string]uint64{"notifications.dispatch.agent.TEST." + id: 1}; !maps.Equal(stored, want) {
+				t.Errorf("after both tries the stream holds %v, want %v", stored, want)
+			}
+		})
 	}
 }

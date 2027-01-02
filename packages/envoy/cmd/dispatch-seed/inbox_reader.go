@@ -271,7 +271,7 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		}
 		newest = at.Add(time.Minute)
 	}
-	if _, err := tx.Exec(ctx, `insert into user_agent_read (login, session_id, read_through) values ($1, $2, $3)`,
+	if _, err := tx.Exec(ctx, `insert into user_agents (login, session_id, read_through) values ($1, $2, $3)`,
 		reader.Login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
 		return fmt.Errorf("the reader's read mark: %w", err)
 	}
@@ -344,9 +344,9 @@ func (r *seedRun) reportInboxReader(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, `
 		select (select count(*) from asks where asked_of = $1 and state = 'open'),
 		       (select count(*) from user_threads where login = $1 and unread and dismissed_at is null),
-		       (select count(*) from user_threads where login = $1 and dismissed_at is null),
-		       (select count(*) from user_threads where login = $1 and dismissed_at is not null),
-		       (select count(*) from user_threads where login <> $1)`, login).Scan(&waiting, &unreadThreads, &inboxThreads, &dismissed, &others); err != nil {
+		       (select count(*) from user_threads where login = $1 and project_key is not null and dismissed_at is null),
+		       (select count(*) from user_threads where login = $1 and project_key is not null and dismissed_at is not null),
+		       (select count(*) from user_threads where login <> $1 and project_key is not null)`, login).Scan(&waiting, &unreadThreads, &inboxThreads, &dismissed, &others); err != nil {
 		return fmt.Errorf("count the reader's Inbox: %w", err)
 	}
 	if _, err := fmt.Fprintf(r.out, "\ninbox reader %s: %d open asks waiting, %d Inbox threads (%d unread), %d dismissed threads, %d conversations; %d user_threads rows of other readers\n",

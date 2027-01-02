@@ -51,8 +51,6 @@ beforeAll(async () => {
   try {
     await host.control(recording.sessionId, watchRequest)
     for (const event of recording.events) {
-      // The recording keeps no arrival times. One snapshot interval apart, every snapshot the mod
-      // sent passes the publisher's throttle, so the live frames show the thinking as it grew.
       clock += AGENT_STREAM_LIMITS.snapshotIntervalMs
       host.mod.push(event)
       await settle()

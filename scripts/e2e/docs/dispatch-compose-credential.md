@@ -15,6 +15,7 @@ This small, short test uses declared binaries and one loaded image; it builds or
 It loads its one image inside its own time: Dispatch, the identity issuer, the callout hub and the staging helper all run from `//packages/envoy:dispatch_proof_image`.
 That image has the smoke image's account, user, environment and CA certificates, `envoy-dispatch`, and from the smoke image's Debian base only the shell and the few commands that the proof starts.
 It is small because the load takes its time from the proof's.
+A runner that builds beside the load can take most of a minute for it, so the target carries `exclusive`: Bazel runs it alone, after the builds and the other tests.
 `dispatch_proof_shell` in `packages/envoy/image_targets.bzl` lists what it takes from that base: the shell, `cat`, `mkdir`, `rm`, `sleep`, `stat` and `true`, the libraries that they load, and the directory `/tmp`, into which the driver copies the issuer and the hub.
 `envoy-dispatch`, the issuer and the hub are built without cgo, so they load no library of the base.
 A listed path that the base does not hold fails the image's build, which names the path.
@@ -67,7 +68,7 @@ The hub starts only after the unset-directory Dispatch: a first try that reaches
 The broker starts after the unset-directory Dispatch, and the admitted container's log must hold no NATS authorization violation from its start until it stops, so a broker `no_credential` refusal is the unset-directory start's.
 That start's own log must also hold NATS's `Authorization Violation` answer, as in `envoy nats reconnect attempt failed` with `"error":"nats: Authorization Violation"`.
 A hub that does not listen yet gives `"error":"nats: no servers available for connection"` or `"error":"connection refused"` instead, which passes neither check.
-The driver checks the runtime of each start (process environment, network, mounts, user, entrypoint and limits) once that Dispatch has written its first log record and so runs as the container's main process: the unset-directory start's while the hub and the broker start, the admitted start's while it connects.
+The driver checks the runtime of each start (process environment, network, mounts, user, entrypoint and limits) once that Dispatch has logged `dispatch: listening`, a line of the server alone, and so runs as the container's main process: the unset-directory start's while the hub and the broker start, the admitted start's while it connects.
 The last check reads that the unset-directory container still runs and never restarted; it does not read those values again.
 After the admitted checks, the driver stops the admitted container by its immutable identifier and requires Docker to remove it without force.
 Then the unset-directory start must serve HTTP, and its refusal must be in both logs.

@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package envoy
 
 import (
@@ -10,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -25,11 +25,14 @@ import (
 
 // standInSessions answers each operation with err, and without one with what it holds.
 type standInSessions struct {
-	err     error
-	present map[string]presence.SessionPresence
-	read    func() (listenerwire.SendsResolveAnswer, error)
-	roles   listenerwire.SessionsRolesAnswer
-	reads   int
+	err      error
+	present  map[string]presence.SessionPresence
+	read     func() (listenerwire.SendsResolveAnswer, error)
+	roles    listenerwire.SessionsRolesAnswer
+	reads    int
+	asked    listenerwire.SendsResolveReadRequest
+	resolve  func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
+	resolved []listenerwire.SendsResolveRequest
 }
 
 func (s *standInSessions) Follows(context.Context, string) ([]listenerwire.InterestRow, error) {
@@ -40,12 +43,20 @@ func (s *standInSessions) Unfollow(context.Context, string, []string, listenerwi
 	return nil, s.err
 }
 
-func (s *standInSessions) Read(context.Context, listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
-	s.reads++
+func (s *standInSessions) Read(_ context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
+	s.reads, s.asked = s.reads+1, request
 	if s.read != nil {
 		return s.read()
 	}
 	return listenerwire.SendsResolveAnswer{}, s.err
+}
+
+func (s *standInSessions) Resolve(_ context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error) {
+	if limitPassed() {
+		return listenerwire.SendsResolveAnswer{}, &envoybus.ErrUnavailable{Err: envoybus.ErrLimitPassed}
+	}
+	s.resolved = append(s.resolved, request)
+	return s.resolve(request)
 }
 
 type refusedReads struct {
@@ -153,9 +164,9 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			{"its caller's end", unavailable(listenerwire.DispatchUnavailableFailed, context.Canceled), context.Canceled, true, false, false},
 			{"busy", unavailable(listenerwire.DispatchUnavailableBusy, errors.New("too many requests")), nil, true, false, false},
 			{"refilling", unavailable(listenerwire.DispatchUnavailableRefilling, errors.New("the list is refilling")), nil, true, false, slices.Contains(lists, name)},
-			{"a missing right", unavailable(listenerwire.DispatchUnavailableFailed, &presence.Refused{Op: "read the records", Err: errors.New("permissions violation")}), nil, true, true, false},
+			{"no right to read the presence", unavailable(listenerwire.DispatchUnavailableFailed, &presence.Refused{Op: "read the records", Err: errors.New("permissions violation")}), nil, true, false, false},
 			{"no right to send to an endpoint", noSend, nil, true, true, false},
-			{"no right to an endpoint's answer", noReply, nil, true, true, false},
+			{"no right to an endpoint's answer", noReply, nil, true, false, false},
 			{"an answer past the largest message", unavailable(listenerwire.DispatchUnavailableTooLarge, errors.New("the answer is larger than a NATS message may be")), nil, true, true, false},
 			{"a refused request", &envoybus.ErrBadRequest{Words: "session_id is invalid"}, nil, false, true, false},
 			{"a request past the limit", bus.ErrTooLarge, nil, false, true, false},
@@ -163,7 +174,7 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			t.Run(name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				var logs logtest.Buffer
-				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err})
+				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err}, nil, nil)
 				err := ask(t.Context(), direct)
 				if errors.Is(err, ErrNotFound) || err == nil {
 					t.Fatalf("err = %v, want a failure that says nothing of the session", err)
@@ -189,6 +200,30 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 	}
 }
 
+type slowPresence struct {
+	*standInSessions
+	cut bool
+}
+
+func (s *slowPresence) EverySession(ctx context.Context) ([]presence.SessionPresence, error) {
+	synctest.Wait()
+	s.cut = ctx.Err() != nil
+	return nil, nil
+}
+
+func TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sessions := &slowPresence{standInSessions: &standInSessions{err: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}}}
+		if _, err := NewDirect(New(""), sessions, nil, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("err = %v, want ErrUnavailable", err)
+		}
+		if sessions.cut {
+			t.Error("the presence read was cut off, so a refusal of it would stay unknown while the roles are away")
+		}
+	})
+}
+
 func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
 	t.Parallel()
 	var registered []listenerwire.SessionRoles
@@ -209,7 +244,7 @@ func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
 			var logs logtest.Buffer
 			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), refusedReads{
 				standInSessions: &standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}, err: row.err,
-			})
+			}, nil, nil)
 			_, err := direct.Sessions(t.Context())
 			var refilling *RefillingError
 			if errors.As(err, &refilling) != row.refilling || errors.Is(err, ErrUnavailable) == row.refilling {
@@ -276,7 +311,7 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				present: map[string]presence.SessionPresence{"s1": held}, read: row.read,
 				roles: listenerwire.SessionsRolesAnswer{Registered: []listenerwire.SessionRoles{{SessionID: "s1", Roles: []string{"reviewer"}}}},
 			}
-			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions)
+			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, nil)
 
 			found, err := direct.Session(t.Context(), "s1")
 			if found.State != row.state || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
@@ -328,6 +363,107 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				if state != "" && !slices.Equal(listed[0].Roles, list.roles) {
 					t.Errorf("%s has the roles %v, want %v", name, listed[0].Roles, list.roles)
 				}
+			}
+		})
+	}
+}
+
+type standInRoles func() (native.RoleLeaseRead, error)
+
+func (r standInRoles) Read(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error) {
+	read, err := r()
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, err
+	}
+	body, err := native.EncodeRoleLeaseRead(read)
+	return envoybus.RoleServiceAnswer{Body: body}, err
+}
+
+func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	running := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{
+		{StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
+	}}
+	besideANewer := presence.SessionPresence{SessionID: "s1", Entries: []presence.PresenceEntry{
+		{ClientInstanceID: "process-1", StoredAt: now.Add(-time.Minute), Record: &native.Presence{SessionID: "s1", Title: "Planner", Capabilities: []string{"aside"}}},
+		{ClientInstanceID: "process-2", StoredAt: now, Record: &native.Presence{SessionID: "s1", Title: "Another process", Capabilities: []string{"steer"}}},
+	}}
+	held := func(process string) standInRoles {
+		return func() (native.RoleLeaseRead, error) {
+			return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
+				Session: "s1", ClientInstanceID: process, HolderState: native.HolderLive,
+			}}, nil
+		}
+	}
+	nobody := func() (native.RoleLeaseRead, error) {
+		return native.RoleLeaseRead{Result: native.LeaseResultNoLease}, nil
+	}
+	away := func() (native.RoleLeaseRead, error) { return native.RoleLeaseRead{}, envoybus.ErrNobodyListens }
+	stopped := func() (listenerwire.SendsResolveAnswer, error) {
+		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{SessionID: "s1", State: listenerwire.ResolvedStopped}}, nil
+	}
+	for _, row := range []struct {
+		name    string
+		read    standInRoles
+		present presence.SessionPresence
+		want    Session
+		err     error
+	}{
+		{"a session that runs", held(""), running, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
+		{"a session whose other process wrote its presence last", held("process-1"), besideANewer, Session{SessionID: "s1", Title: "Planner", State: StateLive, Capabilities: []string{"aside"}, HolderEpoch: 7}, nil},
+		{"a session whose presence does not know the process", held("process-3"), besideANewer, Session{SessionID: "s1", Title: "Another process", State: StateLive, Capabilities: []string{"steer"}, HolderEpoch: 7}, nil},
+		{"a session that stopped", held(""), presence.SessionPresence{SessionID: "s1"}, Session{SessionID: "s1", State: StateGone, HolderEpoch: 7}, nil},
+		{"nobody", nobody, running, Session{}, ErrNoRoleHolder},
+		{"a role service that does not answer", away, running, Session{}, ErrUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			roles := NewRoleReader(RoleCaller{}, row.read, clock.Real(), slog.New(slog.DiscardHandler))
+			sessions := &standInSessions{present: map[string]presence.SessionPresence{"s1": row.present}, read: stopped}
+			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, roles)
+			got, err := direct.Role(t.Context(), "planner")
+			if !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
+				t.Fatalf("Role failed with %v, want %v", err, row.err)
+			}
+			if got.SessionID != row.want.SessionID || got.Title != row.want.Title || got.State != row.want.State ||
+				got.HolderEpoch != row.want.HolderEpoch || !slices.Equal(got.Capabilities, row.want.Capabilities) {
+				t.Errorf("Role = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestPrivateCopyRefusalIsTheEndpointsWord(t *testing.T) {
+	t.Parallel()
+	outage := &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: errors.New("no answer")}
+	found := func(session, state string) listenerwire.SendsResolveAnswer {
+		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{SessionID: session, State: state}}
+	}
+	for name, row := range map[string]struct {
+		answer listenerwire.SendsResolveAnswer
+		err    error
+		want   string
+		fails  bool
+	}{
+		"its token holds the project":     {answer: found("s1", listenerwire.ResolvedLive)},
+		"it does not answer":              {answer: found("s1", listenerwire.ResolvedUnresponsive)},
+		"it is stopped":                   {answer: found("s1", listenerwire.ResolvedStopped)},
+		"it is gone":                      {answer: found("s1", listenerwire.ResolvedGone), want: "gone"},
+		"nobody knows it":                 {answer: found("s1", listenerwire.ResolvedUnknown), want: "unknown"},
+		"its token lacks the project":     {answer: listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOutsideProjects}, want: "outside_projects"},
+		"the answer is another session's": {answer: found("s2", listenerwire.ResolvedLive), fails: true},
+		"nothing answers":                 {err: outage, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sessions := &standInSessions{read: func() (listenerwire.SendsResolveAnswer, error) { return row.answer, row.err }}
+			refusal, err := PrivateCopyRefusal(t.Context(), sessions, "s1", "SECRET")
+			if refusal != row.want || (err != nil) != row.fails || row.err != nil && !errors.Is(err, row.err) {
+				t.Errorf("PrivateCopyRefusal answered %q and %v, want %q, and an error: %t", refusal, err, row.want, row.fails)
+			}
+			if asked := sessions.asked; asked.ReadOnly != listenerwire.ResolveReadSend || asked.SessionID != "s1" || asked.Project == nil || *asked.Project != "SECRET" {
+				t.Errorf("the endpoint was asked %+v, want the word send, the session and the project", asked)
 			}
 		})
 	}

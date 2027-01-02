@@ -20,7 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -72,6 +72,7 @@ go_test(
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/brokercall",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -81,6 +82,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/marks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/outbox",
@@ -89,6 +91,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/podview",
+        "//packages/envoy/internal/dispatch/recipients",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
@@ -121,6 +124,7 @@ go_test(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

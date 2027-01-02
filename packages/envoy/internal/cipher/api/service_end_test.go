@@ -235,7 +235,7 @@ func (r *accountRig) paneOfGoogle(t *testing.T, token, session string, key *ecds
 
 func tokensOfAnAccountEnd(t *testing.T) {
 	t.Parallel()
-	const account, subject = ciphertest.GoogleMachineAccount, "110" + ciphertest.GoogleMachineAccount
+	const account, subject = ciphertest.GoogleMachineAccount, ciphertest.GoogleMachineUniqueID
 	issuer := oidctest.New(t)
 	r := &accountRig{issuer: issuer, key: issuer.PublishKey(t, "google-key"), testServer: newProfiledTestServer(t, "", func(*api.Deps) {},
 		ciphertest.WithGoogleIssuer(issuer), ciphertest.WithGooglePaneRegistrar())}

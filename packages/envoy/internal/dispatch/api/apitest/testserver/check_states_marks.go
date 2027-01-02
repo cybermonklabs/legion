@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,12 +21,13 @@ type MarksRig struct {
 	Document string
 	Result   string
 	Settler  *delivery.CheckStatesSettlerForTest
+	Served   *api.ServerForTest
 }
 
 func NewMarksRig(t *testing.T, issues int) *MarksRig {
 	t.Helper()
-	handler, database, _ := NewTestServer(t, TestServerOptions{})
-	r := &MarksRig{Handler: handler, Database: database}
+	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{})
+	r := &MarksRig{Handler: handler, Database: database, Served: served}
 	r.Project(t, apitest.MarksProject, apitest.MarksOwnRepo)
 	for n := 1; n <= issues; n++ {
 		r.FileIssue(t, apitest.MarksProject, n)
@@ -82,14 +84,15 @@ func (r *MarksRig) Link(t *testing.T, issue, url string) {
 
 func (r *MarksRig) FormerHead(t *testing.T, repo string, number int, sha string) {
 	t.Helper()
-	r.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`,
+	r.Exec(t, `select pull_request_commit_left($1, $2, $3, now(), now())`,
 		repo, number, sha)
 }
 
 func (r *MarksRig) FormerHeads(t *testing.T) []string {
 	t.Helper()
 	rows, err := r.Database.Pool.Query(context.Background(),
-		`select repo || '#' || number || '@' || head_sha from pull_request_former_heads order by 1`)
+		`select distinct h.repo || '#' || h.number || '@' || i.head_sha from pull_request_item_heads i
+			join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number where i.left_at is not null order by 1`)
 	if err != nil {
 		t.Fatalf("read the former heads: %v", err)
 	}

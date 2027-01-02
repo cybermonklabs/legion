@@ -522,8 +522,8 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
 // out the same members of it. A message is a comment, so the message's attempt is stored as the
-// comment's is, and the message is marked moved, as the bridge marks each message of the release
-// before, so the issue's message list holds it.
+// comment's is, and the message is marked moved, as each message of the release before is,
+// so the issue's message list holds it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOS")
@@ -740,7 +740,8 @@ func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
 // row says now, and one closed before it is not. Two rows are written as no write today leaves
 // them: one closed half an hour before the cut, as a server whose clock runs behind the database's
 // would stamp it, and one closed with no time. A third is dated half an hour after the cut, and its
-// event before it. since takes an ask that opened at its very time.
+// event before it. since takes an ask that opened at its very time. The Inbox lists the same asks as the
+// open asks of the project.
 func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOO")
@@ -816,7 +817,16 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	world.Settle(t)
 
 	listed := func(doc any) []string {
-		asks, _ := doc.(map[string]any)["asks"].([]any)
+		asks, _ := doc.([]any)
+		if answer, ok := doc.(map[string]any); ok {
+			asks, _ = answer["asks"].([]any)
+			entries, _ := answer["items"].([]any)
+			for _, entry := range entries {
+				if entry := entry.(map[string]any); entry["kind"] == "ask" {
+					asks = append(asks, entry["ask"])
+				}
+			}
+		}
 		found := []string{}
 		for _, ask := range asks {
 			found = append(found, names[ask.(map[string]any)["id"].(string)])
@@ -832,7 +842,10 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	now := []string{"closed before the cut, reopened after it", "its row dated after the cut, its event before it", "never closed"}
 	nowInTheProject := append(slices.Clone(now), "opened after the cut")
 	session := apitest.SessionActor()["id"].(string)
-	for target, now := range map[string][]string{"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now} {
+	for target, now := range map[string][]string{
+		"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now,
+		"/api/v1/inbox": nowInTheProject, "/api/v1/inbox?project=ASOO": nowInTheProject, "/api/v2/me/inbox?waiting_on=anyone": nowInTheProject,
+	} {
 		if got := listed(world.ReadNow(t, target)); !slices.Equal(got, now) {
 			t.Fatalf("GET %s at the present lists %q, want %q", target, got, now)
 		}
@@ -909,7 +922,7 @@ func TestAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 // whole log.
 func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string, most float64) {
 	t.Helper()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
@@ -928,7 +941,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
-		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries")
 		if took.Rows > most {
 			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most, strings.Join(took.Scans, "\n"))
 		}
@@ -969,7 +982,7 @@ func requireNoMoreOfALongerLog(t *testing.T, targetOn func(issue string) string,
 		}); err != nil {
 			t.Fatalf("lengthen the log: %v", err)
 		}
-		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+		vacuum(" events, comments, comment_deliveries")
 	}
 	vacuum("")
 	lengthen()
@@ -992,7 +1005,7 @@ const askedQuestions = apitest.AskedQuestions
 // of it a sort or a hash of every ask's events would fit, and no such file would show it.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	recorder := &testserver.EventReads{ForbiddenRelations: unindexedWriteRelations}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
@@ -1044,9 +1057,10 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	targets := slices.Sorted(maps.Keys(want))
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead { return read(target, "events") }, func() {
 		t.Helper()
-		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
+		apitest.RunCutBulk(t, database, "write the asks of another agent", unindexedWrites([]string{"asks"},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["BUSY"], group, since.Add(time.Hour), "another-agent", true}},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["OTHER"], group, since.Add(time.Hour), "another-agent", true}},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["OTHER"], group, since.Add(time.Hour), "another-agent", false}}))
 		analyze("asks, events, issues, projects, people")
 	})
 	newest := 1
@@ -1085,6 +1099,42 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	})
 }
 
+// TestTheInboxAtACutBuildsNoAskThatWasClosedThen: the Inbox at a cut lists the 40 asks that were open
+// then, and 250 more that were answered hours before it add no read of an event. An ask at a cut is
+// built from its events, and most asks of a server are closed. A count may rise by less than half a
+// group.
+func TestTheInboxAtACutBuildsNoAskThatWasClosedThen(t *testing.T) {
+	t.Parallel()
+	recorder := &testserver.EventReads{}
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASIB", "name": "An Inbox at a cut"}, "alice")
+	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASIB", "title": "An Inbox at a cut"}).Key
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	ask := func(count int, answered bool) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), askedQuestions, issue, count, cut.Time().Add(-3*time.Hour), "asks-here", answered); err != nil {
+			t.Fatalf("write %d asks: %v", count, err)
+		}
+	}
+	const open, group = 40, 250
+	ask(open, false)
+	apitest.RequireNoMoreWork(t, []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone"}, group/2, func(target string) apitest.RowsRead {
+		t.Helper()
+		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
+		if listed := strings.Count(took.Answer, `"A question?"`); listed != open {
+			t.Fatalf("GET %s as of the cut lists %d asks, want the %d that were open then", target, listed, open)
+		}
+		return took
+	}, func() {
+		t.Helper()
+		ask(group, true)
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) asks, events, issues, projects, people`); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 const unaskedOwners = `
 	with written as (
 		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
@@ -1110,6 +1160,32 @@ const askedOnEachIssue = `
 		returning id, created_at
 	)
 	insert into event_delivery_state (id, published_at) select id, created_at from written`
+
+var unindexedWriteRelations = []string{"search_items_queue", "search_term_queue", "user_threads", "meaning_vectors_owner_repairs"}
+
+var unindexedWriteTriggers = map[string][]string{
+	"asks":     {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
+	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment"},
+	"messages": {"messages_search_items_queue", "messages_search_term_queue", "meaning_vectors_message_insert", "user_threads_message"},
+}
+
+// unindexedWrites runs writes, a lengthen's rows that no read is built from, between turning
+// unindexedWriteTriggers off for tables and on again, in RunCutBulk's one transaction.
+func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apitest.CutBulkStatement {
+	toggle := func(how string) []apitest.CutBulkStatement {
+		var statements []apitest.CutBulkStatement
+		for _, table := range tables {
+			var clauses []string
+			for _, trigger := range unindexedWriteTriggers[table] {
+				clauses = append(clauses, how+" trigger "+trigger)
+			}
+			statements = append(statements, apitest.CutBulkStatement{Text: "alter table " + table + " " + strings.Join(clauses, ", ")})
+		}
+		return statements
+	}
+	finishDeferredWrites := []apitest.CutBulkStatement{{Text: "set constraints all immediate"}}
+	return slices.Concat(toggle("disable"), writes, finishDeferredWrites, toggle("enable"))
+}
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut
@@ -1785,7 +1861,7 @@ func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) 
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
 	}](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, request, maps.Clone(summary))).Ask.ID
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph that moves the request.\n"}},
 		"summary": "The spec's second version",
 	}, "alice")

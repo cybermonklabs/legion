@@ -60,6 +60,7 @@ type PodSession struct {
 	Binding                     bool
 	Taken                       func()
 	Verified                    func(time.Time)
+	Refused                     func(error)
 	Latest                      func() uint64
 	Token                       func(ctx context.Context) (string, error)
 	After                       func(d time.Duration, f func()) (stop func() bool)
@@ -71,7 +72,14 @@ type podRegistration struct {
 	incarnation, session, thumbprint string
 	verifiedUntil, expires           time.Time
 	wakeTask                         bool
+	refused                          KeyRefusal
 	stop                             func()
+}
+
+// KeyRefusal is the broker's final no to the key of one process. The daemon does not ask again for that process.
+type KeyRefusal struct {
+	Reason string
+	At     time.Time
 }
 
 type registrationKey struct{ incarnation, session string }
@@ -284,8 +292,7 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 	binding := BindingWrite(&m.claim, loc, m.deps.Clock.Now())
 	registration := &podRegistration{incarnation: loc.Incarnation, session: session, thumbprint: thumbprint}
 	token := m.claim.Token
-	taken := func(expires time.Time) {
-		ev := PodSessionTaken{Claim: token, Incarnation: registration.incarnation, registration: registration, expires: expires}
+	tell := func(ev Event) {
 		m.registrationEvents.Add(1)
 		go func() {
 			defer func() {
@@ -295,9 +302,12 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 				m.mu.Unlock()
 			}()
 			if err := m.Handle(m.worker(), ev); err != nil {
-				m.log.Error("supervise: recording the pod-session registration", "incarnation", ev.Incarnation, "error", err)
+				m.log.Error("supervise: recording the pod-session registration", "incarnation", registration.incarnation, "error", err)
 			}
 		}()
+	}
+	taken := func(expires time.Time) {
+		tell(PodSessionTaken{Claim: token, Incarnation: registration.incarnation, registration: registration, expires: expires})
 	}
 	var verified func(time.Time)
 	if m.deps.AgentRun != nil && m.deps.AgentRun(m.claim.Token, m.claim.Generation) {
@@ -306,6 +316,9 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
 		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
 		Binding: binding, Taken: func() { taken(time.Time{}) }, Verified: verified, Now: m.deps.Clock.Now,
+		Refused: func(err error) {
+			tell(PodSessionRefused{Claim: token, registration: registration, refusal: KeyRefusal{Reason: err.Error(), At: m.deps.Clock.Now()}})
+		},
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
@@ -333,6 +346,24 @@ type PodSessionTaken struct {
 	Incarnation  string
 	registration *podRegistration
 	expires      time.Time
+}
+
+// PodSessionRefused says that the broker refused the key of one process for good, at its first registration or later.
+type PodSessionRefused struct {
+	Claim        claim.Token
+	registration *podRegistration
+	refusal      KeyRefusal
+}
+
+func podSessionRefused(m *Machine, _ context.Context, ev Event) error {
+	m.noteKeyRefusal(ev.(PodSessionRefused))
+	return nil
+}
+
+func (m *Machine) noteKeyRefusal(refused PodSessionRefused) {
+	if r := refused.registration; r != nil && m.registration == r {
+		r.refused = refused.refusal
+	}
 }
 
 func podSessionTaken(m *Machine, ctx context.Context, ev Event) error {

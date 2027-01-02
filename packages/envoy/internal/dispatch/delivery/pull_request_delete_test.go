@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -16,7 +15,7 @@ import (
 // newer facts than that judgment. It reports whether it left one, for the caller to judge again.
 func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (bool, error) {
 	var left bool
-	err := duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
 		var err error
 		left, err = deletePullRequest(ctx, tx, settings, repo, number, readFrom)
 		return err

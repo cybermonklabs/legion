@@ -32,6 +32,8 @@ const (
 	LacksMove
 	// LacksPath is the sign-in service's word on the session's path.
 	LacksPath
+	// LacksList is the session's list on the new path, which could not be read.
+	LacksList
 )
 
 // String names what is missing in words for the session's program and its operator.
@@ -43,6 +45,8 @@ func (l Lack) String() string {
 		return "the sign-in service says that the session has moved, and no record names that move"
 	case LacksPath:
 		return "the sign-in service does not say now which path serves the session"
+	case LacksList:
+		return "the list that the session would have on the new path cannot be read now"
 	}
 	return "the record of the session's moves cannot be read now"
 }
@@ -60,13 +64,39 @@ const (
 //
 // Moved is the number of the session's newest change, 0 where it never moved and nil where the answer
 // names none. TryAgain says that the answer has the problem try_again. OldOnly says, beside the path
-// unknown, that no session of the stack can be on the new path.
+// unknown, that no session of the stack can be on the new path. There counts only where Path is empty.
 type Told struct {
 	Path     string
 	Moved    *int64
 	TryAgain bool
 	OldOnly  bool
+	There    There
 }
+
+// There is what the new path itself shows of a session. The listener looks at it for a request that names no path,
+// since a session that began on the new path has no record of a move.
+type There int
+
+const (
+	// NothingThere is a list that is missing or that a move back has ended.
+	NothingThere There = iota
+	// ThereUnread is a list that could not be read.
+	ThereUnread
+	// ServedThere is a list that stands, or a session without one that reports mail there.
+	ServedThere
+)
+
+func (t There) side() (side Side, lack Lack) {
+	switch t {
+	case NothingThere:
+		return Old, lack
+	case ServedThere:
+		return NotOld, lack
+	}
+	return NotKnown, LacksList
+}
+
+func (t *Told) ended() bool { return t != nil && t.Path == pathEnded }
 
 // Found is the kind of what a read of a session's record found.
 type Found int
@@ -115,9 +145,9 @@ func (r Read) noChange() bool {
 // Seen is what this process knows of a session from its earlier reads.
 //
 // Last is the last answer about the session that was not NotKnown. Elsewhere says that the session's
-// program has named another path than the old one since its record last changed. Record says that a
-// record of the session was seen, also one that could not be read. Whole says that the process has had
-// one complete scan of the records. Answered says that the hub has answered this process a read of any
+// program has named another path than the old one, or that the old one has ended, since its record last
+// changed. Record says that a record of the session was seen, also one that could not be read. Whole says
+// that the process has had one complete scan of the records. Answered says that the hub has answered this process a read of any
 // record: without one, a missing right or bucket counts as no record.
 type Seen struct {
 	Last      Side
@@ -132,8 +162,9 @@ type Seen struct {
 // and for the relays.
 //
 // The record comes before the stored path, which names the old side from the first step of a way back
-// on, while the new side still delivers. "Not the old side" stays until another answer is known, since
-// an outage of the store would else start what the listener has stopped.
+// on, while the new side still delivers. But every record gives way to the word that the session's path has
+// ended, which no move records. "Not the old side" stays until another answer is known, since an
+// outage of the store would else start what the listener has stopped.
 func Decide(read Read, told *Told, seen Seen) (Side, Lack) {
 	side, lack := decide(read, told, seen)
 	if side == NotKnown && seen.Last == NotOld {
@@ -152,6 +183,8 @@ func (r Read) after(seen Seen) Read {
 func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 	read = read.after(seen)
 	switch {
+	case told.ended():
+		return NotOld, lack
 	case read.Found == SaysUnknown:
 		return NotKnown, LacksSide
 	case read.noChange():
@@ -161,7 +194,7 @@ func decide(read Read, told *Told, seen Seen) (side Side, lack Lack) {
 			return Old, lack
 		}
 		return NotKnown, LacksRead
-	case read.Open || read.Change != native.SideLegacy:
+	case read.Open || read.Change != native.SideLegacy, told == nil && seen.Elsewhere:
 		return NotOld, lack
 	case told != nil && told.Moved != nil && *told.Moved > 0 && uint64(*told.Moved) > read.Place:
 		return NotKnown, LacksMove
@@ -175,7 +208,7 @@ func withoutAChange(told *Told, seen Seen) (side Side, lack Lack) {
 		return NotOld, lack
 	case told == nil:
 		return Old, lack
-	case told.Path == pathNative, told.Path == pathEnded:
+	case told.Path == pathNative:
 		return NotOld, lack
 	case told.Path == pathUnknown && told.OldOnly:
 		return Old, lack
@@ -183,7 +216,9 @@ func withoutAChange(told *Told, seen Seen) (side Side, lack Lack) {
 		return NotKnown, LacksPath
 	case told.Moved != nil && *told.Moved != 0:
 		return NotKnown, LacksMove
-	case told.Path == pathLegacy, told.Path == pathNone, told.Path == "":
+	case told.Path == "":
+		return told.There.side()
+	case told.Path == pathLegacy, told.Path == pathNone:
 		return Old, lack
 	}
 	return NotKnown, LacksPath
@@ -203,5 +238,5 @@ func neverMoved(told *Told, seen Seen) bool {
 		}
 		return seen.Whole
 	}
-	return told.Path == "" && seen.Whole
+	return told.Path == "" && told.There == NothingThere && seen.Whole
 }

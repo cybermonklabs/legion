@@ -419,7 +419,8 @@ start_dispatch() {
     "${dispatch_identity_dispatch_env[@]}")
   setting_flags "${settings[@]}"
   start_held "$1" "$2" DISPATCH_LISTEN_FD "${setting_flags[@]}" \
-    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/dispatch"
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
+    -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$work/dispatch"
   until_true 120 "$1 to serve with NATS" dispatch_ready "${!2}"
 }
 start_dispatch dispatch dispatch_port head

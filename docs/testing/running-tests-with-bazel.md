@@ -19,6 +19,15 @@ A part is in the suite by its tag `part-of:<test>`.
 
 To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
 The suite would start each of its parts for that one test.
+The daemon's `daemon_test` is a `go_sliced_test` (`bazel/go/slices.bzl`), whose shards run from several binaries, each of a slice of the tests.
+There a shard selects from its slice alone, so find the slice first:
+
+```sh
+bazel build //packages/daemon/internal/daemon:daemon_test_slice_tests
+grep -lx TestName bazel-bin/packages/daemon/internal/daemon/daemon_test_slice_*.tests
+```
+
+Each slice has 5 shards, so give the filter to shard `(slice - 1) * 5 + 1`: for `daemon_test_slice_3.tests`, that is `daemon_test_shard_11`.
 
 A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
 A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.
@@ -33,9 +42,11 @@ On a pull request it tests the head merged into its base branch, and runs the sm
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 On a pull request, the selector also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
 The `Main cache` workflow runs on pushes to `main`, where a newer push can replace a run that waits.
-It builds the targets that the changes reach since the newest passing run on its first-parent history that has the test inventory's inputs, and runs their small tests.
+It builds the targets that the changes reach since the newest passing run on its first-parent history that has the test inventory's inputs, and runs their tests of every size.
 It selects all targets instead when it finds no such run, when that run's commit has no `MODULE.bazel` or another Bazel version, or when the changes touch shared Bazel configuration.
-The shards of the tests in the runner-bound list of `.github/scripts/ci-larger-parts.py` run at every size.
+The tests that it leaves out stand in `bazel/main-run-exceptions.tsv` with the reason, and the test inventory refuses any other.
+Bazel also skips a test that the machine cannot run, or that depends on a target that it cannot run, and still exits with 0.
+So the step "Build and test" fails for each skipped test without a row in that file.
 Separately, the deployment runs [the full suite](../deployment.md#the-full-run-of-main) on `main`.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
@@ -142,8 +153,8 @@ The check names the public target, case, measured seconds, cap and its source.
 A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
 The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
-A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
-`main-cache` has an exception too: the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`), which it runs, caps included, in its `runner-bound-K` jobs.
+A case of a `medium` or larger target can be over its cap while the `ci` job passes, since that job runs `small` tests alone, apart from `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
+The `main-cache` jobs run tests of every size, caps included.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
@@ -176,6 +187,7 @@ The exception's `from` field records where its cap came from, not where the case
 
 To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+In `daemon_test`, `declared-tests.txt` lists the shard's slice alone: a case at line `l` of `daemon_test_slice_<k>` runs in shard `(k - 1) * 5 + ((l - 1) % 5) + 1`.
 Each shard receives the full list of `Fuzz…` and `Example…` functions.
 Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.

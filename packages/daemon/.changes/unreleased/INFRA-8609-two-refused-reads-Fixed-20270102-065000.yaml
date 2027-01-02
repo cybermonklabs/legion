@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A running daemon refused two of its own reads of the database, because they ran outside a
+  transaction. So the alert that the controller's conversation is not saved never came, and an update
+  round that was blocked stayed open. Both reads now run in a transaction that only reads.
+time: 2027-01-02T06:50:00Z
+custom:
+  Issue: INFRA-8609

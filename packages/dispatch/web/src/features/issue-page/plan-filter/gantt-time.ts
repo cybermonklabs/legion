@@ -80,7 +80,6 @@ export function wallClock(timeZone: string): WallClock {
     const parts = format.formatToParts(at);
     const part = (type: Intl.DateTimeFormatPartTypes): number =>
       Number(parts.find((one) => one.type === type)?.value ?? Number.NaN);
-    // Without its era, a year before year 1 reads as its year of that era: 1 BC as 1.
     const bc = parts.find((one) => one.type === "era")?.value === "BC";
     return {
       day: part("day"),
@@ -108,12 +107,6 @@ export function wallClock(timeZone: string): WallClock {
     }
     return other * 1000;
   };
-  // A day starts at the earliest instant whose local date is that day or later. Around its
-  // midnight read as UTC, the offset changes only where the clock does, so the instants there fall
-  // into stretches of one offset each, and in a stretch of offset `o` the local date reaches the day
-  // at `wall - o`. The day starts in the first stretch that reaches it, at the later of the
-  // stretch's start and `wall - o`: a local midnight, the end of a jump over midnight, or the first
-  // of two midnights where the clock goes back over one.
   const dayStart = (year: number, month: number, day: number): number => {
     const wall = utcOf(year, month, day, 0);
     const starts = [wall - REACH];
@@ -164,8 +157,6 @@ function hourTicks(from: number, to: number, hours: number, clock: WallClock): G
     const past = pastHour(at);
     return past === 0 ? at : at - past + HOUR;
   };
-  // The first day start after the last candidate. Where the clock goes back over midnight, an
-  // instant past one day's start can read the date before it, so that start is passed already.
   let following = Number.NEGATIVE_INFINITY;
   const next = (after: number, grid: number): number => {
     if (following <= after) {

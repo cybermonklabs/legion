@@ -96,6 +96,10 @@
             "value": "https://example-dispatch.example-tailnet.ts.net"
           },
           {
+            "name": "DISPATCH_MIGRATE_STEP",
+            "value": "on"
+          },
+          {
             "name": "DISPATCH_LISTEN_HOST",
             "value": "0.0.0.0"
           },
@@ -166,13 +170,13 @@
             "command": [
               "curl",
               "-fsS",
-              "http://127.0.0.1:8766/healthz"
+              "http://127.0.0.1:8766/readyz"
             ]
           },
           "failureThreshold": 3,
-          "initialDelaySeconds": 5,
-          "periodSeconds": 10,
-          "timeoutSeconds": 3
+          "initialDelaySeconds": 2,
+          "periodSeconds": 5,
+          "timeoutSeconds": 2
         },
         "resources": {
           "limits": {
@@ -188,17 +192,13 @@
           "exec": {
             "command": [
               "curl",
-              "-sS",
-              "-o",
-              "/dev/null",
-              "--max-time",
-              "8",
+              "-fsS",
               "http://127.0.0.1:8766/livez"
             ]
           },
-          "failureThreshold": 180,
-          "periodSeconds": 10,
-          "timeoutSeconds": 9
+          "failureThreshold": 30,
+          "periodSeconds": 2,
+          "timeoutSeconds": 2
         },
         "volumeMounts": [
           {

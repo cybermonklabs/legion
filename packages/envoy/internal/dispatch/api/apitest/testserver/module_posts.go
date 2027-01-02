@@ -13,7 +13,7 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 	"posts": func(s *UnreadableRowSeeds) []UnreadableRowWrite {
 		return []UnreadableRowWrite{
 			{Route: "PATCH /api/v2/comments/{id}", Method: http.MethodPatch, Path: "/api/v2/comments/{id}",
-				Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
+				Body: map[string]any{"body": apitest.UnreadableRowEdited, "words_revision": nil}, RefusedBody: map[string]any{"body": 7},
 				Missing: apicode.CommentNotFound, Seed: s.Comment("A remark the v2 edit names.")},
 			{Route: "PUT /api/v2/comments/{id}/body", Method: http.MethodPut, Path: "/api/v2/comments/{id}/body",
 				Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},

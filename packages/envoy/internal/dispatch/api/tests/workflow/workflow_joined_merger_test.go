@@ -308,10 +308,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			pushJoined := func(head string) {
 				t.Helper()
-				h.Exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at)
-					select h.repo, h.number, h.head_sha, now() from pull_request_heads h
-					where h.repo = $1 and h.number = $2 and h.state = 'open' and h.head_sha <> $3
-					on conflict (repo, number, head_sha) do update set event_at = excluded.event_at`, repo, joinPull, head)
+				h.Exec(`select pull_request_commit_left(h.repo, h.number, h.head_sha, now(), now()) from pull_request_heads h
+					where h.repo = $1 and h.number = $2 and h.state = 'open' and h.head_sha <> $3`, repo, joinPull, head)
 				h.Push(joinPull, head)
 			}
 			runnerReviewBase := base

@@ -185,6 +185,7 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if releaseOneCountDropped(t, side.database, `select count(*) from moved_posts_copy where done`) != 1 {
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
+	awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
 	stop(t, side.process)
 	if err := side.database.FillKeysInBackground(testwait.Context(t), slog.New(slog.DiscardHandler), clock.Real(),
 		func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {
@@ -469,7 +470,7 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // message shape, which the bridge carried, with the copy of the moved posts
 // done; on one of them the dropped schema's script runs, and comment_block_texts_owed is dropped
 // too, before any read. On each, before the head boots, a forms pass of a moved post is owed. The
-// stamped head's step-off boot runs its release passes on each, the copy's among them, which reads
+// stamped head's migrate step runs its release passes on each, the copy's among them, which reads
 // its done record and sends nothing more, and the head answers each read and write of
 // droppedSchemaRequests, and then each read of droppedSchemaReads, on the dropped schema with the
 // status and the content it answers on the full one, its search finding the moved issue message,
@@ -484,7 +485,7 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // (api.IndexBuildOverdueAfter), which a release before the deletion release retires; and no
 // undefined_table error for comment_block_texts_owed joins the test server's
 // Postgres log. Production changes that fail it: a copy pass that reads a message table before its
-// done record, whose step-off boot fails on the dropped schema; a read that gives less where no
+// done record, whose migrate step fails on the dropped schema; a read that gives less where no
 // message table stands.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	t.Parallel()

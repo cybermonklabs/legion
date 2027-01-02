@@ -1,0 +1,12 @@
+# The tests that the run of main leaves out, and why. bazel/main_run.py, which bazel/test-inventory.sh runs,
+# holds this list to the tests: a label, a tab and the reason. A label that ends in _<n> is each share.
+//packages/envoy-client:bun_test_native_session_orders_<n>	Every order of two events takes about four hours of CPU time. bun_test_native_session_events_<n> plays the single events on main.
+//packages/envoy/cmd/listener:listener_ci_wait_test	Runs the _CI_WAIT tests alone for a person. The shards of listener_test run the same tests on main.
+//packages/envoy/infra/gcp:gcp_hubkind_test	Needs a Kubernetes cluster of its own (kind). .github/workflows/hub-file-restart-kind.yaml runs it, and gcp_hubkind_build_test compiles it on main.
+//packages/envoy/internal/dispatch/api/tests/documents:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.
+//packages/envoy/internal/dispatch/api/tests/issuelists:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.
+//packages/envoy/internal/dispatch/api/tests/plain:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.
+//packages/envoy/internal/dispatch/api/tests/projects:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.
+//packages/envoy/internal/dispatch/api/tests/rest:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.
+//packages/envoy/internal/dispatch/api/tests/routes:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.
+//packages/envoy/internal/dispatch/api/tests/search:on_request_test	Measures a database that the person who runs it names in the environment, which the run of main does not have.

@@ -269,7 +269,6 @@ UNKNOWN_CHECK 400
 WAIT_INPUT 400
 
 # Added on main after c8a44f97.
-ACCESS_ACCOUNT_REQUIRED 403 # INFRA-7414, only the service accounts DISPATCH_ACCESS_ACCOUNTS names read the access answers
 ADMIN_REQUIRED 403 # INFRA-7414, only an administrator reads and changes the members
 ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 ANSWERS_CURSOR_STALE 409 # INFRA-3663, a session reads what changed in its answers since a cursor, and a cursor the log no longer holds is read whole again
@@ -406,6 +405,7 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # SESSION_IN_GROUP 409 # #13826, the Delivery page's session-group routes are gone
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
+# ACCESS_ACCOUNT_REQUIRED 403 # INFRA-10463, the two access answers are under /api/v2 and /api/internal alone
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT
 # DEFINE_NO_MODEL 503 # #18284, the four definition routes are under /api/v2 alone
 # DEFINITION_INPUT 400 # #18284, the four definition routes are under /api/v2 alone

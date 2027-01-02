@@ -62,6 +62,7 @@ const (
 	GoogleMachineAudience = "https://broker.example/machines"
 	GooglePersonAudience  = "https://broker.example/signin"
 	GoogleMachineAccount  = "example-fleet@example-project.iam.gserviceaccount.com"
+	GoogleMachineUniqueID = "100000000000000000001"
 	GoogleMachineSession  = "example-fleet-daemon"
 	googleFleet           = "example-fleet"
 )
@@ -141,6 +142,7 @@ type rigConfig struct {
 	dispatchReads    clock.Clock
 
 	projects projectaccess.Access
+	logins   *projectaccess.Logins
 
 	holdRequiresDeadline bool
 	profiles             string
@@ -197,6 +199,7 @@ type providerConfig struct {
 	accessLifetime time.Duration
 	accessClock    clock.Clock
 	projectAccess  projectaccess.Access
+	logins         *projectaccess.Logins
 	hold           *hold.Gate
 	identities     *identity.Registry
 	dispatchSignIn bool
@@ -293,6 +296,11 @@ func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Acco
 
 func WithProjectAccess(access projectaccess.Access) Option {
 	return func(c *rigConfig) { c.projects = access }
+}
+
+// WithLogins has the token exchange tell Dispatch of each login through logins.
+func WithLogins(logins *projectaccess.Logins) Option {
+	return func(c *rigConfig) { c.logins = logins }
 }
 
 func WithHoldRequiresDeadline() Option {
@@ -532,7 +540,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
-		c.accessClock = config.accessClock
+		c.accessClock, c.logins = config.accessClock, config.logins
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
@@ -664,6 +672,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		env["BROKER_GOOGLE_OIDC_AUDIENCE"] = GoogleMachineAudience
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
+		env["BROKER_VM_UNIQUE_IDS"] = GoogleMachineAccount + "=" + GoogleMachineUniqueID
 	}
 	return bootIdentities(t, env, arm)
 }
@@ -766,6 +775,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry:    identities,
 		Projects:    config.projectAccess,
+		Logins:      config.logins,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
 

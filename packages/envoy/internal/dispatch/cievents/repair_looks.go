@@ -34,8 +34,9 @@ const needScope = `select repo, head_sha, bool_or(open) as open, bool_or(quiet) 
 		select lower(h.repo) as repo, h.head_sha, h.state = 'open' as open, true as quiet, false as former, true as askable from pull_request_heads h
 		where h.state = 'open' or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
 		union all
-		select lower(f.repo), f.head_sha, false, false, true, true from pull_request_former_heads f
-		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+		select i.repo, i.head_sha, false, false, true, true from pull_request_item_heads i
+		join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number and h.state = 'open'
+		where i.left_at is not null
 		union all
 		select lower(w.repo), w.head_sha, false, true, false, false from ci_workflow_runs w
 		where (w.event = 'merge_group' or w.on_default_branch) and (w.event = 'merge_group' or w.event = 'push')

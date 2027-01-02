@@ -90,6 +90,13 @@ def package_test(label="//:small", shards=1, configuration="linux"):
     ]
 
 
+def skipped_target(label, size):
+    """What Bazel writes of a target that the machine cannot run, with the size of a test."""
+    completion = {"targetCompleted": {"label": label, "configuration": {"id": "linux"}}}
+    return [{"id": {"targetConfigured": {"label": label}}, "configured": {"testSize": size} if size else {}, "children": [completion]},
+            {"id": completion, "aborted": {"reason": "SKIPPED", "description": f"Target {label} build was skipped."}}]
+
+
 def package_events(*items):
     return events(*({"id": {"configuration": {"id": name}}, "configuration": {}} for name in ("linux", "other")), *items)
 
@@ -182,9 +189,9 @@ class BuildAndTestStep(unittest.TestCase):
     def bash(cls, script, runner, interrupt=None, **given):
         environment = dict(cls.environment, RUNNER_TEMP=str(runner), BEP_DIR=str(runner / "bazel-bep"), **given)
         # Steps run in the tested checkout and call some of its scripts by a relative path.
-        checkout = runner / ".github"
-        if runner.is_dir() and not os.path.lexists(checkout):
-            checkout.symlink_to(ROOT / ".github")
+        for name in (".github", "bazel"):
+            if runner.is_dir() and not os.path.lexists(runner / name):
+                (runner / name).symlink_to(ROOT / name)
         stopped = []
 
         def stop(reason):
@@ -831,6 +838,25 @@ class PackageResultsTest(LocalBuildStep):
         runner, ran = self.build_and_test("incompatible", BAZEL_EXIT_test="4")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn("--skip_incompatible_explicit_targets", (runner / "test.args").read_text().splitlines())
+
+    def test_a_test_that_bazel_skips_without_a_row_fails_a_command_that_bazel_ends_with_0(self):
+        # No test of the list: its target_compatible_with is its dependency's.
+        name, row = "//pkg:needs_arm", "//packages/envoy/cmd/listener:listener_ci_wait_test"
+        refusal = f"::error::{name}: Bazel skipped this test"
+        for case, event, phase, size, label, status, want in (
+            ("test", "push", "test", "SMALL", name, 0, 1),
+            ("no-test-left", "push", "test", "SMALL", name, 4, 1),
+            ("beside-a-failed-test", "push", "test", "SMALL", name, 3, 3),
+            ("larger-in-a-pull-request", "pull_request", "build", "LARGE", name, 0, 1),
+            ("no-test", "push", "test", None, name, 0, 0),
+            ("row", "push", "test", "SMALL", row, 0, 0),
+        ):
+            with self.subTest(case):
+                planted = skipped_target(label, size)
+                _, ran = self.build_and_test(f"skipped-{case}", GITHUB_EVENT_NAME=event,
+                                             **{f"BAZEL_EXIT_{phase}": str(status), f"BAZEL_EVENTS_{phase}": events(*planted)})
+                self.assertEqual(ran.returncode, want, ran.stderr)
+                self.assertEqual(want != 0, refusal in ran.stderr, ran.stderr)
 
     def test_larger_package_check_runs_only_the_other_sizes(self):
         runner, ran = self.build_and_test("larger", LEGION_PACKAGE_TESTS="larger", BAZEL_EXIT_test="3")

@@ -987,8 +987,7 @@ func recordStackTopPush(t *testing.T, r *stagingRig, former, newHead string, fro
 		insert into pull_request_heads(repo,number,head_sha,state) values($1,3,$3,'open')
 		on conflict(repo,number) do update set head_sha=excluded.head_sha returning repo,number
 	)
-	insert into pull_request_former_heads(repo,number,head_sha,event_at)
-	select p.repo,p.number,$5,m.posted_at+make_interval(secs=>$4::double precision)
+	select pull_request_commit_left(p.repo,p.number,$5,m.posted_at+make_interval(secs=>$4::double precision),now())
 	from pull p join merge_bot_merges m on m.repo=p.repo
 	where m.staging=$2 and m.stack_call and m.posted_at is not null`,
 		stagingRepo, r.first(t).ID, newHead, fromPost.Seconds(), former)

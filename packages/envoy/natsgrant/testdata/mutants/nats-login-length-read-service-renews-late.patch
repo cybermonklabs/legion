@@ -3,13 +3,13 @@
 # must fail: TestTheMomentOfARenewalIsDrawnAtRandomBetweenSixAndEightMinutesBeforeTheEnd
 --- a/packages/envoy/internal/catchup/logins.go
 +++ b/packages/envoy/internal/catchup/logins.go
-@@ -21,8 +21,8 @@
+@@ -27,8 +27,8 @@
  )
  
  const (
--	renewEarliest = 8 * time.Minute
+-	renewEarliest = natsgrant.MailLoginLife - duties.LoginStands
 -	renewLatest   = 6 * time.Minute
-+	renewEarliest = 6 * time.Minute
++	renewEarliest = natsgrant.MailLoginLife - duties.LoginStands - 2*time.Minute
 +	renewLatest   = 4 * time.Minute
  	renewLimit    = 10 * time.Second
  	renewAgain    = 5 * time.Second

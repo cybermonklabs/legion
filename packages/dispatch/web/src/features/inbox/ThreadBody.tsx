@@ -1,6 +1,5 @@
 import type {
   Actor,
-  Artifact,
   CommentWithTrees,
   DisplayTree,
   MyReplyAgentRow,
@@ -10,6 +9,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -41,6 +41,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -147,7 +148,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -176,7 +176,13 @@ export interface ThreadTurn {
   readonly note?: TurnNote;
 }
 
-export type TurnActions = (turn: ThreadTurn) => ReactNode;
+type DrawActs = (turn: ThreadTurn) => ReactNode;
+type DrawSuggestion = (comment: CommentWithTrees) => ReactNode;
+
+export interface TurnActions {
+  readonly acts: DrawActs;
+  readonly suggestion: DrawSuggestion;
+}
 
 interface SubjectTurn {
   readonly id: string;
@@ -309,9 +315,16 @@ const ThreadTurnView = memo(function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   const read = isRead(turn);
-  const actions = read ? turnActions?.(turn) : undefined;
+  const actions = read ? turnActions?.acts(turn) : undefined;
   const note = read ? turn.note : undefined;
-  const drawnNote = note === undefined ? undefined : <CommentTurnNote {...note} />;
+  const suggestion =
+    root && note !== undefined && note.comment.suggestion !== null
+      ? turnActions?.suggestion(note.comment)
+      : undefined;
+  const drawnNote =
+    note === undefined ? undefined : (
+      <CommentTurnNote {...note} suggestionDrawn={suggestion !== undefined} />
+    );
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
   const post = (
@@ -331,7 +344,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
       wholeText={whole}
     />
   );
-  const wordsClass = framed ? `col-start-2 mt-1 ${pageInkText}` : textPrimaryOnSurfaceMuted;
+  const wordsClass = framed
+    ? `col-start-2 ${suggestion === undefined ? "mt-1" : "mt-2"} ${pageInkText}`
+    : `${suggestion === undefined ? "" : "mt-2"} ${textPrimaryOnSurfaceMuted}`;
   const words = root ? (
     <RootWords className={wordsClass} turn={turn}>
       {post}
@@ -382,6 +397,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
             </span>
           )}
         </p>
+        {suggestion === undefined ? null : <div className="col-start-2 mt-1">{suggestion}</div>}
         {words}
         <div className="col-start-2">{drawnNote}</div>
       </div>
@@ -418,6 +434,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
         )}
       </p>
+      {suggestion}
       {words}
       {drawnNote}
     </div>
@@ -452,7 +469,6 @@ function ThreadEarlierReplies({
   return (
     <EarlierReplies
       count={total}
-      framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
     >
@@ -880,7 +896,7 @@ function CommentThreadBody({
   thread,
   turnActions,
 }: {
-  document: UseQueryResult<Artifact>;
+  document: UseQueryResult<ArtifactV2>;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
@@ -915,7 +931,9 @@ function CommentThreadBody({
   const known = root ?? (gone ? undefined : rootOfRow(thread));
   const checkIn = useQuery({
     ...issueCheckInQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
+    enabled: ({ state }) =>
+      issueKey !== undefined &&
+      (thread.check_in !== undefined || state.data?.check_in?.thread_id === thread.thread_id),
   }).data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
   const reminders = useQuery({
@@ -987,11 +1005,16 @@ function CommentThreadBody({
   );
 }
 
-function CommentTurnNote({ comment, failed, live }: TurnNote): ReactNode {
+function CommentTurnNote({
+  comment,
+  failed,
+  live,
+  suggestionDrawn,
+}: TurnNote & { readonly suggestionDrawn: boolean }): ReactNode {
   return (
     <>
       {live === undefined ? null : <LiveTurnNote {...live} />}
-      {comment.suggestion === null ? null : <TurnSuggestion comment={comment} />}
+      {suggestionDrawn ? null : <TurnSuggestion className="mt-2" comment={comment} />}
       {threadMentionFailures(comment, failed)}
     </>
   );

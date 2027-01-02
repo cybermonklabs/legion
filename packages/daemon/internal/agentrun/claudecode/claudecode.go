@@ -80,12 +80,14 @@ type Claude struct {
 	mode     string
 	model    string
 	jobs     []agentrun.Job
+	waits    map[taskRun]string
 	unread   []agentrun.Job
 	missed   int
 
 	owed      bool
 	worked    bool
 	subagents bool
+	workflow  bool
 
 	// tasks and taskEnded are for Busy: the tasks that are not ambient in the last list, and the end of a task
 	// that Claude Code told with no reason and has not taken up (until its next idle).
@@ -108,7 +110,7 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), waits: make(map[taskRun]string), mode: modeAllowed, model: settings.Model, disk: rows.Disk{Sync: rows.Sync}}, nil
 }
 
 // UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
@@ -251,6 +253,8 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "task_started"},
+				{"type": "system", "subtype": "task_updated"},
 				{"type": "system", "subtype": "task_notification"},
 				{"type": "system", "subtype": "api_retry"},
 				{"type": "system", "subtype": "status"},
@@ -258,6 +262,8 @@ func (c *Claude) meta() map[string]any {
 		},
 	}
 }
+
+func (c *Claude) Forks(offered *acp.SessionForkCapabilities) bool { return offered != nil }
 
 // Fork gives a copy without any tool, on the same model route. Claude Code runs the hooks of its settings also in
 // such a copy, so they are off too.
@@ -311,6 +317,9 @@ func (c *Claude) Asks() bool { return true }
 
 // Keeps is false: Claude Code forgets what a stop left unread.
 func (c *Claude) Keeps() bool { return false }
+
+// Joins is false: Claude Code keeps each block of a request, and sends a message again under the ID of its row.
+func (c *Claude) Joins() bool { return false }
 
 // PlanSetting names the permission mode, which has the plan mode as one of its values.
 func (c *Claude) PlanSetting() acp.SessionConfigId { return modeOption }

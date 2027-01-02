@@ -307,23 +307,23 @@ test("read-only checks the blocks inside a block-level mark span against the con
 });
 
 test("read-only draws no closing fence from a last line ending in one colon", async () => {
-  expect(blocks(await readOnlyServerParse(":::note\nbody\n\n[x]: mailto:"))).toEqual([
+  expect(blocks(await readOnlyServerParse(":::note\n[x]\n\n[x]: mailto:"))).toEqual([
     ["paragraph", ":::note"],
-    ["paragraph", "body"],
+    ["paragraph", "x"],
   ]);
 });
 
 test("read-only draws no closing fence from a last line with text before its colons", async () => {
-  expect(blocks(await readOnlyServerParse(":::note\nbody\n\n[x]: https://e.x/a:::"))).toEqual([
+  expect(blocks(await readOnlyServerParse(":::note\n[x]\n\n[x]: https://e.x/a:::"))).toEqual([
     ["paragraph", ":::note"],
-    ["paragraph", "body"],
+    ["paragraph", "x"],
   ]);
 });
 
 test("read-only draws no closing fence from a colon run shorter than the opening one", async () => {
-  expect(blocks(await readOnlyServerParse("::::note\nbody\n\n[x]:\n:::"))).toEqual([
+  expect(blocks(await readOnlyServerParse("::::note\n[x]\n\n[x]:\n:::"))).toEqual([
     ["paragraph", "::::note"],
-    ["paragraph", "body"],
+    ["paragraph", "x"],
   ]);
 });
 

@@ -165,6 +165,7 @@ func startPodSessionRig(t *testing.T, binary, cli string) *podSessionRig {
 		"BROKER_GOOGLE_OIDC_AUDIENCE=" + machineAudience,
 		"BROKER_SIGNIN_DEVICE_AUDIENCE=" + deviceAudience,
 		"BROKER_VM_SERVICES=" + requesterBoxService + "=" + requesterBoxAccount,
+		"BROKER_VM_UNIQUE_IDS=" + requesterBoxAccount + "=" + requesterBoxUniqueID,
 		"BROKER_PERSON_ROSTER_GROUPS=" + grantPodNamespace + "=" + podPersonEngineering,
 		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
 		"BROKER_PERSON_POD_API=" + cluster.Serve(t, requesterMintedToken),

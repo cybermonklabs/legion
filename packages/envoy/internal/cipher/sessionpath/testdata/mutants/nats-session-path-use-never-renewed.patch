@@ -3,12 +3,12 @@
 # must fail: TestALegacyPathLapsesAfter33DaysAndANativeOneNever/legacy-connected-daily
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -398,7 +398,7 @@
+@@ -491,7 +491,7 @@
  		}
  		var kept bool
- 		if found {
--			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
-+			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, false)
+ 		if now.found && path != Ended {
+-			kept, err = s.note(ctx, l.Session, now.row, l.Holder, programs, l.Actor, true)
++			kept, err = s.note(ctx, l.Session, now.row, l.Holder, programs, l.Actor, false)
  		} else {
- 			if path == "" {
- 				path, link = l.firstPath(), logindb.NewID()
+ 			if !path.Known() {
+ 				path, link = judged.first, logindb.NewID()

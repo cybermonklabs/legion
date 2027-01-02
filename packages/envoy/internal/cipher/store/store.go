@@ -159,6 +159,7 @@ func (s *Store) Close() {
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
+	// arch: sends id=broker-pg-schema in="Secrets broker" to="Postgres" via="Postgres wire protocol" crosses="Broker schema and migration records" direction="two-way"
 	return s.MigrateSet(ctx, ownMigrations)
 }
 

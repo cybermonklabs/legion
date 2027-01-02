@@ -177,7 +177,6 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 				results.NotCompleted = slices.DeleteFunc(results.NotCompleted, func(id string) bool { return id == check.BlockID })
 			}
 		}
-		results.NotCompletedRuns = slices.DeleteFunc(results.NotCompletedRuns, func(run string) bool { return slices.Contains(failed, run) })
 	}
 	for _, u := range unread {
 		g.S.Log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
@@ -221,12 +220,16 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
-	rows, err := g.S.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
-		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
-	if err != nil {
-		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
-	}
-	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var former []string
+	err := store.AsOwnerIn(ctx, g.S.Deps.Store.Pool, store.OwnerAttributesPullRequests, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select distinct head_sha from pull_request_item_heads
+			where repo = any(check_states_repo_spellings($1)) and number = $2 and left_at is not null`, row.RowRepo(), row.Number)
+		if err != nil {
+			return err
+		}
+		former, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err = g.testHooks.runAfterRead("former heads", err); err != nil {
 		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
 	}
@@ -500,9 +503,6 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == delivery.CICaseNotCompleted {
 				results.NotCompleted = append(results.NotCompleted, check.BlockID)
-				if run := check.CI.Run; run != "" && strings.EqualFold(check.CI.Repo, repo) && !slices.Contains(results.NotCompletedRuns, run) {
-					results.NotCompletedRuns = append(results.NotCompletedRuns, run)
-				}
 			}
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
@@ -518,7 +518,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
 	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return !result.CIAbsent && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
+		return checkkit.OrdinaryResult(result) && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 	}))
 }
 

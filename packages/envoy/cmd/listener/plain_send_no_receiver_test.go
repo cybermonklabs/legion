@@ -41,7 +41,7 @@ func TestPlainSendDistinguishesUnavailableConversationReceiver(t *testing.T) {
 	if plain.LastSeen != entry.UpdatedAt {
 		t.Fatalf("the no_receiver answer's last_seen = %d, want the entry's updated_at %d: %s", plain.LastSeen, entry.UpdatedAt, plain.raw)
 	}
-	if probed := plugin.probed.Load(); probed != 1 {
+	if probed := plugin.probesHeard(t); probed != 1 {
 		t.Fatalf("the plugin was probed %d times, want once", probed)
 	}
 	if held := rig.storedOn(t, subject); held != 1 {
@@ -57,7 +57,7 @@ func TestPlainSendDistinguishesUnavailableConversationReceiver(t *testing.T) {
 	control := rig.send(t, terminal, nil)
 
 	control.requireAnswer(t, "a plain send to the same terminal with its mod", "connected", session.Live)
-	if probed := plugin.probed.Load(); probed != 2 {
+	if probed := plugin.probesHeard(t); probed != 2 {
 		t.Fatalf("the plugin was probed %d times after the control send, want twice", probed)
 	}
 	if held := rig.storedOn(t, subject); held != 2 {

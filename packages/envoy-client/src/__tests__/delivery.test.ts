@@ -1524,6 +1524,16 @@ describe("renderInbound dispatch events", () => {
       }
     });
 
+    test("a move of a comment or a question that also marks it proposed takes back no accept", () => {
+      for (const kind of ["comment", "ask"]) {
+        expect(
+          read(
+            node({ kind, act: "moved", state_before: "settled", state_after: "proposed" })
+          ).content.split("\n")[0]
+        ).toBe(`On DSP-1, alice moved your ${kind} ${requirement} under ${message}.`);
+      }
+    });
+
     test("a restore says whether the node is accepted again or a proposal again", () => {
       for (const [after, says] of [
         ["settled", "it is accepted again"],
@@ -1831,6 +1841,24 @@ describe("renderInbound dispatch events", () => {
           reader
         )
       ).toMatchObject({ skip: true, content: "" });
+    });
+
+    test("a notice keeps its event's actor apart from the actor of a card", () => {
+      const agent = { kind: "session", id: "ses_node_writer" };
+      const byAgent = renderInbound(
+        dispatchEvent(
+          "node.changed",
+          { nodes: [node({ act: "proposed", state_before: null })] },
+          agent
+        ),
+        reader
+      );
+      expect(byAgent.content).toStartWith("On DSP-1, ses_node_writer proposed");
+      expect(byAgent.dispatchActor).toBeUndefined();
+      expect(byAgent.dispatchNoticeActor).toEqual(agent);
+      const byPerson = read(node({}));
+      expect(byPerson.dispatchActor).toBeUndefined();
+      expect(byPerson.dispatchNoticeActor).toEqual(person);
     });
   });
 
@@ -4543,7 +4571,7 @@ describe("a body an event carried only in part", () => {
   );
 
   test("a small copy of a suggestion says that its text is missing, before and after its body is read whole", () => {
-    const left_out = `suggestion; read the comment whole with GET /api/v1/comments/${targetedCommentID}`;
+    const left_out = `suggestion; read the comment whole with GET /api/v2/comments/${targetedCommentID}`;
     const { suggestion: _text, ...kept } = { ...targetedComment, suggestion: undefined };
     const small = { ...kept, body: "", body_truncated: true, payload_omitted: true, left_out };
     for (const payload of [

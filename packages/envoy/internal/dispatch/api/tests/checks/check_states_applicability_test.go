@@ -256,10 +256,10 @@ func TestTheSettlerRepairsNewAndFormerPullMembershipAfterAnOlderPublish(t *testi
 	oldPublish(1, 2)
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerWholeBranch, "", apitest.FormerB, apitest.FormerSecond(10))
 	oldPublish(1)
-	rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 2, $2, $3)`,
+	rig.Exec(t, `select pull_request_commit_left($1, 2, $2, $3, now())`,
 		apitest.CiJobRepository, apitest.FormerA, apitest.FormerSecond(20))
 	oldPublish(1, 2)
-	rig.Exec(t, `delete from pull_request_former_heads where repo = $1 and number = 2 and head_sha = $2`, apitest.CiJobRepository, apitest.FormerA)
+	rig.Exec(t, `update pull_request_item_heads set left_at = null, left_event_at = null where repo = lower($1) and number = 2 and head_sha = $2`, apitest.CiJobRepository, apitest.FormerA)
 	oldPublish(1)
 }
 
@@ -466,7 +466,7 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 	rig.Exec(t, `update issues set repo = null where key = $1`, parent)
 	oldPublish("the parent's repository is cleared", own, admitted)
 
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": linkedProject, "name": "Linked project"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", linkedProject, response.Code, response.Body.String())
 	}

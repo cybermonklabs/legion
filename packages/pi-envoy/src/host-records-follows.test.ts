@@ -118,6 +118,35 @@ describe("a start keeps what the session follows", () => {
   );
 
   test(
+    "a saved name without a known ask brings no post from before its follow",
+    inRow(async () => {
+      const topic = "notifications.team.alpha";
+      const before = Date.now() - HOUR;
+      const first = await bootRecordedHost("unknown-ask", new ConfirmedJournal());
+      await first.follow(topic);
+      const kept = first.journal().reopened();
+      await first.kill();
+      const named = { operation: "change", added: { asked: [topic] }, removed: {} } as const;
+      const { data, ...entry } = recordEntry(RECORDED_SESSION, "follow-change", named);
+      const records = data.records.map((record) => ({ ...record, recordedAt: 0 }));
+      kept.append(entry.type, { ...entry, data: { records } });
+
+      const host = await bootRecordedHost("unknown-ask-again", kept);
+      const times = { "before the follow": before, "after the follow": Date.now() };
+      for (const [at, [words, storedAt]] of Object.entries(times).entries()) {
+        const post = host.relay(at + 1, sessionMail(words, { topic }), {
+          subject: topic,
+          storedAt,
+        });
+        await settlement(host, post);
+        expect(host.settled(post)).toEqual(["done"]);
+      }
+      const shown = Object.keys(times).map((words) => host.shown(`words ${words}`).length);
+      expect(shown).toEqual([0, 1]);
+    })
+  );
+
+  test(
     "a role left just before the process died still shows the posts stored before that, and none stored after it",
     inRow(async () => {
       const topic = "notifications.team.alerts";

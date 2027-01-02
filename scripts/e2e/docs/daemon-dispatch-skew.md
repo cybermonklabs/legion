@@ -8,6 +8,10 @@ scripts/e2e/daemon-dispatch-skew.sh --daemon-ref origin/main --dispatch-ref <com
 scripts/e2e/daemon-dispatch-skew.sh --daemon-ref <tag> --dispatch-ref origin/main --run 'ScratchDispatch'
 ```
 
+A Dispatch server applies no migration: it waits until `envoy-dispatch migrate` has run.
+So a daemon commit whose tests do not run that step fails its database tests against a Dispatch commit whose server does not migrate at its start.
+`git grep -q testdispatchstep <daemon commit> -- packages/daemon` succeeds on a commit whose tests run it.
+
 `--group <n>` applies only to older daemon commits that declare numeric `GROUPS` in their own `test_groups.bzl`, which the script reads as `<daemon commit>:packages/daemon/internal/daemon/test_groups.bzl`.
 It runs `GROUPS[n-1]` from that selected commit as `^(A|B|...)$`, the pattern that Bazel's `anchored()` gives `daemon_group<n>_test`.
 The script reads that list with Python's `ast.literal_eval`.

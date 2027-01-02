@@ -18,11 +18,15 @@ import (
 )
 
 const (
+	dispatchExecutable    = "/usr/local/bin/envoy-dispatch"
 	brokerCallerContainer = "broker-caller"
 	tailnetStateVolume    = "tsnet-state"
 	tailnetStateDir       = "/var/lib/tailscale"
 	brokerCallerTokenDir  = "/run/dispatch-broker-caller"
 	brokerCallerTokenFile = brokerCallerTokenDir + "/token"
+	dispatchNatsToken     = "dispatch-nats-token"
+	dispatchNatsTokenDir  = "/var/run/secrets/envoy-nats"
+	dispatchNatsTokenFile = dispatchNatsTokenDir + "/token"
 )
 
 const dispatchProbeRecoverySeconds = 2 * 60
@@ -123,6 +127,14 @@ func (b *dispatchBuild) newService() error {
 		waits = append(waits, exec)
 	}
 	waits = append(waits, assetRead, filesAccess, bedrock)
+	if args.NatsAudience != "" {
+		mint, err := b.inlinePolicy("task-mint-role-tokens", b.roles.task, pulumi.String(awsRoleTokenPolicy(args.NatsAudience)))
+		if err != nil {
+			return err
+		}
+		waits = append(waits, mint)
+		volumes = append(volumes, scratchVolumes(dispatchNatsToken)...)
+	}
 	waits = append(waits, b.secretPolicies...)
 	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {
@@ -142,6 +154,10 @@ func (b *dispatchBuild) newService() error {
 		return err
 	}
 
+	grace := core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds
+	if args.NatsAudience != "" {
+		grace += rendering.RoleTokenWaitSeconds
+	}
 	serviceArgs := &ecs.ServiceArgs{
 		Cluster:                       b.cluster,
 		TaskDefinition:                task.Arn,
@@ -149,7 +165,7 @@ func (b *dispatchBuild) newService() error {
 		LaunchType:                    pulumi.String("FARGATE"),
 		EnableExecuteCommand:          pulumi.Bool(args.EcsExec),
 		WaitForSteadyState:            pulumi.Bool(true),
-		HealthCheckGracePeriodSeconds: pulumi.Int(core.DispatchStartupBudgetSeconds + dispatchProbeRecoverySeconds),
+		HealthCheckGracePeriodSeconds: pulumi.Int(grace),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets: b.subnetIds, SecurityGroups: pulumi.StringArray{b.taskGroup}, AssignPublicIp: pulumi.Bool(false),
 		},
@@ -224,6 +240,26 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 		Tags: b.tags(""),
 	}, b.child...)
 }
+
+var dispatchTokenWait = "await_role_tokens() {\n" + rendering.AwaitRoleTokens("dispatch") + "\n}\nawait_role_tokens " + dispatchNatsTokenFile + "\n"
+
+const dispatchStartScript = `if [ "$#" -eq 0 ]; then
+  stopped='' step=''
+  stop_step() {
+    stopped=1
+    [ -z "$step" ] || { kill -TERM "$step"; sleep 1; kill -TERM "$step"; } 2>/dev/null || :
+  }
+  trap stop_step TERM INT
+  /usr/local/bin/envoy-dispatch migrate &
+  step=$!
+  [ -z "$stopped" ] || stop_step
+  while wait "$step"; status=$?; kill -0 "$step" 2>/dev/null; do :; done
+  trap - TERM INT
+  [ -z "$stopped" ] || exit 143
+  [ "$status" -eq 0 ] || exit "$status"
+fi
+exec /usr/local/bin/envoy-dispatch "$@"
+`
 
 func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.StringOutput {
 	s, args := b.s, b.args
@@ -323,6 +359,15 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 				environment("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", brokerCallerTokenFile))
 			mounts = append(mounts, mountAt(brokerCallerContainer, brokerCallerTokenDir, true))
 		}
+		start := dispatchStartScript
+		if args.NatsAudience != "" {
+			if err := core.RefuseNATSURLLogin("natsUrl", "natsUrl", str("natsUrl")); err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
+			env = append(env, environment(core.EnvNATSServiceTokenFile, dispatchNatsTokenFile))
+			mounts = append(mounts, mountAt(dispatchNatsToken, dispatchNatsTokenDir, true))
+			start = dispatchTokenWait + start
+		}
 		secrets := []core.Object{
 			secretFrom("DATABASE_URL", str("credentials")+":database_url::"),
 			secretFrom("DISPATCH_SIGNING_KEY", str("signingKey")),
@@ -347,18 +392,21 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			{Key: "name", Value: s.name},
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
+			{Key: "entryPoint", Value: []string{"/bin/sh", "-c", start, "envoy-dispatch"}},
 			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: dispatchPort}, {Key: "protocol", Value: "tcp"}}}},
 			{Key: "environment", Value: env},
 			{Key: "mountPoints", Value: mounts},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://$(hostname -i | cut -d' ' -f1):" + strconv.Itoa(dispatchPort) + "/livez || exit 1"}},
+				{Key: "command", Value: []string{"CMD-SHELL", fmt.Sprintf(`u="http://$(hostname -i | cut -d' ' -f1):%d"; if [ -e /tmp/has-served ]; then curl -sf "$u/livez"; else curl -sf "$u/readyz" && touch /tmp/has-served; fi || exit 1`, dispatchPort)}},
 				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
 		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
+		if args.NatsAudience != "" {
+			containers = append(containers, awsRoleTokenWriter(args.Image, region, group, dispatchNatsToken, dispatchNatsTokenDir, args.NatsAudience, true))
+		}
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},
@@ -460,7 +508,6 @@ type logAlarm struct {
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
-	// The alarms follow the order of rendering.DispatchMetricFilters.
 	alarms := []logAlarm{
 		{
 			alarm:       "stream-subject-dropped",

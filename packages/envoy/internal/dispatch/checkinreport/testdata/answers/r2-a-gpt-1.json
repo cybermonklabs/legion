@@ -1,0 +1,45 @@
+{
+  "report": {
+    "overall": "No, I expect to miss your morning because Dispatch still shows a passing check as waiting on the old code. The repair is in draft, and I don’t have a reliable finish time.",
+    "finished": "Legion now tells the parent architect when an issue’s agent fails. Dispatch can record signed GitHub pull request updates as they arrive.",
+    "doing": "Before the next staging trial, I’ll test that Dispatch counts the architect’s chosen check once on the merged code and only then closes the issue. I’m also making a reviewer the default when the architect leaves the role blank.",
+    "blocked": [
+      {
+        "what": "shared-task",
+        "cause": "The staging operator needs to update both projects to versions that support sharing work. A signed-in person then moves the two test issues to Backlog."
+      }
+    ],
+    "from_you": "Nothing.",
+    "tasks": [
+      {
+        "task": "provider-delivery",
+        "line": "Both kinds of GitHub read access worked in staging. I still need to verify that Dispatch can tell whether one version includes another."
+      },
+      {
+        "task": "event-progress",
+        "line": "The statistics query fix merged. After resolving the merge conflict, I’ll test that issue updates still happen while a statistics request waits."
+      },
+      {
+        "task": "issue-through-close",
+        "line": "Staging closed once in 22 minutes after the architect added its check. We still need to verify a later problem report reaches the original architect."
+      },
+      {
+        "task": "parallel-delivery",
+        "line": "Local parallel tasks now get separate working copies. We still need to show that both merge orders preserve both changes."
+      },
+      {
+        "task": "shared-task",
+        "line": "In isolation, another project’s waiting task started once on the right version. The staging trial must show the result stays with the original issue."
+      },
+      {
+        "task": "live-upgrade",
+        "line": "A report retried after a Dispatch restart started only one follow-on task. We still need to prove a Legion restart starts work already queued."
+      },
+      {
+        "task": "deployed-proof",
+        "line": "Ten tests passed on merged code, including agents reading earlier reports. The final test still has to show all five outcomes on one version."
+      }
+    ]
+  },
+  "stray": []
+}

@@ -22,5 +22,5 @@ func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 		}
 		specForm = &built
 	}
-	return core.DocumentsDeps{SpecForm: *specForm}, nil
+	return core.DocumentsDeps{SpecForm: *specForm, Text: documents.Codec()}, nil
 }

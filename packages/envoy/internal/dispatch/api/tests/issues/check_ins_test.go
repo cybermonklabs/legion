@@ -652,7 +652,7 @@ func TestAReminderReachesOnlyTheNamedAgent(t *testing.T) {
 	}
 	requireStatus(t, "the second agent's reminder", f.record(t, f.Issue, view.ID, apitest.AnswersOther), http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 	reminded := f.recorded(t, "the first agent's reminder", f.Issue, view.ID, apitest.AnswersSession)
-	if want := reminderMessage(f.Issue, thread, prompt); reminded.Reminder.Message != want {
+	if want := reminderMessage(f.Issue, thread, prompt, checkInStart.Add(2*time.Hour)); reminded.Reminder.Message != want {
 		t.Fatalf("the reminder's message reads %q, want %q", reminded.Reminder.Message, want)
 	}
 	if rows := f.reminderEvents(t, view.ID); rows != 1 {
@@ -846,7 +846,7 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
 	f.clock.Set(checkInStart.Add(2*time.Hour + time.Minute))
 	first := f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
-	if first.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, approvedDefaultPrompt) || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
+	if first.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, approvedDefaultPrompt, checkInStart.Add(2*time.Hour)) || !first.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) {
 		t.Fatalf("the first reminder is due %s with %q, want %s with the default prompt", first.Reminder.DueAt, first.Reminder.Message, checkInStart.Add(2*time.Hour))
 	}
 
@@ -861,7 +861,7 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	}
 	f.clock.Set(due)
 	second := f.recorded(t, "the record at the new due time", f.Issue, view.ID, apitest.AnswersSession)
-	if second.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, prompt) || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
+	if second.Reminder.Message != reminderMessage(f.Issue, view.ThreadID, prompt, due) || !second.Reminder.DueAt.Equal(due) || !second.NextDueAt.Equal(due.Add(4*time.Hour)) {
 		t.Fatalf("the second reminder is due %s with %q and next due %s, want %s with %q and four hours later",
 			second.Reminder.DueAt, second.Reminder.Message, second.NextDueAt, due, prompt)
 	}
@@ -870,9 +870,8 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 	}
 }
 
-func reminderMessage(issue, thread, prompt string) string {
-	return "Check-in for the thread dispatch://" + issue + "/comment/" + thread + ". Answer in that thread: dispatch comment --issue " +
-		issue + " --reply-to " + thread + " --body '<your answer>'\n\n" + prompt
+func reminderMessage(issue, thread, prompt string, due time.Time) string {
+	return checkins.Message(checkins.MessageInput{IssueKey: issue, ThreadID: thread, Person: "bob", DueAt: due, Prompt: prompt})
 }
 
 func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testing.T) {
@@ -897,8 +896,8 @@ func TestARecordAnswersTheAgentsMessageAndTheThreadShowsThePromptAlone(t *testin
 		t.Fatalf("the record's reminder has the members %v, want %v", members, want)
 	}
 	var message string
-	if err := json.Unmarshal(body.Reminder["message"], &message); err != nil || message != reminderMessage(f.Issue, thread, prompt) {
-		t.Fatalf("the record's message reads %q (%v), want\n%s", message, err, reminderMessage(f.Issue, thread, prompt))
+	if err := json.Unmarshal(body.Reminder["message"], &message); err != nil || message != reminderMessage(f.Issue, thread, prompt, checkInStart.Add(2*time.Hour)) {
+		t.Fatalf("the record's message reads %q (%v), want\n%s", message, err, reminderMessage(f.Issue, thread, prompt, checkInStart.Add(2*time.Hour)))
 	}
 
 	read := f.send(t, http.MethodGet, checkInRemindersReadTarget(f.Issue), nil, "alice")
@@ -1012,7 +1011,7 @@ func TestRecordRefusals(t *testing.T) {
 	}
 	recorded := apitest.DecodeBody[recordedReminder](t, first)
 	wantURL := "dispatch://" + f.Issue + "/comment/" + early.ThreadID
-	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
+	if recorded.Reminder.Message != reminderMessage(f.Issue, early.ThreadID, approvedDefaultPrompt, checkInStart.Add(2*time.Hour)) || !recorded.Reminder.DueAt.Equal(checkInStart.Add(2*time.Hour)) ||
 		!recorded.NextDueAt.Equal(checkInStart.Add(4*time.Hour)) {
 		t.Fatalf("the record answers %+v", recorded)
 	}
@@ -1069,7 +1068,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 
 func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 	t.Parallel()
-	files, err := api.RenderOpenAPI()
+	files, err := testserver.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}

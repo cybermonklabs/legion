@@ -28,6 +28,9 @@ An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the D
 The browser's `DEFINE_BOUND_MS` is shorter than the server's `DefineBound`, to leave time to draw the end of a Define within that bound.
 A read from an older server without a state cannot finish a request that was already pending.
 The write that settles a side question runs on the server's lifetime, because the Define's deadline can end the send.
+A side question whose send got no answer from Envoy is tried again beside the model's call, after 1, 2, 4 and 8 seconds and then every 10, under the same key, until the minute for its answer is over.
+The sweep does that for a question that a stopped process left, once in each pass.
+A question that was never sent is told once, in the warning `dispatch: a definition's side question was never sent`, with the session and the reason.
 
 The write that takes the run of a Define goes on when its request ends, so an attempt that is counted is also run when the page closes or drops its stream at that moment.
 That write ends with the server's own stop, or after 5 s without the database's answer, so the new run's first heartbeat comes before its claim expires.

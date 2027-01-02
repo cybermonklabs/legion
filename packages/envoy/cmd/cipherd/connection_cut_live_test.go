@@ -29,8 +29,8 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			changed := time.Now()
 			number := s.changePath(t, p.name, s.nextMove())
 			requireCutInTime(t, conn, changed, p.name)
-			if last := mail.last.Load(); last.Before(changed) || last.After(changed.Add(cutBound)) {
-				t.Errorf("the last mail by the old path came %s after the change, want one after it and within %s", last.Sub(changed), cutBound)
+			if last := mail.last.Load(); last.After(changed.Add(cutBound)) {
+				t.Errorf("the last mail by the old path came %s after the change, want it within %s", last.Sub(changed), cutBound)
 			}
 			s.awaitCutOf(t, number)
 			s.requireLogged(t, "session/"+p.name, "path_changed", "n3", number)

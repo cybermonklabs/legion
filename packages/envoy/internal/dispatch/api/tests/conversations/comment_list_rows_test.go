@@ -181,7 +181,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 			onParent = world.Comment(t, map[string]any{"body": "On beta.", "reply_to": parent, "reply_to_block": "b2"})
 		}},
 		{write: "the first comment was edited, which rewrites the block its reply shows and writes no row of the reply", do: func() {
-			apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/comments/"+parent, map[string]any{"body": "Alpha & <omega>.\n\nBeta, rewritten."}, "alice")
+			apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/comments/"+parent, map[string]any{"body": "Alpha & <omega>.\n\nBeta, rewritten.", "words_revision": nil}, "alice")
 		}},
 		{write: "a reply named a part of the ask", do: func() {
 			world.Comment(t, map[string]any{"body": "Monday works.", "ask_id": ask, "reply_to_block": "b2"})
@@ -707,7 +707,7 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 			}
 		}
 	}
-	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v2/comments/"+written, map[string]any{"body": "Edited after the refused writes."}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v2/comments/"+written, map[string]any{"body": "Edited after the refused writes.", "words_revision": nil}, "alice")
 	world.Settle(t)
 	after := readCommentListHistory(t, world.Served, list)
 	newest := len(after.marked) - 1
@@ -920,7 +920,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 				}},
 				{"a PATCH", func() error {
 					edited := apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v2/comments/"+highest,
-						map[string]any{"body": "Edited through the API once the watermark fell below its mark."}, "alice")
+						map[string]any{"body": "Edited through the API once the watermark fell below its mark.", "words_revision": nil}, "alice")
 					if edited.Code != http.StatusOK {
 						return fmt.Errorf("status=%d body=%s", edited.Code, edited.Body.String())
 					}

@@ -419,7 +419,7 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if status != http.StatusOK || !strings.Contains(body, `"state":"`+sessionStateConnected+`"`) {
 		t.Fatalf("the send answered %d %s, want 200 and state connected", status, body)
 	}
-	if probed := one.probed.Load(); probed != 1 {
+	if probed := one.probesHeard(t); probed != 1 {
 		t.Fatalf("the session was probed %d times, want once", probed)
 	}
 	reply := *one.probeReply.Load()

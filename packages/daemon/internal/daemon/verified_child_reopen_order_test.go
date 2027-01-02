@@ -32,7 +32,7 @@ func TestScratchDispatchChildTodoAfterVerifiedCloseAndReopen(t *testing.T) {
 				ctx, w := r.ctx, r.w
 				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/projects/"+w.dispatchProject,
 					map[string]string{"default_repository": "acme/widgets"}, nil, asPerson)
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue,
 					map[string]any{"labels": []string{dispatch.LegionLabel}}, nil, asPerson)
 				before, _ := r.read()
 				if before.Parent == nil || !before.Labeled || !before.Open || before.Status != "in_progress" {
@@ -147,9 +147,9 @@ func TestScratchDispatchControllerTodoRecoversAnUnboundChildsMissedPark(t *testi
 		t.Fatal(err)
 	}
 	var child scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "Child omitted by the parent's plan", "parent": parent, "repo": repo,
-		"labels": []string{dispatch.LegionLabel},
+		"labels": []string{dispatch.LegionLabel}, "force": true,
 	}, &child, asPerson)
 	running := movedByPerson(t, board.base, child.Key, "in_progress")
 	pool, records, log := isolatedOutboxPool(t), record.NewStore(), quietLogger()

@@ -2,6 +2,8 @@ package goingplan
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -15,6 +17,13 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 	}
 	wrote := func(item, field, after string) Landing {
 		return Landing{Plan: 1, Row: 0, Effect: &Effect{Item: item, Fields: []string{field}, After: map[string]json.RawMessage{field: json.RawMessage(after)}}}
+	}
+	links := func(kinds ...string) string {
+		held := make([]string, len(kinds))
+		for at, kind := range kinds {
+			held[at] = fmt.Sprintf(`{"url":"https://github.com/acme/widgets/pull/%d","kind":%q}`, at+1, kind)
+		}
+		return `{"external_links":[` + strings.Join(held, ",") + `]}`
 	}
 	const aliceValue = `{"kind":"user","id":"alice@d.example"}`
 	for _, tc := range []struct {
@@ -51,6 +60,12 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 			[]Landing{wrote("DEMO-1", "needs", `["DEMO-2","DEMO-3"]`)}, true},
 		{"someone else set the blockers the plan kept as needs", goingtools.Field, seen(`{"needs":["DEMO-2"]}`, nil), seen(`{"blocked_by":[]}`, nil),
 			[]Landing{wrote("DEMO-1", "needs", `["DEMO-2","DEMO-3"]`)}, false},
+		{"the older record has another word for an address", goingtools.Field, seen(links("url"), nil), seen(links("github_pr"), nil), nil, true},
+		{"someone else added an address", goingtools.Field, seen(links("url"), nil), seen(links("github_pr", "github_pr"), nil), nil, false},
+		{"someone else replaced an address", goingtools.Field, seen(links("github_pr"), nil),
+			seen(strings.Replace(links("github_pr"), "/pull/1", "/pull/2", 1), nil), nil, false},
+		{"the plan added an address first and recorded another word", goingtools.Field, seen(`{"external_links":[]}`, nil), seen(links("github_pr"), nil),
+			[]Landing{wrote("DEMO-1", "external_links", `[{"url":"https://github.com/acme/widgets/pull/1","kind":"url"}]`)}, true},
 		{"the write was to another issue", goingtools.Field, seen(`{"status":"todo"}`, nil), seen(`{"status":"in_progress"}`, nil),
 			[]Landing{wrote("DEMO-2", "status", `"in_progress"`)}, false},
 	} {

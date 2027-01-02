@@ -155,8 +155,8 @@ func TestGoalUnknownForAnInfrastructureBuildFailure(t *testing.T) {
 			out := checkGoal(r, options{})
 			named := false
 			for _, line := range out.unknown {
-				named = named || strings.Contains(line, "evidence target //tests:new failed to build") || tc.mark != "" && strings.Contains(line, tc.mark) ||
-					tc.graphless && strings.Contains(line, "evidence job test-x86_64 (2) has a failed-target file that names no packages or global files")
+				named = named || strings.Contains(line, "target //tests:new failed to build") || tc.mark != "" && strings.Contains(line, tc.mark) ||
+					tc.graphless && strings.Contains(line, "evidence job test-x86_64 (2)") && strings.Contains(line, "names no packages or global files")
 			}
 			if named != tc.unknown {
 				t.Fatalf("unknown %q; want the build failure unread: %t", out.unknown, tc.unknown)

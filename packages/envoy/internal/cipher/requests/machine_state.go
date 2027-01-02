@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/reasoncheck"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -906,9 +907,14 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 //
 // Create verifies the request object (record.VerifyRequestObject, jti replay through the Replay
 // seam), requires iss to be this enrollment's own key and no login_hint (session requests never
-// name their own approver — that's the policy's job) and, on a broker that holds a project-access
-// client, a reason naming the issue keys of no more than record.MaxReasonProjects projects
-// (record.CheckReasonProjects), rereads each name the live policy does not serve (rereadMissing),
+// name their own approver — that's the policy's job), refuses a reason in which the credential
+// detector finds something that looks like a credential with reasoncheck.ErrSuspectedCredential,
+// whose fixed message holds no part, length or position of the reason, before the request
+// object's jti or any row is written, or anything is read from Dispatch, shown or reused
+// (reasoncheck.Check; the API's session authentication has recorded the call's Proof jti before
+// Create runs), requires, on a broker that holds a project-access client, a reason naming the
+// issue keys of no more than record.MaxReasonProjects projects (record.CheckReasonProjects),
+// rereads each name the live policy does not serve (rereadMissing),
 // and hands back a live grant for exactly these names when one answers the asked lifetime, the one
 // a new request would be written with after its default (the grant's own when the signed request
 // names a lifetime, and one the grant covers when it names none), and may be reused
@@ -957,7 +963,7 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // With none it opens no transaction and writes nothing beyond the jti Replay already wrote, so
 // such an ask waits on no writer of the enrollment row. An error of that read or of that
 // transaction is the ask's. An ask Create refuses before it writes a request ends nothing: an
-// invalid or replayed request object, an unknown name
+// invalid or replayed request object, a reason that holds a suspected credential, an unknown name
 // (policy.ErrUnknownSecret, which the evaluation answers), a name whose value is pending, a
 // lifetime over a name's max-grant, a refusal of the check mint of a GitHub profile
 // (profile_check.go) or ErrMixedApprovers (the evaluation's too). Each of them returns before
@@ -1085,6 +1091,9 @@ func (m *Machine) createRequest(ctx context.Context, principal SessionPrincipal,
 	if len(obj.Details) == 0 || obj.Details[0].Type != record.KindAgentSecret {
 		return Request{}, fmt.Errorf("%w: this endpoint accepts only agent_secret authorization_details", record.ErrRequestInvalid)
 	}
+	if err := reasoncheck.Check(obj.Reason); err != nil {
+		return Request{}, err
+	}
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
 			return Request{}, err
@@ -1125,8 +1134,9 @@ type requestScope struct {
 }
 
 // createChecked is Create past the rules a new request object alone is held to — its issuer, no
-// login_hint, agent_secret details, a reason naming at most record.MaxReasonProjects projects on a
-// broker that holds a project-access client, a fresh jti — and writes the request as Create's doc
+// login_hint, agent_secret details, a reason that holds no suspected credential, a reason naming
+// at most record.MaxReasonProjects projects on a broker that holds a project-access client, a
+// fresh jti — and writes the request as Create's doc
 // says. Those rules stay in Create, where a request is new, and createChecked holds the rest, so a
 // test can write through it the request a broker from before one of them would have stored.
 // With narrowing, a body's github_app field, the request is served as the profile
@@ -1975,6 +1985,7 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		}
 	}
 	detail := r.decisionDetail()
+	// arch: sends id=broker-pg-grants in="Secrets broker" to="Postgres" via="Postgres wire protocol" crosses="Enrollments, credential requests, grants, policy revisions and audit" direction="two-way"
 	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)`,
 		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullable(r.policyRevision)); err != nil {

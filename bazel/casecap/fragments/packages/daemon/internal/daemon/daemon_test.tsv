@@ -196,7 +196,6 @@
 ["TestALostMessageReplyPostsOnce"]	120
 ["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120
 ["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120
-["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120
 ["TestAMarkWrittenMidTurnEndsNoTurn"]	120
 ["TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver"]	120
 ["TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger"]	120
@@ -235,7 +234,6 @@
 ["TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus"]	120
 ["TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive"]	120
 ["TestAPassStartsAfterTheKeyTheLastPassStoppedOn"]	120
-["TestAPauseIsRefusedWhileAReleaseRuns"]	120
 ["TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits"]	120
 ["TestAPauseStopEndsTheStopOfTheClaimItsRowNames"]	120
 ["TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead"]	120
@@ -262,7 +260,6 @@
 ["TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot"]	120
 ["TestAProjectMovesBackToTheFirstCluster"]	120
 ["TestAProjectReleaseEndsTheHoldOfThePodItDeletes"]	120
-["TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject"]	120
 ["TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes"]	120
 ["TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline"]	120
 ["TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep"]	120
@@ -315,7 +312,6 @@
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt"]	120
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
-["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120

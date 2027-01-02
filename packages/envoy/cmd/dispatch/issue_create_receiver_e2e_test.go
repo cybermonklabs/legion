@@ -264,7 +264,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		broker := startBroker(t, "yes")
 		defer receiverStop(t, broker)
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = "yes"
-		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, Env: settings, Without: without})
+		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{WithoutStep: true, Binary: head, Env: settings, Without: without})
 		logs["yes"] = p.Process
 		timer := time.NewTimer(15 * time.Second)
 		defer timer.Stop()

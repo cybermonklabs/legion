@@ -17,6 +17,8 @@ import (
 // RecoveryPointAdmits is the SQL of the issue whose admission a stored recovery point holds.
 const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 
+// RecoveryPoint is each type of point that a write keeps with its rows, through a RecoveryHandle. A write with a
+// point of its own adds the type here, and to keptPoint in the test of the projects that a request key names.
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
 		NodeOperationsRecovery | AskRecovery | InterruptRecovery
@@ -64,7 +66,7 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 func (s *Server) ReplayFromPoint(keepsAnswer bool, replay func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte)) KeyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
 		if held.Recovery == nil || keepsAnswer && stored != nil {
-			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
+			s.ReplayStoredAnswer(w, r, keyedByMounted(r), held, false)
 			return
 		}
 		if mounted, ok := MountedRoute(r.Context()); ok && mounted.NoWriteRecipients {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestANewLinkBesideAsManyAsABodyHolds(t *testing.T) {
@@ -295,15 +296,16 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 		{name: "a long path that spends a proof", command: "dispatch_send_to_agent", class: person, targets: session(noise(6000)), arguments: message,
 			want: apitest.CallAnswers(http.StatusServiceUnavailable, "PROOF_STORE_UNAVAILABLE")},
 		{name: "a long session of a browser's message", command: "dispatch_send_to_agent", class: browser, targets: session(noise(6000)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
-		{name: "a session that fits beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2000)), arguments: message, want: apitest.CallTaken()},
-		{name: "a session that fits only beside a short login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2490)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
-		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), arguments: message, want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a session of 1,024 bytes beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(store.MaxSessionIDBytes)), arguments: message, want: apitest.CallTaken()},
+		{name: "a session of 1,025 bytes", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(store.MaxSessionIDBytes + 1)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
+		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), arguments: message, want: apitest.CallAnswers(http.StatusBadRequest, "MESSAGE_INPUT")},
 		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: noise(6000), want: apitest.CallRefused("ACTOR_KIND")},
 		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, arguments: comment, actor: noise(20_000), want: apitest.CallRefused("ACTOR_KIND")},
 		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: noise(1024), want: apitest.CallTaken()},
 		{name: "a long actor that compresses", command: "dispatch_comment", class: personal, targets: issue, arguments: comment, actor: strings.Repeat("ses_", 1500), want: apitest.CallRefused("ACTOR_KIND")},
-		{name: "a mention that fits", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(2400)), want: apitest.CallTaken()},
-		{name: "a long mention that compresses", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + strings.Repeat("a", 6000)), want: apitest.CallAnswers(http.StatusCreated, "")},
+		{name: "a session of 1,024 bytes mentioned", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(store.MaxSessionIDBytes)), want: apitest.CallTaken()},
+		{name: "a role mentioned that fits the index", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("role:" + strings.ToLower(noise(2400))), want: apitest.CallTaken()},
+		{name: "a long role mentioned that compresses", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("role:" + strings.Repeat("a", 6000)), want: apitest.CallAnswers(http.StatusCreated, "")},
 		{name: "a long session mentioned", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(6000)), want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
 		{name: "a longer session mentioned", command: "dispatch_comment", class: person, targets: issue, arguments: mentioning("session:" + noise(20_000)), want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
 		{name: "a long role mentioned", command: "dispatch_comment", class: browser, targets: issue, arguments: mentioning("role:" + strings.ToLower(noise(6000))), want: apitest.CallAnswers(http.StatusBadRequest, "MENTION_INPUT")},
@@ -329,7 +331,7 @@ func TestAValueTooLongForAnIndexIsRefused(t *testing.T) {
 	for _, target := range []struct {
 		length, status int
 		code           string
-	}{{2400, http.StatusCreated, ""}, {6000, http.StatusBadRequest, "MESSAGE_INPUT"}, {20_000, http.StatusBadRequest, "MESSAGE_INPUT"}} {
+	}{{store.MaxSessionIDBytes, http.StatusCreated, ""}, {6000, http.StatusBadRequest, "MESSAGE_INPUT"}, {20_000, http.StatusBadRequest, "MESSAGE_INPUT"}} {
 		call := commandRequest{method: http.MethodPost, pattern: "/api/v2/issues/{key}/messages", ids: []string{apitest.WriteIssueTitled},
 			body: map[string]any{"body": "To a session with a long name.", "target": "session:" + noise(target.length), "delivery": "btw"}}.Serve(t, rig, person)
 		if call.Status != target.status || call.Code != target.code {

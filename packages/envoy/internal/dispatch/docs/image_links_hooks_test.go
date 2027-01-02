@@ -82,7 +82,8 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 					t.Fatalf("suggest another word: %v", err)
 				}
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					return service.AcceptSuggestion(ctx, artifactID, "", "s1", linked+" later.", alice)
+					_, err := service.AcceptSuggestion(ctx, artifactID, "", "s1", linked+" later.", alice)
+					return err
 				}); err != nil {
 					t.Fatalf("accept the suggestion: %v", err)
 				}

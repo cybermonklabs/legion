@@ -308,6 +308,46 @@ func (w *sightWalk) walkCheckIn() {
 		w.t.Fatalf("HIDDEN's reminder receipt has no event id or planted prompt: %s", recorded.Body)
 	}
 
+	steps := w.send(w.member, sightWrite{method: http.MethodGet, path: path + "/step-tasks?limit=200"})
+	w.sound(http.MethodGet + " " + sightIssueV2 + "/step-tasks")
+	apitest.RequireTaken(w.t, "read HIDDEN's tasks for the report", steps, http.StatusOK)
+	fields := testserver.TourCheckInReport("On time: the reminder was recorded.")
+	fields["doing"] = []any{"The walk sends this report."}
+	lines := []any{}
+	for _, task := range apitest.DecodeBody[struct {
+		Items []struct {
+			Task string `json:"task"`
+		} `json:"items"`
+	}](w.t, steps).Items {
+		lines = append(lines, map[string]any{"task": task.Task, "line": "The walk reports on it."})
+	}
+	fields["tasks"] = lines
+	report := sightWrite{step: "the assigned session reports at its check-in", method: http.MethodPost, pattern: sightReport,
+		path: path + "/check-in/reports", body: map[string]any{"check_in_id": id, "fields": fields}, sent: []string{issue, id}}
+	reportWithoutAccess := report
+	reportWithoutAccess.body = map[string]any{"check_in_id": id, "fields": fields,
+		"actor": map[string]any{"kind": "session", "id": testserver.SightHiddenAgentSession}}
+	reportWithoutAccess.sent = append(slices.Clone(report.sent), testserver.SightHiddenAgentSession)
+	for _, shared := range w.some(w.shared) {
+		hidden := w.try(shared, "", reportWithoutAccess)
+		absent := reportWithoutAccess
+		absent.path = w.f.NobodysEach(report.path)
+		if absent.path == report.path {
+			w.t.Fatal("the report's missing control still names HIDDEN's issue")
+		}
+		missing := w.send(shared, absent)
+		for _, response := range []*httptest.ResponseRecorder{hidden, missing} {
+			apitest.WantAccess(w.t, "send a report with the shared token", response, http.StatusNotFound, apicode.IssueNotFound)
+		}
+		w.judge.tells(w.routes["POST "+sightReport], shared.who, apitest.SightCall{Target: report.path, Sent: reportWithoutAccess.sent}, hidden, missing)
+	}
+	wrongReporter := w.send(other, report)
+	apitest.WantAccess(w.t, "send the report as another session with project access", wrongReporter, http.StatusForbidden, apicode.CheckInOtherSession)
+	if leaked := apitest.LeakedFields(wrongReporter.Body.String(), w.f.HiddenMarkers(), apitest.SightCall{Sent: report.sent}); len(leaked) != 0 {
+		w.t.Errorf("another session's report refusal exposes %v: %s", leaked, wrongReporter.Body)
+	}
+	apitest.RequireTaken(w.t, report.step, w.try(w.hiddenAgent, "", report), http.StatusCreated)
+
 	for _, change := range []struct {
 		state, step string
 		checkIn     any
@@ -458,7 +498,7 @@ func (w *sightWalk) onHidden() {
 			{method: http.MethodPost, pattern: "/issues/{key}/messages", path: on + "/messages", body: map[string]any{"body": "A note."}},
 			{method: http.MethodPost, pattern: "/issues/{key}/artifacts", path: on + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
 			{method: http.MethodPatch, pattern: "/issues/{key}", path: on, body: map[string]any{"title": "Renamed"}},
-			{method: http.MethodPatch, pattern: "/comments/{id}", path: version + "/comments/" + hidden.Comment, body: map[string]any{"body": "Another word."}},
+			{method: http.MethodPatch, pattern: "/comments/{id}", path: version + "/comments/" + hidden.Comment, body: map[string]any{"body": "Another word.", "words_revision": nil}},
 			{method: http.MethodPost, pattern: "/artifacts/{id}/comments", path: version + "/artifacts/" + hidden.Document + "/comments", body: map[string]any{"body": "A word."}},
 			{method: http.MethodPost, pattern: "/issues", path: version + "/issues", body: map[string]any{"project": hidden.Key, "title": "A new step", "force": true}},
 			{method: http.MethodPost, pattern: "/projects/{key}/artifacts", path: version + "/projects/" + hidden.Key + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},

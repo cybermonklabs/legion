@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Fan-out can check a message's stated source against the subject under which it was first stored.
+  Set `ENVOY_FANOUT_SOURCE_CHECK=true`, or the input `sourceCheck` of the component
+  `envoy-infra:gcp:Fanout`, to turn the check on. It is off by default, and a value other than
+  `true`, `false` or an empty one ends the start. With it on, nobody gets a message whose source may not stand on
+  its subject, and `envoy_fanout_forged_messages_total` counts it under `forged_source`.
+  What Envoy itself writes for no session, such as a wake report, passes the check.
+  Before you turn it on, make sure that each program that writes into the log states a source
+  that may stand on its subjects.
+time: 2027-01-02T06:15:00Z
+custom:
+    Issue: INFRA-9529

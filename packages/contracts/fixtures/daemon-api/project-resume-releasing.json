@@ -1,0 +1,4 @@
+{
+  "code": "PROJECT_RELEASING",
+  "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z), so the project stays paused; this resume changed nothing. Resume once the release has finished (legion project release reads it)"
+}

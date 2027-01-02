@@ -291,7 +291,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		hands     = "it hands the controller a grant or a credential, and starts or prompts no role"
 		fact      = "it records a fact of the project or of its intake, and a start the fact leads to waits in the outbox until the next boot (record.HeldByProjectRelease)"
 		names     = "it changes what a claim's record holds of its sessions, and starts or prompts no role"
-		pauses    = "a project pause, which the store refuses while a release runs (store.ProjectReleasingError), or its resume, whose launches wait in the outbox until the next boot (record.HeldByProjectRelease)"
+		pauses    = "a project pause, which starts and stops no role, or its resume, which the store refuses while a release runs (store.ProjectReleasingError)"
 		ownRoutes = "the project release's own route"
 		removed   = "a removed route, which answers every request 410 ROUTE_REMOVED and changes nothing"
 	)

@@ -74,6 +74,11 @@ const (
 	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
 	// member who signs in themselves and names no project. No other answer has it.
 	ExtraProjectsRequired = "projects_required"
+	// ExtraIssuedProjects holds the projects that the trade of a machine login, or of a person's pod,
+	// named, and ExtraProjects, beside it, those that its token names: the public ones among them. Only
+	// the answer to such a trade that named a project has them.
+	ExtraIssuedProjects = "issued_projects"
+	ExtraProjects       = "projects"
 )
 
 // AccountLacksPower is the code of the broker's 403 to an account whose name does not let it do what
@@ -520,20 +525,23 @@ type Introspection struct {
 	// project, or none for an account entry that names a person and no project or for one that
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
 	// acts as the account, always one for a job's token, and the one project a restricted
-	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
-	// projects its trade asked for, each one its person could see then, and none for a token that
+	// member's machine login asked for, a public one; for a ProjectScopePerson token, the 0 to
+	// MaxProjects projects its trade asked for, each one its person could see then, for a machine
+	// login's token and a person's pod's those of them that were public then, and none for one that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
 	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
 	Projects []string `json:"projects,omitzero"`
-	// IssuedProjects is every project that the token's trade named, also one that the broker left
-	// out of Projects at the trade already, since the token's person or service may not reach it. It
-	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
-	// explicit empty list where no project is left. A project here that Projects leaves out is one
-	// that the token lost. The listener gets the member by asking for the effective projects. No
-	// answer to another reader has it yet: it is for one whose token's trade left a project out.
+	// IssuedProjects is every project that the token was asked for, also one that the broker left out
+	// of Projects at the trade already, since the token's person or service may not reach it. One
+	// kind of project is not in it: what the trade of a machine login or of a person's pod left out,
+	// since that token lost nothing. It says who the token is and grants nothing: Projects alone does
+	// that, and stands beside it as an explicit empty list where no project is left. A project here
+	// that Projects leaves out is one that the token lost. The listener gets the member by asking for
+	// the effective projects. No answer to another reader has it yet: it is for one whose token's
+	// trade left a project out.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
@@ -600,8 +608,9 @@ type Introspection struct {
 	// the session's connection with. They are in no answer over HTTP.
 	Records TokenRecords `json:"-"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
-	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
-	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
+	// told: legacy, native, ended where the old path has ended for the session and it has no new one, none
+	// for a session without one, or unknown where it cannot be read and while a restore of the sessions'
+	// paths is not finished. Only an introspection that asks for
 	// it (FormPath) is answered it, and StoredPathPlace, PathProblem, PathInstall and ListDiffers
 	// beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
@@ -613,7 +622,8 @@ type Introspection struct {
 	// unknown. It is absent where one can be, and from a broker that does not say.
 	OnlyPath string `json:"envoy_only_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
-	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
+	// program_too_old, not_moved, try_again, another_list or old_path_ended, and absent where it names no
+	// reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// PathInstall is one line with the versions of the programs that can run native, as the stack's
 	// operator wrote it, beside the problem program_too_old alone.

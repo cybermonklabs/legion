@@ -126,6 +126,59 @@ func newRig(t *testing.T) *rig {
 	return rigOn(t, testpg.CloneStore(t, "legion_pause"), &testClock{at: pausedAt})
 }
 
+func TestAResumeAndAReleaseFromThePauseAtTheSameMomentTakeOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newRig(t)
+	resumes, releases := 0, 0
+	for round := range 12 {
+		pause, err := r.svc.Pause(ctx, operator, "the project moves")
+		if err != nil {
+			t.Fatalf("round %d: pause: %v", round, err)
+		}
+		var (
+			release               store.ProjectRelease
+			resumeErr, releaseErr error
+			both                  sync.WaitGroup
+			begin                 = make(chan struct{})
+		)
+		both.Go(func() {
+			<-begin
+			_, _, resumeErr = r.svc.Resume(ctx, operator)
+		})
+		both.Go(func() {
+			<-begin
+			release, _, releaseErr = r.st.StartProjectReleaseFromPause(ctx, "LEGION", pause.ID, time.Now, time.Minute)
+		})
+		close(begin)
+		both.Wait()
+
+		var (
+			mismatch  *store.PauseMismatchError
+			releasing *store.ProjectReleasingError
+		)
+		switch {
+		case resumeErr == nil && errors.As(releaseErr, &mismatch) && mismatch.Standing.ID == 0:
+			resumes++
+		case releaseErr == nil && errors.As(resumeErr, &releasing) && releasing.Release.ID == release.ID:
+			releases++
+			if err := r.st.FinishProjectRelease(ctx, release.ID, []byte(`{}`), time.Now()); err != nil {
+				t.Fatalf("round %d: finish the release: %v", round, err)
+			}
+			if _, _, err := r.svc.Resume(ctx, operator); err != nil {
+				t.Fatalf("round %d: the resume once the release finished = %v, want it taken", round, err)
+			}
+		default:
+			t.Fatalf("round %d: the resume = %v and the release from pause %d = %v, want one of them taken and the other refused by it",
+				round, resumeErr, pause.ID, releaseErr)
+		}
+		if _, open := r.svc.Paused(); open {
+			t.Fatalf("round %d ended with the pause open", round)
+		}
+	}
+	t.Logf("the resume was taken first in %d rounds and the release in %d", resumes, releases)
+}
+
 func TestAProjectPauseTakesTheFactLockInTheFactsClass(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

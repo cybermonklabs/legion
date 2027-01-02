@@ -90,9 +90,9 @@ const READS: Readonly<Record<string, unknown>> = {
   },
   "/api/v1/issues/DSP-1": issue,
   "/api/v2/issues/DSP-1": issue,
-  "/api/v1/whoami": WHOAMI_NO_CUT,
+  "/api/v2/me": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
-  "/api/v1/issues/DSP-1/coverage": {
+  "/api/v2/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,
     has_plan: false,
@@ -106,7 +106,7 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
   const { pathname } = call.url;
   const read = READS[pathname];
   if (call.method === "GET" && read !== undefined) return Response.json(read);
-  if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
     return Response.json(READ_ONLY_REFUSAL, { status: 403 });
   }
   if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
@@ -514,7 +514,6 @@ const PUBLIC_URL_ROWS: readonly PublicUrlRow[] = [
       ["R5", "http://evil-svc.cluster.local"],
       ["R6", "http://dispatch.dispatch.svc.cluster.local.:8766"],
       ["R7", "http://a.svc.cluster.local@evil.example"],
-      // The public host with another scheme, then with another port.
       ["R8", "http://dispatch.example.org"],
       ["R9", "https://dispatch.example.org:9443"],
     ] as const
@@ -621,7 +620,7 @@ describe("the dispatch command's token files", () => {
     expect(write.code).toBe(1);
     const writes = dispatch.presented.splice(0);
     expect(writes.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "POST /api/v1/issues/DSP-1/comments"
+      "POST /api/v2/issues/DSP-1/comments"
     );
     for (const presented of writes) {
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -999,8 +998,6 @@ describe("the dispatch command's token files", () => {
   });
 
   test("beside DISPATCH_PUBLIC_URL the token files take its origin or a Service name's, whose proofs name the public origin, and refuse any other DISPATCH_URL", async () => {
-    // One line for each fact a row found, beside the line it must find. Every line names its row,
-    // so a failure names every row that fails rather than the first.
     const seen: string[] = [];
     const wanted: string[] = [];
     for (const entry of PUBLIC_URL_ROWS) {
@@ -1015,7 +1012,6 @@ describe("the dispatch command's token files", () => {
       });
 
       if (holds.kind === "credential") {
-        // The credential the command resolves for these settings, asked for each URL it refuses.
         const config = activeDispatchSettings(
           (
             await sessionDispatchSettings(
@@ -1069,8 +1065,6 @@ describe("the dispatch command's token files", () => {
         continue;
       }
 
-      // The command started: each request it asked for is on DISPATCH_URL's origin, and its proof
-      // names the row's proof origin followed by the request's own path, never its query.
       const origin = new URL(dispatchUrl).origin;
       const proofOrigin = fill(holds.proofOrigin);
       const noteRequests = (as: string, sent: readonly Presented[]): void => {
@@ -1090,7 +1084,6 @@ describe("the dispatch command's token files", () => {
       );
       wanted.push(`${row} exits 0`, `${row} asks for ${issueRead}`);
       if (holds.query === true) {
-        // This row's requests are the ones that carry a query.
         const queried = reads.filter(({ url }) => url.search !== "");
         if (queried.length > 0) seen.push(`${row} asks for a URL with a query`);
         wanted.push(`${row} asks for a URL with a query`);
@@ -1106,7 +1099,6 @@ describe("the dispatch command's token files", () => {
       }
 
       if (holds.write === true) {
-        // The stand-in refuses the comment as a read-only token's, so the command exits 1.
         const write = await run(
           ["comment", "--issue", "DSP-1", "--body", "Read only."],
           env,
@@ -1114,7 +1106,7 @@ describe("the dispatch command's token files", () => {
           fetchImpl
         );
         const writes = asked.splice(0);
-        const comment = `POST ${mount}/api/v1/issues/DSP-1/comments`;
+        const comment = `POST ${mount}/api/v2/issues/DSP-1/comments`;
         seen.push(
           `${row} write exits ${write.code}`,
           ...(writes.some((one) => routeOf(one) === comment)

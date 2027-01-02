@@ -236,7 +236,7 @@ type liveViewer struct{ *viewer }
 
 func (r *liveRun) join(t *testing.T) liveViewer {
 	t.Helper()
-	v := liveViewer{&viewer{r: r.rig, conn: r.clients.dial(), answers: make(map[string]json.RawMessage), refused: make(map[string]*acp.RequestError)}}
+	v := liveViewer{&viewer{r: r.rig, conn: r.clients.dial(), answers: make(map[string]json.RawMessage), refused: make(map[string]*acp.RequestError), cursors: make(map[string]string)}}
 	go v.listen()
 	v.call(legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: legionacp.AccessWrite, legionacp.KeyActingFor: ana}})()
 	return v

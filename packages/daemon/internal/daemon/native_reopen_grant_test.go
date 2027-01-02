@@ -71,8 +71,8 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 	}
 	const specText = "# Spec\n\nHandle widgets, including an empty widget in the next change.\n"
 	var created scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "LEGION", "title": "Widget work", "labels": []string{"legion"}, "spec": specText, "repo": "acme/widgets",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": "LEGION", "title": "Widget work", "labels": []string{"legion"}, "spec": specText, "repo": "acme/widgets", "force": true,
 	}, &created, asPerson)
 	issue, spec := created.Key, created.PrimaryArtifactID
 	setDispatchStatus(t, board.base, issue, "in_progress")
@@ -83,8 +83,8 @@ func checkNativeReopenGrant(t *testing.T, door string) {
 	}
 	approved := documents.approve(spec).Version
 	var unrelated scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "LEGION", "title": "Unrelated work", "labels": []string{"legion"}}, &unrelated, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": "LEGION", "title": "Unrelated work", "labels": []string{"legion"}, "force": true}, &unrelated, asPerson)
 	setDispatchStatus(t, board.base, unrelated.Key, "in_progress")
 	unrelatedPlan, err := client.PutTaskPlan(ctx, unrelated.Key, uuid.NewString(), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{
@@ -425,7 +425,7 @@ func reopenByScratchController(t *testing.T, board *scratchDispatch, daemon *dis
 	}
 	token := sharedScratchBroker().mint(session, "LEGION", false, keyThumbprint(t, key))
 	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	status, body := dispatchAnswerWithClient(t, client, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
+	status, body := dispatchAnswerWithClient(t, client, board.base, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"status": "todo", "expected_sequence": scratchIssueOf(t, board.base, issue).LastSeq}, func(request *http.Request) {
 			request.Header.Set("Authorization", "DPoP "+token)
 		})

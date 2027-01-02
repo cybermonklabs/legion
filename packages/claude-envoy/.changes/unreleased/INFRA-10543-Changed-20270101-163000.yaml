@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch accept-suggestion` prints the changed sentence as it reads after the accept, and the number
+  of the document version from before it. Where the accept removed the whole sentence, or no version
+  holds the exact text from before, it says so. An agent can check what it accepted without a second
+  read of the document.
+time: 2027-01-01T16:30:00Z
+custom:
+  Issue: INFRA-10543

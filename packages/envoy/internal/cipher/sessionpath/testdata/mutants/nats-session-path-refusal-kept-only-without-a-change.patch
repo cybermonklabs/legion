@@ -3,10 +3,10 @@
 # must fail: TestAKeptRefusalHidesNoChangeThatTheMoveMade
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -241,7 +241,7 @@
+@@ -290,7 +290,7 @@
  func endsTheMove(code string, moved bool) bool {
  	switch code {
- 	case RefusedNoPath, RefusedOtherPath:
+ 	case RefusedNoPath, RefusedOtherPath, RefusedOldPathEnded:
 -		return true
 +		return !moved
  	case RefusedProgramTooOld, RefusedNotOffered:

@@ -784,7 +784,7 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 func (r *checkStatesIntakeRig) FormerHeads(t *testing.T, number int) []string {
 	t.Helper()
 	rows, err := r.Database.Pool.Query(t.Context(),
-		`select head_sha from pull_request_former_heads where lower(repo) = lower($1) and number = $2 order by head_sha`, apitest.CiJobRepository, number)
+		`select distinct head_sha from pull_request_item_heads where repo = lower($1) and number = $2 and left_at is not null order by head_sha`, apitest.CiJobRepository, number)
 	if err != nil {
 		t.Fatalf("read the former heads of #%d: %v", number, err)
 	}
@@ -1670,7 +1670,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 
 	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
-		rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
+		rig.Exec(t, `select pull_request_commit_left($1, 70, $2, now(), now())`, parent, formerH5)
 
 		subjects, err := checkkit.CheckStateSubjectsForTest(t.Context(), apidelivery.CheckStatesSettlerPoolForTest(rig.Settler), []delivery.AttributedHead{{
 			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
@@ -4353,7 +4353,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 
 	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
-		rig.Exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
+		rig.Exec(t, `select pull_request_commit_left($1, 70, $2, now(), now())`, parent, formerH5)
 
 		subjects, err := checkkit.CheckStateSubjectsForTest(t.Context(), rig.Database.Pool, []delivery.AttributedHead{{
 			Repo: apitest.CiJobRepository, PullRepo: parent, Number: 70, HeadSHA: settledH6, Open: true,
