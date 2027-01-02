@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// TestBothTextCopiesShareTheHalfSecondOfACommit saves texts that both tables copy. The first follow ends the
-// time of the commit, whichever table it is for, so every other text of both tables is left to the jobs.
+// TestBothTextCopiesShareTheHalfSecondOfACommit saves two questions with a link each, so both tables copy
+// both. The first follow ends the time of the commit, and the other three copies are left to the jobs.
 func TestBothTextCopiesShareTheHalfSecondOfACommit(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
@@ -20,15 +20,14 @@ func TestBothTextCopiesShareTheHalfSecondOfACommit(t *testing.T) {
 	follows := w.countFollows(200 * time.Millisecond)(func(s *editionsSave) {
 		s.spend("400")
 		s.open("See dispatch://LNK-1.", "a")
-		s.index(s.post("See dispatch://LNK-2."))
+		s.open("See dispatch://LNK-2.", "b")
 	})
 	if follows != "1" {
 		t.Errorf("the commit followed %s texts of the two tables, want 1", follows)
 	}
-	marks := w.read(`select concat_ws(' ', copy, kind, why, detail) from table_copy_open order by 1`)
-	all := []string{"text_editions ask to_build commit", "text_editions comment to_build commit", "text_links ask to_build commit", "text_links comment to_build commit"}
-	if left := slices.DeleteFunc(slices.Clone(all), func(mark string) bool { return slices.Contains(marks, mark) }); len(marks) != 3 || len(left) != 1 {
-		t.Errorf("the commit left %q to the jobs, want three of %q", marks, all)
+	marks := w.read(`select concat_ws(' ', why, detail, count(*), count(distinct (copy, id))) from table_copy_open group by why, detail`)
+	if !slices.Equal(marks, []string{"to_build commit 3 3"}) {
+		t.Errorf("the commit left the marks %q to the jobs, want three of to_build commit", marks)
 	}
 	w.again()
 	w.save(func(s *editionsSave) {

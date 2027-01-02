@@ -33,8 +33,8 @@ type Steps struct {
 }
 
 const recordMarks = `
-	create table marked_by_statement (writer xid8, copy text, kind text, id text, primary key (writer, copy, kind, id));
-	create function record_mark() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+	create table if not exists marked_by_statement (writer xid8, copy text, kind text, id text, primary key (writer, copy, kind, id));
+	create or replace function record_mark() returns trigger language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 	declare stack text;
 	begin
 		get diagnostics stack = pg_context;
@@ -43,11 +43,11 @@ const recordMarks = `
 		end if;
 		return null;
 	end $$;
-	create trigger record_mark after insert or update on table_copy_open
+	create or replace trigger record_mark after insert or update on table_copy_open
 		for each row when (new.why <> 'failed') execute function record_mark();`
 
-// Of makes the Steps of the copy name, once for each database. newJob makes a job as a process does that
-// starts.
+// Of makes the Steps of the copy name. One database can have the Steps of several copies. newJob makes a
+// job as a process does that starts.
 func Of(t testing.TB, database Database, name string, newJob func() Job) *Steps {
 	t.Helper()
 	if _, err := database.Exec(t.Context(), recordMarks); err != nil {
