@@ -451,6 +451,7 @@ test("the reads the skills name are answered from the addresses a recording hold
     current: true,
     edited_at: null,
     kind: "answer",
+    labels: ["dispatch"],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
