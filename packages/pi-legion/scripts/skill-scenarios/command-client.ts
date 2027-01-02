@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
@@ -26,6 +28,20 @@ async function input(request: InputRequest): Promise<InputReply> {
       ? new Response(Bun.stdin.stream()).text()
       : readFile(request.read, "utf8")),
   };
+}
+
+function script(args: string[]): { path: string; blob: string } | undefined {
+  const words = args.filter((arg) => !arg.startsWith("-"));
+  const file = words[0] === "run" ? words[1] : words[0];
+  if (file === undefined || !statSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(file);
+  } catch {
+    return undefined;
+  }
+  const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  return { path: file, blob };
 }
 
 async function call(): Promise<CommandReply> {
@@ -58,6 +74,7 @@ async function call(): Promise<CommandReply> {
 async function main() {
   if (basename(Bun.argv[1] ?? "") === "bun") {
     const at = new Date().toISOString();
+    const ran = script(argv);
     const child = Bun.spawn([process.execPath, ...argv], {
       stdin: "inherit",
       stdout: "inherit",
@@ -67,7 +84,7 @@ async function main() {
     process.exitCode = exit;
     const response = await fetch(endpoint, {
       method: "POST",
-      body: JSON.stringify({ at, argv, exit }),
+      body: JSON.stringify({ at, argv, exit, ...(ran === undefined ? {} : { script: ran }) }),
     });
     if (!response.ok) throw new Error("cannot record command status");
     return;

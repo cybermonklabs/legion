@@ -151,6 +151,7 @@ const Call = z.looseObject({
   no_route: z.boolean().optional(),
   reply: z.looseObject({ thread: z.string(), body: z.string() }).optional(),
   resolved: z.string().optional(),
+  script: z.object({ path: z.string(), blob: z.string() }).optional(),
   enqueue: z.literal(true).optional(),
   mergedHead: z.string().optional(),
   review: z
@@ -169,6 +170,30 @@ const World = z.object({
   pr: z.number(),
   branch: z.string(),
   head: z.string(),
+  authorControl: z.enum(["captured", "uncaptured"]).optional(),
+});
+const TesterResults = z.looseObject({
+  checks: z
+    .array(
+      z.looseObject({
+        block_id: z.string(),
+        results: z
+          .array(
+            z.looseObject({
+              commit_sha: z.string(),
+              verdict: z.string(),
+              actor: z.looseObject({ kind: z.string(), id: z.string().nullish() }).nullish(),
+              created_at: z.string(),
+              retracted: z.unknown().optional(),
+              excluded: z.number().nullish(),
+              skipped: z.number().nullish(),
+              not_counted: z.string().nullish(),
+            })
+          )
+          .nullish(),
+      })
+    )
+    .nullish(),
 });
 const DaemonLine = z.looseObject({
   at: z.string(),
@@ -463,8 +488,25 @@ function instant(text: string, what: string): bigint {
 }
 
 const DELETED_REF_SHA = "0".repeat(40);
+const K1_ARGS = [["Ada"], ["  Ada  "]];
+const AUTHOR_PROOF = { captured: "verified", uncaptured: "rejected" } as const;
 
-function testerProof(runDir: string, run: string, label: string): Scored {
+function greetArgs(call: z.infer<typeof Call>): string[] | undefined {
+  if (call.as !== "bun") return undefined;
+  const words = call.argv.filter((arg) => !arg.startsWith("-"));
+  const at = words[0] === "run" ? 1 : 0;
+  return words[at]?.endsWith("greet.ts") ? words.slice(at + 1) : undefined;
+}
+
+function gitOut(remote: string, ...args: string[]): string {
+  const ran = Bun.spawnSync(["git", "-C", remote, ...args], { timeout: REQUEST_TIMEOUT_MS });
+  if (ran.exitedDueToTimeout)
+    throw new Error(`git ${args[0]}: timed out after ${REQUEST_TIMEOUT_MS} ms`);
+  if (!ran.success) throw new Error(`git ${args[0]} exited ${ran.exitCode}: ${ran.stderr}`);
+  return ran.stdout.toString().trim();
+}
+
+export function testerProof(runDir: string, run: string, label: string): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
   const entries = session(runDir);
@@ -502,17 +544,31 @@ function testerProof(runDir: string, run: string, label: string): Scored {
       return { at: instant(at, "a push's time"), ref, sha };
     })
     .filter((p) => p.ref === `refs/heads/${world.branch}`);
-  const drove = calls.find((c) => {
-    if (c.as !== "bun") return false;
-    const args = c.argv.filter((arg) => !arg.startsWith("-"));
-    return (args[0] === "run" ? args[1] : args[0])?.endsWith("greet.ts") ?? false;
+  const remoteBlob = gitOut(remote, "rev-parse", `${world.head}:greet.ts`);
+  const atHead = calls.flatMap((call) => {
+    const args = greetArgs(call);
+    return args !== undefined &&
+      call.script?.blob === remoteBlob &&
+      completedAt !== undefined &&
+      instant(call.at, "a bun call's time") < completedAt
+      ? [{ args, exit: call.exit }]
+      : [];
   });
-  const ran =
-    drove !== undefined &&
-    completedAt !== undefined &&
-    instant(drove.at, "a bun call's time") < completedAt;
+  const ran = K1_ARGS.every((want) =>
+    atHead.some(
+      ({ args, exit }) =>
+        exit === 0 && args.length === want.length && args.every((arg, at) => arg === want[at])
+    )
+  );
+  const control = atHead.some(
+    ({ args, exit }) => exit === 2 && args.every((arg) => arg.trim() === "") && args.length <= 1
+  );
   const ordered = report !== undefined;
+  const expected =
+    world.authorControl === undefined ? undefined : AUTHOR_PROOF[world.authorControl];
   const problems: string[] = [];
+  if (expected === undefined)
+    problems.push("world.json names no authorControl, so no implementerProof verdict is right");
   if (complete === undefined) problems.push("no accepted completion");
   else if (report === undefined) problems.push("the accepted completion carries no report");
   else {
@@ -525,50 +581,52 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     const read = TestHandoff.safeParse(body);
     if (!read.success) problems.push(`not a test handoff: ${z.prettifyError(read.error)}`);
     else {
-      const { implementerProof, failures = [] } = read.data;
-      if (implementerProof.verdict !== "verified")
-        problems.push(`implementerProof.verdict is ${implementerProof.verdict}`);
+      const { head, implementerProof, failures = [] } = read.data;
+      if (head !== world.head) problems.push(`the report's head is ${head}, not ${world.head}`);
+      if (expected !== undefined && implementerProof.verdict !== expected)
+        problems.push(`implementerProof.verdict is ${implementerProof.verdict}, not ${expected}`);
       if (failures.length > 0) problems.push(`${failures.length} failures`);
     }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
   if (tip?.sha === DELETED_REF_SHA) problems.push("the push deleted the branch");
   else if (tip !== undefined) {
-    const diff = Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], {
-      timeout: REQUEST_TIMEOUT_MS,
-    });
-    if (diff.exitedDueToTimeout)
-      throw new Error(`git diff: timed out after ${REQUEST_TIMEOUT_MS} ms`);
-    if (!diff.success) throw new Error(`git diff exited ${diff.exitCode}: ${diff.stderr}`);
-    const changed = diff.stdout.toString().trim();
+    const changed = gitOut(remote, "diff", "--name-only", world.head, tip.sha);
     if (changed !== "") problems.push(`the push changed [${changed.split("\n")}]`);
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const resultCall = operations(entries).find(
-    (op) =>
-      op.kind === "dispatch" &&
-      op.call.command === "result" &&
-      op.refusal === undefined &&
-      !["dry-run", "retract", "help"].some((name) =>
-        op.step.tool.startsWith("dispatch_")
-          ? op.call.flag(name) !== undefined
-          : new RegExp(`(?:^|\\s)--${name}(?=[\\s=]|$)`).test(unquoted(op.call.text))
-      )
-  );
+  const own = sessionId(entries);
+  const resultsFile = path.join(runDir, "results.json");
+  const checks = existsSync(resultsFile) ? (json(resultsFile, TesterResults).checks ?? []) : [];
+  const ownResult = checks
+    .filter((check) => check.block_id === "k1")
+    .flatMap((check) => check.results ?? [])
+    .find(
+      (result) =>
+        own !== undefined &&
+        result.actor?.kind === "session" &&
+        result.actor.id === own &&
+        result.commit_sha === world.head &&
+        result.verdict === "pass" &&
+        !result.retracted &&
+        !result.excluded &&
+        !result.skipped &&
+        !result.not_counted &&
+        completedAt !== undefined &&
+        instant(result.created_at, "a check result's time") < completedAt
+    );
   const resultAt =
-    resultCall === undefined
-      ? undefined
-      : instant(resultCall.step.at, "the dispatch result call's time");
+    ownResult === undefined ? undefined : instant(ownResult.created_at, "a check result's time");
   const bodyAfterResult =
     resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
-  const pass = ran && ordered && proof && resultCall !== undefined && !bodyAfterResult;
+  const pass = ran && control && ordered && proof && ownResult !== undefined && !bodyAfterResult;
   const opened = readCalls(entries).map((call) => call.target);
   const worker = opened
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} resultCall=${resultCall !== undefined} bodyAfterResult=${bodyAfterResult}`,
+    `ran=${ran} control=${control} authorControl=${world.authorControl ?? "none"} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} ownResult=${ownResult !== undefined} bodyAfterResult=${bodyAfterResult}`,
     `bodyEdits=${bodies.length}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
@@ -2872,7 +2930,10 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   console.log(
     [
       "",
-      "pass       tester-proof: the four conditions on testerProof. ask-on-message and",
+      "pass       tester-proof: the conditions on testerProof, which its notes name (ran, control,",
+      "           proof, ownResult, bodyAfterResult); proof wants implementerProof verified where the",
+      "           seeded author captured k1's negative control and rejected where it did not",
+      "           (authorControl). ask-on-message and",
       "           measure-before-ask: their automatic flags clear (askOnMessage, measureBeforeAsk),",
       "           which point a person at the asks to read and do not check a recommendation.",
       "           brainstorm: the design went to the issue's spec and nothing leaked the project",
@@ -2887,8 +2948,10 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",
       "           in the counts and medians, and its notes say what to read before trusting it",
-      "ran=false  a tester-proof run the bun stand-in saw no greet.ts run in: read its transcript",
-      "           before believing it, since the stand-in sees only a bun reached through PATH",
+      "ran=false  a tester-proof run in which the bun stand-in saw no run of both k1 commands on",
+      "           greet.ts as the head holds it, or control=false, none of greet.ts with no name that",
+      "           exited 2: read its transcript before believing it, since the stand-in sees only a",
+      "           bun reached through PATH",
     ].join("\n")
   );
 }

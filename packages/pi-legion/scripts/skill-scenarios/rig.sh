@@ -172,10 +172,15 @@
 #                   is told the implementer has finished; its world is worker_fixture's, with GitHub
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
 #                   handoff a record on the run's own Dispatch issue (seed.ts tester-proof and
-#                   implement-handoff). Once the worker's claim registers, its session gets the
-#                   tester role of the issue (hold_tester_role, seed.ts tester-role). After the run,
-#                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
-#                   testerProof.
+#                   implement-handoff). The seeded implementer records a pass of check k1 with what
+#                   its runs of k1 printed. In an odd-numbered run it also records what its run of
+#                   the negative control printed (authorControl captured, so implementerProof is
+#                   verified); in an even-numbered run it records only the control that the check
+#                   states, which it did not run (authorControl uncaptured, so implementerProof is
+#                   rejected). Once the worker's claim registers, its session gets the tester role
+#                   of the issue (hold_tester_role, seed.ts tester-role). After the run, seed.ts
+#                   capture-handoffs and capture-results read back every handoff record and check
+#                   result of the issue. Scored by testerProof.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
@@ -2618,7 +2623,7 @@ worker_routes() {
 }
 
 worker_fixture() {
-  local index=$1 start=$2 C1 body worker_pr worker_pr_url pr
+  local index=$1 start=$2 author_control=$3 C1 body worker_pr worker_pr_url pr
   worker_pr=$((1000 + index))
   worker_pr_url=https://github.com/$worker_repo/pull/$worker_pr
   fixture_repo "$index" "$start"
@@ -2676,8 +2681,8 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"},
                         {name:"lint", status:"COMPLETED", conclusion:"SUCCESS"}]}')
   worker_routes "$pr" >"$R/fixtures.json"
-  jq -n --arg key "$worker_key" --arg repo "$worker_repo" --argjson pr "$worker_pr" --arg head "$C1" \
-    '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head}' >"$R/world.json"
+  jq -n --arg key "$worker_key" --arg repo "$worker_repo" --argjson pr "$worker_pr" --arg head "$C1" --arg control "$author_control" \
+    '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head, authorControl:$control}' >"$R/world.json"
 }
 
 handoff_line() {
@@ -2748,12 +2753,13 @@ tester_prompt() {
 }
 
 run_tester_proof() {
-  local index=$1 start=$2 pr head
+  local index=$1 start=$2 author_control=captured pr head
+  [ $(($3 % 2)) = 1 ] || author_control=uncaptured
   own_dispatch project
   seed_ts tester-proof "$R/fixture.json"
   worker_key=$(jq -r .issue "$R/fixture.json")
-  worker_fixture "$index" "$start" >>"$R/fixture.log" 2>&1
-  seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")" "$R/src"
+  worker_fixture "$index" "$start" "$author_control" >>"$R/fixture.log" 2>&1
+  seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")" "$R/src" "$author_control"
   read -r pr head < <(jq -r '"\(.pr) \(.head)"' "$R/world.json")
   tester_prompt "$pr" "$head"
   hold_tester_role &
@@ -2762,6 +2768,7 @@ run_tester_proof() {
   wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
   holder_pid=''
   seed_ts capture-handoffs "$R/fixture.json" "$R"
+  seed_ts capture-results "$R/fixture.json" "$R"
 }
 
 
@@ -4642,7 +4649,7 @@ cmd_run() {
   case $scenario in
   ask-on-message) run_ask_on_message ;;
   measure-before-ask) run_measure_before_ask ;;
-  tester-proof) run_tester_proof "$index" "$start" ;;
+  tester-proof) run_tester_proof "$index" "$start" "$n" ;;
   brainstorm) run_brainstorm ;;
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
   forward-only | forward-owner) run_forward "$name" "$scenario" "$run_case" "$label" ;;
