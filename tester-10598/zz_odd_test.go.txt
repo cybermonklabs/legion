@@ -1,0 +1,86 @@
+package main
+
+import "testing"
+
+// each comment of a dump is taken back by a statement that pgquery writes: names and kinds that a writer can get wrong
+func TestZZOddComments(t *testing.T) {
+	zzTable(t, []zzCase{
+		{"odd names of tables, columns and constraints", crafted{zzForm: `create table "Odd.Table ""q"" é" ("a.b" integer constraint "c.K ""x""" check ("a.b" > 0), "select" text, "UPPER" integer primary key);
+comment on table "Odd.Table ""q"" é" is 'zz1';
+comment on column "Odd.Table ""q"" é"."a.b" is 'zz2';
+comment on column "Odd.Table ""q"" é"."select" is 'zz3';
+comment on constraint "c.K ""x""" on "Odd.Table ""q"" é" is 'zz4';
+comment on index "Odd.Table ""q"" é_pkey" is 'zz5';
+`}, zzComments, "proven", nil},
+		{"odd texts", crafted{zzForm: `create table texts (a integer, b integer, c integer, d integer);
+comment on column texts.a is E'zz line\nbreak\ttab \\ back';
+comment on column texts.b is 'zz ''quoted''; comment on table texts is ''x''; -- no';
+comment on column texts.c is 'zz $$ $q$ é 漢字 %s {{.x}}';
+comment on column texts.d is 'zz ';
+`}, zzComments, "proven", nil},
+		{"functions of each form that exist", crafted{zzForm: `do $x$ begin
+create function f1() returns integer language sql as 'select 1';
+create function f2(a integer, b text default 'x', variadic c integer[] default '{}') returns integer language sql as 'select 1';
+create function f3(in a integer, out b integer, inout c text) language sql as $$ select 1, 'x'::text $$;
+create function f4(a timestamp(3) with time zone, b "char", c character varying(5), d numeric(4,2)[]) returns integer language sql as 'select 1';
+create function f5(a integer) returns table (x integer, y text) language sql as $$ select 1, 'x'::text $$;
+create procedure p1(a integer, inout b integer) language sql as 'select 1';
+create aggregate agg1(integer) (sfunc = int4pl, stype = integer, initcond = '0');
+create aggregate agg2(*) (sfunc = int8inc, stype = bigint, initcond = '0');
+comment on function f1() is 'zz1';
+comment on function f2 is 'zz2';
+comment on function f3 is 'zz3';
+comment on function f4 is 'zz4';
+comment on function f5 is 'zz5';
+comment on procedure p1 is 'zz6';
+comment on aggregate agg1(integer) is 'zz7';
+comment on aggregate agg2(*) is 'zz8';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"comments on rare kinds of object", crafted{zzForm: `do $x$ begin
+create table kinds (id integer primary key, r int4range, t text);
+create view kinds_view as select id from kinds;
+create materialized view kinds_mat as select id from kinds;
+create sequence kinds_seq;
+create type kinds_enum as enum ('a');
+create type kinds_row as (a integer, b text);
+create domain kinds_domain as integer constraint positive check (value > 0);
+create function kinds_trigger() returns trigger language plpgsql as 'begin return new; end';
+create function kinds_op(integer, text) returns boolean language sql immutable as 'select true';
+create trigger "Kinds T" before insert on kinds for each row execute function kinds_trigger();
+create rule "Kinds R" as on delete to kinds do also nothing;
+create policy "Kinds P" on kinds using (true);
+create statistics kinds_stats on id, t from kinds;
+create operator === (leftarg = integer, rightarg = text, function = kinds_op);
+comment on view kinds_view is 'zz01';
+comment on column kinds_view.id is 'zz02';
+comment on materialized view kinds_mat is 'zz03';
+comment on sequence kinds_seq is 'zz04';
+comment on type kinds_enum is 'zz05';
+comment on type kinds_row is 'zz06';
+comment on column kinds_row.a is 'zz07';
+comment on domain kinds_domain is 'zz08';
+comment on constraint positive on domain kinds_domain is 'zz09';
+comment on trigger "Kinds T" on kinds is 'zz10';
+comment on rule "Kinds R" on kinds is 'zz11';
+comment on policy "Kinds P" on kinds is 'zz12';
+comment on statistics kinds_stats is 'zz13';
+comment on operator === (integer, text) is 'zz14';
+end $x$;
+`}, zzComments, "proven", nil},
+		{"comments in another schema, one named like a keyword", crafted{zzForm: `do $x$ begin
+create schema "table";
+create table "table"."user" ("order" integer primary key);
+create function "table"."select"("from" integer) returns integer language sql as 'select 1';
+create type "table"."type" as enum ('a');
+comment on schema "table" is 'zz1';
+comment on table "table"."user" is 'zz2';
+comment on column "table"."user"."order" is 'zz3';
+comment on function "table"."select" is 'zz4';
+comment on type "table"."type" is 'zz5';
+comment on constraint "user_pkey" on "table"."user" is 'zz6';
+comment on schema public is 'zz7';
+end $x$;
+`}, zzComments, "proven", nil},
+	})
+}

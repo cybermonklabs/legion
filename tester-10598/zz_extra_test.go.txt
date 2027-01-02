@@ -71,7 +71,7 @@ func TestZZStoodAlone(t *testing.T) {
 			if found != row.want {
 				mark = "NOT AS WANTED"
 			}
-			fmt.Printf("ZZ %-58s %q %v [%s]\n", row.name, got, err, mark)
+			fmt.Printf("ZZ %-58s %v %v [%s]\n", row.name, got, err, mark)
 		})
 	}
 }

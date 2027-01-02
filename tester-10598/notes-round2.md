@@ -32,3 +32,9 @@ Round 2: head to come 1e7de6a033b39df510d04230448cfa7ed1eaa784 (scratch-infra-10
 - At the pushed head, group train/g0102-5b 22525e23fb32 or newer. job/group.sh x <head+baseline> <the same + the group's files> <release>. 19 of the 21 files are left, two are on main. group.up lists them.
 - My way: the group's SQL files over the head (no conflict); second variant: the head's files over the group's own Go code.
 - zz_moved_test.go (moved.sh): histories of a moved migration, wants set to the decision c172e380 as corrected at 14:26Z. At the pushed head, rows without a twin that "should pass" still stop: known, no finding. They count at the head with the repairs.
+## The pushed code (14:31Z): head 6efdefba4ec7, repair for a moved migration c919774930c7 on scratch-infra-10598-round1 (one commit on top). One verdict for both, in one message to the implementer, copy to the architect. The real cut starts on that word.
+- At 6efdef: atpush (runs/zz-push-1..3.sum), push-bytes, cold-head, gen-1..3 (split test beside all store targets).
+- At c91977: push-real (scratchmain5.commit), zz-push-4 (Moved, StoodAlone, NextFile), mut5a/b/c (new breaks N1-N15), zz-pod (TestZZOddComments). carry/list.md is read by CarryReader.
+- Known, no finding: at 6efdef a moved migration stops.
+- Words of c-new-baseline that are wrong so far: (1) way-back rows, agreed; (2) "No test was edited ... except rollbackFloorRelease": twobuild_recipient_order_test.go is edited for the floor too. Gap: nothing looks at main after the merge.
+- job/second.sh in the run second-trial had a function named cut that hid the program: its checksums and DIFF print nothing. Compare one.sql and two.sql of the artifacts by hand.

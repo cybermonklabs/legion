@@ -8,7 +8,7 @@ M=[
 ("M4 the cut does not check the plain clocks","cut.go",'	if len(changed) > 0 {','	if len(changed) > 1000000 {'),
 ("M5 the cut does not compare the schemas of its replays","cut.go",'if diff := dbcompare.SchemaDiff(firstSchema, secondSchema); diff != "" {','if diff := dbcompare.SchemaDiff(firstSchema, secondSchema); diff != "" && false {'),
 ("M6 the proof does not compare the comments","dump.go",'if diff := dbcompare.SchemaDiff(aComments, bComments); diff != "" {','if diff := dbcompare.SchemaDiff(aComments, bComments); diff != "" && false {'),
-("M7 the cut writes no comment","cut.go",'slices.Concat(commentsIn(firstSchema), guarded, revokes)','slices.Concat(commentsIn(firstSchema)[:0], guarded, revokes)'),
+("M7 the cut writes no comment","cut.go",'slices.Concat(comments, guarded, revokes)','slices.Concat(comments[:0], guarded, revokes)'),
 ("M8 no look at internal triggers","cut.go","where t.tgisinternal and t.tgenabled <> 'O'`","where t.tgisinternal and t.tgenabled <> 'O' and false`"),
 ("M13 no insert counts as a source","varying.go",'if k == &clockTime {','if k == &clockTime && false {'),
 ("M14 the xmin of a row names no run","varying.go",'or m.xmin = " + row + ".xmin)','or false and m.xmin = " + row + ".xmin)'),
@@ -35,9 +35,24 @@ M=[
 ("M30 a rename of another kind renames the object","revokes.go",'if kindsWithRights[grant.Objtype] != kind {','if false && kind == "" {'),
 ("M31 no line says that the command did not look","left.go",'	} else if slices.Contains(held, revoke) {','	} else if true || slices.Contains(held, revoke) {'),
 ("M32 the notice of a database that stays is dropped","next.go",' || bytes.HasPrefix(entry, []byte(databaseStays))',''),
+("N1 the recorded rows of a deleted file are not read","covered.go",'by, file := recordedBy(databases, gone.Migration), migrationsPath','by, file := recordedBy(nil, gone.Migration), migrationsPath'),
+("N2 the number in the text must be the same","covered.go",'return strings.ReplaceAll(text, old, number) == strings.ReplaceAll(m.SQL, old, number)','return text == m.SQL && old+number != ""'),
+("N3 another text is the same work","covered.go",'return strings.ReplaceAll(text, old, number) == strings.ReplaceAll(m.SQL, old, number)','return strings.ReplaceAll(text, old, number) != "" && m.SQL != ""'),
+("N4 a row with no name is no record","covered.go",'return row.Version == m.Version && row.Unnamed || keepsFile','return keepsFile'),
+("N5 no pair when each of the two is recorded","covered.go",'if by := recordedBy(databases, rival); by != "" {','if by := recordedBy(databases, rival); by != "" && false {'),
+("N6 the cut does not say that later runs need the rows","next.go",'	c.rowsAgain = rowsDecide(lost)\n	whole','	c.rowsAgain = rowsDecide(lost) && false\n	whole'),
+("N7 a later run with no rows goes on","next.go",'	if needsRows != "" {\n		return c.needsOnly(c.sameRun(), needsRows)','	if needsRows != "" && false {\n		return c.needsOnly(c.sameRun(), needsRows)'),
+("N8 the printed command leaves the rows out","guide.go",'	if !c.rowsAgain {\n		return command','	if true || !c.rowsAgain {\n		return command'),
+("N9 the wait keeps the timeout of the server","cut.go",'"set statement_timeout = 0; select pg_sleep_until("','"select pg_sleep_until("'),
+("N10 the comments of an empty database are not taken off","cut.go",'		if !slices.Contains(given, comment) {','		if true || !slices.Contains(given, comment) {'),
+("N11 the type of a column is a type like another","revokes.go",'				ofType += ofAColumn','				ofType += ""'),
+("N12 _int4 is not integer[]","left.go","a.named not in (t.typname, coalesce(","a.named not in (coalesce("),
+("N13 the number of arguments is not compared","left.go",'cardinality($4::text[]) = p.pronargs and not exists','not exists'),
+("N14 a file that moved twice counts once: only the first rival is read","covered.go",'return slices.ContainsFunc(l.rivals, func(rival pgmigrate.Migration) bool { return rival.Version != l.Version })','return len(l.rivals) > 0 && l.rivals[0].Version != l.Version'),
+("N15 a later run does not judge the deletions","next.go",'	if err := refuseLost(lost, main.newest.Name, databases); err != nil {\n		return c.refuse(stopped(err))\n	}\n	covered, err','	if err := refuseLost(lost, main.newest.Name, databases); err != nil && false {\n		return c.refuse(stopped(err))\n	}\n	covered, err'),
 ]
 only=sys.argv[1:] 
-RUN='^(TestTheCutWritesTheSameBytesTwice|TestTheComparisonFindsEachControl|TestTheProofFinds.*|TestADeclaredRevoke.*|TestTheLostMigrations.*|TestAClockTime.*|TestTheStatementThatACutPrints.*|TestASetWithout.*|TestACutRunsInEachStateOfMain|TestTheProofCompares.*|TestOneCommandLeaves.*|TestTheProofReads.*|TestTheCutNames.*|TestAnInterrupted.*)$'
+RUN='^(TestTheCutWritesTheSameBytesTwice|TestTheComparisonFindsEachControl|TestTheProofFinds.*|TestADeclaredRevoke.*|TestTheLostMigrations.*|TestAClockTime.*|TestTheStatementThatACutPrints.*|TestASetWithout.*|TestACutRunsInEachStateOfMain|TestTheProofCompares.*|TestOneCommandLeaves.*|TestTheProofReads.*|TestTheCutNames.*|TestAnInterrupted.*|TestADeletedMigrationMayMove.*|TestTheLaterRuns.*|TestTheWaitBetween.*|TestTheLineOfALeft.*)$'
 for name,file,old,new in M:
     if only and name.split()[0] not in only: continue
     if file:

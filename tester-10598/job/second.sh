@@ -46,16 +46,16 @@ left() { psql "$S" -XAtc "select count(*) from pg_database where datname like 'b
 T=$(git rev-parse HEAD); MAIN=$3; $H cat-file -e $MAIN || $H fetch -q origin $MAIN || exit 92
 say "the head $T; GitHub's main $MAIN; main holds the command of the head: $($H fetch -q origin $T; $H diff --quiet $T $MAIN -- $B && echo yes || echo no)"
 go -C packages/envoy build -o $W/baseline ./internal/dispatch/store/cmd/baseline || exit 96
-cut() { # dir, newest tag, name
+makecut() { # dir, newest tag
   d=$W/$1; mkdir -p $d; mk $d $MAIN "$2"; ( cd $d/co; git switch -q --create next-baseline-$1 )
   [ -z "$(git -C $d/co status --porcelain)" ] && say "$1: the checkout is clean"
   $W/baseline cut --database-url "$S" --repo $d/co --recorded production=$O/rows/production.tsv --recorded staging=$O/rows/staging.tsv > $O/cut-$1.txt 2>&1; say "CUT $1: exit $?"
   git -C $d/co status --porcelain | sed 's/^/@@   /'
   f=$(newest $d); say "$1 made $(basename $f) $(sha256sum < $f | cut -c1-64) $(wc -c < $f) bytes; covers $(grep -ac '^-- pgmigrate:covers' $f); below the header $(grep -av '^-- pgmigrate:' $f | sha256sum | cut -c1-64)"; cp $f $O/$1.sql; }
-cut one legion-envoy-v107.0.0
+makecut one legion-envoy-v107.0.0
 [ "$(basename $(newest $W/one))" != 20261231211518_baseline.up.sql ] || { tail -40 $O/cut-one.txt; exit 94; }
 ( cd $W/one/co; tar -cf $O/made.tar $(git status --porcelain | cut -c4-) )
-cut two ""
+makecut two ""
 say "DIFF of the two cuts:"; diff $O/one.sql $O/two.sql | cut -c1-300 | head -20 | sed 's/^/@@   /'
 for c in one two; do $W/baseline prove --database-url "$S" --repo $W/$c/co > $O/prove-$c.txt 2>&1; say "PROVE $c with the head's command: exit $?"; tail -4 $O/prove-$c.txt | cut -c1-300 | sed 's/^/@@   /'; done
 say "databases of the command that stay: $(left)"; say "done second"

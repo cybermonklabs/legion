@@ -43,6 +43,10 @@ func TestZZMoved(t *testing.T) {
 		{"no twin, not recorded, moved", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{}}, "proven"},
 		{"no twin, the second database records it", []crafted{{mine: mineText}, {moved: mineText}}, []crafted{{}, {mine: mineText}}, "stops"},
 		{"moved two times, the middle name recorded", []crafted{{mine: mineText}, {moved: mineText}, {movedAgain: mineText}}, []crafted{{moved: mineText}}, "stops"},
+		{"the old number stands in a statement, not in a comment", []crafted{{mine: mineText + "insert into mine values (20261201000011 % 1000);\n"}, {moved: mineText + "insert into mine values (20261202000005 % 1000);\n"}}, []crafted{{}}, "proven"},
+		{"one database ran mine under both numbers", []crafted{{mine: "create table if not exists mine (id integer);\n"}, {moved: "create table if not exists mine (id integer);\n"}}, []crafted{{mine: "create table if not exists mine (id integer);\n", moved: "create table if not exists mine (id integer);\n"}}, "stops"},
+		{"two deleted files, one moved and one lost", []crafted{{mine: mineText, "20261201000012_lost.up.sql": keeperText}, {moved: mineText}}, []crafted{{}}, "stops"},
+		{"two deleted files with the text of one file of main", []crafted{{mine: "analyze;\n", "20261201000012_too.up.sql": "analyze;\n"}, {moved: "analyze;\n"}}, []crafted{{"20261201000012_too.up.sql": "analyze;\n"}}, "stops"},
 		{"moved with one space more, alone before", []crafted{{mine: mineText}, {moved: otherText}}, []crafted{{}}, "stops"},
 		{"moved, its own number changed in a comment", []crafted{{mine: "-- 20261201000011 makes mine.\n" + mineText}, {moved: "-- 20261202000005 makes mine.\n" + mineText}}, []crafted{{}}, "proven"},
 		{"moved, its comment keeps the old number", []crafted{{mine: "-- 20261201000011 makes mine.\n" + mineText}, {moved: "-- 20261201000011 makes mine.\n" + mineText}}, []crafted{{}}, "proven"},
@@ -79,6 +83,22 @@ func TestZZMoved(t *testing.T) {
 			for _, line := range strings.Split(stdout+stderr, "\n") {
 				if code == exitDone && strings.Contains(line, "needs a repair before any deploy") {
 					fmt.Printf("ZZ      ! %.300s\n", line)
+				}
+			}
+			if code == exitDone {
+				c.git("add", "-A")
+				c.git("commit", "-qm", "the cut")
+				for _, again := range []struct {
+					name string
+					args []string
+				}{{"the next run, with no rows", nil}, {"the next run, with the rows", args[2:]}} {
+					code, stdout, stderr := c.run(again.args...)
+					fmt.Printf("ZZ      ~ %s: exit %d; asks for --recorded: %t; names a repeat of the command with --recorded: %t\n", again.name, code, strings.Contains(stderr+stdout, "--recorded <name>=<file>"), strings.Contains(stdout+stderr, "cut --recorded database0="))
+					for i, line := range strings.Split(strings.TrimSpace(stderr), "\n") {
+						if i < 3 && line != "" {
+							fmt.Printf("ZZ        > %.300s\n", line)
+						}
+					}
 				}
 			}
 			if verdict == "stops" {
