@@ -395,6 +395,7 @@ describe.skipIf(!dispatchStackEnabled)(
         SESSION,
         "issue-update",
         closeCall(parent.key, reason, "--include-children"),
+        undefined,
         await personsToken()
       );
 
