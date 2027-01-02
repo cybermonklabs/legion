@@ -145,9 +145,6 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 	})
 }
 
-// releaseBeforeWindowEnv is the environment of a release before whose merge window serves acme/window
-// as the GitHub App appClientID names: GitHub is github, each conflict question is answered clean,
-// and the delivery reconcile runs at start and every windowOffDeliveryReconcileInterval.
 func releaseBeforeWindowEnv(t *testing.T, github http.HandlerFunc, appClientID string) map[string]string {
 	t.Helper()
 	_, pemText := githubtest.Key(t)

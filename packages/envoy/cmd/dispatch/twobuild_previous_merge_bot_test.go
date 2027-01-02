@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// previousMergeBotGroup is the merge group commit of #7's entry in acme/window's merge queue.
 const previousMergeBotGroup = "dddddddddddddddddddddddddddddddddddddddd"
 
 // TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema: the release before runs
@@ -85,14 +84,10 @@ func TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema(t *
 		return fmt.Sprintf("%d reads that hold #7, %v", reads, err), err == nil && reads > 0
 	})
 
-	// The listener takes GitHub's signed deliveries and publishes them where the release's delivery
-	// intake reads them, as in production.
 	envoybustest.ProvisionURL(t, b.nats, 1)
 	listener := startRulesListener(t, b.nats)
 	previous.awaitLoggedLine(t, logLine("dispatch delivery: took the intake's hold", "name", consumernames.DispatchDeliveryDurable))
 
-	// #7 merges: GitHub answers it merged at its head, its merge queue is empty, and GitHub delivers
-	// that #7 left the queue, which has the window read the queue again.
 	github.answerPull(true)
 	github.queued.Store(false)
 	listener.postGitHubWebhook(t, "pull_request", previousBotDequeued())
@@ -121,20 +116,15 @@ func TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema(t *
 	if want := (outcome{"landed", previousMergeBotGroup}); got != want {
 		t.Errorf("the release before's bot recorded #7 at %s as %+v; want %+v", windowOffHead, got, want)
 	}
-	// The bot logs the outcome after it commits it: once the line is in the log, so is each line
-	// before it.
 	previous.awaitLoggedLine(t, logLine("dispatch: merge bot: recorded how a head ended", "number", "7", "head", windowOffHead, "kind", got.kind))
 	storeErrors.require(t)
 }
 
-// previousBotGitHub answers GitHub's reads of acme/window as rulesetWakeGitHub does, but its merge
-// queue holds #7 at windowOffHead in the group previousMergeBotGroup while queued is set.
 type previousBotGitHub struct {
 	*rulesetWakeGitHub
 	queued atomic.Bool
 }
 
-// answerPull answers GitHub's read of #7: open at windowOffHead, or merged there.
 func (g *previousBotGitHub) answerPull(merged bool) {
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	pull := map[string]any{
@@ -150,8 +140,6 @@ func (g *previousBotGitHub) answerPull(merged bool) {
 	g.pulls.answerPull(7, pull)
 }
 
-// previousBotDequeued is the body of GitHub's pull_request delivery that #7 left acme/window's merge
-// queue because the queue merged it: action dequeued, reason MERGE, and #7 merged at windowOffHead.
 func previousBotDequeued() map[string]any {
 	repository := map[string]any{"id": 1, "name": windowOffName, "full_name": windowOffRepo, "owner": map[string]any{"login": windowOffOwner}}
 	queue := map[string]any{"login": "github-merge-queue[bot]"}
@@ -190,7 +178,6 @@ func (g *previousBotGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.rulesetWakeGitHub.serve(w, r)
 }
 
-// queue is the repository of GitHub's answer to a read of the merge queue.
 func (g *previousBotGitHub) queue() string {
 	nodes := ""
 	if g.queued.Load() {
@@ -201,11 +188,6 @@ func (g *previousBotGitHub) queue() string {
 		`"}},"mergeQueue":{"entries":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[` + nodes + `]}}}`
 }
 
-// botStoreErrors reads a process's log for the store errors of its merge bot: each line of the bot at
-// ERROR, since each error line of a bot in print mode is a failed read or write of its records; each
-// warning of the bot's that its claim of a step failed, a write of merge_bot_marks; and each warning
-// or error that holds a SQLSTATE and is the bot's or names a merge_bot_ table, such as the window's
-// failed write of a queue read. It reads each line once, as the log grows.
 type botStoreErrors struct {
 	process *dispatchProcess
 	read    int
