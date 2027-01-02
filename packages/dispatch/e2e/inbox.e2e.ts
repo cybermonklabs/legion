@@ -1435,28 +1435,34 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
     for (let press = 0; press < 30; press += 1) await search.press("ArrowDown");
     await expectMarked(31, "after 30 times Down");
 
-    const scrolledTo = (share: number | null) =>
-      assigneeOptions(page).evaluate((list, to) => {
+    const scrolledThrough = (shares: readonly number[]) =>
+      assigneeOptions(page).evaluate(async (list, places) => {
         let box = list.parentElement;
         while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) {
           box = box.parentElement;
         }
         if (box === null) return ["UNKNOWN: nothing scrolls"];
-        if (to !== null) box.scrollTop = box.scrollHeight * to;
         const { left, top, width } = box.getBoundingClientRect();
         const found: string[] = [];
-        for (let y = top + 80; y < top + box.clientHeight - 60; y += 20) {
-          const option = document
-            .elementsFromPoint(left + width / 2, y)
-            .find((element) => element.closest('[role="option"]') !== null);
-          found.push(option === undefined ? "a hole" : "a choice");
+        for (const share of places) {
+          box.scrollTop = box.scrollHeight * share;
+          await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+          for (let y = top + 80; y < top + box.clientHeight - 60; y += 20) {
+            const option = document
+              .elementsFromPoint(left + width / 2, y)
+              .find((element) => element.closest('[role="option"]') !== null);
+            found.push(`${option === undefined ? "a hole" : "a choice"} at ${share}`);
+          }
         }
-        return found.length < 3 ? ["UNKNOWN: too little was read"] : [...new Set(found)];
-      }, share);
-    await scrolledTo(0.5);
-    await expect
-      .poll(() => scrolledTo(null), "what the middle of the list shows")
-      .toEqual(["a choice"]);
+        return found.length < 3 * places.length
+          ? ["UNKNOWN: too little was read"]
+          : [...new Set(found)];
+      }, shares);
+    const shares = [0.2, 0.8, 0.35, 0.5];
+    expect(
+      await scrolledThrough(shares),
+      "what the list shows two frames after each far scroll"
+    ).toEqual(shares.map((share) => `a choice at ${share}`));
     await expectFewDrawn("in the middle");
     const middle = await options.evaluateAll((rows) =>
       rows.map((row) => Number(row.getAttribute("aria-posinset")))
