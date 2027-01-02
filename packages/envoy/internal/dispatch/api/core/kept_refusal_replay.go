@@ -17,7 +17,7 @@ import (
 func (s *Server) projectKeptRefusal(ctx context.Context, status int, body []byte) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
 	if !mounted || status < http.StatusBadRequest || status == http.StatusNotFound ||
-		route.Sight != routing.SightPath && route.Sight != routing.SightProjectSettings ||
+		route.Sight != routing.SightPath && route.Sight != routing.SightProjectSettings && route.Sight != routing.SightOwner ||
 		answersIssue(route.Shape) || refusesOverIssues(route.Shape, status) {
 		return body, nil
 	}
