@@ -27,9 +27,9 @@ import type {
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { askProject } from "../features/inbox/list-row";
-import { routeItem } from "../features/refs/block-reference";
+import { isDocumentBlock, routeItem } from "../features/refs/block-reference";
 import { edgeCase } from "../features/refs/edge-names";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
@@ -576,6 +576,31 @@ function documentAddressReads(document: string): RefreshTarget {
   };
 }
 
+function missingBlocksOf(id: string): RefreshTarget {
+  return {
+    queryKey: ["references", "to"],
+    when: (_data, query, client) => {
+      const reference = query.queryKey[2];
+      if (typeof reference !== "string" || !answeredNotFound(query)) return false;
+      const route = parseNodeReference(reference);
+      if (!isDocumentBlock(route)) return false;
+      const holds = (key: QueryKey) => field(client?.getQueryData(key), "id") === id;
+      switch (route?.kind) {
+        case "artifact":
+        case "spec":
+          return cachedIssueDocumentIds(route.key, client).includes(id);
+        case "document":
+          return (
+            holds(["artifact-ref", `${route.project}/${route.slug}`]) ||
+            holds(["doc-summary", route.project, route.slug])
+          );
+        default:
+          return false;
+      }
+    },
+  };
+}
+
 const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
 
 /** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
@@ -601,6 +626,7 @@ function indexedDocumentTargets(id: string): RefreshTarget[] {
       when: (data) => rowsOf<unknown>(field(data, "targets")).some(targetOwesItsIndex),
     },
     prioritiesCiting(targetOwesItsIndex),
+    missingBlocksOf(id),
   ];
 }
 
@@ -1415,6 +1441,9 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
         (data as DocumentReferenceSummary | undefined)?.id === id,
     });
   }
+  if (event.type === "artifact.version") {
+    targets.push(missingBlocksOf(id));
+  }
   if (event.type === "artifact.removed" || event.type === "artifact.restored") {
     targets.push({ queryKey: ["subscribers", id] }, ...readsHoldingDocument(id));
     const { slug } = event.payload.artifact;
@@ -1792,9 +1821,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     );
     if (event.type === "artifact.version") {
       const artifactId = event.payload.artifact_id;
-      targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
-        queryKey: ["artifact", artifactId],
-      });
+      targets.push(
+        inboxRowsOf(key, gateMayUse(artifactId)),
+        { queryKey: ["artifact", artifactId] },
+        missingBlocksOf(artifactId)
+      );
       targets.push({
         queryKey: ["comment"],
         when: (_data, query) => query.meta?.positionArtifactId === artifactId,

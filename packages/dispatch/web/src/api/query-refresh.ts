@@ -325,12 +325,17 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         query.setState({ data: undefined, dataUpdatedAt: 0 });
       }
       // A first load that failed has no body to judge: the query shows its error and retries on
-      // its own terms. A refetch that failed leaves the data it would have replaced on screen,
+      // its own terms. A 404 is judged, since the event can announce the very record the read was
+      // too early for. A refetch that failed leaves the data it would have replaced on screen,
       // which is judged instead.
       const check = state.deferred.get(hash);
       state.deferred.delete(hash);
       const data = query.state.data;
-      if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
+      if (
+        check !== undefined &&
+        (data !== undefined || answeredNotFound(query)) &&
+        check.when.some((when) => when(data, query))
+      ) {
         owe(state, query, check.requestedAt);
         // Another listener may take the stale mark for this failure's own and clear it, as the
         // "Referenced by" list does, so the debt stands until `drive` marks the query again.
