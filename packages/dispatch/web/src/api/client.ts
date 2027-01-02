@@ -950,7 +950,7 @@ export function retryAfterDelayMs(value: string | null | undefined): number | un
     : undefined;
 }
 
-type ReferenceReadsPage = Json200<Op<"/api/v1/reference-reads", "get">>;
+type ReferenceReadsPage = Json200<Op<"/api/v2/reference-reads", "get">>;
 
 type ReferenceReadMember = NonNullable<ReferenceReadsPage["items"]>[number];
 
@@ -2655,7 +2655,7 @@ export class DispatchApiClient {
     const same = sameRead();
     if (!this.#referenceReadsRouteAbsent) {
       try {
-        return await this.read("/api/v1/reference-reads", {}, { read: [...reads] });
+        return await this.read("/api/v2/reference-reads", {}, { read: [...reads] });
       } catch (error) {
         if (!isNotOfferedYet(error)) throw error;
         this.#referenceReadsRouteAbsent = true;
