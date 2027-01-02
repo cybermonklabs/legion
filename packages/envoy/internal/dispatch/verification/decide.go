@@ -272,7 +272,7 @@ func (d *decider) legionEvidence() error {
 	if err != nil {
 		return err
 	}
-	step, commit, accepted := d.acceptance()
+	step, commit, accepted, refused := d.acceptance()
 	var pairs []conflicts.ForwardMergePair
 	for _, want := range wanted {
 		if want.newest != nil && want.newest.Verdict == workflowstore.VerdictPass {
@@ -292,9 +292,7 @@ func (d *decider) legionEvidence() error {
 	for _, want := range wanted {
 		d.attestation(sessions, want)
 	}
-	if accepted {
-		d.countAcceptance(step, commit)
-	}
+	d.judgeAcceptance(step, commit, accepted, refused)
 	return nil
 }
 
@@ -460,33 +458,44 @@ func newerAttestation(a, b *workflowstore.Attestation) bool {
 	return cmp.Or(a.WrittenAt.Compare(b.WrittenAt), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Entry, b.Entry)) > 0
 }
 
-// acceptance reads the acceptance that pr needs, missing it where none names pr or where it
-// accepts nothing; accepted reports whether its accepted commit is to be judged.
-func (d *decider) acceptance() (step workflowstore.Step, commit string, accepted bool) {
+// acceptance reads the acceptance that pr needs: accepted reports whether its accepted commit is to
+// be judged, and refused names why it is missing where none names pr or where it accepts nothing.
+// The caller lists refused after the attestations' items, so the acceptance is read before the one
+// carry read and listed last.
+func (d *decider) acceptance() (step workflowstore.Step, commit string, accepted bool, refused string) {
 	step, found := workflowstore.AcceptanceOf(d.steps, d.decision.LegionPR, d.plan(), d.pr.Repo, d.pr.Number)
 	if !found {
-		d.miss(KindAcceptance, "no acceptance names #%d", d.pr.Number)
-		return step, "", false
+		return step, "", false, fmt.Sprintf("no acceptance names #%d", d.pr.Number)
 	}
 	commit, accepted = workflowstore.AcceptedCommit(step)
 	if !accepted {
-		d.miss(KindAcceptance, "the acceptance of #%d reads %s", d.pr.Number, orNone(step.Result))
+		refused = fmt.Sprintf("the acceptance of #%d reads %s", d.pr.Number, orNone(step.Result))
 	}
-	return step, commit, accepted
+	return step, commit, accepted, refused
 }
 
 // assigneeAcceptance decides the acceptance off Legion: the assignee's acceptance of the head, or
 // of an earlier commit that the worker's answer carries to the head.
 func (d *decider) assigneeAcceptance() error {
-	step, commit, accepted := d.acceptance()
-	if !accepted {
-		return nil
+	step, commit, accepted, refused := d.acceptance()
+	if accepted {
+		if err := d.ask(d.addPair(nil, commit)); err != nil {
+			return err
+		}
 	}
-	if err := d.ask(d.addPair(nil, commit)); err != nil {
-		return err
-	}
-	d.countAcceptance(step, commit)
+	d.judgeAcceptance(step, commit, accepted, refused)
 	return nil
+}
+
+// judgeAcceptance lists the acceptance's refusal, or counts it where it accepts the head or an
+// earlier commit that the worker's answer carries there.
+func (d *decider) judgeAcceptance(step workflowstore.Step, commit string, accepted bool, refused string) {
+	switch {
+	case refused != "":
+		d.miss(KindAcceptance, "%s", refused)
+	case accepted:
+		d.countAcceptance(step, commit)
+	}
 }
 
 func (d *decider) countAcceptance(step workflowstore.Step, commit string) {
