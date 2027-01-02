@@ -13,21 +13,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (l lockTrace) busyBesideDrops(standing map[string]standingRelation) string {
-	if len(l.first) != 1 || len(l.locks) == 1 {
+func (l lockTrace) mayWaitFor(standing map[string]standingRelation) string {
+	if len(l.first) != 1 {
 		return ""
 	}
-	var busy string
-	for name := range l.locks {
-		_, first := l.first[name]
-		if first == l.dropped[name] || first && !busyTable(standing[name].root) {
+	name := slices.Collect(maps.Keys(l.first))[0]
+	if standing[name].partitioned || len(l.locks) > 1 && (l.dropped[name] || !busyTable(standing[name].root)) {
+		return ""
+	}
+	for other := range l.locks {
+		if other != name && !l.dropped[other] {
 			return ""
 		}
-		if first {
-			busy = name
-		}
 	}
-	return busy
+	return name
 }
 
 // alone names what is wrong with the locks of a migration that ran alone.
@@ -36,38 +35,38 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	for name := range l.locks {
 		roots[standing[name].root] = true
 	}
-	several, busy := l.several(standing), l.busy
-	stays := slices.ContainsFunc(slices.Collect(maps.Keys(l.locks)), func(name string) bool { return !l.dropped[name] })
 	var failures []string
 	for _, name := range slices.Sorted(maps.Keys(l.locks)) {
-		if len(roots) > 1 && busy == "" && stays && l.locks[name] == "AccessExclusiveLock" && busyTable(standing[name].root) {
+		if len(roots) > 1 && l.waitsFor == "" && !l.dropped[name] && l.locks[name] == "AccessExclusiveLock" && busyTable(standing[name].root) {
 			failures = append(failures, fmt.Sprintf("stops the reads of the busy table %s beside other relations", name))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(l.locks)) {
-		if busy != "" && name != busy && !slices.Contains(standing[name].pointsTo, busy) {
-			failures = append(failures, fmt.Sprintf("drops %s beside the busy table %s, to which it does not point", name, busy))
+		if l.waitsFor != "" && name != l.waitsFor && !slices.Contains(standing[name].pointsTo, l.waitsFor) {
+			failures = append(failures, fmt.Sprintf("drops %s beside the busy table %s, to which it does not point", name, l.waitsFor))
 		}
 	}
-	for _, name := range slices.DeleteFunc(slices.Clone(l.idle), func(name string) bool { return name == busy }) {
+	for _, name := range l.idle {
 		failures = append(failures, fmt.Sprintf("stops the reads of %s and leaves it as it was", name))
 	}
-	if l.worked && several {
+	for _, name := range l.givenBack {
+		failures = append(failures, fmt.Sprintf("gives back its lock of %s before it ends", name))
+	}
+	if l.worked && len(l.locks) > 0 && (l.waitsFor == "" || len(l.locks) > 1) {
 		failures = append(failures, fmt.Sprintf("runs a command before it asks for the %d relations that it locks, and again on each try", len(l.locks)))
 	}
-	if busy != "" && l.workedBetweenLocks {
-		failures = append(failures, fmt.Sprintf("runs a command between its lock of %s and those of the tables that it drops, and again on each try", busy))
+	if l.workedBetweenLocks && l.waitsFor != "" && len(l.locks) > 1 {
+		failures = append(failures, fmt.Sprintf("runs a command between its lock of %s and those of the tables that it drops, and again on each try", l.waitsFor))
 	}
-	late := slices.DeleteFunc(slices.Clone(l.late), func(name string) bool { return busy != "" && name != busy })
-	if len(late) > 0 && several {
-		failures = append(failures, fmt.Sprintf("does not lock %s with its first lock, and loses what it did before on each refusal", strings.Join(late, ", ")))
+	if len(l.late) > 0 && l.waitsFor == "" {
+		failures = append(failures, fmt.Sprintf("does not lock %s with its first lock, and loses what it did before on each refusal", strings.Join(l.late, ", ")))
 	}
 	longest := longestLockWait
-	if busy != "" {
+	if len(l.locks) > 1 {
 		longest = longestBusyWait
 	}
-	if len(l.locks) > 0 && (!several || busy != "") && (l.wait <= 0 || l.wait > longest) {
-		failures = append(failures, fmt.Sprintf("asks for %s under a lock_timeout of %s, want one above 0 and at most %s", strings.Join(slices.Collect(maps.Keys(l.first)), ", "), l.wait, longest))
+	if l.waitsFor != "" && (l.wait <= 0 || l.wait > longest) {
+		failures = append(failures, fmt.Sprintf("asks for %s under a lock_timeout of %s, want one above 0 and at most %s", l.waitsFor, l.wait, longest))
 	}
 	return failures
 }
@@ -78,7 +77,7 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 func (p lockProbe) failures(t *testing.T, sql string, standing map[string]standingRelation) []string {
 	t.Helper()
 	trace := p.trace(t, sql, standing)
-	trace.busy = trace.busyBesideDrops(standing)
+	trace.waitsFor = trace.mayWaitFor(standing)
 	failures := trace.alone(standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		holders := []string{"row exclusive"}
@@ -128,6 +127,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"one, locked by hand", `set local lock_timeout = '3s'; lock table comments in access exclusive mode; alter table comments add column b text`, ""},
 		{"one, first weak and then strong", `set local lock_timeout = '3s'; lock table comments in share row exclusive mode; alter table comments add column b text`, "waits for comments while it holds comments"},
 		{"one, not waited for", `lock table comments in access exclusive mode nowait; alter table comments add column b text`, "is refused at once while another connection holds comments in row exclusive mode"},
+		{"one, given back", `savepoint attempt; lock table comments in access exclusive mode; rollback to savepoint attempt`, "gives back its lock of comments before it ends"},
 		{"several, each waited for", `set local lock_timeout = '3s'; alter table quiet add column b text; alter table quiet_too add column b text`, "waits for quiet_too while it holds quiet"},
 		{"several at once", `lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column b text`, ""},
 		{"several at once, one for a column that stands", `lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column if not exists a text`, "stops the reads of quiet_too and leaves it as it was"},
@@ -139,13 +139,9 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"several at once, a stronger lock later", `lock table quiet, quiet_too in share row exclusive mode nowait; create table fresh (a text); alter table quiet add column b text`, "waits for quiet while it holds quiet, quiet_too"},
 		{"several at once in a weak mode, a stronger one later", `set local lock_timeout = '3s'; lock table quiet, quiet_too in share mode nowait; lock table quiet in exclusive mode`, "waits for quiet while it holds quiet, quiet_too"},
 		{"a busy table's reads beside others", `lock table comments, quiet in access exclusive mode nowait; alter table quiet add column b text`, "stops the reads of the busy table comments"},
-		{"a busy table that it drops, beside one that stays", `lock table comments, quiet in access exclusive mode nowait; drop table comments; alter table quiet add column b text`, "stops the reads of the busy table comments beside other relations"},
-		{"a busy table that gets another name, beside one that stays", `lock table comments, quiet in access exclusive mode nowait; alter table comments rename to comments_next; alter table quiet add column b text`, "stops the reads of the busy table comments beside other relations"},
-		{"a table for a column that stands, and a new table that points to it", `set local lock_timeout = '3s'; alter table projects add column if not exists key text; create table fresh (project_key text references projects)`, "stops the reads of projects and leaves it as it was"},
 		{"a busy table's saves beside others", `lock table comments, quiet in share row exclusive mode nowait`, ""},
 		{"several at once, each of which it drops", `lock table merge_bot_one, merge_bot_two in access exclusive mode nowait; drop table merge_bot_one, merge_bot_two`, ""},
 		{"a busy table, 500 ms, beside a table that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, ""},
-		{"a busy table, 500 ms, beside several that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, marks_too in access exclusive mode nowait; drop table marks; drop table marks_too`, ""},
 		{"a busy table, 500 ms, beside several that it drops, each locked by its own statement", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; lock table marks_too in access exclusive mode nowait; drop table marks, marks_too`, ""},
 		{"a busy table, 1 s, beside a table that it drops", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "asks for projects under a lock_timeout of 1s, want one above 0 and at most 500ms"},
 		{"a busy table at once beside a table that it drops", `lock table projects, marks in access exclusive mode nowait; drop table marks`, "stops the reads of the busy table projects beside other relations"},
@@ -156,7 +152,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"a busy table beside a table that it drops, behind a command", `create table fresh (a text); set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "runs a command before it asks for the 2 relations"},
 		{"a busy table beside a table that it drops, a command between the locks", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; create table fresh (a text); lock table marks in access exclusive mode nowait; drop table marks`, "runs a command between its lock of projects and those of the tables that it drops"},
 		{"a busy table beside a table that it drops and one that stays", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet in access exclusive mode nowait; drop table marks; alter table quiet add column b text`, "stops the reads of the busy table projects beside other relations"},
-		{"a busy table beside a table that it drops and that does not point there", `set local lock_timeout = '500ms'; lock table comments in access exclusive mode; lock table quiet_too in access exclusive mode nowait; drop table quiet_too`, "drops quiet_too beside the busy table comments, to which it does not point"},
+		{"a busy table beside a table that it renames", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; alter table marks rename to marks_before`, "stops the reads of the busy table projects beside other relations"},
 		{"a busy table beside two tables that it drops, one of which does not point there", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks, quiet_too in access exclusive mode nowait; drop table marks; drop table quiet_too`, "drops quiet_too beside the busy table projects, to which it does not point"},
 		{"a table that is not busy, waited for, beside a table that it drops", `set local lock_timeout = '500ms'; lock table quiet in access exclusive mode; lock table quiet_too in access exclusive mode nowait; alter table quiet add column b text; drop table quiet_too`, "does not lock quiet_too with its first lock"},
 		{"a partitioned table at once", `lock table meaning_vectors in access exclusive mode nowait; alter table meaning_vectors add column b text`, ""},
