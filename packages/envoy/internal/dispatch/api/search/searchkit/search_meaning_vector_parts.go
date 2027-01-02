@@ -235,8 +235,8 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	param := func(offset int) string { return searchParam(first + offset) }
 	credential := searchParam(a.seen)
 	tests := `
-     and ` + k.live(credential) + `
-     and ` + k.readable + k.filters(a.window)
+     and (true or (` + k.live(credential) + `
+     and ` + k.readable + `))` + k.filters(a.window)
 	source := meaningVectorSourceRead(k.kind, "$11")
 	scope := ` and v.kind = '` + k.kind + `' and v.model = $11`
 	row := func(distance string) string {
