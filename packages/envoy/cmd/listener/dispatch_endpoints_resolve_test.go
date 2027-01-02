@@ -1012,7 +1012,6 @@ func TestAResolvedHandOffThatTheStreamMayHoldSaysSo(t *testing.T) {
 	}
 }
 
-// storeCopy stores item for sessionID as Dispatch does.
 func (rig *endpointsRig) storeCopy(ctx context.Context, item contracts.Envelope, sessionID string) error {
 	subject, _, err := contracts.DispatchSessionCopyNames("INFRA", sessionID)
 	if err != nil {
@@ -1022,7 +1021,11 @@ func (rig *endpointsRig) storeCopy(ctx context.Context, item contracts.Envelope,
 	if err != nil {
 		return err
 	}
-	_, err = rig.harness.client.PublishRetained(ctx, subject, data, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(sessionID)))
+	return rig.storeBytes(ctx, subject, data, item, sessionID)
+}
+
+func (rig *endpointsRig) storeBytes(ctx context.Context, subject string, data []byte, item contracts.Envelope, sessionID string) error {
+	_, err := rig.harness.client.PublishRetained(ctx, subject, data, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(sessionID)))
 	return err
 }
 
@@ -1030,16 +1033,18 @@ func TestTheResolveDecidesNothingAgainForAMessageThatIsStored(t *testing.T) {
 	t.Parallel()
 	const agent, returned, raced = "ses_stored_agent", "ses_stored_returned", "ses_stored_raced"
 	const stopped, running, outside = "ses_stored_stopped", "ses_stored_running", "ses_stored_outside"
+	const unheld, unreadable = "ses_stored_unheld", "ses_stored_unreadable"
 	const connected, handedOff = listenerwire.DispatchOutcomeConnected, listenerwire.DispatchOutcomeHandedOff
 	rig := newEndpointsRig(t)
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
 	for index, sessionID := range []string{returned, raced} {
 		putLegionAgent(t, agents, legionAgentEntry(sessionID, fmt.Sprintf("INFRA-%d", 205+index), "implementer"))
 	}
-	for _, sessionID := range []string{stopped, running, outside} {
+	for _, sessionID := range []string{stopped, running, outside, unheld, unreadable} {
 		rig.register(t, sessionID, deliveryModes(nil))
 	}
 	rig.stop(t, stopped)
+	rig.stop(t, unreadable)
 	rig.standIn(t, running)
 	var storedFirst atomic.Pointer[contracts.Envelope]
 	rig.deps.handoff.retain = func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
@@ -1061,6 +1066,7 @@ func TestTheResolveDecidesNothingAgainForAMessageThatIsStored(t *testing.T) {
 		{"a stopped Legion agent", agent, nil, repeat(listenerwire.DispatchOutcomeStopped)},
 		{"a stopped session, connected_only", stopped, map[string]any{"connected_only": true}, repeat(listenerwire.DispatchOutcomeStopped)},
 		{"a running session", running, nil, repeat(connected)},
+		{"a session whose connection closed, connected_only", unheld, map[string]any{"connected_only": true}, repeat(connected)},
 		{"a session outside the item's private project", outside, map[string]any{"project": "PRIV"}, map[string]any{"outcome": listenerwire.DispatchOutcomeOutsideProjects}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1072,6 +1078,14 @@ func TestTheResolveDecidesNothingAgainForAMessageThatIsStored(t *testing.T) {
 			rig.requireHandoffs(t, row.sessionID, 0)
 		})
 	}
+	t.Run("a stopped session, and the stored copy cannot be read", func(t *testing.T) {
+		item := dispatchItem(unreadable)
+		if err := rig.storeBytes(testwait.Context(t), item.Topic, []byte("{"), item, unreadable); err != nil {
+			t.Fatalf("store a damaged copy for %s: %v", unreadable, err)
+		}
+		requireRefusal(t, "the send to "+unreadable, rig.resolve(t, resolveRequest(item, unreadable)), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
+		rig.requireOneWake(t, unreadable, "the words of this message")
+	})
 	t.Run("a hand-off, and the agent runs again", func(t *testing.T) {
 		request := resolveRequest(dispatchItem(returned), returned)
 		requireSameJSON(t, "the first try", rig.resolve(t, request), map[string]any{"outcome": handedOff})
