@@ -1,0 +1,63 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// the claims of the tester's fresh reader, and a short offset in the last file
+func TestZZReader(t *testing.T) {
+	const last = "20261202000004_last.up.sql"
+	for _, row := range []struct {
+		zzCase
+		zone string
+	}{
+		{zzCase{"a stamp from the trigger of a file between the insert and the last change", crafted{
+			zzForm: "create table stamped (id integer primary key, v integer, w integer, at timestamptz not null default clock_timestamp());\n" +
+				"create function stamp() returns trigger language plpgsql as $$ begin new.at := clock_timestamp(); return new; end $$;\n" +
+				"create trigger stamped_v before update of v on stamped for each row execute function stamp();\n",
+			zzNext: "insert into stamped (id) values (1);\n", zzMore: "update stamped set v = 1;\n", last: "update stamped set w = 1;\n"},
+			"select count(*)::text from stamped", "proven", nil}, ""},
+		{zzCase{"the day in a sequence, a server 12 hours west", crafted{zzForm: "create sequence s;\nselect setval('s', to_char(now(), 'YYYYMMDD')::bigint);\n"}, "select last_value::text from s", "stops", nil}, "Etc/GMT%2B12"},
+		{zzCase{"the day in a table without a key", crafted{zzForm: "create table dated (day date);\ninsert into dated values (current_date);\n"}, "", "stops", []string{"dated", "day date"}}, ""},
+		{zzCase{"a comment of PostgreSQL taken away", crafted{zzForm: "do $$ begin comment on function pg_catalog.now() is null; end $$;\n"}, "select coalesce(obj_description('pg_catalog.now()'::regprocedure, 'pg_proc'), 'none')", "stops", nil}, ""},
+		{zzCase{"a fixed time with its zone in a jsonb", crafted{zzForm: "create table late (id integer primary key, at jsonb);\ninsert into late values (1, to_jsonb(timestamptz '2026-01-01 00:00+00'));\n"}, "", "stops", []string{"late.at"}}, ""},
+		{zzCase{"a fixed time with its zone in a text", crafted{zzForm: "create table late (id integer primary key, at text);\ninsert into late values (1, timestamptz '2026-01-01 00:00+00');\n"}, "", "stops", []string{"late.at"}}, ""},
+		{zzCase{"a fixed time with its zone in a day", crafted{zzForm: "create table late (id integer primary key, at date);\ninsert into late values (1, timestamptz '2026-01-01 00:00+00');\n"}, "", "stops", []string{"late.at"}}, ""},
+		{zzCase{"an offset of 200 ms in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '200 milliseconds');\n"}, "", "stops", []string{"late.at"}}, ""},
+		{zzCase{"an offset of 400 ms in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '400 milliseconds');\n"}, "", "stops", []string{"late.at"}}, ""},
+		{zzCase{"an offset of 800 ms in the last file", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '800 milliseconds');\n"}, "", "stops", []string{"late.at"}}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := newCutCheckout(t, row.files)
+			if row.zone != "" {
+				mark := "?"
+				if strings.Contains(c.server, "?") {
+					mark = "&"
+				}
+				c.server += mark + "options=-c%20timezone%3D" + row.zone
+			}
+			zzRun(t, c, c.set, row.zzCase)
+		})
+	}
+}
+
+func TestZZReaderRights(t *testing.T) {
+	kept := shipped
+	defer func() { shipped = kept }()
+	app := scratchRoles(t, testServer(t), "app")[0]
+	role := "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n"
+	two := "create function f() returns integer language sql as $q$ select 1 $q$;\ncreate function g() returns integer language sql as $q$ select 1 $q$;\n"
+	for _, row := range []struct{ name, revoke, held string }{
+		{"two functions, from public and a role", "revoke execute on function f(), g() from public, " + app, "revoke"},
+		{"two functions, from public alone", "revoke execute on function f(), g() from public", "revoke"},
+		{"two functions, in a block", "do $$ begin revoke execute on function f(), g() from public, " + app + "; end $$", "do $$"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			shipped = declarations{guards: []guard{{file: "20261201000001_role.up.sql", statements: []string{"do $$"}, role: app}},
+				dumped: []guard{{file: "20261201000003_revoke.up.sql", statements: []string{row.held}}}}
+			c := newCutCheckout(t, crafted{"20261201000001_role.up.sql": role, "20261201000002_objects.up.sql": two, "20261201000003_revoke.up.sql": row.revoke + ";\n", zzForm: "do $$ begin drop function f(); end $$;\n"})
+			zzRun(t, c, c.set, zzCase{name: row.name, want: "proven", says: []string{"are left: public.g"}})
+		})
+	}
+}
