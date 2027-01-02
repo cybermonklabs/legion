@@ -69,7 +69,7 @@ var projectListV2SQL = projectV2Select + projectV2Visibility + projectV2Page
 var projectCountV2SQL = `select count(*) from projects p` + projectV2Visibility
 
 func (s *Server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
+	rows, err := s.StoreOf(r.Context()).Pool.Query(r.Context(), projectV2Query, key, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ type PatchProjectV2Input struct {
 
 func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	project, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key)
+	project, err := s.LoadProject(r.Context(), s.StoreOf(r.Context()).Pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

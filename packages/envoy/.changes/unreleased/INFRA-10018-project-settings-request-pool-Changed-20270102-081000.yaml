@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The settings of a project are changed on the server's request pool: `PUT /api/v1/projects/{key}/default-assignee` and `/default-repository`, `PUT` and `DELETE /api/v1/projects/{key}/proven-sessions`, and `PATCH /api/v2/projects/{key}`. The database stores who made each change beside its event, and no answer of these five changes. `GET /api/v2/settings/new-issue` reads what its caller sees in the same moment as it asks whether they see the agent that the setting names.
+time: 2027-01-02T08:10:00Z
+custom:
+  Issue: INFRA-10018

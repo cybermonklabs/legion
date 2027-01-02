@@ -55,14 +55,16 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	if set.Session == "" {
 		return set, nil
 	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || access.SeesEveryRow(viewer) {
-		return set, err
-	}
 	var seen bool
 	stop := core.AuthTimeOf(ctx).Span()
-	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"), set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if seen = access.SeesEveryRow(viewer); err != nil || seen {
+			return err
+		}
+		return store.AsOwnerIn(ctx, tx, store.OwnerReadsAccess, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `select `+newIssueSessionShown("$1::text", "$2"), set.Session, access.VisibilityArgument(viewer)).Scan(&seen)
+		})
 	})
 	stop()
 	if err != nil {

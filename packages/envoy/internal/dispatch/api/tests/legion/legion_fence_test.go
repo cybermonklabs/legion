@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -1567,6 +1568,8 @@ func newFenceRowsRig(t *testing.T, options testserver.TestServerOptions) (*fence
 	t.Helper()
 	memory := filestest.NewMemory()
 	options.Settle, options.Files = time.Hour, memory
+	roles := &storetest.RequestRoles{}
+	options.Register = testserver.BesideRequests(t, func() *storetest.RequestRoles { return roles }, storetest.RequestAsReleased, apptest.RegisterModules)
 	rig := newFenceRigOn(t, options)
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	return rig, memory

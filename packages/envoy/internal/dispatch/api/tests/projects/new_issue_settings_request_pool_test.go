@@ -70,8 +70,44 @@ func TestNewIssueSettingsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.BrokerTestProject)
 	}
 	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
-		read(state.Name, func(send func()) { state.RequireOwnerRules(t, path, send) })
+		read(state.Name, func(send func()) { state.RequireRole(t, path, send) })
 	})
 	storetest.HideFromRequests(t, rig.Database, "agent_sessions", "true")
 	read("agent_sessions is hidden from the role of requests", func(send func()) { send() })
+}
+
+// TestNewIssueSettingsHoldTheirSessionToTheGrantsOfItsOwnSnapshot takes the project of the named session from a reader after
+// the router has read what they see. The route reads that again in the snapshot in which it asks for the session, so the
+// reader gets the label alone, and a reader who still sees the project gets both.
+func TestNewIssueSettingsHoldTheirSessionToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	const path, session = "/api/v2/settings/new-issue", "ses-of-the-private-project"
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer: hook, Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+	})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	apitest.SeedExec(t, rig.Database, "the session's login", `insert into agent_sessions (id, person, target_project_keys) values ($1, $2, array[$3::text])`,
+		session, apitest.BrokerTestPerson, apitest.PrivateTestProject)
+	apitest.SeedExec(t, rig.Database, "the session's work", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.PrivateTestProject)
+	apitest.RequireTaken(t, "name the session", apitest.DispatchRequest(t, rig.Handler, http.MethodPut, path,
+		map[string]any{"label": "intake", "session": session}, apitest.BrokerTestPerson), http.StatusOK)
+	require := func(when, person, shown string) {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, person)
+		apitest.RequireTaken(t, person+" "+when, answer, http.StatusOK)
+		if got, want := apitest.DecodeBody[core.NewIssueSettings](t, answer), (core.NewIssueSettings{Label: "intake", Session: shown}); got != want {
+			t.Errorf("%s %s reads %+v, want %+v", person, when, got, want)
+		}
+	}
+	require("while the project is public", apitest.SnapshotReader, session)
+	hook.Act = func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) }
+	hook.Armed.Store(true)
+	require("who lost the project after the router's read", apitest.SnapshotReader, "")
+	if !hook.Ran.Load() {
+		t.Error("the read asked nothing of what its caller sees, so nothing was taken from them")
+	}
+	require("who still sees the project", apitest.BrokerTestPerson, session)
 }

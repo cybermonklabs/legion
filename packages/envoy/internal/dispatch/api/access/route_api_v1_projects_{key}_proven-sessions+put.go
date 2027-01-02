@@ -12,7 +12,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/proven-sessions",
 	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
-	Sight:   routing.SightProjectSettings,
+	Sight:   routing.SightProjectSettings, OnRequestPool: true,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"With it on, a role-holder publication needs a credential that proves legion-daemon:<project>, or " +
 		"legion-daemon:<P> of another project's daemon on a broker token that names P (403 ROLE_HOLDER_NOT_PROVEN " +
