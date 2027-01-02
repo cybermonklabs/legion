@@ -5,12 +5,12 @@ diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/i
  	st := &starting{list: list, work: work}
  	change := list.Entry.Change
  	switch {
--	case st.moved() && s.row.FromChange == change:
+-	case st.moved() && !s.movesBy(list):
 +	case st.moved() && s.row.Change == change:
  		return
  	case !st.moved() && look.FirstRowAt(nil, c.logID, list.asEntry(), 0).Lost:
  		return
-@@ -97,7 +97,7 @@
+@@ -101,7 +101,7 @@
  	entry := st.list.Entry
  	b := s.behind
  	switch {
