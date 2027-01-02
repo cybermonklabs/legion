@@ -9,7 +9,7 @@
 - The new gauge `envoy_dispatch_background_last_hold_ended_again_timestamp_seconds` holds the time of the newest stop that was at least the third in a row for one document or issue, labelled with the step. The settlement of a document, which `main` stops at limits of its own since #21100, sets it too: from its third stop in a row on. An alert of the deployment repository reads the gauge. Its pull request is linked on the issue.
 - The index of a document whose text differs from its newest version completes, where no save is due. It takes the version's own text. It changes neither the document nor its versions and asks. A block whose words neither the document nor the index holds has no row until the next version.
 - The index of a document completes also while people and agents keep editing it. A batch that has to read the document under the lock is followed by one of twice its size, as long as it was at least half full and held the lock for less than 0.63 s. The log names a document each 20 times that an edit overtook its index.
-- `envoy-dispatch migrate`, which opens parents of open issues again, tries 10 times, one second apart, where its step was stopped at the limit. If it still fails, its error names the issues.
+- `envoy-dispatch migrate`, which opens parents of open issues again, tries 10 times, one second apart, where its step was stopped at the limit. If it still fails, its error names the issues. The step takes its locks through the function that `main` has for the locks of an issue's write since #21768.
 - A turn that stood in the line for a lock and goes on to its next one now wakes each turn that may go because of that. `main` leaves that turn asleep until the next write or step ends.
 - The log names each document that holds more than 1,200 blocks that the issue tree lists, and the guide for agents says to split a document before a change of more than 1,600 of them.
 
@@ -19,7 +19,7 @@ The steps of the search windows build on the batches of #20243. `main` had remov
 
 `TestTwoObjectPassesAtOnceStateANodeAsOnePassDoes`, a test of `main`, waited until two passes stood in a lock of the database at once. A second pass now gives way outside the database first, so the test never went on. Each of its passes now has a pool of its own, as two processes have, and a short time to give way. The helper for that time needs the build tag `testhooks`, so the test's file has it now.
 
-**Proven by:** runs in Jobs with a real Postgres. The head is `{HEAD}`. The runs are at `{TESTED}` and at `5fd530127860598584404c572fd8c9935ccfe5bb`, its parent. {DELTA}
+**Proven by:** runs in Jobs with a real Postgres. The head is `{HEAD}`. A run that names no commit is at `{TESTED}`. A run's name holds the first characters of its commit. {DELTA}
 - The order of writes and batches, in run `{RUNORDER}`:
   - With two processes and four waiting writes, no write went after the next batch in 600 rounds. With one look at the free lock in place of two, a write did in 32 of 600. With 5 s for the whole pass, as the last head had it, three of the four writes did in each of 120 rounds (run `{RUNOLD}`).
   - `TestNoWriteOfAnotherProcessWaitsForTwoLaterBatchesOfAnItem`, `TestTheWritesThatWaitWhenAStepEndsGoBeforeTheStepsBehindIt` and `TestAStepGoesOnceItFoundTheLockOfAnotherProcessFreeTwoTimesInARow` pass 240 times each. Each fails once its rule is taken out.
@@ -38,8 +38,12 @@ The steps of the search windows build on the batches of #20243. `main` had remov
 - {LINKS}
 
 **Not proven:**
-- The check `c-lock-background` has no pass at this head. Its last full timed run is at `00bf10bb68ff5aa7d8946d44f098e7a15da62081`, on a Xeon 8481C with 6.3 million rows in `graph_tuples`, a twelfth of production's 78.7 million (run `20270101T164757Z-00bf10bb68ff-ebd7`). One row was above the check's 2.5 s: the pass that indexes 1,900 paragraphs in place of 1,900 that were full of links held the lock for 2.74, 2.98 and 2.97 s. This head changes that row, because the pass now looks up only the links without a node. No time here was measured with production's rows. The timed rows run at this head beside `main` on a database with production's number of rows, and the numbers go on the issue.
+- The check `c-lock-background` has no pass at this head yet. All its timed rows run at this head once the pull request is pushed, on a database with production's number of rows, and the numbers go on the issue. So far only row 5b ran there, at `246512bf34f11bb8c5cd831747a0cea70cf29f54` beside `main` at `0c6e1552b69586ae9292868d424eb6f96ba8ee7e`, on an AMD EPYC 9B14 with 82.0 million rows in `graph_tuples`, three runs each. The longest holds of the pass that indexes 1,900 paragraphs in place of 1,900 others:
+  - 22,800 links, about twice as many as production's largest document has: 1.13, 1.16 and 0.93 s. `main`: 1.34, 1.23 and 1.18 s. The limit of the check is 2.5 s.
+  - 98,800 links, the most that a document of that size can hold: 2.59, 1.52 and 1.72 s. `main`: 2.81, 2.07 and 2.35 s. The limit is R12's 5 s.
+- In the first of those runs with 98,800 links, one read of `block_refs` took 1.87 s, where the batches before it needed about 0.1 s. `main` has the same at the same place. The table has two indexes that begin with the document, and Postgres may change to the one that is not in its cache yet. That is a guess.
 - Writes that keep one issue busy for longer than 5 s without a pause do not hold a batch back for longer than that.
+- A write can wait longer than one try of a step where its own last try found a lock busy, and a step between it and that lock waits for another write. It goes once that lock is free. `main` has this too, and letting the write pass the step did not make such waits fewer (12 of 160,000 plays each way).
 
 ## Contract change census
 

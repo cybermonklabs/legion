@@ -50,3 +50,4 @@
 - main's row 5b (jobs/tenfold4.log, command 6f222876): longest hold 2.811 s (1,900 paragraphs full of links, run 1, hold 47 of 103; 2.029 s of it read block_refs, a cold read), 2.07 and 2.35 s in runs 2 and 3; 103 holds, 84 to 95 s.
 - 160,000 plays (jobs/model58b.log, jobs/state60.log): 11 over a limit, none a lost wake. 8598, 35396, 84683: a step that tried goes behind later writes, which wait for long work (the model excuses this only by number). 38429, 78958, 13x: seed 4798's kind (write in line for a busy lock, a step between). 46321: a write that found its row busy goes behind a step that waits for work. All rules of main.
 - #22017: conflicts solved in e61m (turn_order.go, turn_passing_test.go) against its head 33de1ce1.
+- 05:12Z: Git was slow because 8,780 pack files stood outside the multi-pack index. `git --git-dir=<common dir> multi-pack-index write` (40 s) repairs it: an object lookup fell from 30 s to 0.9 s.
