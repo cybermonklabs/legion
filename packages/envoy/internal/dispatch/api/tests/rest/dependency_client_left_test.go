@@ -84,7 +84,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 	}
 	pods := func(bindings map[string]podview.Binding) serving {
 		return func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
-			deps.Envoy, deps.PodView = testserver.DirectoryAt(t, apitest.PodsListener(t)), podsReadFrom{held, bindings}
+			deps.Envoy, deps.PodView = apitest.PodsListener(t).Direct(), podsReadFrom{held, bindings}
 			return route(http.MethodGet, "/api/v2/agents/pods?id=pod", nil)(t, deps, held)
 		}
 	}
@@ -93,9 +93,9 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 		deps.Identity = apitest.HeaderIdentity(deps.Store)
 		return route(http.MethodGet, "/api/v2/issues?claim=takeable", nil)(t, deps, held)
 	}
-	move := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
+	move := func(t *testing.T, deps core.Deps, _ string) (http.Handler, *http.Request) {
 		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-			Envoy: held, EnvoyDirectory: func(*envoy.Client) envoy.Directory { return deps.Envoy }, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
+			EnvoyDirectory: deps.Envoy, Oidc: deps.OIDC, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}, Logger: deps.Logger,
 		})
 		box := testserver.NewBrokerCaller(t)
 		answer := apitest.PersonScopedTokenAnswer(box.Jkt)

@@ -15,7 +15,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -32,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -80,92 +77,58 @@ func (s *toldRoleSender) requests() []rolesend.Request {
 type holderReads struct {
 	*envoytest.Envoy
 
-	mu     sync.Mutex
-	answer http.HandlerFunc
-	epoch  uint64
+	mu   sync.Mutex
+	fail error
+}
+
+// holderRead is what a read of the role's holder answers: nobody holds it where session is empty.
+type holderRead struct {
+	session string
+	modes   []string
+	epoch   uint64
+	fail    error
+}
+
+var (
+	nobodyHolds = holderRead{}
+	readFails   = holderRead{fail: context.DeadlineExceeded}
+)
+
+func holds(session string, modes ...string) holderRead {
+	return holderRead{session: session, modes: modes, epoch: 1}
+}
+
+func (r holderRead) at(epoch uint64) holderRead {
+	r.epoch = epoch
+	return r
 }
 
 func newHolderReads(t *testing.T) *holderReads {
 	t.Helper()
-	reads := &holderReads{Envoy: envoytest.New(t), answer: nobodyHolds}
+	reads := &holderReads{Envoy: envoytest.New(t)}
 	reads.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskStore {
+		switch call.Ask {
+		case envoytest.AskResolve, envoytest.AskStore:
 			t.Errorf("Envoy was asked %s, want no message to a role sent past the role service", call)
+		case envoytest.AskRole:
+			reads.mu.Lock()
+			defer reads.mu.Unlock()
+			return reads.fail
 		}
 		return nil
-	})
-	reads.AnswerEachRole(func(w http.ResponseWriter, r *http.Request) {
-		reads.mu.Lock()
-		answer := reads.answer
-		reads.mu.Unlock()
-		answer(w, r)
 	})
 	return reads
 }
 
-func (r *holderReads) set(answer http.HandlerFunc) { r.setAt(answer, 1) }
-
-func (r *holderReads) setAt(answer http.HandlerFunc, epoch uint64) {
+func (r *holderReads) set(read holderRead) {
+	if read.session != "" {
+		r.Set(envoytest.Live(read.session, "Holder", read.modes...))
+	}
+	r.HoldAt(servedRole, read.session, read.epoch)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.answer, r.epoch = answer, epoch
+	r.fail = read.fail
 }
-
-func (r *holderReads) lease(role string) (lease native.RoleLeaseRead, err error) {
-	r.mu.Lock()
-	answer, epoch := r.answer, r.epoch
-	r.mu.Unlock()
-	defer func() {
-		if recover() != nil {
-			err = context.DeadlineExceeded
-		}
-	}()
-	response := httptest.NewRecorder()
-	answer(response, httptest.NewRequest(http.MethodGet, "/v1/roles/"+role, nil))
-	switch response.Code {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		return native.RoleLeaseRead{Result: native.LeaseResultNoLease}, nil
-	default:
-		return lease, context.DeadlineExceeded
-	}
-	var held listenerwire.RoleHolder
-	told := struct {
-		HolderEpoch *uint64 `json:"holder_epoch"`
-	}{&epoch}
-	if err := errors.Join(json.Unmarshal(response.Body.Bytes(), &held), json.Unmarshal(response.Body.Bytes(), &told)); err != nil {
-		return lease, err
-	}
-	return native.RoleLeaseRead{
-		Result: native.LeaseResultLease, HolderEpoch: *told.HolderEpoch, Holder: &native.RoleLeaseHolder{Session: held.Holder, HolderState: native.HolderLive},
-	}, nil
-}
-
-func (r *holderReads) reader(t *testing.T) *envoy.RoleReader {
-	t.Helper()
-	caller, err := envoy.NewRoleCaller("test-machine")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return envoy.NewRoleReader(caller, apitest.EnvoyRoles(r.lease), clock.Real(), slog.New(slog.DiscardHandler))
-}
-
-func nobodyHolds(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte(`{"error":"no holder for role ` + servedRole + `","reason":"unclaimed"}`))
-}
-
-func readFails(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusInternalServerError)
-	_, _ = w.Write([]byte(`{"error":"the role store does not answer"}`))
-}
-
-func readUnavailable(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte(`{"error":"the role store is away"}`))
-}
-
-func readGetsNoAnswer(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 type roleSendRig struct {
 	handler  http.Handler
@@ -176,26 +139,20 @@ type roleSendRig struct {
 	reads    *holderReads
 	sender   *toldRoleSender
 	older    []string
-	listens  bool
 }
 
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
 	input := testserver.TestServerOptions{
-		Envoy: rig.reads.Envoy, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true, RoleHolders: rig.reads.reader(t),
+		Envoy: rig.reads.Envoy, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender,
 	}
 	for _, option := range options {
 		option(&input)
 	}
 	var deps core.Deps
 	rig.handler, rig.database, deps, rig.served = testserver.NewRegisteredTestServer(t, input)
-	rig.listens = !input.RolesAtService
-	t.Cleanup(func() {
-		if !rig.listens {
-			storetest.RequireEpochOfEachRoleSession(t, rig.database, rig.older...)
-		}
-	})
+	t.Cleanup(func() { storetest.RequireEpochOfEachRoleSession(t, rig.database, rig.older...) })
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
@@ -204,7 +161,7 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 // newSplitRoleSendRig is a rig whose API is served by a process that relays nothing and has no RoleSender.
 func newSplitRoleSendRig(t *testing.T) *roleSendRig {
 	t.Helper()
-	rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender = nil })
+	rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender, input.NoRoleSender = nil, true })
 	relays := *api.ServerDepsForTest(rig.server)
 	relays.RoleSender = rig.sender
 	rig.server = testserver.DirectServer(relays)
@@ -335,8 +292,8 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	}, map[string]string{servedRole: joiner.Token})
 	listened, roles := apitest.NewListenerLog(listener.Envoy), &toldRoleSender{}
 	deps := (*api.ServerDepsForTest(f.Served))
-	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.Envoy)))
-	deps.RoleSender, deps.RolesAtService = roles, true
+	deps.Envoy = listener.Direct()
+	deps.RoleSender, deps.RoleHolders = roles, listener.Roles(nil)
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
 		name, target, addressee, state string
@@ -379,16 +336,6 @@ const (
 func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 	t.Parallel()
 	const notStored = "envoy listener: listener returned 504: role " + servedRole + ": event e was not stored for its holder " + roleHolder + " within 5s (delivery_failed)"
-	atListener := func(capability string) func(t *testing.T) *roleSendRig {
-		return func(t *testing.T) *roleSendRig {
-			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
-				roleHolder: {Title: "Holder", Capabilities: []string{capability}},
-			}, map[string]string{servedRole: roleHolder})
-			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
-				input.Envoy, input.RoleSender, input.RolesAtService, input.RoleHolders = listener.Envoy, nil, false, nil
-			})
-		}
-	}
 	for _, row := range []struct {
 		name    string
 		triedIn any
@@ -402,8 +349,11 @@ func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
 			return rig
 		}, rolesend.Words(rolesend.ForbiddenMode)},
-		{"the listener's holder lacks the mode after a try that was cut off", "1 minute", "", atListener("aside"), rolesend.Words(rolesend.ForbiddenMode)},
-		{"the limit passes after an answer that names the holder", "73 hours", notStored, atListener("steer"), toTheLog},
+		{"the limit passes after an answer that names the holder", "73 hours", notStored, func(t *testing.T) *roleSendRig {
+			rig := newRoleSendRig(t)
+			rig.reads.set(holds(roleHolder, "steer"))
+			return rig
+		}, toTheLog},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -444,7 +394,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			for _, row := range []struct {
 				name    string
-				read    http.HandlerFunc
+				read    holderRead
 				answers []rolesend.Answer
 				want    recordedAttempt
 				waits   string
@@ -461,10 +411,10 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				{"stored, for a role that nobody holds", nobodyHolds,
 					[]rolesend.Answer{{Outcome: rolesend.Stored, EventID: "stored-first"}},
 					recordedAttempt{state: "queued", envelope: "stored-first"}, ""},
-				{"delivered, after a read of the holder that answers 500", readFails,
+				{"delivered, after a read of the holder that failed", readFails,
 					[]rolesend.Answer{{Outcome: rolesend.Delivered, EventID: "stored-first", Holder: other}},
 					recordedAttempt{state: "sent", session: other, envelope: "stored-first"}, ""},
-				{"delivered, after a read of the holder that answers nothing", readGetsNoAnswer,
+				{"delivered, with no holder named, after a read that failed", readFails,
 					[]rolesend.Answer{{Outcome: rolesend.Delivered, EventID: "stored-first"}},
 					recordedAttempt{state: "sent", envelope: "stored-first"}, ""},
 				{"delivered, to a holder that does not advertise the mode", holds(holder, "aside"),
@@ -847,7 +797,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 		for _, kind := range kinds {
 			for _, row := range []struct {
 				name                  string
-				firstRead, secondRead http.HandlerFunc
+				firstRead, secondRead holderRead
 				crash                 bool
 			}{
 				{"held", holds(first, "steer"), holds(first, "steer"), false},

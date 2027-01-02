@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,8 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 )
 
 // Neither route validation nor a role's name bounds an addressee's length, and a stored follower can
@@ -169,8 +168,7 @@ type longRoles struct {
 	issue    string
 	// held resolves every role to one live holder, and unheld to none that lives.
 	held, unheld outbox.Deps
-	claims       *roleresolutiontest.Registry
-	sessions     *roleresolutiontest.SessionRegistry
+	unheldBy     *envoytest.Envoy
 }
 
 func newLongRoles(t *testing.T) *longRoles {
@@ -190,26 +188,13 @@ func newLongRoles(t *testing.T) *longRoles {
 		Undelivered: api.ServerBackgroundForTest(served).Undelivered,
 	}
 	rig.unheld = rig.held
-	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
-	rig.unheld.RoleHolders, rig.unheld.Sessions = holders, holders
-	conn := testnats.Connect(t, url)
-	envoybustest.Fixture(conn)
-	rig.claims = roleresolutiontest.OpenRoleRegistry(t, conn)
-	rig.sessions = roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(func() time.Time {
-		return time.Now().Add(-roleresolution.GoneHorizon - time.Minute)
-	}))
+	rig.unheldBy = envoytest.New(t)
+	rig.unheld.RoleHolders, rig.unheld.Sessions = rig.unheldBy.Roles(nil), rig.unheldBy.Direct()
 	return rig
 }
 
-func (rig *longRoles) claimForAGoneHolder(t *testing.T, role string) {
-	t.Helper()
-	const holder = "long-role-holder-gone"
-	if _, _, err := rig.claims.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim the role of %d bytes: %v", len(role), err)
-	}
-	if err := rig.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register the role's holder as gone: %v", err)
-	}
+func (rig *longRoles) claimForAGoneHolder(role string) {
+	rig.unheldBy.Hold(role, "long-role-holder-gone")
 }
 
 func (rig *longRoles) routeTo(t *testing.T, role string) {
@@ -393,7 +378,7 @@ func TestALongRoleGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	}
 
 	long, other := apitest.RandText(3000), "the-next-role"
-	rig.claimForAGoneHolder(t, long)
+	rig.claimForAGoneHolder(long)
 	rig.routeTo(t, long)
 	persons, agents := rig.Comment(t), rig.childAdded(t)
 	rig.Publish(t, rig.unheld, persons, agents)

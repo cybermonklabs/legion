@@ -882,7 +882,7 @@ func TestALegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T) {
 	listener := envoytest.New(t, stopped)
 	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Envoy:             listener,
+		Envoy:                listener,
 		Oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, apitest.ServiceTokenAudience),
 		SessionMoveConsumers: []core.ServiceSubject{watch},
 		SessionMoveLegacy:    core.SessionMoveLegacy{Watch: watch, Account: legacyAccount},

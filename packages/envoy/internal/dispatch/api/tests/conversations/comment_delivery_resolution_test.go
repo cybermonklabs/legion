@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -287,84 +286,6 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("the recipient's reply after an outage-failed recheck: status=%d body=%s", reply.Code, reply.Body.String())
-	}
-}
-
-// TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply: a role mention's attempt
-// is already pinned to the session that held the role when it was resolved, and it is sent again
-// after the role has since moved to a different holder while that pinned session is briefly
-// unreachable, so the resend's recheck of the pin fails without ever consulting the role.
-// recordCommentIntentResolution must keep the original recipient (commentRelay.prepare: a resumed
-// attempt keeps its recipient, and only whether that recipient can still receive the mode is
-// re-derived) rather than treat a failed recheck as grounds to re-resolve the role and hand the
-// attempt to whoever holds it now: the original recipient is who the listener's key names. The
-// role's new holder, live, may answer an attempt sent for the role (lookUpRoleHolderReply), and
-// since the original recipient answered first, its reply is the attempt's reply and the new
-// holder's is answered with it.
-//
-// The recheck's "no live session" is a listener take-over's answer, which the relay tries again
-// through the take-over window before it settles: the server runs on a fake clock the test moves
-// through each backoff of that window, and the stand-in counts every call it serves, so no move
-// cuts one short. Every other request is answered at once, with the fake standing still.
-func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.New(time.Now())
-	var calls apitest.ListenerCalls
-	calls.On(clock)
-	listener := reviewedByS1(t, &calls)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clock)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Role mention outlives a listener outage", "before")
-	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("set reviewer route: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Keep this holder through an outage.", "mentions": []map[string]any{{"target": "role:reviewer"}},
-	}))
-	testserver.SettledCommentDeliveries(t, database, comment.ID)
-
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = now() - interval '5 minutes'
-		where comment_id = $1 and target = 'role:reviewer' and attempt = 1
-	`, comment.ID); err != nil {
-		t.Fatalf("strand attempt 1 pinned to s1: %v", err)
-	}
-
-	listener.Hold("reviewer", "s2")
-	listener.Forget("s1")
-	before := roleMentionSince(listener, roleMentionSeen{})
-	apitest.StrandIntentsOf(t, database, comment.ID)
-	testserver.AgeAttemptPastTheRoleHolderWait(t, database, "comment_deliveries", "comment_id", comment.ID)
-	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
-	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
-	if len(settled) != 1 || settled[0].Attempt != 1 || settled[0].State != "failed" ||
-		settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
-		t.Fatalf("attempt settled during the outage = %#v, want the pin on s1 kept", settled)
-	}
-	if seen := roleMentionSince(listener, before); seen.lookups != 0 || seen.sessionReads < 1 || len(seen.sent) != 0 {
-		t.Fatalf("resend during the outage = lookups:%d session reads:%d sends:%#v, want the pin rechecked directly on each try and no send attempted",
-			seen.lookups, seen.sessionReads, seen.sent)
-	}
-
-	row := apitest.CommentAttemptRow(t, database, comment.ID, "role:reviewer", 1)
-	if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, "role:reviewer", 1); receipts != "sent///s1 | "+row {
-		t.Fatalf("attempt 1 receipts = %q, want the creation receipt and the one %q the outage settle owes", receipts, row)
-	}
-
-	original := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
-		"target": "role:reviewer", "body": "It reached me before the outage.",
-	})
-	if original.Code != http.StatusCreated {
-		t.Fatalf("the original holder's reply after the outage: status=%d body=%s", original.Code, original.Body.String())
-	}
-	first := apitest.DecodeBody[apitest.MentionedCommentRead](t, original)
-	second := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+comment.ID+"/replies", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1,
-		"target": "role:reviewer", "body": "I hold the role now.",
-	})
-	if second.Code != http.StatusOK || apitest.DecodeBody[apitest.MentionedCommentRead](t, second).ID != first.ID {
-		t.Fatalf("the new holder's reply after the first: status=%d body=%s, want 200 with the first reply %s", second.Code, second.Body.String(), first.ID)
 	}
 }
 

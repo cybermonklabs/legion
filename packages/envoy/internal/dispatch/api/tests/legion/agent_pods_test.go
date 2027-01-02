@@ -45,7 +45,7 @@ func podsHandler(t *testing.T, stand *envoytest.Envoy, reader core.PodReader) ht
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       testserver.DirectoryAt(t, stand),
+		Envoy:       stand.Direct(),
 		PodView:     reader,
 	}
 	mux := http.NewServeMux()

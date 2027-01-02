@@ -121,7 +121,7 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		GithubAPIBase:         githubBase,
 		Identity:              &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(raw), LoginField: apitest.DrivePerson, PrincipalField: apitest.DrivePrincipal},
 		GithubOAuth:           githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
-		Envoy:              testserver.DriveListener(t, sessions, interests),
+		Envoy:                 testserver.DriveListener(t, sessions, interests),
 		MergeWindowRepos:      windowRepos,
 		MergeWindowQueueCaps:  windowCaps,
 		CiStamps:              testserver.StampedCIStamps{},

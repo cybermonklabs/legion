@@ -83,7 +83,7 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 	lifetime, endLifetime := context.WithCancel(t.Context())
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		Envoy:      listener.Envoy, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
+		Envoy:         listener.Envoy, EnvoyTimeout: 2 * time.Second, Clock: options.Clock, Settle: options.Settle, Relay: true,
 		defineBound: options.DefineBound, Logger: options.Logger, BuildCommit: options.BuildCommit,
 		TestHooks:       options.TestHooks,
 		Lifetime:        lifetime,

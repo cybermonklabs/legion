@@ -2762,7 +2762,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 	stand := streamFakeListener(t, roster)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    sentDB,
-		Envoy: stand,
+		Envoy:    stand,
 		Identity: apitest.HeaderIdentity(sentDB),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun
@@ -2980,7 +2980,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	stand := streamFakeListener(t, roster)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    sentDB,
-		Envoy: stand,
+		Envoy:    stand,
 		Identity: apitest.HeaderIdentity(sentDB),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
@@ -3242,7 +3242,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:    database,
 		Tracer:   trace,
-		Envoy: stand,
+		Envoy:    stand,
 		Identity: apitest.HeaderIdentity(database),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun, apitest.PastTheRun

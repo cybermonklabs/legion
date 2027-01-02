@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -42,8 +41,8 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	centralWatch := central.Mint(t, centralKey, central.Claims(testLegacyWatch, audience))
 	wrongSubject := central.Mint(t, centralKey, central.Claims(testAlternateWatch, audience))
 	wrongIssuer := other.Mint(t, otherKey, other.Claims(testLegacyWatch, audience))
-	issuers := "central=" + central() + ",other=" + other()
-	verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central()}, {Name: "other", URL: other()}}, audience)
+	issuers := "central=" + central.URL() + ",other=" + other.URL()
+	verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()}}, audience)
 	database := storetest.Open(t)
 	envoy := envoytest.New(t)
 	var stoppedReads atomic.Int32
@@ -62,44 +61,20 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		}
 		return nil
 	})
-	type registryResponse struct {
-		status int
-		id     string
-		body   string
-	}
-	var listenerAnswer atomic.Pointer[registryResponse]
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test-dispatch-listener" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		answer := listenerAnswer.Load()
-		if r.URL.Query().Get("view") != "stopped-move-registration" || r.URL.Path != "/v1/registry/"+answer.id {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(answer.status)
-		_, _ = io.WriteString(w, answer.body)
-	}))
-	t.Cleanup(listener.Close)
-	config := func(enabled bool, envoyURL string) bootConfig {
+	config := func(enabled bool) bootConfig {
 		t.Helper()
 		settings := map[string]string{
 			"DISPATCH_OIDC_ISSUER":            issuers,
 			"DISPATCH_OIDC_AUDIENCE":          audience,
 			"DISPATCH_SESSION_MOVE_CONSUMERS": testLegacyWatch + "=central " + testLegacyWatch + "=other " + testAlternateWatch + "=central",
-			"ENVOY_URL":                       envoyURL,
-			"ENVOY_TOKEN":                     "test-dispatch-listener",
 		}
 		if enabled {
 			settings[legacyWatchSetting], settings[legacyAccountSetting] = testLegacyWatch+"=central", testLegacyAccount
 		}
 		return resolveWith(t, settings)
 	}
-	options := routes.AppContextOptions{Store: database, OIDC: verifier, EnvoyDirectory: envoy.Directory(nil)}
-	handler := routerFor(t, config(true, envoy), options)
-	handlerAtListener := routerFor(t, config(true, listener.URL), routes.AppContextOptions{Store: database, OIDC: verifier})
+	options := routes.AppContextOptions{Store: database, OIDC: verifier, EnvoyDirectory: envoy.Direct()}
+	handler := routerFor(t, config(true), options)
 	assign := func(t *testing.T, handler http.Handler, body map[string]string, token string) *httptest.ResponseRecorder {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -173,13 +148,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 		{name: "listener returns wrong session", registryProblem: "session", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "no stopped record", registryProblem: "missing", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "registry unavailable", registryProblem: "unavailable", status: 503, code: "ENVOY_UNAVAILABLE"},
-		{name: "old listener response", registryProblem: "old", status: 503, code: "ENVOY_UNAVAILABLE"},
-		{name: "missing principal", registryProblem: "principal", status: 503, code: "ENVOY_UNAVAILABLE"},
-		{name: "missing key", registryProblem: "key", status: 503, code: "ENVOY_UNAVAILABLE"},
-		{name: "null key", registryProblem: "null", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "source still registered", registryProblem: "registered", status: 409, code: "SESSION_MOVE_SOURCE_REGISTERED"},
-		{name: "conflict without the listener's code", registryProblem: "uncoded conflict", status: 503, code: "ENVOY_UNAVAILABLE"},
-		{name: "earlier listener's 404 for a source still registered", registryProblem: "earlier registered", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "malformed key", principal: testLegacyPrincipal, key: " ", status: 503, code: "ENVOY_UNAVAILABLE"},
 		{name: "untagged record has a key", key: testLegacyThumbprint, status: 403, code: "NOT_AUTHOR"},
 		{name: "person registration", principal: "person:" + testLegacyPerson, status: 403, code: "NOT_AUTHOR"},
@@ -200,7 +169,6 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 				}
 			}
 			source := stopped(id, tc.principal, tc.key)
-			var atListener *registryResponse
 			switch tc.registryProblem {
 			case "session":
 				source.StoppedRegistration.SessionID = uids(95)
@@ -211,31 +179,14 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 				defer away.Store(false)
 			case "registered":
 				source = stillRegistered(id)
-			case "old":
-				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"person":%q}`, id, testLegacyPerson)}
-			case "principal":
-				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"key_thumbprint":""}`, id)}
-			case "key":
-				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"principal":""}`, id)}
-			case "null":
-				atListener = &registryResponse{200, id, fmt.Sprintf(`{"session_id":%q,"principal":"","key_thumbprint":null}`, id)}
-			case "uncoded conflict":
-				atListener = &registryResponse{409, id, `{"error":"the session still has a registration"}`}
-			case "earlier registered":
-				atListener = &registryResponse{404, id, `{"error":"the session still has a registration"}`}
 			}
 			envoy.Set(source)
-			asked := handler
-			if atListener != nil {
-				listenerAnswer.Store(atListener)
-				asked = handlerAtListener
-			}
 			if tc.wrongWatch == "issuer" {
 				token = wrongIssuer
 			} else if tc.wrongWatch == "subject" {
 				token = wrongSubject
 			}
-			assertResponse(t, assign(t, asked, body, token), tc.status, tc.code)
+			assertResponse(t, assign(t, handler, body, token), tc.status, tc.code)
 			assertAbsent(t, target)
 		})
 	}
@@ -278,7 +229,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 			if len(receipt) != 5+extra || stoppedReads.Load() != before+1 {
 				t.Fatalf("receipt %s after %d leader reads, want %d fields and one read", first.Body.String(), stoppedReads.Load()-before, 5+extra)
 			}
-			restarted := routerFor(t, config(true, envoy), options)
+			restarted := routerFor(t, config(true), options)
 			body["generation"] = testLegacyGeneration
 			envoy.Set(stopped(id, "person:"+testLegacyPerson, testLegacyThumbprint))
 			defer away.Store(false)
@@ -331,7 +282,7 @@ func TestLegacySessionMoveAssign(t *testing.T) {
 	t.Run("disabled legacy mode", func(t *testing.T) {
 		id, target := uids(56), uids(57)
 		envoy.Set(stopped(id, "", ""))
-		disabled := routerFor(t, config(false, envoy), options)
+		disabled := routerFor(t, config(false), options)
 		assertResponse(t, assign(t, disabled, input(id, target), centralWatch), 403, "SESSION_MOVE_CONSUMER_REQUIRED")
 		assertAbsent(t, target)
 	})

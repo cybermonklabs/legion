@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1703,9 +1704,9 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 
 	sent := &storetest.SentStatements{}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		Store:    storetest.SentStore(t, database, sent),
+		Store: storetest.SentStore(t, database, sent),
 		Envoy: stand,
-		Clock:    clocktest.Held(),
+		Clock: clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(rig.Served))) = 0, 0
 

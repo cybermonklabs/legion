@@ -11,8 +11,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -41,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topicmatch"
 )
 
@@ -75,10 +72,14 @@ func (f *recipientFixture) follow(interests map[string][]string) {
 }
 
 func (f *recipientFixture) answer(ctx context.Context, call envoytest.Call) error {
+	f.mu.Lock()
 	if call.Ask != envoytest.AskFollows {
+		defer f.mu.Unlock()
+		if call.Ask == envoytest.AskRole && f.rolesUnavailable {
+			return envoytest.Unavailable("the role service is away")
+		}
 		return nil
 	}
-	f.mu.Lock()
 	observe, hold, unanswered := f.observeInterests, f.holdInterests, f.unanswered
 	f.mu.Unlock()
 	if observe != nil {
@@ -96,24 +97,12 @@ func (f *recipientFixture) answer(ctx context.Context, call envoytest.Call) erro
 	return ctx.Err()
 }
 
-func (f *recipientFixture) roleHolder(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.rolesUnavailable {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
-	envoytest.WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{
-		Role: strings.TrimPrefix(r.URL.Path, "/v1/roles/"), Holder: "recipient", HolderState: listenerwire.ResolvedLive, Capabilities: []string{"btw", "aside", "steer"},
-	})
-}
-
 func newRecipientFixture(t *testing.T) *recipientFixture {
 	t.Helper()
 	f := &recipientFixture{db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{}}
 	f.listener = envoytest.New(t, envoytest.Live("recipient", "Receiver", "btw", "aside", "steer"))
 	f.listener.Before(f.answer)
-	f.listener.AnswerEachRole(f.roleHolder)
+	f.listener.Hold("reviewer", "recipient")
 	people := peoplestore.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
 	for _, login := range []string{"alice", "bob"} {
 		if err := people.Record(t.Context(), login); err != nil {
@@ -130,14 +119,9 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listenerToken := filepath.Join(t.TempDir(), "listener-token")
-	if err := os.WriteFile(listenerToken, []byte("synthetic-listener-identity"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
-		AgentTokens: tokens, ServerURL: "https://dispatch.example", Envoy: f.listener,
-		EnvoyAccountTokenFile:  listenerToken,
+		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyDirectory: f.listener.Direct(),
 		ListenerTakeoverWindow: time.Millisecond,
 		ResolveWriteDestinations: func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 			f.mu.Lock()

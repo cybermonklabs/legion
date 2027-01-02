@@ -6,13 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -28,9 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func holdPlantedRefusal(t *testing.T, logged *apitest.LogBuffer, route core.ApiRouteForTest, canary, message string, code apicode.Code,
@@ -69,16 +66,10 @@ func holdPlantedRefusal(t *testing.T, logged *apitest.LogBuffer, route core.ApiR
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAListenerFailureOfARoleHolderLookupNamesNoneOfItsWords(t *testing.T) {
 	const canary = "ghs_" + "canaryOfTheListenersFailure"
-	var asked atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		asked.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		fmt.Fprintf(w, `{"error":%q}`, canary)
-	}))
-	testcleanup.Add(t, listener.Close)
+	stand := envoytest.New(t)
+	stand.Before(func(context.Context, envoytest.Call) error { return envoytest.Unavailable(canary) })
 	logged := apitest.CaptureDebugLog(t)
-	s := testserver.DirectServer(core.Deps{Envoy: dispatchenvoy.New(listener.URL, dispatchenvoy.WithLogger(slog.New(slog.DiscardHandler)))})
+	s := testserver.DirectServer(core.Deps{Envoy: stand.Direct()})
 	actor := model.Actor{Kind: "session", ID: "session-replier"}
 	replaced := "session-replaced"
 	lookups := []struct {
@@ -106,12 +97,12 @@ func TestAListenerFailureOfARoleHolderLookupNamesNoneOfItsWords(t *testing.T) {
 		route := testserver.TableRoute(t, http.MethodGet+" "+pattern)
 		for _, lookup := range lookups {
 			t.Run(lookup.name+" on "+pattern, func(t *testing.T) {
-				before := asked.Load()
+				before := len(stand.Asked())
 				holdPlantedRefusal(t, logged, route, canary, lookup.message, apicode.EnvoyUnavailable, func(w http.ResponseWriter, r *http.Request) {
 					api.ServerWriteHandlerErrorForTest(s, w, r, lookup.lookup(r.Context()))
 				})
-				if asked.Load() == before {
-					t.Error("the lookup never asked the listener, so this held nothing")
+				if len(stand.Asked()) == before {
+					t.Error("the lookup never asked Envoy, so this held nothing")
 				}
 			})
 		}

@@ -442,7 +442,7 @@ func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v2/agents/states?id=ses-refused"
-	unconfigured := apitest.DispatchRequest(t, testserver.AgentsHandler(t, ""), http.MethodGet, target, nil, "alice")
+	unconfigured := apitest.DispatchRequest(t, testserver.AgentsHandler(t, nil), http.MethodGet, target, nil, "alice")
 	if unconfigured.Code != http.StatusServiceUnavailable || !strings.Contains(unconfigured.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Errorf("GET %s with no Envoy configured answered %d %s, want 503 ENVOY_UNAVAILABLE", target, unconfigured.Code, unconfigured.Body.String())
 	}

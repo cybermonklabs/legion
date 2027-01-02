@@ -243,7 +243,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	defer shutDown()
 	var handler http.Handler
 	var database *store.Store
-	pprof.Do(t.Context(), pprof.Labels("dispatch_test_listener", listener), func(context.Context) {
+	pprof.Do(t.Context(), pprof.Labels("dispatch_test_listener", t.Name()), func(context.Context) {
 		handler, database, _ = testserver.NewTestServer(t, testserver.TestServerOptions{
 			Envoy: listener, Lifetime: lifetime, Clock: clocktest.Held(), Relay: true,
 		})
@@ -265,7 +265,7 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 			t.Fatalf("the send answered %d %s at the signal, while the listener still held it", early.Code, early.Body)
 		default:
 		}
-		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", listener, "envoy.(*Direct).Send("), "\n\n")
+		sending := strings.Join(goroutinetest.Labelled("dispatch_test_listener", t.Name(), "envoy.(*Direct).Send("), "\n\n")
 		return sending, strings.Contains(sending, " [select")
 	})
 	close(release)

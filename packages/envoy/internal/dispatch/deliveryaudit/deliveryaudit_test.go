@@ -176,7 +176,7 @@ func newRig(t *testing.T) *rig {
 		Identity:               identity.HeaderIdentity{People: people},
 		AgentTokens:            tokens,
 		ServerURL:              "https://dispatch.example",
-		Envoy:               listener,
+		Envoy:                  listener,
 		EnvoyDirectory:         listener.Directory(nil),
 		EnvoyAccountTokenFile:  accountToken,
 		Docs:                   documents,

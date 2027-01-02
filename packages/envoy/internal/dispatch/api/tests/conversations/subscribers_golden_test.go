@@ -56,7 +56,7 @@ var subscriberRecordsSessions = []envoytest.Session{
 func newSubscriberRecords(t *testing.T) subscriberRecords {
 	t.Helper()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	issue := testserver.CreateTestIssue(t, bootstrap, "TEST", "Followed issue")
 	more := func(title string) string {
 		t.Helper()

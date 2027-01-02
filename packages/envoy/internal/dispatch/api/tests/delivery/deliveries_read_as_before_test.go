@@ -58,8 +58,6 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // so no mention's resolution decides the comment's other routes (mentions_decide_routes).
 //
 // Rows of that table this build cannot produce, and so this test does not hold:
-//   - a role_not_kept answer inside the role holder wait: the attempt stays pending for the
-//     role's next holder, which is no settled outcome to read (the row past the wait is held);
 //   - a transport failure that is a connection refused or reset, and an account token Dispatch
 //     could not present: the first's text names the stand-in's address and the operating
 //     system's words, which differ between runs, and every test server writes a live token file
@@ -151,14 +149,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	comment("a mention answered 400 by the listener", "session:s-other")
 
 	{
-		const name = "a role mention answered 404 role_not_kept past the role holder wait"
-		release := listener.HoldLookups(t, "role:mention-unkept")
-		id, _ := rig.Mention(t, name, "role:mention-unkept")
-		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.Database, "comment_deliveries", "comment_id", id)
-		release()
-		rows = append(rows, readAsBeforeRow{name: name, rig: rig, comment: id})
-	}
-	{
 		const name = "a mention whose comment was deleted before its send"
 		release := listener.HoldLookups(t, "session:s-comment-deleted")
 		id, _ := rig.Mention(t, name, "session:s-comment-deleted")
@@ -200,16 +190,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		"s-connected-only-stopped", map[string]any{"connected_only": true})
 	message("a direct message answered 400 by the listener", "s-other", nil)
 
-	{
-		const name = "a role message answered 404 role_not_kept past the role holder wait"
-		release := listener.HoldLookups(t, "role:message-unkept")
-		answered := rig.IssueMessageInBackground(t, name, "role:message-unkept")
-		id := rig.MessageWithFirstAttempt(t, name, false)
-		testserver.AgeAttemptPastTheRoleHolderWait(t, rig.Database, "comment_deliveries", "comment_id", id)
-		release()
-		rig.RequireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
-		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
-	}
 	{
 		const name = "an issue message deleted before its send"
 		release := listener.HoldLookups(t, "session:s-message-deleted")
@@ -463,7 +443,6 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a mention answered 403 for its delivery mode":                                                           {model.IntentFailed},
 		"a mention of a session that does not advertise its delivery mode":                                       {model.IntentFailed},
 		"a mention answered 400 by the listener":                                                                 {model.IntentFailed},
-		"a role mention answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
 		"a mention whose comment was deleted before its send":                                                    {model.IntentFailed},
 		"a mention's older attempt whose mention a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message answered 200 connected":                                                                {model.IntentSent},
@@ -482,7 +461,6 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a direct message to a session that does not advertise its delivery mode":                                {model.IntentFailed},
 		"a direct message asking for a running session answered 409 the session is stopped":                      {model.IntentFailed},
 		"a direct message answered 400 by the listener":                                                          {model.IntentFailed},
-		"a role message answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
 		"an issue message deleted before its send":                                                               {model.IntentFailed},
 		"a message's older attempt whose message a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},

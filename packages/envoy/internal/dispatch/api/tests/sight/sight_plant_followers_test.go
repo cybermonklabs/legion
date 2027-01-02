@@ -5,16 +5,15 @@ package sight_test
 import (
 	"context"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -24,23 +23,18 @@ const (
 	sightNobodysFollower         = "session-of-nobody-0001"
 )
 
-type sightRoleHolders struct {
-	roleresolution.Windows
-	f *routedrives.SightFixture
-}
+type sightRoleHolders struct{ f *routedrives.SightFixture }
 
-func (h sightRoleHolders) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
+func (h sightRoleHolders) Holder(_ context.Context, role string) (dispatchenvoy.RoleHolder, error) {
 	holder, _ := h.f.RoleHolders.Load(role)
-	session, _ := holder.(string)
-	return roleresolution.RoleClaim{HolderSessionID: session, ClaimedAt: time.Now().UnixMilli()}, nil
+	if session, _ := holder.(string); session != "" {
+		return dispatchenvoy.RoleHolder{SessionID: session}, nil
+	}
+	return dispatchenvoy.RoleHolder{}, dispatchenvoy.ErrNoRoleHolder
 }
 
-func (h sightRoleHolders) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SessionID: session, UpdatedAt: time.Now().UnixMilli(), Capabilities: []string{"aside", "btw", "steer"}}, nil
-}
-
-func (h sightRoleHolders) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
+func (h sightRoleHolders) Session(_ context.Context, session string) (dispatchenvoy.Session, error) {
+	return dispatchenvoy.Session{SessionID: session, State: dispatchenvoy.StateLive, Capabilities: []string{"aside", "btw", "steer"}}, nil
 }
 
 func nameSightRecipients(tour *testserver.RouteTour, f *routedrives.SightFixture) {

@@ -122,7 +122,7 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 		t.Run(fmt.Sprintf("the listener failing %v", failing), func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "Issue")
+			key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, nil), "TEST", "Issue")
 			listener := envoytest.New(t)
 			listener.Follow("planner", "notifications.dispatch.issue."+key+".>")
 			listener.Before(func(_ context.Context, call envoytest.Call) error {

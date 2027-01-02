@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -29,7 +30,7 @@ func AgentsHandlerWithStore(t *testing.T, stand *envoytest.Envoy, database *stor
 		Store:       database,
 		Identity:    apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		Envoy:       DirectoryAt(t, stand),
+		Envoy:       standInDirectory(stand),
 	}
 	mux := http.NewServeMux()
 	served := app.MountForTest(mux, t.Context(), deps)

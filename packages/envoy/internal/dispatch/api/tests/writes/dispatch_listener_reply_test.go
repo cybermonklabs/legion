@@ -170,35 +170,6 @@ func (rig *dispatchListenerReplyRig) requireReply(t *testing.T, message, id stri
 
 func TestDispatchReplyFollowsActualListenerDelivery(t *testing.T) {
 	t.Parallel()
-	t.Run("role changes before send", func(t *testing.T) {
-		rig := newDispatchListenerReplyRig(t)
-		const role, text = "reply-parity-role", "Current holder receives the kept issue message"
-		old, oldToken := rig.receiver(t, "ses_parity_role_old", "alice")
-		next, nextToken := rig.receiver(t, "ses_parity_role_next", "alice")
-		other, otherToken := rig.receiver(t, "ses_parity_role_other", "bob")
-		askListener(rig.claimRequest(t, old.ID, oldToken, role, "")).requireOK(t, "claim the generic role")
-		claim := rig.claimRequest(t, next.ID, nextToken, role, "")
-		claimed := make(chan listenerAnswer, 1)
-		rig.sends.beforeNextSend(func() { claimed <- askListener(claim) })
-		message, pinned := rig.message(t, "role:"+role, text)
-		testwait.Receive(t, "move the role between lookup and send", claimed).requireOK(t, "the new role claim")
-		if pinned != old.ID {
-			t.Fatalf("original attempt was pinned to %q, want %q before the role moved", pinned, old.ID)
-		}
-		frames := next.Heard(t, []string{text})
-		receivedOnce(t, next, role, frames, text)
-		if !strings.Contains(frames[text][0].Envelope.Payload, message) {
-			t.Fatalf("the role frame carries no original Dispatch message %s", message)
-		}
-		for _, negative := range []*listenerservertest.Session{old, other} {
-			if got := negative.Heard(t, nil, text)[text]; len(got) != 0 {
-				t.Errorf("%s received %d copies of the moved role message", negative.ID, len(got))
-			}
-		}
-		apitest.RequireTaken(t, "an unrelated session cannot reply", rig.v2Reply(t, message, other.ID, otherToken), http.StatusForbidden)
-		rig.requireReply(t, message, next.ID, rig.v2Reply(t, message, next.ID, nextToken))
-	})
-
 	t.Run("principal-checked successor", func(t *testing.T) {
 		rig := newDispatchListenerReplyRig(t)
 		const role, text = "reply-parity-replaced", "The successor receives this unread issue message"

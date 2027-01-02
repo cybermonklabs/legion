@@ -30,7 +30,7 @@ const (
 
 func (rig *roleSendRig) deliver(t *testing.T, kind, session string, epoch uint64) listenerwire.DispatchPost {
 	t.Helper()
-	rig.reads.setAt(holds(session, "steer"), epoch)
+	rig.reads.set(holds(session, "steer").at(epoch))
 	rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: session, HolderEpoch: epoch})
 	post := rig.seed(t, kind)
 	requireRelayed(t, rig.server, post.ID)
@@ -42,7 +42,7 @@ func (rig *roleSendRig) deliver(t *testing.T, kind, session string, epoch uint64
 
 func (rig *roleSendRig) acts(t *testing.T, session string, epoch uint64) {
 	t.Helper()
-	rig.reads.setAt(holds(session, "steer"), epoch)
+	rig.reads.set(holds(session, "steer").at(epoch))
 	if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
 		return rolefence.Raise(t.Context(), tx, servedRole, epoch)
 	}); err != nil {
@@ -125,14 +125,14 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 				rig.reads.set(nobodyHolds)
 				rig.requireSuperseded(t, post, formerHolder, 1)
 
-				rig.reads.setAt(holds(laterHolder, "steer"), 6)
+				rig.reads.set(holds(laterHolder, "steer").at(6))
 				requireAnswer(t, "the answer of the role's holder now", rig.reply(t, post, laterHolder, 1, map[string]any{"body": "Done."}), http.StatusCreated, "")
 				rig.requireSuperseded(t, post, formerHolder, 1)
 			})
 
 			run("a reply raises the epoch", func(t *testing.T) {
 				post := rig.deliver(t, kind, formerHolder, 5)
-				rig.reads.setAt(holds(laterHolder, "steer"), 6)
+				rig.reads.set(holds(laterHolder, "steer").at(6))
 				requireAnswer(t, "the answer of another session that holds the role now", rig.reply(t, post, laterHolder, 1, map[string]any{"error": "Not here"}), http.StatusOK, "")
 				rig.requireEpoch(t, 6)
 				if got := attemptOfPost(t, rig.database, post, 1); got.session != formerHolder {
@@ -146,7 +146,7 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
 				post := rig.seed(t, kind)
 				requireRelayed(t, rig.server, post.ID)
-				rig.reads.setAt(holds(formerHolder, "steer"), 5)
+				rig.reads.set(holds(formerHolder, "steer").at(5))
 				requireAnswer(t, "the answer of the first holder", rig.reply(t, post, formerHolder, 1, map[string]any{"body": "Done."}), http.StatusCreated, "")
 				rig.requireEpoch(t, 5)
 				rig.acts(t, laterHolder, 6)
@@ -163,7 +163,7 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 			for _, answers := range []string{formerHolder, laterHolder} {
 				run("the epoch of "+answers+" rises while its answer waits for the issue", func(t *testing.T) {
 					post := rig.deliver(t, kind, formerHolder, 5)
-					rig.reads.setAt(holds(answers, "steer"), 6)
+					rig.reads.set(holds(answers, "steer").at(6))
 					hold, err := rig.database.Pool.Begin(t.Context())
 					if err != nil {
 						t.Fatal(err)
@@ -192,11 +192,11 @@ func TestARoleReplyRaisesTheEpoch(t *testing.T) {
 			})
 
 			run("a former holder's attempt was tried again", func(t *testing.T) {
-				rig.reads.setAt(holds(formerHolder, "steer"), 5)
+				rig.reads.set(holds(formerHolder, "steer").at(5))
 				rig.sender.tell(unavailable, delivered)
 				post := rig.seed(t, kind)
 				requireRelayed(t, rig.server, post.ID)
-				rig.reads.setAt(holds(laterHolder, "steer"), 6)
+				rig.reads.set(holds(laterHolder, "steer").at(6))
 				requireRelayed(t, rig.server, post.ID)
 				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != formerHolder {
 					t.Fatalf("the attempt is %+v, want it sent to the session of its first try", got)
@@ -224,7 +224,7 @@ func TestALateAnswerNamesNoFormerHolder(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			rig.exec(t, `delete from role_epochs`)
 			post := rig.seed(t, kind)
-			rig.reads.setAt(holds(formerHolder, "steer"), 5)
+			rig.reads.set(holds(formerHolder, "steer").at(5))
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: "stored-first", Holder: formerHolder, HolderEpoch: 5})
 			rig.sender.during = func(rolesend.Request) { rig.acts(t, laterHolder, 6) }
 			requireRelayed(t, rig.server, post.ID)

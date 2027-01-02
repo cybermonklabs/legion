@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -447,24 +448,14 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 	}
 }
 
-// TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept: the twin of
-// TestAConnectedOnlySendToAKeptRoleIsNotKept on the comment side: an attempt whose row asks for a
-// running session (connected_only, as a carried post's attempt holds it) and whose mention
-// resolves to a copy kept for a Legion role no session holds is refused with the listener's
-// no-holder answer, and nothing is published for the role. A comment relay that does not carry
-// the attempt's connected_only publishes the kept copy.
 func TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept(t *testing.T) {
 	t.Parallel()
 	listener := envoytest.New(t)
 	listener.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask != envoytest.AskRole {
-			t.Errorf("Envoy was asked %s: a connected-only attempt keeps nothing for a role", call)
+		if call.Ask != envoytest.AskRole && (call.Ask != envoytest.AskRoleSend || !call.Send.ConnectedOnly) {
+			t.Errorf("Envoy was asked %s, want it to keep nothing of a connected-only attempt", call)
 		}
 		return nil
-	})
-	listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("unexpected request %s %s: a connected-only attempt keeps nothing for a role", r.Method, r.URL.Path)
-		w.WriteHeader(http.StatusInternalServerError)
 	})
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A kept reviewer", "before")
@@ -475,9 +466,9 @@ func TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept(t *testing.T) {
 	apitest.SeedExec(t, database, "ask the attempt for a running session", `update comment_deliveries set connected_only = 'connected_only' where comment_id = $1`, comment.ID)
 	testserver.RelaySeededIntents(t, served, database, comment.ID)
 	attempts := testserver.SettledCommentDeliveries(t, database, comment.ID)
-	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || core.DerefForTest(attempts[0].Error) != "no holder for role "+role ||
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateFailed || core.DerefForTest(attempts[0].Error) != rolesend.Words(rolesend.SessionStopped) ||
 		attempts[0].EnvelopeID != nil {
-		t.Errorf("the attempt = %+v, want failed with the listener's no-holder answer and nothing kept", attempts)
+		t.Errorf("the attempt = %+v, want failed since no running session holds the role, and nothing kept", attempts)
 	}
 }
 

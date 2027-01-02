@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -794,19 +794,19 @@ func listenerAs(t *testing.T, listener, bearer string) string {
 
 func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, http.Handler, func()) {
 	t.Helper()
+	roles := envoytest.New(t).Roles(nil)
 	handler, deps, served, stopServer := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
-		Store: database, Envoy: rig.listener, EnvoyDirectory: testserver.Direct(rig.front, rig.sends), BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
+		Store: database, EnvoyDirectory: testserver.Direct(rig.front, rig.sends, roles), RoleHolders: roles, BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
 	})
 	web := httptest.NewServer(handler)
 	client := envoybustest.HeldClient(t, rig.natsURL)
-	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: refusingPublisher{Client: client, refused: &rig.refused}, Broker: deps.Events, Listen: database.Pool.Listener,
-			RoleHolders: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
+			RoleHolders: roles, Sessions: deps.Envoy, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
 		}).Run(ctx)
 	}()
 	stop := sync.OnceFunc(func() {
@@ -827,7 +827,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 	cmd.Env = []string{
 		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir, "DISPATCH_WEB_DIST=" + cmd.Dir,
 		"DATABASE_URL=" + database.Pool.Config().ConnString(), "NATS_URLS=" + rig.natsURL,
-		"ENVOY_URL=" + rig.front.URL, "DISPATCH_TEST_SESSIONS_AT_ENVOY_URL=1", "ENVOY_ACCOUNT_TOKEN_FILE=" + apitest.TestEnvoyAccountTokenFile(t, rig.front.URL),
+		"DISPATCH_TEST_ENVOY_STAND_IN=" + rig.front.URL, "ENVOY_MACHINE_ID=removal",
 		"DISPATCH_AGENT_TOKEN=" + removalAgentToken, "DISPATCH_SIGNING_KEY=removal-signing-key",
 		"DISPATCH_IDENTITY=header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(held.Port),

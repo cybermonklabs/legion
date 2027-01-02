@@ -65,7 +65,7 @@ import (
 func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	created := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{"key": "REAL", "name": "Stored project"}, "alice")
 	if created.Code != http.StatusCreated {
@@ -192,7 +192,7 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	hiddenKey := testserver.CreateTestIssue(t, bootstrap, "HIDE", "Hidden issue")
 	hiddenDocument := testserver.CreateProjectDocument(t, bootstrap, "HIDE", "Hidden notes", "# Hidden notes\n")
@@ -310,7 +310,7 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := testserver.NewSubscribersHandler(t, database, "")
+	handler := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, handler, "TEST", "Issue")
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
@@ -322,7 +322,7 @@ func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	document := testserver.CreateProjectDocument(t, bootstrap, "TEST", "Design notes", "# Design notes\n")
 	listener := envoytest.New(t, envoytest.Live("planner", "planner"))
@@ -377,7 +377,7 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "Issue")
+	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, nil), "TEST", "Issue")
 	for _, client := range []struct {
 		name             string
 		leaves           bool
@@ -1591,7 +1591,7 @@ func TestAnUnsubscribeWhoseClientLeavesAfterTheCommitStillReachesTheListener(t *
 func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key1 := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue one")
 	created2 := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "TEST", "title": "Issue two",
@@ -1662,7 +1662,7 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 				t.Fatalf("the row's record %q is not sorted, as the listener stores one", row.stored)
 			}
 			database := storetest.Open(t)
-			bootstrap := testserver.NewSubscribersHandler(t, database, "")
+			bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 			if strings.HasPrefix(row.key, row.project+"-") {
 				if created := testserver.CreateTestIssue(t, bootstrap, row.project, "Followed issue"); created != row.key {
 					t.Fatalf("created issue %s, want %s", created, row.key)
@@ -2166,7 +2166,7 @@ func (event subscriptionEvent) by(t *testing.T) model.Actor {
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	hiddenKey := testserver.CreateTestIssue(t, bootstrap, "HIDE", "Hidden issue")
 	apitest.SeedExec(t, database, "the second project made private", `
@@ -2386,7 +2386,7 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
@@ -2561,7 +2561,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 func TestSubscribersListMarksOnlySessionsWithOpenUnsubscribeRequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	bootstrap := testserver.NewSubscribersHandler(t, database, "")
+	bootstrap := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Subscriber marks")
 	document := testserver.CreateProjectDocument(t, bootstrap, "TEST", "Notes", "# Notes\n")
 

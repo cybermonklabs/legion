@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -814,27 +815,23 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 	const role, former, current = "moved-workflow-role", "ses_kept_old_holder", "ses_kept_new_holder"
 	listener := apitest.NewRoleRouteListener(t)
 	listener.Claim(role, former, true)
-	listener.AnswerRoleSend(func(w http.ResponseWriter, _ *http.Request) {
-		sends := listener.Sends()
-		if send := sends[len(sends)-1]; send.Session != former || send.Role != role {
-			t.Errorf("the send for a role names %s of %s, want the resolved session %s of %s", send.Session, send.Role, former, role)
+	listener.Before(func(_ context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskRoleSend {
+			return nil
 		}
 		listener.Claim(role, current, true)
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": "kept-for-role", "recipient": former, "holder": current, "kept": true,
-			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
-		})
+		return envoytest.RoleAnswer(rolesend.Answer{Outcome: rolesend.Stored, EventID: "kept-for-role"})
 	})
 	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Envoy: listener.Envoy, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Notice pin on a moved role", "before")
-	post := func(target, wantState string) string {
+	post := func(target, wantSession, wantAttempt, wantState string) string {
 		t.Helper()
 		message := apitest.CreateIssueMessage(t, brokered.Handler, issue.Key, map[string]any{
 			"target": target, "body": "An issue message", "delivery": "btw",
 		}, "alice")
 		attempt := testserver.SettledMessageDelivery(t, brokered.Database, message.ID, 1)
-		if attempt.SessionID != former || attempt.State != "sent" {
-			t.Fatalf("attempt = %+v, want sent with its original pin %s", attempt, former)
+		if attempt.SessionID != wantSession || attempt.State != wantAttempt {
+			t.Fatalf("attempt = %+v, want it %s, naming %q", attempt, wantAttempt, wantSession)
 		}
 		var state string
 		var receipt int64
@@ -846,8 +843,8 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 		}
 		return message.ID
 	}
-	direct := post("session:"+former, "sent")
-	kept := post("role:"+role, "kept")
+	direct := post("session:"+former, former, "sent", "sent")
+	kept := post("role:"+role, "", "queued", "kept")
 	caller := testserver.NewBrokerCaller(t)
 	const token = "notice-kept-original-pin"
 	answer := apitest.LiveNamedToken(caller.Jkt)

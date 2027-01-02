@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -34,8 +35,7 @@ func SubscribersHandlerOn(t *testing.T, database *store.Store, stand *envoytest.
 		ServerURL:      "https://dispatch.example",
 		Docs:           documentService,
 		Events:         broker,
-		Envoy:       stand,
-		EnvoyDirectory: directoryAt(t, stand, nil, 0),
+		EnvoyDirectory: standInDirectory(stand),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)

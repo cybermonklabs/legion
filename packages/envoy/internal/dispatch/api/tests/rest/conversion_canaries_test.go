@@ -34,7 +34,7 @@ func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testi
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
-		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"), Envoy: testserver.DirectoryAt(t, apitest.PodsListener(t)), PodView: reader,
+		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"), Envoy: apitest.PodsListener(t).Direct(), PodView: reader,
 		Logger: slog.New(logs)})
 	t.Cleanup(func() { testserver.WaitBackgroundOf(t, served) })
 	for _, version := range []string{"v1", "v2"} {

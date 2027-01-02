@@ -4,40 +4,24 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
-// TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed holds the architect's conditions 1
-// and 3 for a comment's mention of a Legion role of the comment's own issue that no session holds
-// and whose project states no answering,
-// through the API's own paths: the comment's creation resolves the mention into the kept form
-// (keptForIssueRole) and publishes it once on the role's topic for its first holder, as Dispatch's
-// delivery of the comment (publishForRole), and the attempt reads queued under the kept copy's
-// envelope, naming no session. When that keep ends with no holder, the listener's expiry notice
-// settles the attempt failed through the kept delivery's expiry settlement
-// (settleKeptDelivery), clearing its envelope, appending the comment.delivery receipt and telling
-// of the end in one comment on the issue, so the person who wrote the comment sees it failed and
-// can retry it. With the kept form taken away,
-// the attempt fails at once with the listener's no-holder answer and nothing is published; with
-// the settlement taken away, the attempt stays queued.
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -46,16 +30,15 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("connect the bus client: %v", err)
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
-	listener := apitest.NewKeepingListener(t, client)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: listener.Envoy})
+	stand := envoytest.New(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Envoy: stand})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: client, Broker: api.ServerDepsForTest(served).Events, Listen: database.Pool.Listener,
-			RoleHolders: holders, Sessions: holders, KeptLanes: client,
+			RoleHolders: stand.Roles(nil), Sessions: stand.Direct(), KeptLanes: client,
 			Intents: api.ServerBackgroundForTest(served).RelayIntent, Undelivered: api.ServerBackgroundForTest(served).Undelivered,
 		}).Run(ctx)
 	}()
@@ -70,35 +53,18 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}))
 
 	deliveries := testserver.SettledCommentDeliveries(t, database, comment.ID)
-	copies := listener.Copies()
-	if len(copies) != 1 {
-		t.Fatalf("the listener kept %d copies of the mention, want one; the attempts are %+v", len(copies), deliveries)
-	}
-	var item contracts.Envelope
-	if err := json.Unmarshal(copies[0].Data, &item); err != nil {
-		t.Fatalf("decode the kept copy: %v", err)
-	}
+	sent := apitest.ExpireStoredSend(t, client, stand)
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-	if item.Topic != subjectnamestest.RoleTopic(role) || item.Source != "dispatch" || item.SourceEventID != envoybustest.DispatchPostEventID(post) {
-		t.Fatalf("the kept copy = topic %q, source %q, source event %q; want Dispatch's delivery of comment %s on %s's topic",
-			item.Topic, item.Source, item.SourceEventID, comment.ID, role)
+	if sent.Role != role || sent.Session != "" || sent.Source != "dispatch" || sent.Post != envoybustest.DispatchPostEventID(post) {
+		t.Fatalf("Envoy was sent %+v, want Dispatch's delivery of comment %s to %s, which nobody holds", sent, comment.ID, role)
 	}
 	if len(deliveries) != 1 || deliveries[0].State != model.DeliveryStateQueued || deliveries[0].SessionID != nil ||
-		deliveries[0].EnvelopeID == nil || *deliveries[0].EnvelopeID != item.EventID || deliveries[0].Error != nil {
+		deliveries[0].EnvelopeID == nil || *deliveries[0].EnvelopeID != sent.EventID || deliveries[0].Error != nil {
 		t.Fatalf("deliveries = %+v, want one queued for the role's first holder under the kept copy's envelope %s, naming no session and no error",
-			deliveries, item.EventID)
+			deliveries, sent.EventID)
 	}
 
-	stored := copies[0]
-	if err := client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-		Attempt:   envoybustest.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
-		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
-		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatalf("store the expiry notice of the kept copy: %v", err)
-	}
-	failure := model.KeptDeliveryExpiredError(false)
+	failure := rolesend.KeptEnd{FinalReason: apitest.StoredSendEnd}.Failure()
 	testwait.Until(t, "the outbox to settle the mention's attempt failed at its copy's expiry", func() ([]model.CommentDelivery, bool) {
 		settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 		return settled, len(settled) == 1 && settled[0].State == model.DeliveryStateFailed && settled[0].EnvelopeID == nil &&

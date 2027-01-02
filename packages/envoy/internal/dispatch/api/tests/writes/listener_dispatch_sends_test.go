@@ -9,10 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,15 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -41,14 +36,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -58,63 +51,6 @@ const (
 )
 
 var rigCapabilities = []string{"aside", "btw", "steer"}
-
-type sendWatch struct {
-	mu      sync.Mutex
-	before  func()
-	answers []watchedSend
-}
-
-type watchedSend struct {
-	status int
-	body   string
-}
-
-func (s *sendWatch) Wrap(t *testing.T, next string) http.Handler {
-	target, err := url.Parse(next)
-	if err != nil {
-		t.Fatalf("parse the listener's URL %s: %v", next, err)
-	}
-	transport := &http.Transport{}
-	testcleanup.Add(t, transport.CloseIdleConnections)
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.Transport = transport
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/messages/send" {
-			proxy.ServeHTTP(w, r)
-			return
-		}
-		s.mu.Lock()
-		before := s.before
-		s.before = nil
-		s.mu.Unlock()
-		if before != nil {
-			before()
-		}
-		recorder := httptest.NewRecorder()
-		proxy.ServeHTTP(recorder, r)
-		s.mu.Lock()
-		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String()})
-		s.mu.Unlock()
-		for key, values := range recorder.Header() {
-			w.Header()[key] = values
-		}
-		w.WriteHeader(recorder.Code)
-		_, _ = w.Write(recorder.Body.Bytes())
-	})
-}
-
-func (s *sendWatch) beforeNextSend(step func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.before = step
-}
-
-func (s *sendWatch) Answered() []watchedSend {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]watchedSend(nil), s.answers...)
-}
 
 type storedSends struct {
 	*envoybus.Publisher
@@ -149,10 +85,8 @@ func (s *storedSends) PublishDirectSend(ctx context.Context, subject string, ite
 
 type dispatchSendRig struct {
 	server   *listenerservertest.Server
-	sends    *sendWatch
 	stored   *storedSends
 	sessions dispatchenvoy.SessionsClient
-	url      string
 	database *store.Store
 	dispatch http.Handler
 }
@@ -160,16 +94,11 @@ type dispatchSendRig struct {
 func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput), options ...listenerservertest.Option) *dispatchSendRig {
 	t.Helper()
 	server := listenerservertest.Start(t, append(options, listenerservertest.WithDispatchEndpoints())...)
-	sends := &sendWatch{}
-	front := httptest.NewServer(sends.Wrap(t, server.URL))
-	testcleanup.Add(t, front.Close)
 	rig := &dispatchSendRig{
-		server: server, sends: sends, stored: newStoredSends(t, server.NATSURL()), sessions: server.DispatchSessions(t),
-		url: front.URL, database: migratedDispatchDatabase(t),
+		server: server, stored: newStoredSends(t, server.NATSURL()), sessions: server.DispatchSessions(t), database: migratedDispatchDatabase(t),
 	}
-	tokenFile := server.AccountTokenFile(t)
 	rig.dispatch = rig.dispatchMux(t, nil, func(input *api.DepsInput) {
-		input.EnvoyAccountTokenFile = tokenFile
+		input.EnvoyDirectory = testserver.Direct(rig.sessions, rig.stored, nil)
 		if configure != nil {
 			configure(input)
 		}
@@ -204,13 +133,10 @@ func (rig *dispatchSendRig) dispatchMux(t *testing.T, clk *clocktest.Fake, confi
 	})
 	input := api.DepsInput{
 		Store: rig.database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
-		Envoy: rig.url, Docs: documents, Events: broker,
+		Docs: documents, Events: broker,
 	}
 	if rig.server != nil {
 		input.AgentPublisher = rig.server.Publisher(t)
-		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.NewDirect(client, rig.sessions, rig.stored)
-		}
 	}
 	if clk != nil {
 		input.Clock = clk
@@ -243,13 +169,6 @@ func relayIntentsBeside(t *testing.T, deps core.Deps, background api.Background)
 		cancel()
 		testwait.Receive(t, "Dispatch's relay of delivery intents to stop", stopped)
 	})
-}
-
-func (rig *dispatchSendRig) ownDispatch(t *testing.T, title string, configure func(*api.DepsInput)) (*dispatchSendRig, string) {
-	t.Helper()
-	own := &dispatchSendRig{server: rig.server, sends: rig.sends, url: rig.url, database: migratedDispatchDatabase(t)}
-	own.dispatch = own.dispatchMux(t, nil, configure)
-	return own, own.issueKey(t, title)
 }
 
 func (rig *dispatchSendRig) Request(t *testing.T, method, target string, body any, header, value string) *httptest.ResponseRecorder {
@@ -476,91 +395,6 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 	}
 }
 
-const stalledReadAnswer = "packages/envoy/cmd/listener/testdata/stalled-session-read-answer.json"
-
-func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
-	t.Parallel()
-	var answer struct {
-		Status        int             `json:"status"`
-		RetryAfter    string          `json:"retry_after"`
-		Body          json.RawMessage `json:"body"`
-		AnsweredAfter string          `json:"answered_after"`
-	}
-	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), stalledReadAnswer))
-	if err == nil {
-		err = json.Unmarshal(data, &answer)
-	}
-	if err != nil {
-		t.Fatalf("read the listener's answer %s: %v", stalledReadAnswer, err)
-	}
-	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, conversationkit.BroadcastResolveTimeoutForTest) {
-		t.Fatalf("the listener answers a stalled read after %q (%v), want sooner than Dispatch's window of a call, %s, and of a broadcast's reads, %s",
-			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, conversationkit.BroadcastResolveTimeoutForTest)
-	}
-	var beside struct {
-		sync.Mutex
-		requests []string
-	}
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/registry/") {
-			beside.Lock()
-			beside.requests = append(beside.requests, r.Method+" "+r.URL.RequestURI())
-			beside.Unlock()
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if answer.RetryAfter != "" {
-			w.Header().Set("Retry-After", answer.RetryAfter)
-		}
-		w.WriteHeader(answer.Status)
-		_, _ = w.Write(answer.Body)
-	}))
-	testcleanup.Add(t, listener.Close)
-	fake := clocktest.New(time.Now())
-	rig := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
-	tokenFile := filepath.Join(t.TempDir(), "dispatch-account-token")
-	if err := os.WriteFile(tokenFile, []byte("dispatch-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write Dispatch's account token: %v", err)
-	}
-	published := conversations.NewAgentPublishRecorder()
-	rig.dispatch = rig.dispatchMux(t, fake, func(input *api.DepsInput) {
-		input.EnvoyAccountTokenFile, input.AgentPublisher = tokenFile, published
-	})
-	key := rig.issueKey(t, "A mention while the bucket cannot be read")
-
-	response := rig.asHuman(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
-		"body": "Stand down and report status.", "delivery": rigDeliveryMode, "session_ids": []string{"ses_planner", "ses_tester"},
-	})
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("broadcast while the session bucket cannot be read: status=%d body=%s, want 503", response.Code, response.Body.String())
-	}
-	if failure := decodeRigBody[rigFailure](t, response); failure.Code != "ENVOY_UNAVAILABLE" {
-		t.Fatalf("the refusal = %#v, want ENVOY_UNAVAILABLE", failure)
-	}
-	var rows int
-	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from broadcasts`).Scan(&rows); err != nil {
-		t.Fatalf("count the broadcasts: %v", err)
-	}
-	if rows != 0 {
-		t.Fatalf("%d broadcasts were written, want none: a send whose reads did not answer commits nothing", rows)
-	}
-	beside.Lock()
-	requests := append([]string(nil), beside.requests...)
-	beside.Unlock()
-	if queued := published.Published(); len(requests) != 0 || len(queued) != 0 {
-		t.Fatalf("beside its session reads, the refused broadcast made the requests %q of the listener and published %+v, want neither: no session may receive it", requests, queued)
-	}
-
-	try := rig.Mention(t, key, "ses_planner", "Please take this one.", tried)
-	if try.attempt.State != "pending" || try.attempt.Error != nil || try.tries < 1 || try.lastError == nil {
-		t.Fatalf("the mention's first try: %s; want its attempt pending, no error on it, and the try backed off with a recorded cause", try)
-	}
-	if strings.HasPrefix(*try.lastError, contracts.NoLiveSession+" ") {
-		t.Fatalf("the mention's try recorded %q, which Dispatch and the dashboard read as a session that has ended", *try.lastError)
-	}
-}
-
 func TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchSendRig(t, nil)
@@ -644,133 +478,11 @@ type rigMessage struct {
 	target string
 }
 
-func roleMessageRequest(t *testing.T, key, role, body string) *http.Request {
-	t.Helper()
-	return apitest.RigRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/messages",
-		map[string]any{"body": body, "target": "role:" + role, "delivery": rigDeliveryMode}, identity.UserHeader, rigHuman)
-}
-
-func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRecorder) rigMessage {
-	t.Helper()
-	if created.Code != http.StatusCreated {
-		t.Fatalf("the message to role:%s: status=%d body=%s", role, created.Code, created.Body.String())
-	}
-	message := decodeRigBody[rigMessage](t, created)
-	if len(message.Deliveries) != 1 {
-		t.Fatalf("the message to role:%s has attempts %+v, want one", role, message.Deliveries)
-	}
-	message.target = "role:" + role
-	return message
-}
-
-func (rig *dispatchSendRig) roleMessage(t *testing.T, key, role, body string) rigMessage {
-	t.Helper()
-	created := httptest.NewRecorder()
-	rig.dispatch.ServeHTTP(created, roleMessageRequest(t, key, role, body))
-	message := roleMessageCreated(t, role, created)
-	rig.readRoleMessage(t, &message, "the relay's first try of the message to role:"+role, tried)
-	return message
-}
-
-func (rig *dispatchSendRig) readRoleMessage(t *testing.T, message *rigMessage, what string, done func(relayTry) bool) {
-	t.Helper()
-	try := rig.awaitTry(t, what, done, message.ID, message.target)
-	delivery := &message.Deliveries[0]
-	delivery.SessionID, delivery.State, delivery.Error = "", try.attempt.State, try.attempt.Error
-	if try.attempt.SessionID != nil {
-		delivery.SessionID = *try.attempt.SessionID
-	}
-}
-
-func (rig *dispatchSendRig) roleMention(t *testing.T, key, role, body string) (string, rigDelivery) {
-	t.Helper()
-	created := rig.asHuman(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
-		"body": body, "delivery": rigDeliveryMode, "mentions": []map[string]any{{"target": "role:" + role}},
-	})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("the comment mentioning role:%s: status=%d body=%s", role, created.Code, created.Body.String())
-	}
-	comment := decodeRigBody[rigComment](t, created)
-	settled := testwait.Until(t, fmt.Sprintf("the first attempt of the mention of role:%s to settle", role), func() ([]rigDelivery, bool) {
-		read := rig.asHuman(t, http.MethodGet, "/api/v1/comments/"+comment.ID, nil)
-		stored := decodeRigBody[struct {
-			Comment rigComment `json:"comment"`
-		}](t, read).Comment
-		return stored.Deliveries, len(stored.Deliveries) == 1 && stored.Deliveries[0].State != "pending"
-	})
-	return comment.ID, settled[0]
-}
-
 func (rig *dispatchSendRig) Reply(t *testing.T, kind, id, sessionID string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": sessionID}
 	reply["attempt"] = 1
 	return rig.AsSession(t, http.MethodPost, "/api/v1/"+kind+"/"+id+"/reply", reply)
-}
-
-func (rig *dispatchSendRig) sendAfterRelease(t *testing.T, key, role, body string) (rigMessage, []watchedSend) {
-	t.Helper()
-	released := make(chan error, 1)
-	rig.sends.beforeNextSend(func() { released <- rig.server.ReleaseRole(role) })
-	before := len(rig.sends.Answered())
-	message := rig.roleMessage(t, key, role, body)
-	if err := testwait.Receive(t, "the delete of "+role+"'s claim, made after Dispatch's lookup and before the send reached the listener", released); err != nil {
-		t.Fatalf("delete role %s's claim: %v", role, err)
-	}
-	return message, rig.sends.Answered()[before : before+1]
-}
-
-func (rig *dispatchSendRig) releasedBeforeSend(t *testing.T, key, role, body string) rigMessage {
-	t.Helper()
-	message, answers := rig.sendAfterRelease(t, key, role, body)
-	requireNotKept(t, answers, role)
-	if got := rig.server.StoredForRole(t, role, ""); got != 0 {
-		t.Fatalf("role %s's kept lane holds %d copies after the refused send; want none", role, got)
-	}
-	if got := message.Deliveries[0]; got.State != "pending" || got.Error != nil {
-		t.Fatalf("the attempt = %+v, want pending with no error: Dispatch sends it again until a session holds %s", got, role)
-	}
-	return message
-}
-
-func (rig *dispatchSendRig) settleForTest(t *testing.T, message rigMessage) {
-	ended, err := rig.database.Pool.Exec(context.Background(), `
-		update comment_deliveries set state = 'failed', error = 'ended by the test'
-		where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'`, message.ID, message.target)
-	if err != nil {
-		t.Errorf("end message %s's pending attempt: %v", message.ID, err)
-	} else if ended.RowsAffected() != 1 {
-		t.Errorf("ended %d pending attempts of message %s, want its attempt 1", ended.RowsAffected(), message.ID)
-	}
-}
-
-func (rig *dispatchSendRig) resumeAfter(t *testing.T, message rigMessage, age time.Duration, untilSettled bool) []watchedSend {
-	t.Helper()
-	moved, err := rig.database.Pool.Exec(t.Context(), `
-		update comment_deliveries set created_at = now() - make_interval(secs => $3)
-		where comment_id = $1 and target = $2 and attempt = 1`, message.ID, message.target, age.Seconds())
-	if err != nil {
-		t.Fatalf("move message %s's attempt back by %s: %v", message.ID, age, err)
-	}
-	if moved.RowsAffected() != 1 {
-		t.Fatalf("moved %d attempts of message %s back by %s, want its attempt 1", moved.RowsAffected(), message.ID, age)
-	}
-	before := len(rig.sends.Answered())
-	left := rig.awaitTry(t, "message "+message.ID+"'s attempt as the move left it", func(relayTry) bool { return true }, message.ID, message.target)
-	rig.awaitTry(t, "the relay's next try of message "+message.ID, func(try relayTry) bool {
-		return settled(try) || (!untilSettled && try.tries > left.tries)
-	}, message.ID, message.target)
-	return rig.sends.Answered()[before:]
-}
-
-func (rig *dispatchSendRig) attemptOf(t *testing.T, message rigMessage) (state string, failure *string) {
-	t.Helper()
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select state, error from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1`, message.ID, message.target,
-	).Scan(&state, &failure); err != nil {
-		t.Fatalf("read message %s's attempt: %v", message.ID, err)
-	}
-	return state, failure
 }
 
 func (rig *dispatchSendRig) register(t *testing.T, sessionID, title string) *listenerservertest.Session {
@@ -789,358 +501,6 @@ func receivedOnce(t *testing.T, s *listenerservertest.Session, role string, fram
 		if role != "" && got[0].Envelope.Role != role {
 			t.Errorf("%s received %q marked with role %q, want %q", s.ID, text, got[0].Envelope.Role, role)
 		}
-	}
-}
-
-func roleOf(frames []listenerservertest.Frame) string {
-	if len(frames) == 0 {
-		return ""
-	}
-	return frames[0].Envelope.Role
-}
-
-func requireNotKept(t *testing.T, answers []watchedSend, role string) {
-	t.Helper()
-	var refusal struct {
-		listenerwire.RoleRefusal
-		Code string `json:"code"`
-	}
-	if len(answers) != 1 || json.Unmarshal([]byte(answers[0].body), &refusal) != nil ||
-		answers[0].status != http.StatusNotFound || refusal.Code != "role_not_kept" || refusal.Reason != "unclaimed" ||
-		!strings.Contains(refusal.Error, "nothing was kept, because the send names no source_session") {
-		t.Fatalf("the listener answered %+v, want one 404 for role %s with code role_not_kept, reason unclaimed, saying nothing was kept because the send names no source_session",
-			answers, role)
-	}
-}
-
-func requireEachNotKept(t *testing.T, answers []watchedSend, role string) {
-	t.Helper()
-	if len(answers) == 0 {
-		t.Fatalf("the listener answered no send for role %s, want each refused 404 role_not_kept", role)
-	}
-	for _, answer := range answers {
-		requireNotKept(t, []watchedSend{answer}, role)
-	}
-}
-
-func rotateAccountToken(t *testing.T, path, token string) {
-	t.Helper()
-	next := path + ".next"
-	if err := os.WriteFile(next, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatalf("write the account token: %v", err)
-	}
-	if err := os.Rename(next, path); err != nil {
-		t.Fatalf("replace the account token: %v", err)
-	}
-}
-
-func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T) {
-	t.Parallel()
-	storetest.SkipWithoutDatabase(t)
-	routeRig := func(t *testing.T) (*dispatchSendRig, string) {
-		t.Helper()
-		rig := newDispatchSendRig(t, nil)
-		return rig, rig.issueKey(t, "Role-route sends")
-	}
-
-	t.Run("(1) a different session takes R: it receives each once, and its reply and its error callback are accepted", func(t *testing.T) {
-		t.Parallel()
-		rig, key := routeRig(t)
-		const role = "route-takeover"
-		holder := rig.register(t, "ses_route_takeover_a", "Holder A")
-		rig.server.Claim(t, holder.ID, role)
-		rig.server.Crash(t, holder)
-		message := rig.roleMessage(t, key, role, "Takeover message one")
-		failing := rig.roleMessage(t, key, role, "Takeover message two")
-		comment, attempt := rig.roleMention(t, key, role, "Takeover mention one")
-		failingComment, _ := rig.roleMention(t, key, role, "Takeover mention two")
-		for _, delivery := range append(message.Deliveries, failing.Deliveries...) {
-			if delivery.SessionID != holder.ID || delivery.Error != nil {
-				t.Fatalf("a message to role:%s went %+v, want to %s", role, delivery, holder.ID)
-			}
-		}
-		if attempt.SessionID == nil || *attempt.SessionID != holder.ID || attempt.Error != nil {
-			t.Fatalf("the mention of role:%s went %+v, want to %s", role, attempt, holder.ID)
-		}
-
-		next := rig.register(t, "ses_route_takeover_b", "Holder B")
-		rig.server.Claim(t, next.ID, role)
-		texts := []string{"Takeover message one", "Takeover message two", "Takeover mention one", "Takeover mention two"}
-		receivedOnce(t, next, role, next.Heard(t, texts), texts...)
-
-		if answered := rig.Reply(t, "messages", message.ID, next.ID, map[string]any{"body": "B answers message one."}); answered.Code != http.StatusCreated {
-			t.Errorf("B's reply to the message: status=%d body=%s, want 201", answered.Code, answered.Body.String())
-		}
-		if failed := rig.Reply(t, "messages", failing.ID, next.ID, map[string]any{"error": "B cannot run message two"}); failed.Code != http.StatusOK {
-			t.Errorf("B's error callback on the message: status=%d body=%s, want 200", failed.Code, failed.Body.String())
-		}
-		if answered := rig.Reply(t, "comments", comment, next.ID, map[string]any{"body": "B answers mention one."}); answered.Code != http.StatusCreated {
-			t.Errorf("B's reply to the mention: status=%d body=%s, want 201", answered.Code, answered.Body.String())
-		}
-		if failed := rig.Reply(t, "comments", failingComment, next.ID, map[string]any{"error": "B cannot run mention two"}); failed.Code != http.StatusOK {
-			t.Errorf("B's error callback on the mention: status=%d body=%s, want 200", failed.Code, failed.Body.String())
-		}
-	})
-
-	t.Run("(2) no takeover, the holder continues: it receives each once, and its reply is accepted", func(t *testing.T) {
-		t.Parallel()
-		rig := newDispatchSendRig(t, nil)
-		key := rig.issueKey(t, "Role-route sends to the returning holder")
-		const role = "route-continues"
-		holder := rig.register(t, "ses_route_continues", "Holder")
-		rig.server.Claim(t, holder.ID, role)
-		rig.server.Crash(t, holder)
-		message := rig.roleMessage(t, key, role, "Continues message")
-		comment, _ := rig.roleMention(t, key, role, "Continues mention")
-
-		resumed := rig.register(t, holder.ID, "Holder")
-		texts := []string{"Continues message", "Continues mention"}
-		receivedOnce(t, resumed, "", resumed.Heard(t, texts), texts...)
-		if answered := rig.Reply(t, "messages", message.ID, holder.ID, map[string]any{"body": "Back, and answering."}); answered.Code != http.StatusCreated {
-			t.Errorf("the holder's reply to the message: status=%d body=%s, want 201", answered.Code, answered.Body.String())
-		}
-		if answered := rig.Reply(t, "comments", comment, holder.ID, map[string]any{"body": "Back, and answering the mention."}); answered.Code != http.StatusCreated {
-			t.Errorf("the holder's reply to the mention: status=%d body=%s, want 201", answered.Code, answered.Body.String())
-		}
-	})
-
-	t.Run("(6) Dispatch resolved holder A and B takes R before the send arrives: it is kept for R, answered 202 kept, and B receives it once", func(t *testing.T) {
-		t.Parallel()
-		rig, key := routeRig(t)
-		const role = "route-moved"
-		holder := rig.register(t, "ses_route_moved_a", "Holder A")
-		rig.server.Claim(t, holder.ID, role)
-		next := rig.register(t, "ses_route_moved_b", "Holder B")
-		claimed := make(chan error, 1)
-		rig.sends.beforeNextSend(func() { claimed <- rig.server.ClaimFor(next.ID, role) })
-		before := len(rig.sends.Answered())
-
-		message := rig.roleMessage(t, key, role, "Moved message")
-		if err := testwait.Receive(t, "B's claim of "+role+", made after Dispatch resolved A and before the send reached the listener", claimed); err != nil {
-			t.Fatal(err)
-		}
-		answers := rig.sends.Answered()[before:]
-		var answer struct {
-			Recipient string `json:"recipient"`
-			Kept      bool   `json:"kept"`
-			KeptUntil int64  `json:"kept_until"`
-		}
-		if len(answers) != 1 || json.Unmarshal([]byte(answers[0].body), &answer) != nil ||
-			answers[0].status != http.StatusAccepted || !answer.Kept || answer.KeptUntil == 0 || answer.Recipient != holder.ID {
-			t.Errorf("the listener answered the send %+v, want one 202 kept for role %s naming %s and kept_until", answers, role, holder.ID)
-		}
-		if got := message.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Errorf("the attempt = %+v, want sent, naming %s, the holder Dispatch resolved", got, holder.ID)
-		}
-		receivedOnce(t, next, role, next.Heard(t, []string{"Moved message"}), "Moved message")
-		if stored := rig.server.StoredForSession(t, holder.ID, "Moved message"); stored != 0 {
-			t.Errorf("A's agent subject holds %d copies of the message kept for %s, want none", stored, role)
-		}
-		if got := holder.Heard(t, nil, "Moved message")["Moved message"]; len(got) != 0 {
-			t.Errorf("A, which no longer holds %s, received the message %d times, want none", role, len(got))
-		}
-	})
-
-	t.Run("(7) Dispatch with no identity refuses a send for R, naming the setting, and sends nothing unmarked; with its identity the same send is made", func(t *testing.T) {
-		t.Parallel()
-		rig, key := routeRig(t)
-		const role = "route-no-identity"
-		holder := rig.register(t, "ses_route_no_identity", "Holder")
-		rig.server.Claim(t, holder.ID, role)
-		shared, sharedKey := rig.ownDispatch(t, "Role-route sends with no identity", func(input *api.DepsInput) { input.EnvoyToken = listenerservertest.SharedToken })
-		before := len(rig.sends.Answered())
-		refused := shared.roleMessage(t, sharedKey, role, "No-identity message")
-		got := refused.Deliveries[0]
-		if got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "ENVOY_ACCOUNT_TOKEN_FILE") ||
-			!strings.Contains(*got.Error, "Dispatch's identity at the Envoy listener") {
-			t.Fatalf("the send for %s from a Dispatch with no identity = %+v, want failed, its reason naming ENVOY_ACCOUNT_TOKEN_FILE and the README section", role, got)
-		}
-		if sent := rig.sends.Answered()[before:]; len(sent) != 0 {
-			t.Fatalf("a Dispatch with no identity made %d sends to the listener for the send for %s it refused (%+v), want none", len(sent), role, sent)
-		}
-		sent := rig.roleMessage(t, key, role, "Identity message")
-		if got := sent.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Fatalf("control: the send for %s from a Dispatch with its identity = %+v, want sent to %s", role, got, holder.ID)
-		}
-		frames := holder.Heard(t, []string{"Identity message"}, "No-identity message")
-		if unmarked := frames["No-identity message"]; len(unmarked) != 0 {
-			t.Fatalf("the holder received %d copies of a send Dispatch refused, the first marked %q; want none", len(unmarked), roleOf(unmarked))
-		}
-		receivedOnce(t, holder, role, frames, "Identity message")
-	})
-
-	t.Run("(8) Dispatch resolved holder A and R's claim is gone before the send arrives: the send is refused 404 with code role_not_kept and nothing kept, and the attempt stays pending", func(t *testing.T) {
-		t.Parallel()
-		rig, key := routeRig(t)
-		const role = "route-released"
-		holder := rig.register(t, "ses_route_released_a", "Holder A")
-		rig.server.Claim(t, holder.ID, role)
-		message := rig.releasedBeforeSend(t, key, role, "Released message")
-		testcleanup.Add(t, func() { rig.settleForTest(t, message) })
-	})
-
-	t.Run("(8a) R's claim is gone before Dispatch's send arrives and B takes R inside the hour: B receives the message once and the attempt is sent", func(t *testing.T) {
-		t.Parallel()
-		rig, key := routeRig(t)
-		const role = "route-released-taken"
-		holder := rig.register(t, "ses_route_released_taken_a", "Holder A")
-		rig.server.Claim(t, holder.ID, role)
-		message, _ := rig.sendAfterRelease(t, key, role, "Taken message")
-		next := rig.register(t, "ses_route_released_taken_b", "Holder B")
-		rig.server.Claim(t, next.ID, role)
-		rig.resumeAfter(t, message, 2*time.Minute, true)
-		receivedOnce(t, next, role, next.Heard(t, []string{"Taken message"}), "Taken message")
-		if state, failure := rig.attemptOf(t, message); state != "sent" || failure != nil {
-			t.Fatalf("the attempt is %s (error %v) once B holds %s, want sent", state, failure, role)
-		}
-	})
-
-	t.Run("(8b) R's claim is gone before the send arrives and no session takes R: each try of the relay inside the hour sends again and keeps the attempt pending, and the first send past the hour settles it failed with the listener's reason", func(t *testing.T) {
-		t.Parallel()
-		rig, key := routeRig(t)
-		const role = "route-released-unclaimed"
-		holder := rig.register(t, "ses_route_released_unclaimed_a", "Holder A")
-		rig.server.Claim(t, holder.ID, role)
-		message := rig.releasedBeforeSend(t, key, role, "Unclaimed message")
-
-		requireEachNotKept(t, rig.resumeAfter(t, message, 2*time.Minute, false), role)
-		if state, failure := rig.attemptOf(t, message); state != "pending" || failure != nil {
-			t.Fatalf("the attempt is %s (error %v) after a try inside the hour, want pending", state, failure)
-		}
-		requireEachNotKept(t, rig.resumeAfter(t, message, 61*time.Minute, true), role)
-		state, failure := rig.attemptOf(t, message)
-		if state != "failed" || failure == nil || !strings.Contains(*failure, "nothing was kept, because the send names no source_session") {
-			t.Fatalf("the attempt is %s (error %v) after a try past the hour, want failed naming why nothing was kept", state, failure)
-		}
-	})
-
-	t.Run("(8c) an off-route comment mention survives a holder gap or fails at its bound", func(t *testing.T) {
-		t.Parallel()
-		for _, recoverHolder := range []bool{true, false} {
-			name := "the holder returns inside the hour"
-			if !recoverHolder {
-				name = "no holder returns inside the hour"
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				rig, key := routeRig(t)
-				role := fmt.Sprintf("route-gap-mention-%t", recoverHolder)
-				body := "Off-route mention " + role
-				holder := rig.register(t, "ses_"+role+"_a", "Holder A")
-				rig.server.Claim(t, holder.ID, role)
-				released := make(chan error, 1)
-				rig.sends.beforeNextSend(func() { released <- rig.server.ReleaseRole(role) })
-				before := len(rig.sends.Answered())
-				response := rig.asHuman(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
-					"body": body, "delivery": rigDeliveryMode, "mentions": []map[string]any{{"target": "role:" + role}},
-				})
-				if response.Code != http.StatusCreated {
-					t.Fatalf("create comment: status %d, body %s", response.Code, response.Body.String())
-				}
-				comment := decodeRigBody[rigComment](t, response)
-				testwait.Eventually(t, "the listener answers the comment's first send", func() bool {
-					return len(rig.sends.Answered()) > before
-				})
-				if err := testwait.Receive(t, "the delete of "+role+"'s claim, made before the mention's send reached the listener", released); err != nil {
-					t.Fatalf("delete role claim before send: %v", err)
-				}
-				requireNotKept(t, rig.sends.Answered()[before:before+1], role)
-				backedOff := rig.awaitTry(t, "the relay to back the refused mention off", tried, comment.ID, "role:"+role)
-				if got := backedOff.attempt; got.State != "pending" || got.Error != nil || backedOff.tries < 1 || !backedOff.claimed {
-					t.Fatalf("after the refusal: %s; want the original attempt pending under the relay's claim, its try backed off", backedOff)
-				}
-				age := 61 * time.Minute
-				if recoverHolder {
-					age = 2 * time.Minute
-				}
-				if _, err := rig.database.Pool.Exec(t.Context(), `
-					update comment_deliveries set created_at = now() - make_interval(secs => $3)
-					where comment_id = $1 and target = $2 and attempt = 1`, comment.ID, "role:"+role, age.Seconds()); err != nil {
-					t.Fatalf("set the mention attempt's age: %v", err)
-				}
-				if recoverHolder {
-					next := rig.register(t, "ses_"+role+"_b", "Holder B")
-					rig.server.Claim(t, next.ID, role)
-					receivedOnce(t, next, role, next.Heard(t, []string{body}), body)
-					sent := rig.awaitTry(t, "the relay to settle the mention once B holds "+role, settled, comment.ID, "role:"+role)
-					if got := sent.attempt; got.State != "sent" || got.Error != nil {
-						t.Fatalf("after B claims the role: %s; want sent", sent)
-					}
-					return
-				}
-				failed := rig.awaitTry(t, "the relay to settle the mention past the hour", settled, comment.ID, "role:"+role)
-				if got := failed.attempt; got.State != "failed" || got.Error == nil || !strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
-					t.Fatalf("after the hour: %s; want failed with the listener's reason", failed)
-				}
-			})
-		}
-	})
-
-	t.Run("(10) Dispatch's token file holds no token when a send for R starts and a live one moments later: the attempt is tried again and sent, marked", func(t *testing.T) {
-		t.Parallel()
-		rig := newDispatchSendRig(t, nil)
-		const role, text = "route-token-late", "Message sent once the token is there"
-		holder := rig.register(t, "ses_route_token_late", "Holder")
-		rig.server.Claim(t, holder.ID, role)
-		path := filepath.Join(t.TempDir(), "dispatch-account-token")
-		late, lateKey := rig.ownDispatch(t, "Role-route sends before the token is there", func(input *api.DepsInput) { input.EnvoyAccountTokenFile = path })
-		message := late.roleMessage(t, lateKey, role, text)
-		if got := message.Deliveries[0]; got.State != "pending" || got.Error != nil {
-			t.Fatalf("premise: the first try with no token in the file left the attempt %+v, want pending, backed off", got)
-		}
-		rotateAccountToken(t, path, rig.server.Token(t, listenerservertest.DispatchPrincipal))
-		late.readRoleMessage(t, &message, "the relay to settle the message once the token file holds a token", settled)
-		if got := message.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Fatalf("the attempt begun before the token file held a token = %+v, want sent to %s once the file held one", got, holder.ID)
-		}
-		frames := holder.Heard(t, []string{text})[text]
-		if len(frames) != 1 || frames[0].Envelope.Role != role {
-			t.Fatalf("the holder received %d copies, the first marked %q; want one copy marked %s", len(frames), roleOf(frames), role)
-		}
-	})
-}
-
-func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers(t *testing.T) {
-	rig := newDispatchSendRig(t, nil)
-	const role, text = "route-metadata-outage", "Message sent once the metadata server answers"
-	holder := rig.register(t, "ses_route_metadata_outage", "Holder")
-	rig.server.Claim(t, holder.ID, role)
-	token := rig.server.Token(t, listenerservertest.DispatchPrincipal)
-	var asked atomic.Int32
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if asked.Add(1) <= 4 {
-			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-				_ = conn.Close()
-			}
-			return
-		}
-		w.Header().Set("Metadata-Flavor", "Google")
-		switch r.URL.Path {
-		case "/computeMetadata/v1/instance/service-accounts/default/identity":
-			_, _ = w.Write([]byte(token))
-		case "/computeMetadata/v1/instance/service-accounts/default/email":
-			_, _ = w.Write([]byte("dispatch@example-project.iam.gserviceaccount.com"))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer metadata.Close()
-	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(metadata.URL, "http://"))
-	google, key := rig.ownDispatch(t, "Role-route sends on Google identity", func(input *api.DepsInput) {
-		input.EnvoyAccountTokenFile = ""
-		input.EnvoyGoogleAudience = "envoy-listener"
-	})
-	message := google.roleMessage(t, key, role, text)
-	google.readRoleMessage(t, &message, "the relay to settle the message once the metadata server answers", settled)
-	if got := message.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-		t.Fatalf("the attempt begun while the metadata server did not answer = %+v, want sent to %s once it answered", got, holder.ID)
-	}
-	if n := asked.Load(); n <= 4 {
-		t.Fatalf("the metadata server was asked %d times, want more than the 4 it dropped", n)
-	}
-	frames := holder.Heard(t, []string{text})[text]
-	if len(frames) != 1 || frames[0].Envelope.Role != role {
-		t.Fatalf("the holder received %d copies, the first marked %q; want one copy marked %s", len(frames), roleOf(frames), role)
 	}
 }
 
@@ -1267,15 +627,12 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		}
 	}
 	t.Cleanup(unhold)
-	dispatch := &dispatchSendRig{url: listener, database: migratedDispatchDatabase(t)}
+	dispatch := &dispatchSendRig{database: migratedDispatchDatabase(t)}
 	receiver := directReceiver{listener.Sessions(nil), listenerwire.DirectSendReceiver{StreamID: sends.StreamID(), Epoch: epoch}}
 	accepts := heldToTheGiveUp(t)
 	dispatch.dispatch = dispatch.dispatchMux(t, accepts, func(input *api.DepsInput) {
-		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), apitest.TestEnvoyAccountTokenFile(t, listener)
-		input.EnvoyCallDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
-		input.EnvoyDirectory = func(client *dispatchenvoy.Client) dispatchenvoy.Directory {
-			return dispatchenvoy.NewDirect(client, receiver, enrolled)
-		}
+		input.AgentPublisher = sends.Publisher()
+		input.EnvoyDirectory = testserver.Direct(receiver, enrolled, listener.Roles(nil))
 	})
 	database := dispatch.database
 

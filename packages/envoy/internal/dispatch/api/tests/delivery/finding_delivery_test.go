@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -31,7 +30,7 @@ func TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn(t *testing.T) {
 	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 		apitest.TourRecipient: {Title: "fixer", Capabilities: []string{"steer", "aside", "btw"}, Answer: apitest.ReadAsBeforeOncePerKey},
 	}, nil)
-	api.ServerDepsForTest(f.Served).Envoy = listener.Direct(dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.Envoy)))
+	api.ServerDepsForTest(f.Served).Envoy = listener.Direct()
 	testserver.RelaySeededIntents(t, f.Served, f.Database, f.Intent.PostID)
 	want := []string{f.Intent.DedupeID}
 	retry := func(mode string, number int) model.CommentDelivery {
@@ -93,7 +92,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 				listener.Set(envoytest.Live(apitest.TourRecipient, "fixer", "steer", "aside", "btw"))
 			}
 			publisher := conversations.NewAgentPublishRecorder()
-			(*api.ServerDepsForTest(f.Served)).Envoy = listener.Direct(dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener)))
+			(*api.ServerDepsForTest(f.Served)).Envoy = listener.Direct()
 			(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
 			bound := model.IntentSendWindow
 			if row.gone {

@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -300,36 +299,14 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
-	for name, envoyURL := range map[string]func(t *testing.T) string{
-		"no answer":    func(t *testing.T) string { return envoytest.Down(t).URL },
-		"unconfigured": func(*testing.T) string { return "" },
-	} {
+	for name, stand := range map[string]*envoytest.Envoy{"no answer": envoytest.Down(t), "unconfigured": nil} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
+			response := apitest.DispatchRequest(t, testserver.AgentsHandler(t, stand), http.MethodGet, "/api/v1/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
 		})
-	}
-}
-
-// A listener URL holding a made-up token as its user name, with nothing listening: the agents
-// list answers 503 ENVOY_UNAVAILABLE in Dispatch's own words, and that answer, which any API
-// caller reads, holds no part of the token, though net/http's error quotes the request URL with
-// only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
-func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
-	t.Parallel()
-	const token = "madeUpEnvoyToken0123"
-	envoyURL := "http://" + token + "@" + testport.Refused(t)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Envoy: envoyURL, SessionsAtListener: true})
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
-	body := response.Body.String()
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) {
-		t.Fatalf("status %d: %s, want 503 ENVOY_UNAVAILABLE", response.Code, body)
-	}
-	if strings.Contains(body, token[:10]) {
-		t.Errorf("the 503 answer %s holds part of the token", body)
 	}
 }
 
@@ -589,7 +566,7 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 // database would serve the second case the first one's stored silence, with its Retry-After.
 func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 	t.Parallel()
-	failing := func(failure error) string {
+	failing := func(failure error) *envoytest.Envoy {
 		listener := envoytest.New(t)
 		listener.Before(func(context.Context, envoytest.Call) error { return failure })
 		return listener

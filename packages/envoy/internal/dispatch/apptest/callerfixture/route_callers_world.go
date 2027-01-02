@@ -196,14 +196,14 @@ type CallerWorld struct {
 }
 
 type CallerFakes struct {
-	GitHub        string `json:"github"`
-	GitHubOAuth   string `json:"github_oauth,omitempty"`
-	Envoy         string `json:"envoy"`
-	AgentSecrets  string `json:"agent_secrets"`
-	Broker        string `json:"broker"`
-	ServiceIssuer string `json:"service_issuer"`
-	IAPKeys       string `json:"iap_keys"`
-	Model         string `json:"model,omitempty"`
+	GitHub        string           `json:"github"`
+	GitHubOAuth   string           `json:"github_oauth,omitempty"`
+	Envoy         *envoytest.Envoy `json:"-"`
+	AgentSecrets  string           `json:"agent_secrets"`
+	Broker        string           `json:"broker"`
+	ServiceIssuer string           `json:"service_issuer"`
+	IAPKeys       string           `json:"iap_keys"`
+	Model         string           `json:"model,omitempty"`
 }
 
 func callerSignIn(database *store.Store, iapKeys, login string, principal auth.Principal) *CallerIdentity {
@@ -231,7 +231,7 @@ func CallerReadsOptions(t *testing.T, server CallerServer, fakes CallerFakes, da
 		GithubAPIBase:            fakes.GitHub,
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.DrivePerson, apitest.DrivePrincipal),
 		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, fakes.GitHubOAuth, fakes.GitHubOAuth),
-		Envoy:                 fakes.Envoy,
+		Envoy:                    fakes.Envoy,
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
 		CiStamps:                 testserver.StampedCIStamps{},
@@ -262,7 +262,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		IssueCreateScope:         server.IssueCreateScope,
 		NoCompactionQueue:        true,
 		DocumentRoomIdle:         apitest.RepairRoomsNeverIdleOut,
-		Envoy:                 fakes.Envoy,
+		Envoy:                    fakes.Envoy,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
 		GithubAPIBase:            fakes.GitHub,
 		AgentSecretsURL:          fakes.AgentSecrets,
@@ -297,7 +297,7 @@ const callerRosterService = "roster-reader"
 
 var CallerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
-func CallerReadsListener(t *testing.T) string {
+func CallerReadsListener(t *testing.T) *envoytest.Envoy {
 	t.Helper()
 	sessions := []envoytest.Session{apitest.DriveSessionNamed(apitest.DriveSession), envoytest.Live(callerSentSession, "The session of the broadcast", "btw")}
 	return testserver.DriveListener(t, sessions, map[string][]string{apitest.DriveSession: {
@@ -415,12 +415,12 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 	)
 	fakes := CallerFakes{
 		GitHub:        callerWritesGitHub(t, github),
-		Envoy:         listener,
+		Envoy:         listener.Envoy,
 		AgentSecrets:  secrets.Server.URL,
 		Broker:        brokerTokens.Server.URL,
 		ServiceIssuer: service.URL(),
 		IAPKeys:       iap.keysURL,
-		Model:         stand,
+		Model:         stand.URL,
 	}
 	appKey := apitest.FixtureAppPEM(t)
 	options := CallerWritesOptions(t, server, fakes, database, appKey)

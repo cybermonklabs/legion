@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/lastseqfault/window"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -64,16 +65,18 @@ func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 	apitest.RequireCarries(t, "the directory's read of the holder", err, canary)
 
 	for _, row := range []struct {
-		name, url, withheld string
-		window              time.Duration
+		name     string
+		stand    *envoytest.Envoy
+		withheld string
+		window   time.Duration
 	}{
-		{name: "a listener that refuses the read", url: refusing, withheld: canary},
-		{name: "a listener whose call its window ends", url: stalled, withheld: window.String(), window: window},
+		{name: "a listener that refuses the read", stand: refusing, withheld: canary},
+		{name: "a listener whose call its window ends", stand: stalled, withheld: window.String(), window: window},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var logs logtest.Buffer
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Envoy: row.url, EnvoyTimeout: row.window,
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Envoy: row.stand, EnvoyTimeout: row.window,
 				Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 			var reads, claims []string
 			for _, version := range []struct{ name, claim string }{{"v1", http.MethodPost}, {"v2", http.MethodPut}} {
@@ -100,7 +103,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	t.Parallel()
 	canary := apitest.PlantedCanary()
 	database := storetest.Open(t)
-	unfollowed := testserver.NewSubscribersHandler(t, database, "")
+	unfollowed := testserver.NewSubscribersHandler(t, database, nil)
 	key := testserver.CreateTestIssue(t, unfollowed, "TEST", "A followed issue")
 	document := testserver.CreateProjectDocument(t, unfollowed, "TEST", "quillwort-plan.md", "# Plan\n")
 	topic := "notifications.dispatch.issue." + key + ".>"

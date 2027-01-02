@@ -52,7 +52,7 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 		TestHooks:     hooks,
 		TestModels:    map[string]reviewer.Model{testModelName: candidate},
 		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		Envoy:      testserver.NewRewriteListener(t).Envoy, EnvoyTimeout: 2 * time.Second,
+		Envoy:         testserver.NewRewriteListener(t).Envoy, EnvoyTimeout: 2 * time.Second,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TMH", "Test model issue", "The store holds the held texts.\n").Key
 	response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{

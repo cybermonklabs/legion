@@ -342,7 +342,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 
 func TestTargetedMessageRejectsInvalidDeliveryInputBeforePersisting(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTargetedMessageHandler(t, "")
+	handler, database := testserver.NewTargetedMessageHandler(t, nil)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Targeted input", "before")
 
 	assertRejected := func(label string, response *httptest.ResponseRecorder) {

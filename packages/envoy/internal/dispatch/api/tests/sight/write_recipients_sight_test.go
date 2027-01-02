@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleholder"
 )
 
 const (
@@ -50,14 +48,13 @@ type recipientWorld struct {
 func newRecipientWorld(t *testing.T) *recipientWorld {
 	t.Helper()
 	w := &recipientWorld{roles: &apitest.HeldRoles{}, statements: &apitest.PoolStatements{}}
-	w.roles.Hold(roleOfHidden, agentOfHidden)
-	w.roles.Hold(roleHeld, agentOfHidden)
 	listener := envoytest.New(t, envoytest.Live(agentOfHidden, "The title of "+agentOfHidden, "btw"), envoytest.Live(agentOfSeen, "The title of "+agentOfSeen, "btw", "steer"))
 	for _, session := range []string{agentOfHidden, agentOfSeen} {
 		listener.Follow(session, "notifications.dispatch.issue.>")
 	}
 	w.envoy = listener
-	listener.AnswerEachRole(w.roleHolder)
+	w.hold(roleOfHidden, agentOfHidden)
+	w.hold(roleHeld, agentOfHidden)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Envoy: listener, NoAgentPublisher: true, Tracer: w.statements})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleHolders: w.roles, Sessions: w.roles}, ids)
@@ -72,20 +69,9 @@ func newRecipientWorld(t *testing.T) *recipientWorld {
 	return w
 }
 
-func (w *recipientWorld) roleHolder(response http.ResponseWriter, r *http.Request) {
-	role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-	holder := w.roles.Of(role)
-	if holder == "" {
-		envoytest.WriteJSON(response, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + role, Reason: roleholder.Unclaimed})
-		return
-	}
-	capabilities := []string{"btw"}
-	if holder == agentOfSeen {
-		capabilities = append(capabilities, "steer")
-	}
-	envoytest.WriteJSON(response, http.StatusOK, listenerwire.RoleHolder{
-		Role: role, Holder: holder, HolderState: listenerwire.ResolvedLive, Title: "The title of " + holder, Capabilities: capabilities,
-	})
+func (w *recipientWorld) hold(role, session string) {
+	w.roles.Hold(role, session)
+	w.envoy.Hold(role, session)
 }
 
 func (w *recipientWorld) commented(t *testing.T, login, route, key string, targets ...string) *httptest.ResponseRecorder {
@@ -229,11 +215,11 @@ func TestAWritesAnswerCountsNoAgentWhosePersonMayNotSeeTheItem(t *testing.T) {
 		silentAgent, silentRole    = "session-of-SEEN-that-is-silent", "a-role-of-a-silent-agent"
 		unrecorded, unrecordedRole = "session-of-SEEN-without-a-record", "a-role-of-an-agent-without-a-record"
 	)
-	w.roles.Hold(outsidersRole, agentOfSeen)
-	w.roles.Hold(membersRole, agentOfHidden)
-	w.roles.Hold(silentRole, silentAgent)
+	w.hold(outsidersRole, agentOfSeen)
+	w.hold(membersRole, agentOfHidden)
+	w.hold(silentRole, silentAgent)
 	w.roles.Silence(silentAgent, time.Now().Add(-30*time.Minute).UnixMilli())
-	w.roles.Hold(unrecordedRole, unrecorded)
+	w.hold(unrecordedRole, unrecorded)
 	w.roles.Silence(unrecorded, 0)
 	outsiders := []string{agentOfSeen, silentAgent, unrecorded}
 	apitest.SeedExec(t, w.Rig.Database, "place the outsider's agents in SEEN",

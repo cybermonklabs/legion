@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -87,17 +87,6 @@ func newWritersListener(t *testing.T, sessions ...string) *writersListener {
 			return envoytest.Unavailable("the listener is restarting")
 		}
 		return nil
-	})
-	listener.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
-		var input listenerwire.PublishRequest
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": "kept-" + input.IdempotencyKey, "topic": input.Topic, "kept": true, "kept_reason": "unclaimed",
-			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
-		})
 	})
 	return listener
 }
@@ -151,7 +140,7 @@ type answersChange struct {
 type writersRigOptions struct {
 	clock       clock.Clock
 	agentStream agentstream.Source
-	stand    *envoytest.Envoy
+	stand       *envoytest.Envoy
 	session     string
 	readers     []answersReader
 	atSend      bool
@@ -164,6 +153,7 @@ type writersRigOptions struct {
 type writersRig struct {
 	*testserver.AnswersFixture
 	listener *writersListener
+	stand    *envoytest.Envoy
 	clock    clock.Clock
 	session  string
 	document string
@@ -196,10 +186,11 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 		rig.readers = []answersReader{{session: rig.session}, {session: apitest.AnswersOther}}
 	}
 	stand := options.stand
-	if stand == "" {
+	if stand == nil {
 		rig.listener = newWritersListener(t, rig.session, apitest.AnswersOther)
-		stand = rig.listener
+		stand = rig.listener.Envoy
 	}
+	rig.stand = stand
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Envoy: stand, EnvoyTimeout: apitest.PastTheRun, Clock: options.clock, AgentStream: options.agentStream,
 		RecipientsByLookup: options.atSend,
@@ -1153,10 +1144,10 @@ func commandReaders(session string) []answersReader {
 }
 
 func (rig *writersRig) outboxFor(client *envoybustest.Client, wake <-chan struct{}) outbox.Deps {
-	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	return outbox.Deps{
 		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener, Events: wake,
-		RoleHolders: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
+		RoleHolders: rig.stand.Roles(nil), Sessions: rig.stand.Direct(), RoleSender: rig.stand.RoleSends(nil, dispatchenvoy.CallWindow),
+		KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(rig.Served).Undelivered,
 	}
 }
@@ -1993,15 +1984,14 @@ func otherWriterRows() []answersWriterRow {
 			requireReplied(t, crossedSecond, testwait.Receive(t, "the second reply", secondReply))
 			rig.Check(t, "both replies")
 		}},
-		{name: "a role copy the listener kept, and the end of its keep", run: func(t *testing.T) {
+		{name: "a role mention that Envoy stored, and its end", run: func(t *testing.T) {
 			_, natsURL := testnats.Start(t)
 			client, err := envoybustest.ConnectOwningStream([]string{natsURL})
 			if err != nil {
 				t.Fatalf("connect the bus client: %v", err)
 			}
 			testcleanup.Add(t, func() { envoybustest.Close(t, client) })
-			listener := apitest.NewKeepingListener(t, client)
-			rig := newWritersRig(t, writersRigOptions{stand: listener.Envoy})
+			rig := newWritersRig(t, writersRigOptions{stand: envoytest.New(t)})
 			notices := apitest.NewNoticeHub(rig.Database)
 			wake := notices.Hub.Wake(events.EventsChannel)
 			notices.Run(t)
@@ -2024,22 +2014,7 @@ func otherWriterRows() []answersWriterRow {
 			testwait.Until(t, "the relay to settle the role mention kept", rig.settled(t, comment.id))
 			rig.requireAttempts(t, comment.id, model.DeliveryStateQueued)
 			rig.checkListing(t, "the relay's kept settlement", comment, true)
-			copies := listener.Copies()
-			if len(copies) != 1 {
-				t.Fatalf("the listener kept %d copies of the mention, want one", len(copies))
-			}
-			var item contracts.Envelope
-			if err := json.Unmarshal(copies[0].Data, &item); err != nil {
-				t.Fatalf("decode the kept copy: %v", err)
-			}
-			if err := client.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
-				EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
-				Attempt:   envoybustest.KeptCopyAttempt(copies[0].MsgID, item.DedupeKey, role),
-				DedupeKey: item.DedupeKey, Sequence: copies[0].Sequence,
-				KeptAt: copies[0].Time.UnixMilli(), DroppedAt: copies[0].Time.Add(time.Hour).UnixMilli(),
-			}); err != nil {
-				t.Fatalf("store the expiry notice of the kept copy: %v", err)
-			}
+			apitest.ExpireStoredSend(t, client, rig.stand)
 			// The notice wakes no outbox: without a wake the next read of the expiries is up to 30 s away.
 			notices.Hub.Signal(events.EventsChannel)
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {

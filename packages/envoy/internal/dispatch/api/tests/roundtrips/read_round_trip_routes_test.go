@@ -181,7 +181,7 @@ type routedLists struct {
 	database            *store.Store
 	served, noListener  http.Handler
 	server              *api.ServerForTest
-	stand         *envoytest.Envoy
+	stand               *envoytest.Envoy
 	listings, inSession atomic.Int32
 	issue, ask, reply   string
 }

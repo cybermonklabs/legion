@@ -5,7 +5,6 @@ package delivery_test
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,23 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-func (rig *roleSendRig) atListener(t *testing.T, listener *envoytest.Envoy) *api.ServerForTest {
-	t.Helper()
-	deps := *api.ServerDepsForTest(rig.server)
-	deps.Envoy = listener.Direct(envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener)))
-	deps.RoleSender, deps.RolesAtService = nil, false
-	rig.listens = true
-	return testserver.DirectServer(deps)
-}
 
 // stopDuringASend relays post at the role service, and stops Dispatch while the send is on its way.
 func (rig *roleSendRig) stopDuringASend(t *testing.T, post listenerwire.DispatchPost) {
@@ -51,142 +39,6 @@ func (rig *roleSendRig) stopDuringASend(t *testing.T, post listenerwire.Dispatch
 	if sends := len(rig.sender.requests()); sends != 1 {
 		t.Fatalf("the relay made %d sends before it stopped, want 1", sends)
 	}
-}
-
-func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T) {
-	t.Parallel()
-	const left, next = "s-role-holder", "s-role-next"
-	t.Run("a send whose answer was lost", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			name           string
-			read           http.HandlerFunc
-			listenerBefore bool
-		}{
-			{name: "after a read that failed", read: readFails},
-			{name: "after a read that found nobody", read: nobodyHolds},
-			{name: "after a try of the listener that found nobody to send to", read: readFails, listenerBefore: true},
-		} {
-			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-				t.Run(row.name+", "+kind, func(t *testing.T) {
-					t.Parallel()
-					rig, keeps := newRoleSendRig(t), newPostRig(t)
-					post := rig.seed(t, kind)
-					if row.listenerBefore {
-						rig.reads.set(readGetsNoAnswer)
-						requireRelayed(t, rig.atListener(t, rig.reads.Envoy), post.ID)
-						if intent := testserver.IntentOfPost(t, rig.database, post.ID); intent.AttemptCount != 1 || intent.State != model.IntentPending {
-							t.Fatalf("after the listener's try the intent is %+v, want it pending with one try", intent)
-						}
-					}
-					rig.reads.set(row.read)
-					rig.stopDuringASend(t, post)
-
-					keeps.database = rig.database
-					keeps.during = func() { keeps.endKept(t, post, false) }
-					requireRelayed(t, rig.atListener(t, keeps.listener), post.ID)
-					comments := apitest.UndeliveredComments(t, rig.database)
-					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the comment") || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
-						t.Errorf("the undelivered comments are\n%q, want one that says that Dispatch does not know", comments)
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("a holder that may have the message and takes it no more", func(t *testing.T) {
-		t.Parallel()
-		lost := func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
-			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored})
-			requireRelayed(t, rig.server, post.ID)
-		}
-		timeoutThenStop := func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost) {
-			rig.exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1`, post.ID, left)
-			rig.exec(t, `update delivery_intents set first_tried_at = now(), last_error = $2 where post_id = $1`, post.ID, contracts.ReceiptTimeoutCause)
-			rig.stopDuringASend(t, post)
-		}
-		for _, row := range []struct {
-			name  string
-			try   func(t *testing.T, rig *roleSendRig, post listenerwire.DispatchPost)
-			after apitest.ReadAsBeforeSession
-		}{
-			{"since it is gone", lost, apitest.ReadAsBeforeSession{Registry: apitest.ReadAsBeforeGone}},
-			{"since it lacks the mode now", lost, apitest.ReadAsBeforeSession{Title: "Holder", Capabilities: []string{"aside"}}},
-			{"after a timeout of the listener and a stop, since it lacks the mode now", timeoutThenStop, apitest.ReadAsBeforeSession{Title: "Holder", Capabilities: []string{"aside"}}},
-		} {
-			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-				t.Run(row.name+", "+kind, func(t *testing.T) {
-					t.Parallel()
-					rig := newRoleSendRig(t)
-					post := rig.seed(t, kind)
-					rig.reads.set(holds(left, "steer"))
-					row.try(t, rig, post)
-					if got, want := attemptOfPost(t, rig.database, post, 1), (recordedAttempt{state: "pending", session: left}); got != want {
-						t.Fatalf("after the try that may have arrived the attempt is %+v, want %+v", got, want)
-					}
-
-					listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
-						left: row.after, next: {Title: "Next", Capabilities: []string{"steer"}},
-					}, map[string]string{servedRole: next})
-					requireRelayed(t, rig.atListener(t, listener.Envoy), post.ID)
-					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.session != left {
-						t.Errorf("the attempt is %+v, want it failed, naming %s", got, left)
-					}
-					comments := apitest.UndeliveredComments(t, rig.database)
-					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the comment") || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
-						t.Errorf("the undelivered comments are\n%q, want one that says that Dispatch does not know", comments)
-					}
-					if told := strings.Join(comments, "\n"); strings.Contains(told, left) || strings.Contains(told, "(Holder)") {
-						t.Errorf("the undelivered comment names the agent that holds the role: %s", told)
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("a message that waits for another holder", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			name      string
-			read      http.HandlerFunc
-			after     apitest.ReadAsBeforeSession
-			leftNamed bool
-		}{
-			{"the first one lacks its mode", holds(left, "aside"), apitest.ReadAsBeforeSession{Title: "Holder", Capabilities: []string{"aside"}}, false},
-			{"the first one is gone", holdsNoLonger(left), apitest.ReadAsBeforeSession{Registry: apitest.ReadAsBeforeGone}, false},
-			{"the first one takes its mode and leaves", holds(left, "steer"), apitest.ReadAsBeforeSession{Registry: apitest.ReadAsBeforeGone}, false},
-			{"the first one takes its mode and gives the role up", holds(left, "steer"), apitest.ReadAsBeforeSession{Title: "Holder", Capabilities: []string{"steer"}}, false},
-			{"a process that stopped before any try left the first one named", holds(left, "steer"), apitest.ReadAsBeforeSession{Registry: apitest.ReadAsBeforeGone}, true},
-		} {
-			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-				t.Run(row.name+", "+kind, func(t *testing.T) {
-					t.Parallel()
-					rig := newRoleSendRig(t)
-					post := rig.seed(t, kind)
-					if row.leftNamed {
-						rig.exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1`, post.ID, left)
-					}
-					rig.reads.set(row.read)
-					rig.sender.tell(rolesend.Answer{Outcome: rolesend.Unavailable})
-					requireRelayed(t, rig.server, post.ID)
-					if got := attemptOfPost(t, rig.database, post, 1); got != (recordedAttempt{state: "pending"}) {
-						t.Errorf("the attempt that waits is %+v, want it to name no session, since nobody has the message", got)
-					}
-
-					listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
-						left: row.after, next: {Title: "Next", Capabilities: []string{"steer"}},
-					}, map[string]string{servedRole: next})
-					requireRelayed(t, rig.atListener(t, listener.Envoy), post.ID)
-					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.session != next {
-						t.Errorf("the attempt is %+v, want it sent to %s, which holds the role now", got, next)
-					}
-					if failure := core.DerefForTest(testserver.IntentOfPost(t, rig.database, post.ID).LastError); failure != "" {
-						t.Errorf("the intent keeps the error %q, want none", failure)
-					}
-				})
-			}
-		}
-	})
 }
 
 func TestTheSessionThatHasARolesPostMayReplyToIt(t *testing.T) {
@@ -344,9 +196,8 @@ func TestACallThatRecordsNothingNamesNobody(t *testing.T) {
 	}
 }
 
-// Dispatch stops during a send at the role service, and after the turn once more, right after it recorded that
-// the listener did not say who holds the role.
-func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
+// Dispatch stops during a send, and then once more right before its next try.
+func TestALostSendIsStillKnownAfterASecondStop(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
@@ -357,89 +208,21 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 			rig.reads.set(readFails)
 			rig.stopDuringASend(t, post)
 
-			listener := rig.atListener(t, rig.reads.Envoy)
 			running, stop := context.WithCancel(t.Context())
 			defer stop()
 			gate.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { stop() })
-			if _, err := api.ServerBackgroundForTest(listener).RelayIntent(running, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{}); err == nil {
+			if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(running, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{}); err == nil {
 				t.Fatal("the relay that stopped before its try answered, want its stop")
-			}
-			if got := attemptOfPost(t, rig.database, post, 1); got.resolveError == "" {
-				t.Fatalf("after the second stop the attempt is %+v, want it to hold the read that failed", got)
 			}
 
 			rig.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, post.ID)
 			rig.exec(t, `update comment_deliveries set created_at = created_at - interval '73 hours' where comment_id = $1`, post.ID)
-			requireRelayed(t, listener, post.ID)
+			requireRelayed(t, rig.server, post.ID)
 			comments := apitest.UndeliveredComments(t, rig.database)
 			if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the comment") || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
 				t.Errorf("the undelivered comments are\n%q, want one that says that Dispatch does not know", comments)
 			}
 		})
-	}
-}
-
-// At listener a try can end before any send. Dispatch stops right before it records such a try, and the row
-// tells why it sent nothing. The next try ends the post as without that stop: with no comment on its issue, or,
-// where the holder cannot be read until the post's limit, with one that says that it was not delivered.
-func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
-	t.Parallel()
-	const session = "session:s-unknown"
-	for _, row := range []struct {
-		name, target string
-		read         http.HandlerFunc
-		cause        string
-		untilLimit   bool
-	}{
-		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer", false},
-		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer", false},
-		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role", false},
-		{"the holder cannot be read until the limit", "role:" + servedRole, readUnavailable, "the role store is away", true},
-		{"a post for a session, which can still be queued", session, nobodyHolds, "", false},
-	} {
-		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-			t.Run(row.name+", "+kind, func(t *testing.T) {
-				t.Parallel()
-				rig := newRoleSendRig(t)
-				holder := envoytest.Live(roleHolder, "Holder")
-				holder.Capabilities = []string{"aside"}
-				rig.reads.Set(holder)
-				listener := rig.atListener(t, rig.reads.Envoy)
-				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, row.target).Post
-				rig.reads.set(row.read)
-
-				running, stop := context.WithCancel(t.Context())
-				defer stop()
-				fence := model.Fence{FenceHooks: model.FenceHooks{OnAnswered: stop}}
-				if _, err := api.ServerBackgroundForTest(listener).RelayIntent(running, testserver.IntentOfPost(t, rig.database, post.ID), nil, fence); err == nil {
-					t.Fatal("the relay that stopped before its record answered, want its stop")
-				}
-				stopped := testserver.IntentOfPost(t, rig.database, post.ID)
-				if got := core.DerefForTest(stopped.LastError); stopped.FirstTriedAt == nil || !strings.Contains(got, row.cause) || (got == "") != (row.cause == "") {
-					t.Fatalf("after the stop the intent was tried at %v with the cause %q, want a try with %q", stopped.FirstTriedAt, got, row.cause)
-				}
-				if row.target == session {
-					return
-				}
-
-				if row.untilLimit {
-					rig.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, post.ID)
-					rig.exec(t, `update comment_deliveries set created_at = created_at - interval '73 hours' where comment_id = $1`, post.ID)
-				}
-				requireRelayed(t, listener, post.ID)
-				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || !strings.Contains(got.failure+got.resolveError, row.cause) {
-					t.Errorf("after the next try the attempt is %+v, want it failed with %q", got, row.cause)
-				}
-				comments := apitest.UndeliveredComments(t, rig.database)
-				if row.untilLimit {
-					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver the comment") || !strings.Contains(comments[0], toTheLog) || strings.Contains(comments[0], row.cause) {
-						t.Errorf("the undelivered comments are\n%q, want one that says that the comment was not delivered, and that the server's log says why", comments)
-					}
-				} else if len(comments) != 0 {
-					t.Errorf("the undelivered comments are %q, want none for a refusal of the listener", comments)
-				}
-			})
-		}
 	}
 }
 
@@ -451,7 +234,7 @@ func TestATryKeepsWhoHeldTheRoleAtItsSend(t *testing.T) {
 	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
 	away, unsent := rolesend.Answer{Outcome: rolesend.Unavailable}, rolesend.Answer{Outcome: rolesend.NotSent}
 	type try struct {
-		read   http.HandlerFunc
+		read   holderRead
 		answer rolesend.Answer
 	}
 	held := func(session string) *string { return &session }
@@ -501,16 +284,9 @@ func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
 	t.Parallel()
 	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
 	away, unsent := rolesend.Answer{Outcome: rolesend.Unavailable}, rolesend.Answer{Outcome: rolesend.NotSent}
-	under := func(epoch int) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"role": servedRole, "holder": roleHolder, "title": "Holder", "capabilities": []string{"steer"},
-				"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen, "holder_epoch": epoch,
-			})
-		}
-	}
+	under := func(epoch uint64) holderRead { return holds(roleHolder, "steer").at(epoch) }
 	type try struct {
-		read   http.HandlerFunc
+		read   holderRead
 		answer rolesend.Answer
 	}
 	for _, row := range []struct {
@@ -523,7 +299,6 @@ func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
 		{"at the try before one that never left", []try{{under(3), away}, {under(5), unsent}}, 3},
 		{"none, as the only try never left", []try{{under(3), unsent}}, 0},
 		{"none, as nobody holds the role at the newest try", []try{{under(3), away}, {nobodyHolds, away}}, 0},
-		{"none, as the newest read tells none", []try{{under(3), away}, {under(0), away}}, 0},
 	} {
 		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 			t.Run(row.name+", "+kind, func(t *testing.T) {
@@ -546,66 +321,6 @@ func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// At listener an attempt names the session before its send goes to it, so that session may have the post, and
-// an answer of the role's next holder does not take its right to reply.
-func atListenerAlone(input *testserver.TestServerOptions) {
-	input.RoleSender, input.RolesAtService, input.RoleHolders = nil, false, nil
-}
-
-func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
-	t.Parallel()
-	const first, next = "s-role-holder", "s-role-next"
-	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-		for _, row := range []struct {
-			name, field string
-			later       int
-		}{
-			{"after the next holder's report", "error", http.StatusCreated},
-			{"after the next holder's reply", "body", http.StatusOK},
-		} {
-			t.Run(kind+", "+row.name, func(t *testing.T) {
-				t.Parallel()
-				rig := newRoleSendRig(t, atListenerAlone)
-				post := rig.seed(t, kind)
-				rig.exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1`, post.ID, first)
-				rig.reads.set(holds(next, "steer"))
-				if answer := rig.answer(t, post, next, row.field); answer.Code/100 != 2 {
-					t.Fatalf("the next holder's call: status=%d body=%s, want it recorded", answer.Code, answer.Body.String())
-				}
-				if got := attemptOfPost(t, rig.database, post, 1); got.session != first {
-					t.Errorf("the attempt is %+v, want it to name %s still", got, first)
-				}
-				if answer := rig.answer(t, post, first, "body"); answer.Code != row.later {
-					t.Errorf("the reply of the session that the attempt named: status=%d body=%s, want %d", answer.Code, answer.Body.String(), row.later)
-				}
-			})
-		}
-	}
-}
-
-func TestAtListenerAnAnswerNamesNobodyOnAnAttemptThatNamesNobody(t *testing.T) {
-	t.Parallel()
-	const first, next = "s-role-holder", "s-role-next"
-	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-			rig := newRoleSendRig(t, atListenerAlone)
-			post := rig.seed(t, kind)
-			rig.reads.set(holds(first, "steer"))
-			if answer := rig.answer(t, post, first, "error"); answer.Code != http.StatusOK {
-				t.Fatalf("the report of the role's holder: status=%d body=%s, want 200", answer.Code, answer.Body.String())
-			}
-			if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.session != "" {
-				t.Errorf("after the report the attempt is %+v, want it failed, naming nobody", got)
-			}
-			rig.reads.set(holds(next, "steer"))
-			if answer := rig.answer(t, post, first, "body"); answer.Code != http.StatusForbidden {
-				t.Errorf("a reply once the role is given up: status=%d body=%s, want 403", answer.Code, answer.Body.String())
-			}
-		})
 	}
 }
 

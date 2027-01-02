@@ -84,7 +84,7 @@ func TestARequestAssignsALegacyMoveAsTheOwner(t *testing.T) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Envoy:             listener,
+		Envoy:                listener,
 		Oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, apitest.ServiceTokenAudience),
 		SessionMoveConsumers: []core.ServiceSubject{watch},
 		SessionMoveLegacy:    core.SessionMoveLegacy{Watch: watch, Account: account},

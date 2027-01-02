@@ -491,7 +491,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				window = time.Hour
 			}
 			options := testserver.TestServerOptions{
-				Envoy:         listener,
+				Envoy:            listener,
 				TakeoverWindow:   window,
 				AgentPublisher:   publisher,
 				NoAgentPublisher: tc.noPublisher,
@@ -619,7 +619,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 			return nil
 		})
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-			Envoy:         listener,
+			Envoy:            listener,
 			NoAgentPublisher: true,
 		})
 

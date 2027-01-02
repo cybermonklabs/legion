@@ -980,6 +980,7 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 	const abandoned = `update comment_deliveries set created_at = now() - interval '80 hours', claimed_at = null where comment_id = $1`
 	const sessionKey = "agent." + session + "." + comment + ":" + ofSession + ":steer"
 	roleKey := func(target string) string { return "envoy.role.forward.publish." + comment + ":" + target + ":steer" }
+	agentKey := func(target string) string { return "agent." + session + "." + comment + ":" + target + ":steer" }
 	for _, row := range []struct {
 		name     string
 		mentions []mention

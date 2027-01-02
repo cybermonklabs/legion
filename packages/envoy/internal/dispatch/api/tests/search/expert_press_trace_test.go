@@ -426,7 +426,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessions []envoytest
 		Store:    database,
 		Tracer:   tracer,
 		Identity: identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: signIns},
-		Envoy: rig.listener,
+		Envoy:    rig.listener,
 		Settle:   xidFixtureSettlesNothing,
 		Relay:    true,
 	})

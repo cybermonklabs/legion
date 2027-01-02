@@ -36,7 +36,7 @@ func StartListener(t testing.TB, natsURL, token string) string {
 
 // SessionsFront passes each question of a server on to the real listener, but for a change of the record of a
 // session that the test refuses or holds. URL is its address for a built Dispatch with
-// DISPATCH_TEST_SESSIONS_AT_ENVOY_URL, and takes no message to a session.
+// DISPATCH_TEST_ENVOY_STAND_IN, and takes no message to a session.
 type SessionsFront struct {
 	envoy.SessionsClient
 	URL string
