@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/threads` and `GET /api/v2/me/answers` take `label=`, repeatable. They keep what
+  stands on an issue that carries every label named, compared without regard to case, as the
+  issue lists do; an agent thread, or a thread or an answer of a document of no issue, is then in
+  no answer. An empty or too long label, or too many, is 400 `LABELS_INPUT`. Each item of both
+  carries `labels`, the labels its issue carries now, and an empty list where it has no issue, in
+  the form of the Inbox's entries.
+time: 2027-01-02T00:24:35Z
+custom:
+  Issue: INFRA-9221

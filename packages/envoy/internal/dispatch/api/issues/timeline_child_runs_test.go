@@ -19,6 +19,10 @@ func TestFoldedAgentSpansJoinOneSessionsRunsInOneRole(t *testing.T) {
 		}
 		return r
 	}
+	finished := func(r timelineRun, result string) timelineRun {
+		r.Result = &result
+		return r
+	}
 	words := func(spans []timelineAgentSpan) string {
 		var parts []string
 		for _, span := range spans {
@@ -48,6 +52,10 @@ func TestFoldedAgentSpansJoinOneSessionsRunsInOneRole(t *testing.T) {
 		{"the agent names a run without a session", []timelineRun{run("", "a", "plan", 0, 10), run("", "a", "plan", 5, 12)}, 10, "plan 0-12", 0},
 		{"a run of no session and no agent stands alone", []timelineRun{run("", "", "plan", 0, 10), run("", "", "plan", 5, 12)}, 10, "plan 0-10, plan 5-12", 0},
 		{"a run without a start gives no span", []timelineRun{{Role: "test", SessionID: "s"}}, 10, "", 0},
+		{"a finished run whose end is not known gives no span and counts as omitted", []timelineRun{
+			run("s", "", "implement", 0, 10), finished(run("s", "", "implement", 20, -1), "passed"),
+			finished(run("t", "", "test", 30, -1), "stopped"), run("u", "", "review", 40, -1),
+		}, 10, "implement 0-10, review 40-open", 2},
 		{"the limit keeps the newest", []timelineRun{
 			run("a", "", "implement", 0, 1), run("b", "", "implement", 2, 3), run("c", "", "implement", 4, 5),
 		}, 2, "implement 2-3, implement 4-5", 1},

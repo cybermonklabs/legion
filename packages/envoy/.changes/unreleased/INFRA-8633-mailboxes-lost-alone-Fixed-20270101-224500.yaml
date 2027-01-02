@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Where the mailboxes alone lose messages in a recovery, fan-out makes the lost copies again.
+  Until now it went back in the log only where the log had lost messages too. Fan-out also goes on by
+  itself after an operator's recovery while it stands still at a noted loss. Until now it noticed the
+  recovery only after a restart.
+  A session that was behind over two such recoveries is now told that mail can be missing. Mail to a
+  session that was replaced and came back still reaches its successor after a restore, where that one is
+  behind.
+time: 2027-01-01T22:45:00Z
+custom:
+  Issue: INFRA-8633

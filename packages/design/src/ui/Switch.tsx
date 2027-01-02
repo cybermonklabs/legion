@@ -25,6 +25,7 @@ export function Switch({ label, id, onClick, onKeyDown, ...props }: SwitchProps)
         {...props}
         {...palette}
         className={`${ON_PAPER} relative inline-flex h-5 w-8 shrink-0 items-center rounded-full border border-border-strong bg-surface p-px disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary`}
+        data-design-choice=""
         data-design-focus=""
         id={controlId}
         nativeButton

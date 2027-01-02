@@ -41,6 +41,7 @@ type pendingEvent struct {
 	asksUnfollow   bool
 	reachesNobody  bool
 	anyPrivate     bool
+	private        bool
 	somebodyMisses bool
 	roleTriedFor   map[string]float64
 	readAt         time.Time
@@ -63,6 +64,8 @@ type recordIssue struct {
 }
 
 const recordLanePrefix = "record-event:"
+
+const batchProjectSQL = `coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)`
 
 const controllerFeedOwnerPrefix = "controller-feed:"
 
@@ -88,7 +91,7 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
-	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `,
 	       ` + roleTriedForSQL + `,
 	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
 	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb,
@@ -193,8 +196,7 @@ type eventRecipient struct {
 	Follows   bool   `json:"follows_thread"`
 	Undecided bool   `json:"undecided"`
 	Place     int    `json:"-"`
-	// Batched marks a row whose destination this batch reached by a fast batch's answer alone.
-	Batched bool `json:"-"`
+	WhileHeld bool   `json:"-"`
 
 	try *roleTry
 }
@@ -293,6 +295,7 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.marked,
 		&recorded,
 		&item.anyPrivate,
+		&item.private,
 		&item.somebodyMisses,
 		&item.roleTriedFor,
 		&item.earlierTrace,

@@ -269,7 +269,7 @@ func TestFramesHideEverySessionActorOfAHiddenProject(t *testing.T) {
 		kind, actor string
 		written     []string
 	}{
-		{"comment.created", hiddenWriterJSON, []string{"author.id"}},
+		{"comment.created", hiddenWriterJSON, []string{"author.id", "reply_block.deleted_by.id"}},
 		{"comment.resolved", personJSON, []string{"resolved_by.id"}},
 		{"message.created", hiddenWriterJSON, []string{"author.id", "reply_block.deleted_by.id"}},
 		{"ask.opened", hiddenWriterJSON, []string{"author.id"}},
@@ -334,47 +334,49 @@ func TestADirectMessageHidesItsWriterOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	rig := publicSessionRig(t)
 	own := contracts.LegacyAgentSubject(payloadSession)
-	data := dispatchFrame(t, "a direct message written by a session of PRIV")
-	for _, reader := range []struct {
-		name  string
-		hides bool
-		judge frameJudge
-	}{
-		{"nothing private", false, relayFrames(rig, listedCopy())},
-		{"a private project", true, relayFrames(rig, listedCopy("PRIV"))},
-		{"an edge listener", true, edgeFrames("PUB")},
-		{"an edge listener of both projects", false, edgeFrames("PUB", "PRIV")},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			verdict := reader.judge(own, data)
-			if verdict.action != framePass {
-				t.Fatalf("the session's own message was withheld: %+v", verdict)
-			}
-			output := verdict.data(data)
-			if !reader.hides {
-				if !bytes.Equal(output, data) {
-					t.Fatalf("a message whose writer is visible changed: %s", output)
+	for _, sent := range []string{"a direct message written by a session of PRIV", "a direct post written by a session of PRIV"} {
+		data := dispatchFrame(t, sent)
+		for _, reader := range []struct {
+			name  string
+			hides bool
+			judge frameJudge
+		}{
+			{"nothing private", false, relayFrames(rig, listedCopy())},
+			{"a private project", true, relayFrames(rig, listedCopy("PRIV"))},
+			{"an edge listener", true, edgeFrames("PUB")},
+			{"an edge listener of both projects", false, edgeFrames("PUB", "PRIV")},
+		} {
+			t.Run(sent+"/"+reader.name, func(t *testing.T) {
+				verdict := reader.judge(own, data)
+				if verdict.action != framePass {
+					t.Fatalf("the session's own message was withheld: %+v", verdict)
 				}
-				return
-			}
-			var got, want contracts.Envelope
-			if err := json.Unmarshal(output, &got); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(data, &want); err != nil {
-				t.Fatal(err)
-			}
-			if !contracts.DispatchPayloadIsEvent([]byte(got.Payload)) {
-				t.Fatalf("a host no longer reads the message: %s", got.Payload)
-			}
-			shown := strings.ReplaceAll(want.Payload, actorNamed(t, "private-writer of PRIV").written, systemActorJSON)
-			if shown == want.Payload || !reflect.DeepEqual(decodedJSON(t, got.Payload), decodedJSON(t, shown)) {
-				t.Fatalf("got %s, want the message with its writer hidden: %s", got.Payload, shown)
-			}
-			got.Payload, want.Payload = "", ""
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("the message's envelope changed: %+v, want %+v", got, want)
-			}
-		})
+				output := verdict.data(data)
+				if !reader.hides {
+					if !bytes.Equal(output, data) {
+						t.Fatalf("a message whose writer is visible changed: %s", output)
+					}
+					return
+				}
+				var got, want contracts.Envelope
+				if err := json.Unmarshal(output, &got); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &want); err != nil {
+					t.Fatal(err)
+				}
+				if !contracts.DispatchPayloadIsEvent([]byte(got.Payload)) {
+					t.Fatalf("a host no longer reads the message: %s", got.Payload)
+				}
+				shown := strings.ReplaceAll(want.Payload, actorNamed(t, "private-writer of PRIV").written, systemActorJSON)
+				if shown == want.Payload || !reflect.DeepEqual(decodedJSON(t, got.Payload), decodedJSON(t, shown)) {
+					t.Fatalf("got %s, want the message with its writer hidden: %s", got.Payload, shown)
+				}
+				got.Payload, want.Payload = "", ""
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("the message's envelope changed: %+v, want %+v", got, want)
+				}
+			})
+		}
 	}
 }
