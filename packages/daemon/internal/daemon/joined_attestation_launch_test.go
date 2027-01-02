@@ -421,3 +421,8 @@ func TestWorktreeSessionReuseRequiresTheRequestedRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskLaunchDeliversTheImmediatelyPrecedingReviewWithDefinedWork(t *testing.T) {
+	t.Parallel()
+	checkPrecedingReviewBrief(t, `"definition":{"id":"work","role":"implementer","repository":"acme/widgets"},`)
+}
