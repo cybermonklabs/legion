@@ -4,9 +4,12 @@ overload_lab.py sessions OUT FROM TO   each minute of a run: how many sessions s
 overload_lab.py statements OUT FROM TO the statements with the most time between two moments
 overload_lab.py session-writes OUT FROM TO the same for the statements that record a session
 overload_lab.py stacks FILE            the goroutines of a profile (debug=2), grouped by where they stand
+overload_lab.py pods EVENTS RUN        each change of a pod during a run, and what callers got around its freeze
 FROM and TO are seconds since 1970. OUT holds what the watcher beside the Job wrote.
 """
 import collections
+import datetime
+import json
 import re
 import sys
 
@@ -60,9 +63,45 @@ def stacks(path):
         print(f"  {count:5d} {state} | {where[:420]}")
 
 
+def moment(text):
+    whole, _, rest = text.rstrip("Z").partition(".")
+    return datetime.datetime.fromisoformat(whole + "+00:00").timestamp() + float("0." + (rest or "0"))
+
+
+def pods(events, run):
+    steps = json.load(open(f"{run}/overload-steps.json"))
+    first, last = moment(steps[0]["from"]), moment(steps[-1]["to"])
+    freeze, thaw = [(moment(s["from"]), moment(s["to"])) for s in json.load(open(f"{run}/overload-stalls.json")) if s["kind"] == "database"][0]
+    print(f"run {run.rsplit('/', 1)[-1]}: {steps[0]['from'][11:19]} to {steps[-1]['to'][11:19]}, the database stands still for {thaw - freeze:.1f} s from {datetime.datetime.fromtimestamp(freeze, datetime.timezone.utc):%H:%M:%S}")
+    seen = 0
+    for line in open(events):
+        e = json.loads(line)
+        if not first <= moment(e["at"]) <= last:
+            continue
+        seen += 1
+        at = moment(e["at"])
+        step = next(s["name"] for s in steps if at <= moment(s["to"]))
+        since = f", failing since {moment(e['since']) - freeze:+.1f} s" if e.get("since") else ""
+        print(f"  {e['at'][11:19]} {step}: {e['pod']} {e['event']} {at - freeze:+.1f} s from the freeze's start, {at - thaw:+.1f} s from its end{since} {e.get('cause', '')}")
+    print(f"  {seen} changes of a pod in the whole run")
+    spans = collections.defaultdict(collections.Counter)
+    rows = open(f"{run}/attempts.tsv", errors="replace")
+    names = next(rows).rstrip("\n").split("\t")
+    sent, status, code, failure = (names.index(n) for n in ("sent_ns", "status", "code", "failure"))
+    for row in rows:
+        cells = row.rstrip("\n").split("\t")
+        after = int(cells[sent]) / 1e9 - freeze
+        if -20 <= after < 210:
+            ok = cells[status][:1] in ("2", "3")
+            spans[int(after // 10) * 10]["answered" if ok else " ".join(c for c in (cells[status], cells[code], cells[failure]) if c)] += 1
+    for span in sorted(spans):
+        print(f"  sent {span:+4d} to {span + 10:+4d} s: " + ", ".join(f"{n} {what}" for what, n in spans[span].most_common(6)))
+
+
 if __name__ == "__main__":
     command, *rest = sys.argv[1:]
     {"sessions": lambda: sessions(rest[0], int(rest[1]), int(rest[2])),
      "statements": lambda: statements(rest[0], int(rest[1]), int(rest[2])),
      "session-writes": lambda: statements(rest[0], int(rest[1]), int(rest[2]), SESSION_WRITES),
-     "stacks": lambda: stacks(rest[0])}[command]()
+     "stacks": lambda: stacks(rest[0]),
+     "pods": lambda: pods(rest[0], rest[1])}[command]()
