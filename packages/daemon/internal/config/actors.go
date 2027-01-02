@@ -150,9 +150,11 @@ func (e ActorEndpoint) Origin() string {
 	return "https://" + e.String()
 }
 
-// ActorEgress names the hosts an actor reaches.
+// ActorEgress names the hosts an actor reaches. EnvoyNativeWSS is the WebSocket listener of Envoy's
+// native-path NATS servers, the zero endpoint where the block names none.
 type ActorEgress struct {
 	EnvoyWSS       ActorEndpoint
+	EnvoyNativeWSS ActorEndpoint
 	EnvoyListener  ActorEndpoint
 	Dispatch       ActorEndpoint
 	CipherAPI      ActorEndpoint
@@ -165,9 +167,17 @@ type ActorEgress struct {
 	GradeEndpoints []ActorEndpoint
 }
 
-// Passthrough is every endpoint the egress gateway passes through without reading it.
+// NativeNATS reports whether the block names the native path's servers, EnvoyNativeWSS.
+func (e ActorEgress) NativeNATS() bool { return e.EnvoyNativeWSS != ActorEndpoint{} }
+
+// Passthrough is every endpoint the egress gateway passes through without reading it: the native
+// path's servers only where the block names them.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	hosts := []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
+	if e.NativeNATS() {
+		hosts = append(hosts, e.EnvoyNativeWSS)
+	}
+	return hosts
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -534,6 +544,16 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 			raw = host.fallback
 		}
 		if *host.target, err = parseActorEndpoint(raw, key); err != nil {
+			return egress, err
+		}
+	}
+	nativeKey := actorsEgressKey + ".envoy_native_wss"
+	native, err := optionalString(fields["envoy_native_wss"], nativeKey)
+	if err != nil {
+		return egress, err
+	}
+	if native != "" {
+		if egress.EnvoyNativeWSS, err = parseActorEndpoint(native, nativeKey); err != nil {
 			return egress, err
 		}
 	}

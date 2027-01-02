@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,48 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	}
 }
 
+// The optional egress.envoy_native_wss names the WebSocket listener of Envoy's native-path NATS
+// servers, at port 443 where it names none, which Passthrough holds; it may name the host of
+// envoy_wss, where one set of servers carries both paths. A block without it has the zero endpoint,
+// and Passthrough holds no endpoint for it.
+func TestTheActorsBlockReadsTheNativePathsServersOnlyWhereItNamesThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, value string
+		want        ActorEndpoint
+	}{
+		{"a host", "envoy-nats-wss.internal", ActorEndpoint{"envoy-nats-wss.internal", 443}},
+		{"a host and port", "envoy-nats-wss.internal:8443", ActorEndpoint{"envoy-nats-wss.internal", 8443}},
+		{"the host of envoy_wss", "envoy.internal", ActorEndpoint{"envoy.internal", 443}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := actorsFile(t, "      envoy_listener:", "      envoy_native_wss: "+tc.value+"\n      envoy_listener:")
+			cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			egress := cfg.Runtime.Actors.Egress
+			if egress.EnvoyNativeWSS != tc.want || !egress.NativeNATS() {
+				t.Errorf("EnvoyNativeWSS = %+v (named: %t), want %+v", egress.EnvoyNativeWSS, egress.NativeNATS(), tc.want)
+			}
+			if passed := egress.Passthrough(); !slices.Contains(passed, tc.want) {
+				t.Errorf("Passthrough = %+v, want it to hold %+v", passed, tc.want)
+			}
+		})
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil {
+		t.Fatalf("a block with no envoy_native_wss: LoadForValidation: %v", err)
+	}
+	egress := cfg.Runtime.Actors.Egress
+	if egress.EnvoyNativeWSS != (ActorEndpoint{}) || egress.NativeNATS() {
+		t.Errorf("a block with no envoy_native_wss: EnvoyNativeWSS = %+v (named: %t), want the zero endpoint", egress.EnvoyNativeWSS, egress.NativeNATS())
+	}
+	if passed := egress.Passthrough(); slices.Contains(passed, ActorEndpoint{}) {
+		t.Errorf("a block with no envoy_native_wss: Passthrough = %+v, which holds the zero endpoint", passed)
+	}
+}
+
 // Runtime actors refuses provider_keys: an actor's model calls go to the model gateway with its actor
 // token, and no provider key reaches an actor, so a key the file names would be dropped unread. The
 // control is the same actors file with no provider_keys, which loads.
@@ -236,6 +279,14 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an egress host with a scheme", "dispatch: dispatch.internal", "dispatch: https://dispatch.internal", "egress.dispatch is \"https://dispatch.internal\""},
 		{"an egress port out of range", "airlock.internal:9443", "airlock.internal:70000", "whose port is not a number from 1 to 65535"},
 		{"an egress host that is an address", "envoy-http.internal:8080", "10.1.2.3:8080", "whose host is not a DNS name"},
+		{"a native WSS host with a scheme", "      envoy_listener:", "      envoy_native_wss: wss://envoy-nats-wss.internal\n      envoy_listener:",
+			"egress.envoy_native_wss is \"wss://envoy-nats-wss.internal\""},
+		{"a native WSS host with a path", "      envoy_listener:", "      envoy_native_wss: envoy-nats-wss.internal/nats\n      envoy_listener:",
+			"egress.envoy_native_wss is \"envoy-nats-wss.internal/nats\", whose host is not a DNS name"},
+		{"a native WSS host in capitals", "      envoy_listener:", "      envoy_native_wss: Envoy-NATS-WSS.internal\n      envoy_listener:",
+			"egress.envoy_native_wss is \"Envoy-NATS-WSS.internal\", whose host is not a DNS name"},
+		{"a native WSS host also inspected", "      build_endpoints: [build.cluster.internal]", "      envoy_native_wss: envoy-nats-wss.internal\n      build_endpoints: [envoy-nats-wss.internal]",
+			"runtime.actors.egress names envoy-nats-wss.internal, which the egress gateway also passes through"},
 		{"a Google host outside googleapis.com", "storage.googleapis.com", "storage.example.com", "google_apis[0] is \"storage.example.com\", which is no host under googleapis.com"},
 		{"an inspected host also passed through", "build.cluster.internal", "dispatch.internal", "runtime.actors.egress names dispatch.internal, which the egress gateway also passes through"},
 		{"an inspected endpoint a token route names", "build.cluster.internal", "launcher-token.internal", "runtime.actors.egress names launcher-token.internal:443, which runtime.actors.token_routes.launcher names too"},

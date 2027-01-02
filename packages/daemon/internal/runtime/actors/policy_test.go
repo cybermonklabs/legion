@@ -98,3 +98,47 @@ func TestTheEgressPolicyRefusesTwoCredentialsForOneHostAndPort(t *testing.T) {
 		}
 	}
 }
+
+// The egress policy passes the native path's servers through at the host and port that the block's
+// egress.envoy_native_wss names, and passes nothing through for them where the block names none.
+// Where they are Envoy's own WSS host and port, that host and port have one rule, with no refusal.
+func TestTheEgressPolicyPassesThroughTheNativePathsServersOnlyWhereTheBlockNamesThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		native config.ActorEndpoint
+		host   string
+		want   []string
+	}{
+		{"no native servers", config.ActorEndpoint{}, "envoy-nats-wss.legion.example", nil},
+		{"native servers at 443", config.ActorEndpoint{Host: "envoy-nats-wss.legion.example", Port: 443}, "envoy-nats-wss.legion.example", []string{"passthrough [443]"}},
+		{"native servers at another port", config.ActorEndpoint{Host: "envoy-nats-wss.legion.example", Port: 8443}, "envoy-nats-wss.legion.example", []string{"passthrough [8443]"}},
+		{"native servers on Envoy's own WSS", config.ActorEndpoint{Host: "envoy.legion.example", Port: 443}, "envoy.legion.example", []string{"passthrough [443]"}},
+	} {
+		cfg := testActorsConfig()
+		cfg.Egress.EnvoyNativeWSS = tc.native
+		rules, err := egressRules(cfg)
+		if err != nil {
+			t.Errorf("%s: egress rules = %v", tc.name, err)
+			continue
+		}
+		var got []string
+		for _, rule := range rules {
+			if len(rule.Hostnames) != 1 || rule.Hostnames[0] == "" || slices.Contains(rule.Ports, 0) {
+				t.Errorf("%s: a rule names no host or port: %+v", tc.name, rule)
+				continue
+			}
+			if rule.Hostnames[0] != tc.host {
+				continue
+			}
+			kind := "passthrough"
+			if rule.Kind != substrate.RuleTLSPassthrough {
+				kind = fmt.Sprintf("kind %d", rule.Kind)
+			}
+			got = append(got, fmt.Sprintf("%s %v", kind, rule.Ports))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: the rules for %s are %q, want %q", tc.name, tc.host, got, tc.want)
+		}
+	}
+}
