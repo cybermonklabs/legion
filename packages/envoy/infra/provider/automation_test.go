@@ -418,6 +418,7 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 		{"commit that is not lowercase", "commit", "", with(given(), func(m pulumi.Map) { m["commit"] = pulumi.String(strings.Repeat("A", 40)) })},
 		{"given gate with a live object", "live", "belongs only to source=live", with(given(), func(m pulumi.Map) { m["live"] = live()["live"] })},
 		{"live object of another type", "live", "must be a", with(live(), func(m pulumi.Map) { m["live"] = pulumi.ToSecret(pulumi.String(secret)) })},
+		{"live value of another type that no one marked secret", "live", "must be a", with(live(), func(m pulumi.Map) { m["live"] = pulumi.String(secret) })},
 		{"live gate without a live object", "live", "requires live", with(live(), func(m pulumi.Map) { delete(m, "live") })},
 		{"live gate with an output field", "runId", "belongs only to source=output", with(live(), func(m pulumi.Map) { m["runId"] = pulumi.String("9007199254740993") })},
 		{"live gate with a blank field", "live.brokerUrl", "is required", with(live(), func(m pulumi.Map) { m["live"].(pulumi.Map)["brokerUrl"] = pulumi.String(" ") })},
@@ -466,8 +467,10 @@ func TestAccountGateEnginePrintsNoValueThatItRefuses(t *testing.T) {
 		value                pulumi.Input
 	}{
 		{"its own inputs", "chartValuesHash", "", pulumi.String(strings.Repeat("a", 64))},
-		{"a value of another form", "chartValuesHash", "chartValuesHash: it is the output chartValuesHash of the hub", pulumi.String(secret)},
-		{"a value of another type", "kubeconfig", "AccountGateInputs.kubeconfig", pulumi.Map{"token": pulumi.String(secret)}},
+		{"a secret of another form", "chartValuesHash", "chartValuesHash: it is the output chartValuesHash of the hub", pulumi.ToSecret(pulumi.String(secret))},
+		{"a value of another form that no one marked secret", "chartValuesHash", "chartValuesHash: it is the output chartValuesHash of the hub", pulumi.String(secret)},
+		{"a secret of another type", "kubeconfig", "AccountGateInputs.kubeconfig", pulumi.ToSecret(pulumi.Map{"token": pulumi.String(secret)})},
+		{"a value of another type that no one marked secret", "kubeconfig", "AccountGateInputs.kubeconfig", pulumi.Map{"token": pulumi.String(secret)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs = pulumi.Map{
@@ -478,7 +481,7 @@ func TestAccountGateEnginePrintsNoValueThatItRefuses(t *testing.T) {
 					"image": pulumi.String("example.invalid/envoy@sha256:" + strings.Repeat("a", 64)), "podLabels": pulumi.StringMap{},
 				},
 			}
-			inputs[row.input] = pulumi.ToSecret(row.value)
+			inputs[row.input] = row.value
 			_, err := stack.Preview(t.Context(), optpreview.Parallel(1))
 			if row.refusal == "" {
 				require.NoError(t, err)

@@ -175,10 +175,13 @@ var firstOnePlanFunctions = []string{
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
-	return function == "answer_agreements_row_security_stamp()"
+	table, _ := tableOfStamp(function)
+	return slices.Contains(tablesOfGoneStamps, table)
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()", "comments_direct_row_security_stamp()",
 	"user_agent_comment_thread_dismissed_row_security_stamp()"})
+
+var tablesOfGoneStamps = append(slices.Collect(maps.Keys(droppedTables)), "answer_agreements")
 
 // tableOfStamp is the table whose rows a stamp gives their keys. A table of which only some rows have a writer has two stamps.
 func tableOfStamp(function string) (name string, found bool) {

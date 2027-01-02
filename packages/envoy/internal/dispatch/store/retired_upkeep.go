@@ -100,6 +100,16 @@ func retiredUpkeepTables(objects []retiredUpkeepObject) []string {
 	return tables
 }
 
+// retiredUpkeepTablesGone returns the tables that RetireSearchUpkeep drops and that stand no more.
+func retiredUpkeepTablesGone(ctx context.Context, q Queryer) ([]string, error) {
+	tables := retiredUpkeepObjects(retiredUpkeepTable, "", retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...))...)
+	standing, err := standingUpkeep(ctx, q, tables)
+	if err != nil {
+		return nil, err
+	}
+	return retiredUpkeepTables(slices.DeleteFunc(tables, func(table retiredUpkeepObject) bool { return slices.Contains(standing, table) })), nil
+}
+
 const (
 	upkeepRetirementLockTimeout = time.Second
 	upkeepRetirementDeadline    = 5 * time.Second
