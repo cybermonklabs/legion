@@ -25,6 +25,7 @@ Each fault has one patch under this directory. Both files use that patch.
   - TestComposedWorkflowReturnLifecycleLive checks it. It has the e2e build tag, and BUILD.bazel declares no target for it, so CI does not run it.
   - TestOwnerStepsClientLive checks it in its planned part. Its target is a proof test under scripts/e2e. That script runs bazel test when it runs outside Bazel, so I could not run it here. It may catch a daemon mutant in CI. I did not test this.
   - The patch for fault 2 is faults/v-attest/2.patch (taskAgentKey gives a returned attempt a fresh agent key). It applies, and the daemon package builds. The test label is //scripts:owner_steps_client_planned_test. On the build cluster the --sh mode, which can apply a patch, has no bazel or bazelisk, so the mutant could not run (logs/v-attest/2.mutant.log). The --bazel mode cannot apply a patch. No row uses 2.patch.
+- Fault 2 SHOWN on the build cluster: //scripts:owner_steps_client_planned_test (TestOwnerStepsClientLive, planned part) passes at 231843db and fails at owner_steps_client_live_test.go:303 ("a did not return to its own session with the finding") at a commit that is 231843db plus 2.patch. The target is a daemon_proof_test that runs scripts/e2e/owner-steps-client.sh; it takes no -test.run filter of its own.
 # v-attest and v-attest-combined, faults 9 to 18 (worker at2)
 The approved words of the negative control split, after the eight faults of the other worker, into
 ten clauses. Each of the ten has its own patch, its own failing assertion and a green clean run.
@@ -51,6 +52,11 @@ The two checks are twins: one patch each, and a row in each check's own rows fil
 - Fault 17, "refuse the authorized cancellation before it commits": the one authorized cancellation
   in the mapped test is the plan write of the daemon. The mutant refuses every cancellation at the
   plan input, so the write that the test expects to succeed is refused.
+  The first patch refused them in a `default:` case of the switch. Under Bazel, nogo's unreachable
+  analyzer then refused the build (the line after the switch could not be reached), and a go test run
+  does not run that analyzer. The patch now refuses them in an `if` after the switch, with the same
+  refusal. At 62510ddc it builds under Bazel and fails no_other_independent_pass at
+  workflow_task_cancelled_checker_test.go:90 (branch infra-3570/attest-f17 a0fcae40).
 - Faults 15 and 18 both concern what the merge gate reads after a cancellation. The words name them
   separately, and each has its own subtest and its own assertion, so they stay separate.
 ## Patches that show several faults
@@ -67,4 +73,3 @@ fault the lists miss, so no number after 18 was added.
 - Of those, seen failing at the right assertion: ten.
 The words I worked from are the negative control of the check file in the faults checks directory;
 its version field reads 163.
-- Fault 2 SHOWN on the build cluster: //scripts:owner_steps_client_planned_test (TestOwnerStepsClientLive, planned part) passes at 231843db and fails at owner_steps_client_live_test.go:303 ("a did not return to its own session with the finding") at a commit that is 231843db plus 2.patch. The target is a daemon_proof_test that runs scripts/e2e/owner-steps-client.sh; it takes no -test.run filter of its own.
