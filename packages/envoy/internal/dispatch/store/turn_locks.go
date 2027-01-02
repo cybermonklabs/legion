@@ -26,7 +26,8 @@ func LockAdvisories(ctx context.Context, tx pgx.Tx, takes ...advisorystore.Take)
 }
 
 // LockAdvisoriesAndRead takes the keys as LockAdvisories does and then scans the one row of read into
-// dest, in one batch with the keys' statement.
+// dest. While BeginInTurn opens the transaction, both go in one round trip; elsewhere the read goes
+// after the wait, under the statement_timeout that the wait gave back.
 func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, takes []advisorystore.Take, read string, readArgs []any, dest ...any) error {
 	return lockAdvisories(ctx, tx, takes, true, &guardedRead{sql: read, args: readArgs, dest: dest})
 }
@@ -68,8 +69,10 @@ func lockAdvisories(ctx context.Context, tx pgx.Tx, takes []advisorystore.Take, 
 	if turn := openingTurn(tx); turn != nil {
 		return turn.take(ctx, tx, turn.writer.keyLocks(keys), mode, listed, read)
 	}
-	_, err := sendKeysWait(ctx, tx, keys, mode.each(len(keys)), read)
-	return err
+	if _, err := sendKeysWait(ctx, tx, keys, mode.each(len(keys)), nil); err != nil || read == nil {
+		return err
+	}
+	return tx.QueryRow(ctx, read.sql, read.args...).Scan(read.dest...)
 }
 
 func sendKeysWait(ctx context.Context, tx pgx.Tx, keys []advisorystore.TakeKey, modes []advisorystore.Mode, read *guardedRead) (readStarted bool, err error) {

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -481,6 +482,70 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, lockWaitRoleDefault)
 		}
 	})
+}
+
+// LockAdvisoriesAndRead outside a turn sends its read after the wait over keys, under the
+// statement_timeout that the wait gave back: on a cold connection, a read of a table that another
+// transaction holds in access exclusive mode ends at the role's default with SQLSTATE 57014, and
+// does not wait under the wait's lift for the holder to let the table go. A wait over keys of
+// pull-request-link-read is no reviewed lock SQL, so its lift goes out in a part of its own, and a
+// read queued in the wait's batch would be prepared under it.
+//
+//nolint:paralleltest // every statement runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
+func TestAReadAfterAWaitOverKeysEndsAtTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openOwnerLockStore(t)
+	if _, err := s.Pool.Exec(ctx, `create table lock_wait_read (id int primary key); insert into lock_wait_read values (1)`); err != nil {
+		t.Fatalf("create the table the holder locks: %v", err)
+	}
+	setLockWaitRoleDefault(t, s, lockWaitRoleDefault)
+	opened, err := pgxpool.NewWithConfig(ctx, s.Pool.Config())
+	if err != nil {
+		t.Fatalf("open a pool at the role's default: %v", err)
+	}
+	t.Cleanup(opened.Close)
+	slow := NewPool(opened)
+	config := slow.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	cold, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a fresh pool for a cold read: %v", err)
+	}
+	t.Cleanup(cold.Close)
+	holding, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, NewPool(cold))
+	testdb.Warm(t, waiting, func(ctx context.Context, tx pgx.Tx) error {
+		lockWaitTimeoutIn(t, tx)
+		return LockAdvisory(ctx, tx, advisorystore.LockPullRequestLinkRead("acme/warm", 1))
+	})
+	holder := beginLockWaitSide(t, holding, "hold the table")
+	if _, err := holder.Exec(ctx, `lock table lock_wait_read in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table: %v", err)
+	}
+	waiter := beginLockWaitSide(t, waiting, "wait and read")
+	if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
+		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
+	}
+	var rows int
+	answered := make(chan error, 1)
+	go func() {
+		answered <- LockAdvisoriesAndRead(ctx, waiter, []advisorystore.Take{advisorystore.LockPullRequestLinkReadPairs([]string{"acme/read"}, []int{1})},
+			`select count(*) from lock_wait_read`, nil, &rows)
+	}()
+	bound := 4 * lockWaitPastTheDefault
+	testwait.Span(t, bound, lockWaitSpanWhy)
+	select {
+	case err := <-answered:
+		if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			t.Fatalf("the read behind the held table answered %v, want SQLSTATE 57014 at the role's default of %s", err, lockWaitRoleDefault)
+		}
+	default:
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let the table go: %v", err)
+		}
+		err := testwait.Receive(t, "the read to answer once the table was let go", answered)
+		t.Fatalf("the read still waited behind the held table %s after it began, past the role's default of %s, and answered %v once the table was let go: it ran under the wait's lift",
+			bound, lockWaitRoleDefault, err)
+	}
 }
 
 func beginLockWaitSide(t *testing.T, connection *pgxpool.Conn, side string) pgx.Tx {
