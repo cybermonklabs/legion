@@ -170,7 +170,7 @@ func TestARoleSendsRequestIsOneThatTheContractTakes(t *testing.T) {
 
 func TestARoleSendThatIsTooLargeNeverLeaves(t *testing.T) {
 	t.Parallel()
-	tooLarge := rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+	tooLarge := rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge, NeverLeft: true}
 	for _, row := range []struct {
 		name              string
 		maxPayload, limit int64
@@ -230,7 +230,7 @@ func TestEachErrorOfTheClientHasItsOutcome(t *testing.T) {
 		err  error
 		want rolesend.Answer
 	}{
-		{"too large", envoybus.ErrTooLarge, rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}},
+		{"too large", envoybus.ErrTooLarge, rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge, NeverLeft: true}},
 		{"refused", envoybus.ErrRefused, unavailable},
 		{"nobody listens", envoybus.ErrNobodyListens, unavailable},
 		{"reconnecting", envoybus.ErrReconnecting, unavailable},

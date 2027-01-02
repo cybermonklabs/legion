@@ -258,14 +258,10 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 			}
 			p.logHeld(t, issue.other, reader)
 			again := p.shown(t, reader)
-			if row.free {
-				requireShownOnce(t, again, comment)
-				return
+			requireShownOnce(t, again, comment)
+			if !row.free {
+				requireShownOnce(t, p.shown(t, next), comment)
 			}
-			if names := contentsOf(t, again); len(names) != 0 {
-				t.Errorf("the reader was shown %q again", names)
-			}
-			requireShownOnce(t, p.shown(t, next), comment)
 		})
 	}
 

@@ -75,7 +75,7 @@ func TestTheListenersRoleSendsAreWhatDispatchWrites(t *testing.T) {
 	holdListenerFixture(t, listenerRoleSendsFixture, written)
 
 	answer, body := send(unnumbered, unnumbered.DedupeKey)
-	if want := (rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}); answer != want {
+	if want := (rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge, NeverLeft: true}); answer != want {
 		t.Errorf("Dispatch's sender answers %+v for an event without its number, want %+v", answer, want)
 	}
 	if body != nil {
