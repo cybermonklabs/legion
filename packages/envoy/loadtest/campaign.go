@@ -2999,7 +2999,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--regional", "--zone", "--storage-type", "--storage-gb", "--iops", "--throughput", "--data-cache", "--no-data-cache",
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
-	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
+	"--headroom", "--headroom-duration", "--connection-memory-split", "--prewarm", "--prewarm-last", "--prewarm-past-search-limit", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-claim", "--dump-prefix", "--accept-dump", "--accept-dump-reason", "--public-projects", "--title-check-accept", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--multiply-end-by", "--index-allowance", "--money-stop", "--money-rate", "--money-hours", "--first-runs-by", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
@@ -7602,7 +7602,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 		}
 		if s, err := c.shapeOf(r.Shape); err == nil && s.takesLaterSteps(r.Kind) {
 			later = true
-			restarts = max(restarts, cfg.restartTime(len(s.Restarts)))
+			restarts = max(restarts, cfg.restartTime(len(s.restartStepsOf(r.Kind))))
 		}
 	}
 	places := c.places(runs)
@@ -7644,26 +7644,19 @@ type campaignPrewarm struct {
 	items     []string
 	sessions  []campaignPrewarmSessions
 	pastSixty string
+	last      string
 	step4     *campaignStep4
 }
 
 func (c *campaign) prewarmPlan(shape tableShape, r campaignPlannedRun) campaignPrewarm {
 	cfg := c.st.Config
 	var p campaignPrewarm
-	if !shape.takesLaterSteps(r.Kind) && r.Steps == nil {
-		return p
+	restarts := shape.restartStepsOf(r.Kind)
+	if r.Steps != nil {
+		restarts = slices.DeleteFunc(shape.restartSteps(), func(s tableRestart) bool { return !slices.Contains(r.Steps, s.ID) })
 	}
-	n := map[string]int{}
-	for i, item := range shape.Restarts {
-		kind, setting, carries := strings.Cut(item, ":")
-		n[kind]++
-		id := kind
-		if n[kind] > 1 {
-			id = fmt.Sprintf("%s-%d", kind, n[kind])
-		}
-		if r.Steps != nil && !slices.Contains(r.Steps, id) {
-			continue
-		}
+	for _, step := range restarts {
+		kind, setting, carries := strings.Cut(step.Item, ":")
 		scope := shape.Scope
 		if name, value, _ := strings.Cut(setting, "="); name == tablePrewarmScopeEnv {
 			scope = value
@@ -7674,11 +7667,14 @@ func (c *campaign) prewarmPlan(shape tableShape, r campaignPlannedRun) campaignP
 		pair := fmt.Sprintf("%s=%d", tablePrewarmSessionsEnv, s.Sessions)
 		s.Restart = kind + ":" + pair
 		if carries {
-			s.Restart = item + "," + pair
+			s.Restart = step.Item + "," + pair
 		}
 		p.items, p.sessions = append(p.items, s.Restart), append(p.sessions, s)
-		if i == 0 {
-			p.pastSixty, p.step4 = id, c.step4Of(shape, id, s.Sessions)
+		if step.Item == shape.Restarts[0] {
+			p.pastSixty, p.step4 = step.ID, c.step4Of(shape, step.ID, s.Sessions)
+		}
+		if step.Last {
+			p.last = step.ID
 		}
 	}
 	return p
@@ -7768,6 +7764,9 @@ func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campa
 	if len(p.items) > 0 {
 		args = append(args, "--prewarm", strings.Join(p.items, ","), "--prewarm-duration", clusterSeconds(cfg.PrewarmDuration),
 			"--prewarm-at", clusterSeconds(cfg.PrewarmAt))
+		if p.last != "" {
+			args = append(args, "--prewarm-last", p.last)
+		}
 		if cfg.DryRun {
 			args = append(args, "--prewarm-past-search-limit")
 		}

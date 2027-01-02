@@ -408,3 +408,47 @@ func TestCampaignTakesTheLaterStepsInTheRunsThatItsTableNames(t *testing.T) {
 		t.Errorf("the runs took the headroom and restart steps %q, want them where the table's later_steps names the run, and no run made again for a step that it had not to take: %q", got, want)
 	}
 }
+
+// TestCampaignTakesTheLastRestartInTheSecondRunAlone: the second run takes it behind every other step, and the report
+// misses its file in no other run.
+func TestCampaignTakesTheLastRestartInTheSecondRunAlone(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	table := testShapeTable()
+	const last = "restart:" + tableVectorArmsEnv + "=off"
+	alone := testTableShapeAt(table, 2)
+	alone["later_steps"], alone["restarts"], alone["second_run_last_restart"] = []any{"first", "second"}, []any{"restart", last}, last
+	table["shapes"] = []any{alone, testTableShapeAt(table, 3)}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
+	path := writeShapeTable(t, t.TempDir(), table)
+	tc.start[slices.Index(tc.start, "-table")+1] = path
+	tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "n4-48")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	got := map[string]string{}
+	for _, j := range tc.cluster.jobs {
+		if j.role == campaignRoleShape && j.shape == "alone-32" {
+			got[string(j.kind)] += argAfter(j.args, "--headroom") + " " + argAfter(j.args, "--prewarm") + " " + argAfter(j.args, "--prewarm-last") + ";"
+		}
+	}
+	const sessions = "DISPATCH_MEANING_PREWARM_SESSIONS=3"
+	if want := map[string]string{"first": "1.2,1.5 restart:" + sessions + " ;", "second": "1.2,1.5 restart:" + sessions + "," + last + "," + sessions + " restart-2;",
+		"control": "  ;", "control-delay": "  ;"}; !maps.Equal(got, want) {
+		t.Errorf("the runs of alone-32 took the headroom steps, the restarts and the last one %q, want the last one in the second run alone: %q", got, want)
+	}
+	read, err := readShapeTable(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shape, _ := read.shape("alone-32")
+	if kind := shape.longestRun(); kind != shapeKindSecond {
+		t.Errorf("the run that holds an instance the longest is the %s one, want the second, which takes one restart more", kind)
+	}
+	for kind, want := range map[shapeRunKind][]string{shapeKindFirst: {"prewarm-restart.json"}, shapeKindSecond: {"prewarm-restart.json", "prewarm-restart-2.json"}} {
+		if got := tableRestarts(read, shapeRunArg{Name: "alone-32", Case: shapeAlone}, kind); !slices.Equal(got, want) {
+			t.Errorf("the report looks for the restarts %q in the %s run, want %q", got, kind, want)
+		}
+	}
+}

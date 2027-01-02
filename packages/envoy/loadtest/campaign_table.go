@@ -41,6 +41,7 @@ type tableShape struct {
 	RunLife         campaignDuration  `json:"run_life,omitempty"`
 	SearchWarmBytes int64             `json:"search_pages_warm_bytes,omitempty"`
 	LaterSteps      []shapeRunKind    `json:"later_steps,omitempty"`
+	LastRestart     string            `json:"second_run_last_restart,omitempty"`
 	OnWord          bool              `json:"on_word,omitempty"`
 	tableDiskLimits
 }
@@ -58,9 +59,37 @@ func (s tableShape) takesLaterSteps(kind shapeRunKind) bool {
 	return slices.Contains(s.LaterSteps, kind)
 }
 
+type tableRestart struct {
+	ID, Item string
+	// Last is whether the restart comes after the steps of the other hours too, and not before them.
+	Last bool
+}
+
+// restartSteps are the shape's restarts with the ids of their steps.
+func (s tableShape) restartSteps() []tableRestart {
+	var steps []tableRestart
+	nth := map[string]int{}
+	for _, item := range s.Restarts {
+		id, _, _ := strings.Cut(item, ":")
+		if nth[id]++; nth[id] > 1 {
+			id = fmt.Sprintf("%s-%d", id, nth[id])
+		}
+		steps = append(steps, tableRestart{ID: id, Item: item, Last: item == s.LastRestart})
+	}
+	return steps
+}
+
+// restartStepsOf are the restarts that a run of this kind takes.
+func (s tableShape) restartStepsOf(kind shapeRunKind) []tableRestart {
+	if !s.takesLaterSteps(kind) {
+		return nil
+	}
+	return slices.DeleteFunc(s.restartSteps(), func(r tableRestart) bool { return r.Last && kind != shapeKindSecond })
+}
+
 // longestRun is the kind of run that holds an instance of the shape for the longest time.
 func (s tableShape) longestRun() shapeRunKind {
-	if s.takesLaterSteps(shapeKindFirst) {
+	if s.takesLaterSteps(shapeKindFirst) && s.LastRestart == "" {
 		return shapeKindFirst
 	}
 	return shapeKindSecond
@@ -391,6 +420,10 @@ func readTableShape(raw json.RawMessage) (tableShape, error) {
 			return s, fmt.Errorf("%s's restart %q sets %s, which the campaign sets for the shape as production's deployment does", who, r, name)
 		}
 		seen[r] = true
+	}
+	if fields["second_run_last_restart"] != nil && (!s.takesLaterSteps(shapeKindSecond) || len(s.Restarts) == 0 || s.LastRestart != s.Restarts[len(s.Restarts)-1]) {
+		return s, fmt.Errorf("%s's second_run_last_restart %q is not the last of its restarts %q, or its later_steps %q do not name second: the restart that the second run alone takes, after every other step",
+			who, s.LastRestart, s.Restarts, s.LaterSteps)
 	}
 	_, hasDerive := fields["derive"]
 	switch {
