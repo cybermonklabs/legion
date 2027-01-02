@@ -853,6 +853,10 @@ func walkTwinsSideBySide(t *testing.T) (compare func(name string, read func(t *t
 	fixture, twin := newWalkTwinPair(t)
 	fixture.takeCut(t)
 	twin.takeCut(t)
+	apitest.AccessWrite(t, fixture.database, "make PRIV public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, fixture.deps.Events, "PRIV", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
 	run, wait := apitest.SideBySide(t)
 	return func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
 		run(name, func(t *testing.T) { read(t, fixture.beside(t), twin.beside(t)) })
