@@ -56,20 +56,25 @@ func (r nodeOperationsRig) changed(from, to string) {
 
 func (r nodeOperationsRig) wantMoved(when, address, want string) {
 	r.t.Helper()
+	r.wantMovedFor("alice", when, address, want)
+}
+
+func (r nodeOperationsRig) wantMovedFor(login, when, address, want string) {
+	r.t.Helper()
 	node := addressedNode(address)
 	target := "/api/v2/comments/" + node.ID
 	if node.Kind == graphstore.KindAsk {
 		target = "/api/v2/asks/" + node.ID
 	}
-	read := apitest.WantStatus(r.t, "read "+target, apitest.DispatchRequest(r.t, r.handler, http.MethodGet, target, nil, "alice"), http.StatusOK)
+	read := apitest.WantStatus(r.t, login+" reads "+target, apitest.DispatchRequest(r.t, r.handler, http.MethodGet, target, nil, login), http.StatusOK)
 	if got := apitest.DecodeBody[movedNode](r.t, read).MovedTo; got != want {
-		r.t.Errorf("%s, GET %s answers moved_to %q, want %q", when, target, got, want)
+		r.t.Errorf("%s, %s's GET %s answers moved_to %q, want %q", when, login, target, got, want)
 	}
-	references := apitest.WantStatus(r.t, "references of "+address, apitest.DispatchReferences(r.t, r.handler, address, "alice"), http.StatusOK)
+	references := apitest.WantStatus(r.t, login+" reads the references of "+address, apitest.DispatchReferences(r.t, r.handler, address, login), http.StatusOK)
 	if got := apitest.DecodeBody[struct {
 		Node movedNode `json:"node"`
 	}](r.t, references).Node; got.Kind != node.Kind || got.ID != node.ID || got.MovedTo != want {
-		r.t.Errorf("%s, GET /api/v1/references?to=%s names the node %+v, want %s %s with moved_to %q", when, address, got, node.Kind, node.ID, want)
+		r.t.Errorf("%s, %s's GET /api/v1/references?to=%s names the node %+v, want %s %s with moved_to %q", when, login, address, got, node.Kind, node.ID, want)
 	}
 }
 
@@ -124,6 +129,28 @@ func TestAReadOfAnItemThatChangedKindNamesTheLastItemItBecame(t *testing.T) {
 	rig.changed(test, check.Address)
 	rig.wantMoved("after the ask became a check", test, check.Address)
 	apitest.RequireTheCensusAgreesOver(t, rig.database, "over items that changed kind")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAReadNamesTheItemAChangeMadeOnlyToAReaderWhoMaySeeIt(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	post := rig.comment("alice", map[string]any{"body": "Writes keep their order."})
+	question := rig.ask("alice", "Do two writes read back in order?")
+	note := rig.comment("alice", map[string]any{"body": "Writes keep their order, in my notes."})
+	rule := rig.requirement("alice", rig.source()).Address
+	apitest.SeedExec(t, rig.database, "keep the comment for alice",
+		`update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1`, addressedNode(note).ID)
+	apitest.SeedExec(t, rig.database, "keep the requirement for alice",
+		`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, addressedNode(rule).ID)
+	rig.deleteComment(post)
+	rig.retract(question)
+	rig.changed(post, note)
+	rig.changed(question, rule)
+	for _, reader := range []struct{ login, post, question string }{{"alice", note, rule}, {"bob", "", ""}} {
+		rig.wantMovedFor(reader.login, "after the comment became a comment alice keeps for herself", post, reader.post)
+		rig.wantMovedFor(reader.login, "after the ask became a requirement alice keeps for herself", question, reader.question)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
