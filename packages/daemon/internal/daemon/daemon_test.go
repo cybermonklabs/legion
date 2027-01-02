@@ -1265,9 +1265,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
 	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("the daemon's log:\n%s", kept.String())
-		}
+		t.Logf("the daemon's log:\n%s", kept.String())
 	})
 	started := time.Now()
 	ctx, cancel := context.WithCancel(context.Background())

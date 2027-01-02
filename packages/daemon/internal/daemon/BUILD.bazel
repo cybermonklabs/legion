@@ -640,3 +640,26 @@ filegroup(
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
+
+# keep
+[
+    go_test_part(
+        name = "cancelled_slot_%d_test" % n,
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            "^TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead/^the_daemon_reads_the_removal_before_the_restoration",
+            "-test.v",
+        ],
+        data = _DAEMON_TEST_DATA,
+        deadline = 120,
+        env = _DAEMON_TEST_ENV,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+    for n in range(10)
+]
