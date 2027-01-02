@@ -194,6 +194,8 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	if recorded != nil {
 		child.RowVersion = recorded.RowVersion
 		child.Priority, child.Resolved, child.PrioritySeq = recorded.Priority, recorded.Resolved, recorded.PrioritySeq
+	} else {
+		child.ReadmittedSeq = max(fact.TodoMoveSeq, fact.FirstLabelSeq)
 	}
 	if !fact.Recorded {
 		child.ShowPriority(fact.Priority, fact.Resolved, fact.Seq)
