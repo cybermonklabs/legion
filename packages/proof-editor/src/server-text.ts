@@ -4,9 +4,9 @@ import { blockIdOf } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 import { type PartReading, readPart } from "./part-reading.js";
 import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
-import { serverWriting } from "./server-writing.js";
+import { ServerWriting } from "./server-writing.js";
 import { utf8Offsets } from "./utf8-offsets.js";
-import { BlockTrace, withNamedBlocks } from "./written-blocks.js";
+import { withNamedBlocks } from "./written-blocks.js";
 
 export type Place = "whole" | "opening" | "inside";
 
@@ -18,6 +18,7 @@ export interface Context {
 export interface Run extends Context {
   readonly blocks: readonly ProseMirrorNode[];
   readonly before?: readonly ProseMirrorNode[];
+  readonly everyEscape?: boolean;
   readonly readBack?: boolean;
 }
 
@@ -98,11 +99,11 @@ function checkContext({ place, footnotes = [] }: Context, before: readonly unkno
 
 class ServerTextEditor implements ServerText {
   readonly editor: HeadlessProofEditor;
-  readonly #trace: BlockTrace;
+  readonly #writing: ServerWriting;
 
-  constructor(editor: HeadlessProofEditor, trace: BlockTrace) {
+  constructor(editor: HeadlessProofEditor, writing: ServerWriting) {
     this.editor = editor;
-    this.#trace = trace;
+    this.#writing = writing;
   }
 
   writeRuns(runs: readonly Run[]): readonly Writing[] {
@@ -131,10 +132,10 @@ class ServerTextEditor implements ServerText {
     const definitions = beside.map((label) =>
       footnote_definition.create({ label }, paragraph.create(null, this.#standInText()))
     );
-    const text = this.editor.serializeMarkdown(
-      this.#documentOf([...lead, ...blocks, ...definitions])
-    );
-    const traced = this.#trace.blocksIn(text);
+    const around = this.#documentOf([...lead, ...blocks, ...definitions]);
+    const write = () => this.editor.serializeMarkdown(around);
+    const text = run.everyEscape ? this.#writing.withEveryEscape(write) : write();
+    const traced = this.#writing.trace.blocksIn(text);
     const tops = traced
       .filter(({ atTop }) => atTop)
       .slice(lead.length, lead.length + blocks.length);
@@ -205,13 +206,13 @@ class ServerTextEditor implements ServerText {
 }
 
 export async function createServerText(blockSchema: BlockSchema): Promise<ServerText> {
-  const trace = new BlockTrace();
+  const writing = new ServerWriting();
   const editor = await createHeadlessProof({
     blockSchema,
     blockId: () => null,
     placedBlocksAtTop: true,
     wrapSpec: withNamedBlocks,
-    writing: serverWriting(trace),
+    writing: (settings) => writing.settings(settings),
   });
-  return new ServerTextEditor(editor, trace);
+  return new ServerTextEditor(editor, writing);
 }

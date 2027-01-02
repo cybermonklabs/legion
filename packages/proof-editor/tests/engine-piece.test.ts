@@ -27,10 +27,14 @@ interface Stored {
   readonly doc: ProseMirrorNode;
 }
 
+function read(markdown: string, given: readonly string[] = ids): DocumentJSON {
+  return (host.call({ op: "read", markdown, ids: given }) as { doc: DocumentJSON }).doc;
+}
+
 function stored(text: string): Stored {
-  const read = host.call({ op: "read", markdown: text, ids }) as { doc: DocumentJSON };
-  const { markdown } = host.call({ op: "write", doc: read.doc }) as { markdown: string };
-  return { markdown, doc: documentFromJSON(editor.schema, read.doc) };
+  const doc = read(text);
+  const { markdown } = host.call({ op: "write", doc }) as { markdown: string };
+  return { markdown, doc: documentFromJSON(editor.schema, doc) };
 }
 
 interface Written {
@@ -162,7 +166,14 @@ function expectSame(cut: Written | string, whole: Written | string, about: strin
     expect({ about, answer: cut }).toEqual({ about, answer: whole });
     return;
   }
-  expect({ about, markdown: cut.markdown }).toEqual({ about, markdown: whole.markdown });
+  if (cut.markdown !== whole.markdown) {
+    const again = documentFromJSON(editor.schema, read(cut.markdown));
+    expect({ about, markdown: cut.markdown, same: sameTree(again.child(0), whole.block) }).toEqual({
+      about,
+      markdown: cut.markdown,
+      same: true,
+    });
+  }
   expect({ about, same: sameTree(cut.block, whole.block) }).toEqual({ about, same: true });
 }
 
@@ -228,15 +239,12 @@ describe("a piece of a block", () => {
 describe("the ids of new blocks", () => {
   const typed = ':::callout{kind="note" title="T"}\nInside.\n\n- one\n:::\n\nAfter it.';
 
-  const read = (given?: readonly string[]) =>
-    documentFromJSON(
-      editor.schema,
-      (host.call({ op: "read", markdown: typed, ids: given }) as { doc: DocumentJSON }).doc
-    );
+  const readTyped = (given: readonly string[]) =>
+    documentFromJSON(editor.schema, read(typed, given));
 
   test("come from the request, for the blocks whose Markdown holds one", () => {
     const found: [string, unknown][] = [];
-    read(["c-1", "c-2"]).descendants((node) => {
+    readTyped(["c-1", "c-2"]).descendants((node) => {
       if (node.isBlock) found.push([node.type.name, node.attrs.blockId]);
     });
     expect(found).toEqual([
@@ -250,6 +258,6 @@ describe("the ids of new blocks", () => {
   });
 
   test("are not made up when the request brings too few", () => {
-    expect(() => read()).toThrow("the request brings 0 block ids, and needs more");
+    expect(() => readTyped([])).toThrow("the request brings 0 block ids, and needs more");
   });
 });

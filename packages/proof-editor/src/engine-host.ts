@@ -19,8 +19,8 @@ import {
 } from "./engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 import { LAST, type Part, type PartReading, readPart } from "./part-reading.js";
-import { serverWriting } from "./server-writing.js";
-import { BlockTrace, withNamedBlocks } from "./written-blocks.js";
+import { ServerWriting } from "./server-writing.js";
+import { withNamedBlocks } from "./written-blocks.js";
 
 export type UploadPart = Part;
 
@@ -108,24 +108,24 @@ export class EngineHost {
   #engine: HeadlessProofEditor;
   #ids: readonly string[] = [];
   #taken = 0;
-  readonly #trace: BlockTrace;
+  readonly #writing: ServerWriting;
 
-  private constructor(engine: HeadlessProofEditor, trace: BlockTrace) {
+  private constructor(engine: HeadlessProofEditor, writing: ServerWriting) {
     this.#engine = engine;
-    this.#trace = trace;
+    this.#writing = writing;
   }
 
   static async create(blockSchema: BlockSchema): Promise<EngineHost> {
     let host: EngineHost | undefined;
-    const trace = new BlockTrace();
+    const writing = new ServerWriting();
     const engine = await createHeadlessProof({
       blockId: (type) =>
         BLOCK_ID_NODES.some((name) => name === type.name) ? null : (host as EngineHost).#nextId(),
       blockSchema,
       wrapSpec: withNamedBlocks,
-      writing: serverWriting(trace),
+      writing: (settings) => writing.settings(settings),
     });
-    host = new EngineHost(engine, trace);
+    host = new EngineHost(engine, writing);
     return host;
   }
 
@@ -144,7 +144,7 @@ export class EngineHost {
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
     const written = this.#engine.serializeMarkdown(doc);
-    return { markdown: written.replace(/\n$/, ""), lines: this.#trace.topLines() };
+    return { markdown: written.replace(/\n$/, ""), lines: this.#writing.trace.topLines() };
   }
 
   #readPart(part: UploadPart): PartReading {
@@ -258,7 +258,8 @@ export class EngineHost {
   }
 
   #writtenLines(paragraphs: readonly ProseMirrorNode[]): string[] {
-    return this.write(this.#docOf(paragraphs)).markdown.split("\n\n");
+    const write = () => this.write(this.#docOf(paragraphs));
+    return this.#writing.withEveryEscape(write).markdown.split("\n\n");
   }
 
   editBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {

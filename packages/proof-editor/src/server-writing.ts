@@ -1,6 +1,8 @@
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
-import type { BlockTrace } from "./written-blocks.js";
+import { everyEscapeHandlers } from "./markdown-writer.js";
+import { tableHandler } from "./table-writer.js";
+import { BlockTrace } from "./written-blocks.js";
 
 const DELIMITERS: Readonly<Record<string, string>> = {
   left: ":---",
@@ -30,16 +32,34 @@ const writeTable: Handle = (node: TableNode, _parent, state, info) => {
   return [line(rows[0] ?? []), line(delimiters), ...rows.slice(1).map(line)].join("\n");
 };
 
-export function serverWriting(
-  trace: BlockTrace
-): (editor: RemarkStringifyOptions) => RemarkStringifyOptions {
-  return (editor) => ({
-    ...editor,
-    bullet: "-",
-    handlers: {
-      ...editor.handlers,
-      root: trace.root(editor.handlers?.root ?? defaultHandlers.root),
-      table: writeTable,
-    },
-  });
+export class ServerWriting {
+  readonly trace = new BlockTrace();
+  #everyEscape = false;
+
+  withEveryEscape<Result>(write: () => Result): Result {
+    this.#everyEscape = true;
+    try {
+      return write();
+    } finally {
+      this.#everyEscape = false;
+    }
+  }
+
+  settings(editor: RemarkStringifyOptions): RemarkStringifyOptions {
+    const { root, paragraph, heading } = { ...defaultHandlers, ...editor.handlers };
+    const escaped = (every: Handle, own: Handle): Handle => {
+      return (...args) => (this.#everyEscape ? every : own)(...args);
+    };
+    return {
+      ...editor,
+      bullet: "-",
+      handlers: {
+        ...editor.handlers,
+        root: this.trace.root(root),
+        paragraph: escaped(everyEscapeHandlers.paragraph, paragraph),
+        heading: escaped(everyEscapeHandlers.heading, heading),
+        table: tableHandler(writeTable),
+      },
+    };
+  }
 }

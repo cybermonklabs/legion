@@ -18,6 +18,7 @@ import {
 import { linkedImageLinkSpec, linkedImageNodeSpec } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
 import { sublistOnMarkerLine } from "./empty-list-paragraph";
+import { coveredCellsWritten } from "./table-writer";
 
 export const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 
@@ -64,6 +65,7 @@ function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
     if (entry !== undefined) upsert(nodes, [name, withBlockIdSpec(entry[1])]);
   }
   upsert(nodes, ["list_item", sublistOnMarkerLine(taskListItemSpec)]);
+  upsert(nodes, ["table", coveredCellsWritten(specNamed(nodes, "table"))]);
   if (options.placedBlocksAtTop) {
     const placed = (options.blockSchema?.types ?? []).filter(
       ({ parents = [] }) => parents.length > 0

@@ -111,6 +111,14 @@ describe("writeRuns", () => {
     expect(written(run)).toMatchObject({ markdown: "word[^Note]\n", same: false });
   });
 
+  test("writes every escape for words that other words will stand beside", () => {
+    const run = { blocks: blocksOf("a \\~\\~gate **b**\n"), place: "inside" } as const;
+    expect(written(run)).toMatchObject({ markdown: "a ~~gate **b**\n", same: true });
+    const everyEscape = written({ ...run, everyEscape: true });
+    expect(everyEscape).toMatchObject({ markdown: "a \\~\\~gate **b**\n", same: true });
+    expect(written(run).markdown).toBe("a ~~gate **b**\n");
+  });
+
   test("writes the blocks that stand in a block of their own type", () => {
     const [decision] = blocksOf("::::decision{#d1}\nWhich?\n\n:::reading{#r1}\nThis.\n:::\n::::\n");
     expect(written({ blocks: decision.children, place: "inside" })).toMatchObject({
