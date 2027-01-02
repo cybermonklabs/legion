@@ -150,6 +150,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
 
+- A host that leaves while an upload of its text is out holds the session (`hold` in `src/editing-session.ts`).
+  The view and the connection then stay open, out of the page, until the last hold is let go, so the answer still reaches the text.
+  What the view draws at the end of the page's body does not leave with the host, so a close that waits shuts the Link box at once (`closeLinkBox`).
+
 - A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
   Yjs keeps a place by what stands behind it.
   Two who type at one place would then each be carried along behind the other's last letter, and their words would be torn.
