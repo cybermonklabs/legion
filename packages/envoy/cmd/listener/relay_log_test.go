@@ -847,7 +847,7 @@ func TestAReboundDeliveryWaitsForItsBindEvidence(t *testing.T) {
 	awaitReceiving(t, receiver, "the receiver to bind before the rebind")
 	requireBindForwarding(t, client, received, "before rebind")
 	first := holder.evidence()
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+	if err := deleteStoredConsumer(t, client.Conn, consumer); err != nil {
 		t.Fatalf("delete the durable before rebind: %v", err)
 	}
 	gate.armed.Store(true)
@@ -1026,7 +1026,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		awaitReceiving(t, receiver, "the receiver's first bind")
 		first := awaitDurableInfo(t, client, consumer, true)
 		requireBindForwarding(t, client, received, "before the rebuild")
-		if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(testwait.Context(t))); err != nil {
+		if err := deleteStoredConsumer(t, client.Conn, consumer); err != nil {
 			t.Fatalf("delete the durable: %v", err)
 		}
 		from := serverNow(t, client)

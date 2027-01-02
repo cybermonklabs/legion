@@ -1,15 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
+import type { DispatchEvent, UserAgentState, UserAgentStates } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { settle } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { DispatchEvent, UserAgentState, UserAgentStates } from "../../api/types";
 import { writesOf } from "../writes/useWrites";
 import {
   type AgentPinWriteOptions,
