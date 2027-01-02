@@ -182,13 +182,22 @@ type updateSource func(ctx context.Context, use func([]byte) error) error
 
 func storedUpdates(q store.Queryer, room string, version persistence.Version, cuts *guardedCuts) updateSource {
 	return func(ctx context.Context, use func([]byte) error) error {
-		return eachUpdateThrough(ctx, q, room, version, cuts, use)
+		row := 0
+		return eachUpdateThrough(ctx, q, room, version, cuts, func(update []byte) error {
+			if row++; row == 3 {
+				return nil
+			}
+			return use(update)
+		})
 	}
 }
 
 func memoryUpdates(updates [][]byte) updateSource {
 	return func(ctx context.Context, use func([]byte) error) error {
-		for _, update := range updates {
+		for index, update := range updates {
+			if index == 2 {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
