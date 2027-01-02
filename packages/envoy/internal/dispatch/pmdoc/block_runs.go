@@ -39,7 +39,7 @@ func blockRuns(before, after []*Node) (runs []BlockRun) {
 	first, last := sameEnds(before, after)
 	add(BlockKept, first)
 	next := first
-	for index, partner := range partnersOf(idsOf(before[first:len(before)-last]), idsOf(after[first:len(after)-last])) {
+	for index, partner := range partnersOf(keysOfAnyKind(before[first:len(before)-last]), keysOfAnyKind(after[first:len(after)-last])) {
 		if partner < 0 {
 			add(BlockDeleted, 1)
 			continue
@@ -72,22 +72,62 @@ func sameEnds(before, after []*Node) (first, last int) {
 	return first, last
 }
 
-func idsOf(blocks []*Node) []string {
-	ids := make([]string, len(blocks))
+type partnerKey struct{ id, kind string }
+
+func keysOfAnyKind(blocks []*Node) []partnerKey {
+	keys := make([]partnerKey, len(blocks))
 	for index, block := range blocks {
-		ids[index] = block.ID()
+		keys[index].id = block.ID()
 	}
-	return ids
+	return keys
 }
 
-func partnersOf(before, after []string) []int {
+func partnersByID(before, after []partnerKey) []int {
+	partners := slices.Repeat([]int{-1}, len(before))
+	pair := func(old, next int) bool {
+		same := before[old].id != "" && before[old] == after[next]
+		if same {
+			partners[old] = next
+		}
+		return same
+	}
+	first, end, nextEnd := 0, len(before), len(after)
+	for first < min(end, nextEnd) && pair(first, first) {
+		first++
+	}
+	for first < min(end, nextEnd) && pair(end-1, nextEnd-1) {
+		end, nextEnd = end-1, nextEnd-1
+	}
+	if first < min(end, nextEnd) {
+		for index, partner := range partnersOf(heldOnce(before[first:end]), heldOnce(after[first:nextEnd])) {
+			if partner >= 0 {
+				partners[first+index] = first + partner
+			}
+		}
+	}
+	return partners
+}
+
+func heldOnce(keys []partnerKey) []partnerKey {
+	places := make(map[string]int, len(keys))
+	for index, key := range keys {
+		if place, repeated := places[key.id]; repeated {
+			keys[place], keys[index] = partnerKey{}, partnerKey{}
+			continue
+		}
+		places[key.id] = index
+	}
+	return keys
+}
+
+func partnersOf(before, after []partnerKey) []int {
 	first, places := firstPlaces(before), firstPlaces(after)
 	partners, previous := make([]int, len(before)), make([]int, len(before))
 	var ends []int
-	for old, id := range before {
+	for old, key := range before {
 		partners[old] = -1
-		place, found := places[id]
-		if !found || first[id] != old {
+		place, found := places[key]
+		if !found || first[key] != old {
 			continue
 		}
 		partners[old] = place
@@ -116,11 +156,11 @@ func partnersOf(before, after []string) []int {
 	return partners
 }
 
-func firstPlaces(ids []string) map[string]int {
-	places := make(map[string]int, len(ids))
-	for index, id := range ids {
-		if _, found := places[id]; !found && id != "" {
-			places[id] = index
+func firstPlaces(keys []partnerKey) map[partnerKey]int {
+	places := make(map[partnerKey]int, len(keys))
+	for index, key := range keys {
+		if _, found := places[key]; !found && key.id != "" {
+			places[key] = index
 		}
 	}
 	return places

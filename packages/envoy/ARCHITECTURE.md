@@ -1530,7 +1530,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A write of the document's tree leaves each block that stays in the order of its neighbours in its own Yjs element, at every level, and finds that element by the block's id (`partnersIn` in `internal/dispatch/pmdoc/update.go`).
   What a page types meanwhile in a block that the write does not change then stays in that block, with its comments, whatever the write adds, deletes or moves around it.
-  Only between two such blocks does the writer pair blocks by their kind alone, from both ends, and there it can write one block into the element of another.
+  A block without an id, one whose id stands twice and one of another type than before are paired by their places between two such blocks, so there the writer can write one block into the element of another.
   Yjs cannot move an element, so the writer deletes a moved block and makes it again: what a page types in it at that moment is lost.
   Of two parts that change places, the one with more blocks keeps its elements, because the tree does not say which of them moved.
 

@@ -238,63 +238,18 @@ func partnersIn(held []crdt.XMLNode, want []normalizedChild) []int {
 		return nil
 	}
 	countUpdateWork(len(held))
-	before, after := make([]string, len(held)), make([]string, len(want))
+	before, after := make([]partnerKey, len(held)), make([]partnerKey, len(want))
 	for index, child := range held {
 		if element, ok := child.(*crdt.YXmlElement); ok {
-			id, _ := element.GetAttributeValue(BlockIDAttr)
-			before[index], _ = id.(string)
+			before[index] = partnerKey{blockIDOf(element), element.NodeName}
 		}
 	}
 	for index, child := range want {
 		if !child.isText() {
-			after[index] = child.element.ID()
+			after[index] = partnerKey{child.element.ID(), child.element.Type}
 		}
 	}
-	partners := partnersByID(before, after)
-	for index, partner := range partners {
-		if partner >= 0 && !sameKind(held[index], want[partner]) {
-			partners[index] = -1
-		}
-	}
-	return partners
-}
-
-func partnersByID(before, after []string) []int {
-	partners := slices.Repeat([]int{-1}, len(before))
-	pair := func(old, next int) bool {
-		same := before[old] != "" && before[old] == after[next]
-		if same {
-			partners[old] = next
-		}
-		return same
-	}
-	first, end, nextEnd := 0, len(before), len(after)
-	for first < min(end, nextEnd) && pair(first, first) {
-		first++
-	}
-	for first < min(end, nextEnd) && pair(end-1, nextEnd-1) {
-		end, nextEnd = end-1, nextEnd-1
-	}
-	if first < min(end, nextEnd) {
-		for index, partner := range partnersOf(heldOnce(before[first:end]), heldOnce(after[first:nextEnd])) {
-			if partner >= 0 {
-				partners[first+index] = first + partner
-			}
-		}
-	}
-	return partners
-}
-
-func heldOnce(ids []string) []string {
-	places := make(map[string]int, len(ids))
-	for index, id := range ids {
-		if place, repeated := places[id]; repeated {
-			ids[place], ids[index] = "", ""
-			continue
-		}
-		places[id] = index
-	}
-	return ids
+	return partnersByID(before, after)
 }
 
 type childLists struct {
@@ -396,8 +351,7 @@ func (c *childLists) updateBetween(txn *crdt.Transaction, y, p, yEnd, pEnd int, 
 }
 
 // deleteUnwanted deletes ychildren[y:yEnd], which frag holds shift places further on, and keeps the
-// empty texts among them but those that the deletion joins to words behind it (isEmptyText). It
-// answers how many it deleted.
+// empty texts among them but those that the deletion joins to words behind it (isEmptyText).
 func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, shift int) (deleted int) {
 	deleteBetween := func(from, to int) {
 		frag.Delete(txn, from+shift, to-from)
