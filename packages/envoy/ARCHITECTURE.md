@@ -1832,8 +1832,10 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A route ends before its code goes: `Ended` on its declaration (`routing.EndedV1`, `EndedV2` or `EndedBoth`) says at which version.
   Production's program then answers its address as that of a deleted route, `HEAD` included, and no index, OpenAPI document, refusal or successor of the API names it.
+  The address keeps a mount of its own for that answer, because another route can match it: `GET /api/v1/issues/{key}` matches `/api/v1/issues/resolve`.
+  A `GET /api/v2/reference-reads` that names an ended read is `410` as a whole, since an open page of an older build offers a reload on that and not on one refused member.
   A row that has ended at one version still serves the other, and its address under `/api/internal`.
-  The row stays in the route table, because the server itself still reads through it: `GET /api/v2/reference-reads` answers the reads that it names, and the command bar calls its routes.
+  The row stays in the route table, because the server itself still reads through it: the command bar calls its routes.
   The tests still reach the old handler ("Dispatch's server has two builds", below), so a later change can move them and then delete the code.
 
 - End a route only when nothing calls it, in the code and in what runs.
@@ -6237,7 +6239,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The build with the tag also gives the old handler of an ended route to a request that a test wrote itself: one with the header of `internal/dispatch/testcall`, or one that no server took off a connection.
   Every other request gets the answer of production there, so a program that still calls the route fails in a test.
   That holds only while no client, transport or browser context that a program or a page shares carries the header.
-  Code that both builds compile keeps an ended route off the server's mux, the tagged file adds it again behind that check, and its twin adds nothing, so no setting brings an ended route back in production.
+  Code that both builds compile mounts the refusal of an ended route and asks `core.ReachesEndedRoutes` for the one exception, whose twin for production always says no, so no setting brings an ended route back there.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

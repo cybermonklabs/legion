@@ -747,9 +747,10 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the server does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
+	s.EndedRoutes = endedRoutes(routes)
 	served := servedMux{
 		RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server),
-		ended: endedRoutes(routes), unserved: s.Deps.Unserved,
+		ended: s.EndedRoutes, unserved: s.Deps.Unserved,
 	}
 	s.mux = served
 	for _, route := range rows {

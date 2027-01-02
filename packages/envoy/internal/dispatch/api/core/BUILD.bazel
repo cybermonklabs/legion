@@ -109,6 +109,8 @@ go_library(
         "display_trees.go",
         "document_socket.go",
         "document_socket_caller.go",
+        "ended_routes_nohooks.go",
+        "ended_routes_testhooks.go",
         "event_log_sight.go",
         "event_names.go",
         "event_trees.go",

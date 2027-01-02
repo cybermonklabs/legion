@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `GET /api/v1/reference-reads` and `GET /api/v2/reference-reads` answer `410` as a whole when
+  they name a read whose route has ended, and the answer names that route. An open page of an
+  older build offers a reload on that answer. Before, they still ran such a read. The refusal of
+  any other read names only the reads that are still served. An ended route of `/api/v1` or
+  `/api/v2` now answers its own address, also where another route matches that address.
+time: 2027-01-02T13:00:00Z
+custom:
+    Issue: INFRA-10588

@@ -85,11 +85,14 @@ func TestEachNewV1RouteIsRefused(t *testing.T) {
 }
 
 // TestNoServedRouteAnswersForAnEndedV1Route holds for /api/v1 what TestEachEndedV2RouteNamesAServedSuccessor
-// holds for /api/v2. Where a served route matches the address of an ended one, as GET /widgets/{id} does
-// for GET /widgets/known, production answers from the served route and the testhooks build with a 410.
+// holds for /api/v2. Where a served route matches the address of a deleted one, as GET /widgets/{id} does
+// for GET /widgets/known, the served route answers it. An ended route whose code still stands answers its
+// own address with a 410.
 func TestNoServedRouteAnswersForAnEndedV1Route(t *testing.T) {
 	t.Parallel()
-	for _, fault := range stillServed(listedRoutes(t, v1Ended), servedRoutes(t, "/api/v1")) {
+	stands := endedNames(apptest.New(t, apptest.WithoutTestHooks()))
+	deleted := slices.DeleteFunc(listedRoutes(t, v1Ended), func(name string) bool { return stands[name] })
+	for _, fault := range stillServed(deleted, servedRoutes(t, "/api/v1")) {
 		t.Errorf("%s: %s", v1Ended.folder(), fault)
 	}
 	made := stillServed([]string{"GET /api/v1/widgets/known", "POST /api/v1/widgets/known"}, []string{"GET /api/v1/widgets/{id}"})

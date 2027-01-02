@@ -45,19 +45,21 @@ func TestEachEndedV2RouteNamesAServedSuccessor(t *testing.T) {
 	}
 	sourceMap := platform.SourceMapRoute(nil)
 	served[sourceMap.Method+" "+sourceMap.Pattern] = nil
-	for _, fault := range endedRouteFaults(routes.EndedV2Routes, served) {
+	stands := endedNames(apptest.New(t, apptest.WithoutTestHooks()))
+	for _, fault := range endedRouteFaults(routes.EndedV2Routes, served, stands) {
 		t.Errorf("packages/envoy/internal/dispatch/routes/v2/ended/: %s", fault)
 	}
 }
 
 // TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused gives the check made-up files, each with the
-// fault that it has, or none.
+// fault that it has, or none. A route whose code still stands keeps its address from PATCH /widgets/{id}.
 func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 	t.Parallel()
 	served := map[string][]string{
 		"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil,
 		"GET /pictures/{paint}.png": nil,
 	}
+	stands := map[string]bool{"PATCH /api/v2/widgets/size": true}
 	for _, tc := range []struct{ route, line, fault string }{
 		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
 		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
@@ -66,6 +68,7 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		{"GET /api/v2/paint/{$}", routes.NoSuccessor, "GET /api/v2/paint/{$} is no /api/v2 route"},
 		{"GET /api/v2/paint/{id...}", routes.NoSuccessor, "GET /api/v2/paint/{id...} is no /api/v2 route"},
 		{"GET /api/v2/paint/", routes.NoSuccessor, "GET /api/v2/paint/ is no /api/v2 route"},
+		{"PATCH /api/v2/widgets/size", routes.NoSuccessor, ""},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /pictures/{paint}.jpg", `GET /api/v2/paint names "GET /pictures/{paint}.jpg", which this build does not serve`},
@@ -83,7 +86,7 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		if tc.fault != "" {
 			want = []string{tc.fault}
 		}
-		if faults := endedRouteFaults(map[string]string{tc.route: tc.line}, served); !slices.Equal(faults, want) {
+		if faults := endedRouteFaults(map[string]string{tc.route: tc.line}, served, stands); !slices.Equal(faults, want) {
 			t.Errorf("%s with the line %q has the faults %q, want %q", tc.route, tc.line, faults, want)
 		}
 	}
@@ -144,14 +147,16 @@ func stillServed(ended, served []string) []string {
 	return faults
 }
 
-func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
+func endedRouteFaults(ended map[string]string, served map[string][]string, stands map[string]bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
 	for _, route := range slices.Sorted(maps.Keys(ended)) {
 		if !endedV2Route.MatchString(route) {
 			fault("%s is no /api/v2 route", route)
 		}
-		faults = append(faults, stillServed([]string{route}, slices.Collect(maps.Keys(served)))...)
+		if !stands[route] {
+			faults = append(faults, stillServed([]string{route}, slices.Collect(maps.Keys(served)))...)
+		}
 		line := ended[route]
 		if line == routes.NoSuccessor {
 			continue
