@@ -45,7 +45,9 @@ begin_run() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  runner create --case "$1" --spec-file "$spec" || unknown "the issue was not made"
+  local planned=()
+  [ "${STAGING_RUN_TARGET:-}" != scratch ] || planned=(--plan-file "$root/scripts/e2e/agent-restart-texts/plan.md")
+  runner create --case "$1" --spec-file "$spec" "${planned[@]}" || unknown "the issue was not made"
   issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
   runner start || unknown "the issue was not started"
 }
