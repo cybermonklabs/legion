@@ -67,6 +67,7 @@ const OTHER_EVENTS = [
   "claim told to wait long",
   "release told to wait long",
   "release told to wait long and carried out",
+  "read told to wait for a holder in doubt",
   "claim refused in its own name",
   "claim refused without a name",
   "old claim arrives",
@@ -248,14 +249,20 @@ export class OrderWorld {
     check();
   }
 
-  #putOff(verb: Verb, ms: number): boolean {
+  #putOff(verb: Verb, ms: number, epoch?: bigint): boolean {
     const flight = this.calls.first(verb);
     if (flight === undefined || (flight.isServed && verb !== "claim")) return false;
     Object.assign(flight, { isServed: true, isLost: true, isSettled: true, isPutOff: true });
     flight.putOffAfter = this.calls.all.length;
     flight.isOpen = false;
     this.judge.rests(verb, this.#now + ms);
-    flight.answer({ result: "unavailable", retry_after_ms: ms });
+    const isClaiming = epoch && this.judge.putOffWith(flight, epoch, this.#now);
+    const named = epoch === undefined ? {} : { holder_epoch: epoch };
+    flight.answer({ result: "unavailable", retry_after_ms: ms, ...named });
+    if (isClaiming) {
+      this.#settle();
+      isClaiming();
+    }
     return true;
   }
 
@@ -494,6 +501,10 @@ export class OrderWorld {
         if (flight === undefined || flight.isServed) return false;
         this.#answerTo(flight);
         return this.#putOff("release", LONGEST_NAMED_MS);
+      }
+      case "read told to wait for a holder in doubt": {
+        const epoch = service.holdAt(this.#now)?.epoch;
+        return epoch !== undefined && service.isAllowed && this.#putOff("read", NAMED_MS, epoch);
       }
       case "claim refused in its own name": {
         const flight = calls.first("claim");

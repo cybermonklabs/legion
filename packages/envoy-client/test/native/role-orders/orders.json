@@ -1229,6 +1229,63 @@
       ]
     },
     {
+      "name": "K25, first run: the look for a claim by force names a holder in doubt",
+      "events": [
+        "other takes",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25, second run: and another session takes the role before the claim arrives",
+      "events": [
+        "other takes",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: and the claim is lost, and goes again with the same epoch",
+      "events": [
+        "other takes",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim lost",
+        "other takes",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: a claim by force without an epoch is lost, and the look after it names a holder in doubt",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "claim lost",
+        "time",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: the holder in doubt has an older epoch than the one that the library knows",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "time"
+      ]
+    },
+    {
       "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
       "events": [
         "want",

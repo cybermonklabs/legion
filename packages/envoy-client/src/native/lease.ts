@@ -36,6 +36,11 @@ export const END_MARGIN_MS = 10_000;
 
 export type Definite<T> = Exclude<T, RoleCallUnavailable>;
 
+export type ReadPutOff = Extract<RoleLeaseRead, { readonly result: "unavailable" }>;
+
+/** An `unavailable` names the epoch of a holder of which the service cannot say whether it runs, or whether this session may see it. */
+export type RoleHolder = Definite<RoleLeaseRead> | Required<ReadPutOff> | "not-known";
+
 export type LeaseCall =
   | {
       readonly verb: "claim";
@@ -694,6 +699,28 @@ export function putOff(
     rests: { ...lease.rests, [verb]: Math.max(lease.rests[verb], wait.until) },
     waits: { ...lease.waits, [verb]: wait },
   };
+}
+
+export function readPutOff(
+  before: Lease,
+  call: number,
+  { retry_after_ms, holder_epoch: epoch }: ReadPutOff,
+  now: number,
+  random: () => number
+): Lease {
+  const isOpen = before.reads.some((one) => one.call === call);
+  const next = putOff(before, call, retry_after_ms, now, random);
+  if (!isOpen || epoch === undefined) return next;
+  const { question } = next.looks;
+  const isReplied = question !== undefined && call > question;
+  const lease = isReplied ? { ...next, looks: { ...next.looks, question: undefined } } : next;
+  const { word } = lease;
+  const isOfWish = isBlind(lease) && !word.isLeftToKnown && call > word.after;
+  if (!isOfWish || epoch < lease.newest) return lease;
+  const wish = { ...lease, word: { ...word, isByForce: false } };
+  const hasClaimed = lease.claims.some((claim) => claim.call > word.after);
+  if (hasClaimed || epoch === epochOf(lease)) return softly(wish);
+  return { ...wish, word: { ...wish.word, seen: epoch } };
 }
 
 function answered(lease: Lease, call: number, verb: LeaseVerb): Lease {
