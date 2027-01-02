@@ -208,6 +208,7 @@ func TestACursorCarriesNoTimeOfALimitedMembersEventThatItsReadersLoginDoesNotGet
 		{"a person", model.Viewer{Person: "alice", Open: true, Sees: sees}, ago(10)},
 		{"an agent whose login names the project", model.Viewer{Open: true, Sees: sees, LoginProjects: []string{"AN"}}, ago(10)},
 		{"an agent whose login names another project", model.Viewer{Open: true, Sees: sees, LoginProjects: []string{"OTHER"}}, ago(5)},
+		{"an agent whose login names no project", model.Viewer{Open: true, Sees: sees, LoginProjects: []string{}}, ago(5)},
 		{"the agent that asked, whose login names another project", model.Viewer{Session: bobsAgent.ID, Open: true, Sees: sees, LoginProjects: []string{"OTHER"}}, ago(8)},
 	} {
 		if got := f.positionFor(t, reader.of); !got.Unsettled.Equal(reader.want) {

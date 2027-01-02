@@ -95,7 +95,8 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		if statement.SQL == readOldestUnsentSQL {
 			gaugeReads++
 		}
-		if strings.TrimSpace(statement.SQL) == strings.TrimSpace(readBatchSQL) {
+		switch strings.TrimSpace(statement.SQL) {
+		case strings.TrimSpace(readBatchDueSQL), strings.TrimSpace(readBatchSQL):
 			t.Fatal("the idle SQL inventory contains a claim scan")
 		}
 	}

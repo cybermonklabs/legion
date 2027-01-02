@@ -1586,6 +1586,35 @@ func vacuumUntilAllVisible(t *testing.T, database *store.Store, tables ...string
 		commits, defaultCommits, visible)
 }
 
+// measureDueProbe measures the boolean read on its own. The projection's replay
+// and plan bounds still use the statement that returned the event IDs.
+func measureDueProbe(t *testing.T, conn *pgxpool.Conn, tracer *storetest.StatementArgsRecorder, backlog int) {
+	t.Helper()
+	probes := tracer.Matching(readBatchDueSQL)
+	if len(probes) == 0 || probes[0].SQL != readBatchDueSQL {
+		t.Fatal("the scan ran no due-event probe")
+	}
+	probe := probes[0]
+	ctx := context.Background()
+	var due bool
+	if err := conn.QueryRow(ctx, probe.SQL, probe.Args...).Scan(&due); err != nil || !due {
+		t.Fatalf("the due-event probe with backlog %d returned %t, want true, error %v", backlog, due, err)
+	}
+	var plan []byte
+	if err := conn.QueryRow(ctx, "explain (analyze, buffers, format json) "+probe.SQL, probe.Args...).Scan(&plan); err != nil {
+		t.Fatalf("explain the due-event probe with backlog %d: %v", backlog, err)
+	}
+	var explained []struct {
+		Plan          planNode `json:"Plan"`
+		ExecutionTime float64  `json:"Execution Time"`
+	}
+	if err := json.Unmarshal(plan, &explained); err != nil || len(explained) != 1 {
+		t.Fatalf("decode the due-event probe plan: %v\n%s", err, plan)
+	}
+	t.Logf("due-event probe with backlog %d: %.3f ms execution, %d blocks from events and delivery tables\n%s",
+		backlog, explained[0].ExecutionTime, explained[0].Plan.eventsBlocks(), plan)
+}
+
 // measureClaim seeds a database of its own with backlog backed-off events and backlog pending
 // commands, ten events the publisher has sent and ten it has not, and reports what the statement
 // choosing a batch costs there. Each size needs its own database: events.id is a sequence, so rows
@@ -1644,7 +1673,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 
 	tracer := &storetest.StatementArgsRecorder{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := tracer.Matching("from event_delivery_outstanding", "limit")
+	claims := slices.DeleteFunc(tracer.Matching(), func(statement storetest.RecordedStatement) bool {
+		return statement.SQL != readBatchSQL
+	})
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
@@ -1711,6 +1742,8 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	if rowsRead == 0 && secondRowsRead == 0 {
 		t.Errorf("the claim read 0 rows from events on both runs: track_counts must be on for pg_stat_xact_user_tables to count a row")
 	}
+
+	measureDueProbe(t, conn, tracer, backlog)
 
 	return claimCost{
 		backlog:     backlog,

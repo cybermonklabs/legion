@@ -104,26 +104,26 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 `
 }
 
-var readBatchSQL = `
+const dueBatchCTEs = `
 	with held as materialized (
 		select exists (
 			select from duty_holds
-			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
+			where name = $5 and holder = $6 and token_write = $7 and expires_at > now()
 		) as mine
 	), fresh as (
 		select id, owner, next_attempt_at, feed
 		from event_delivery_outstanding
 		where (select mine from held) and next_attempt_at is null
-		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
-		  and ($4 || id::text) <> all($2::text[])
+		  and (case when feed then $4 else '' end || coalesce(owner, '')) <> all($2::text[])
+		  and ($3 || id::text) <> all($2::text[])
 		order by id
 		limit $1
 	), retried as (
 		select id, owner, next_attempt_at, feed
 		from event_delivery_outstanding
 		where (select mine from held) and next_attempt_at is not null
-		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
-		  and ($4 || id::text) <> all($2::text[])
+		  and (case when feed then $4 else '' end || coalesce(owner, '')) <> all($2::text[])
+		  and ($3 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
 		limit $1
@@ -131,7 +131,13 @@ var readBatchSQL = `
 		select id, owner, next_attempt_at, feed from fresh
 		union all
 		select id, owner, next_attempt_at, feed from retried
-	), owners as (
+	)`
+
+const readBatchDueSQL = dueBatchCTEs + `
+	select exists (select from due)
+`
+
+var readBatchSQL = dueBatchCTEs + `, owners as (
 		select owner, feed, min(id) as first, array_agg(id order by id) as candidates
 		from due
 		where owner is not null
@@ -159,7 +165,7 @@ var readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$3",
+	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$8",
 	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")+`,
 	       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)")+`,
 	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`)`) + `
@@ -215,9 +221,41 @@ func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pend
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
+	pending, stopped, err = readDueEvents(ctx, deps, holder, inFlight)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(pending) == 0 {
+		var held bool
+		if err := deps.Store.Pool.QueryRow(ctx, `
+			select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)
+		`, publisherHold, holder, deps.take).Scan(&held); err != nil {
+			return nil, false, fmt.Errorf("read the publisher hold's take: %w", err)
+		}
+		if !held {
+			return nil, false, errNotTheHolder
+		}
+	}
+	return pending, stopped, nil
+}
+
+// readDueEvents uses one snapshot for the due check and projection, including the
+// publisher hold and the database clock if the projection waits on an event lock.
+func readDueEvents(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	readAt := deps.now()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
-		publisherHold, holder, deps.take)
+	args := []any{batchSize, inFlight, recordLanePrefix, controllerFeedOwnerPrefix, publisherHold, holder, deps.take}
+	var due bool
+	first := &pgx.Batch{}
+	first.Queue(readBatchDueSQL, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&due) })
+	snapshot, err := deps.Store.Pool.ReadSnapshot(ctx, first)
+	if err != nil {
+		return nil, false, fmt.Errorf("check for due outbox events: %w", err)
+	}
+	defer snapshot.Release(ctx)
+	if !due {
+		return nil, false, nil
+	}
+	rows, err := snapshot.Query(ctx, readBatchSQL, append(args, model.RecordEventTypes)...)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -238,17 +276,6 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
-	}
-	if len(pending) == 0 {
-		var held bool
-		if err := deps.Store.Pool.QueryRow(ctx, `
-			select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)
-		`, publisherHold, holder, deps.take).Scan(&held); err != nil {
-			return nil, false, fmt.Errorf("read the publisher hold's take: %w", err)
-		}
-		if !held {
-			return nil, false, errNotTheHolder
-		}
 	}
 	return pending, stopped, nil
 }
