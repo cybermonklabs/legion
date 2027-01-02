@@ -29,7 +29,7 @@ go_library(
 )
 
 go_test(
-    name = "fault_test",
+    name = "fault_renamed_test",
     size = "medium",  # keep
     srcs = [
         "envoy_test.go",

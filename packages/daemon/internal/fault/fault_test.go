@@ -43,6 +43,7 @@ func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 }
 
 func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
+	t.Error("INFRA-10377: this renamed label fails on purpose, so the train medium batch judges a label main does not have")
 	t.Parallel()
 	for _, row := range []struct{ attempt, seconds int }{
 		{math.MinInt, 1}, {-1, 1}, {0, 1}, {1, 2}, {2, 4}, {3, 8}, {4, 16}, {5, 32}, {6, 64}, {7, 64}, {40, 64}, {math.MaxInt, 64},
