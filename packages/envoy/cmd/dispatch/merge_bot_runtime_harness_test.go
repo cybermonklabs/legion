@@ -185,6 +185,7 @@ type runtimeScenario struct {
 	// route is proven, so that land mode groups a stack's unit (Stacked) in place of leaving each
 	// layer out. The spec rehearsal 1b's stack case sets it.
 	StackRoute bool
+	Replicas   int
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -509,7 +510,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		command.Flags = append(command.Flags, h.overlayFlags("server")...)
 		h.binary = cmdtest.BuildCommand(t, command)
 	}
-	dispatchSlots.reserve(t, 1)
+	dispatchSlots.reserve(t, max(1, scenario.Replicas))
 	claimedAgo := time.Second
 	if mode == mergebot.ModeStage || mode == mergebot.ModeLand {
 		claimedAgo = -time.Hour
@@ -726,7 +727,11 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 }
 
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "10s",
+	h.startServerAt(h.githubURL)
+}
+
+func (h *mergeBotRuntime) startServerAt(githubURL string) *dispatchProcess {
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "10s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
@@ -757,6 +762,7 @@ func (h *mergeBotRuntime) startServer() {
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)
 	h.process.waitHealthy(h.t)
+	return h.process
 }
 
 func runtimeStagingBranch(branch string) bool {
