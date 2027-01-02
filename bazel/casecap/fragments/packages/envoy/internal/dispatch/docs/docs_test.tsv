@@ -73,7 +73,6 @@
 ["TestAColdWritesShadowMeasuresTheRoomThatLoadedUnderIt"]	300
 ["TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend"]	300
 ["TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight"]	300
-["TestACommentThePreviousReleaseWritesAfterTheBackfillReachesTheStore"]	300
 ["TestACompactedDocumentKeepsItsOrderThroughLaterUpdates"]	300
 ["TestACompactionBeforeAMissingUpdateLosesNothingOnceItArrives"]	300
 ["TestACompactionChangesTheStampAndKeepsTheDocument"]	300
@@ -482,7 +481,6 @@
 ["TestATailCompactionFoldsOnlyTheRowsOlderThanTheTail"]	300
 ["TestATargetsChangeReachesStoredPointersAtOnce"]	300
 ["TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneText"]	300
-["TestATickLocksNoOwnerOfACommentThatNamesANode"]	300
 ["TestATokenConnectionIsReadAsTheSessionItIs"]	300
 ["TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved"]	300
 ["TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate"]	300
@@ -1249,7 +1247,6 @@
 ["TestTheBlockIndexTickBootstrapsANullCursorTimestamp"]	300
 ["TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits"]	300
 ["TestTheBlockIndexTickFindsAResetEventLogRefilledPastItsCursor"]	300
-["TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner"]	300
 ["TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent"]	300
 ["TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor"]	300
 ["TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument"]	300
