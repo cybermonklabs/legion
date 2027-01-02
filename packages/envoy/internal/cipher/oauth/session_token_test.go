@@ -257,6 +257,7 @@ func TestASessionTokenIsRefusedWithNothingStored(t *testing.T) {
 		"no session":       {asking(func(r *wire.SessionTokenRequest) { r.Session = "" }), oauth.ErrSessionTokenInvalid},
 		"a daemon's name":  {asking(func(r *wire.SessionTokenRequest) { r.Session = daemonSession }), oauth.ErrSessionTokenInvalid},
 		"no name of a hub": {asking(func(r *wire.SessionTokenRequest) { r.Session = "example.box" }), oauth.ErrSessionTokenInvalid},
+		"the judge's name": {asking(func(r *wire.SessionTokenRequest) { r.Session = oauthwire.DispatchJudge }), oauth.ErrSessionTokenInvalid},
 		"no person":        {asking(func(r *wire.SessionTokenRequest) { r.Person = " " }), oauth.ErrSessionTokenInvalid},
 		"no agent token":   {asking(func(r *wire.SessionTokenRequest) { r.AgentToken = "one" }), oauth.ErrSessionTokenInvalid},
 		"a project twice":  {asking(func(r *wire.SessionTokenRequest) { r.Projects = []string{project, project} }), oauth.ErrSessionTokenInvalid},
@@ -425,6 +426,16 @@ func TestAnotherKeyGetsNoTokenOfALiveSession(t *testing.T) {
 			a.given(t, a.asks(t, held, outsideSession))
 			a.loses(t, wire.AccessLoss{AgentToken: a.agentToken})
 			a.agentToken = uuid.NewString()
+		}, true},
+		"a token of a pod that has ended": {func(t *testing.T, a *outsideAgent) {
+			a.given(t, a.asks(t, held, outsideSession))
+			a.holds(t, `update oauth_access_tokens set request = jsonb_set(request, '{session,origin}', '{"pod": "example-pod"}')`)
+			a.holds(t, `insert into service_ends (kind, record, ended_at, reason, ended_by) values ('pod', 'example-pod', now(), 'a test ends it', 'operator@example.com')`)
+		}, true},
+		"a narrowed token whose own access token has ended": {func(t *testing.T, a *outsideAgent) {
+			a.holds(t, `insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint, subject_signature)
+				values ('narrowed', 'narrowed', jsonb_build_object('session', jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('session', $1::text))), now() + interval '1 hour', $2, 'ended')`,
+				outsideSession, thumbprint(t, held))
 		}, true},
 		"a narrowed token": {func(t *testing.T, a *outsideAgent) {
 			a.holds(t, `insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint)

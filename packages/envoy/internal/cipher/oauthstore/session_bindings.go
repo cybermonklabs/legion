@@ -384,13 +384,14 @@ func (s *Store) NameRegistered(ctx context.Context, session, principal string) (
 // AnotherKeyHolds reports whether a live enrollment or a live access token of session is bound to another
 // key than the one whose thumbprint is jkt, or to none.
 func (s *Store) AnotherKeyHolds(ctx context.Context, session, jkt string) (another bool, err error) {
-	token := func(table string) string {
-		return ` or exists (select from ` + table + ` where request #>> '{session,extra,session}' = $1 and active and expires_at > now()
-			and coalesce(request #>> '{session,jwk_thumbprint}', '') <> $2)`
+	token := func(row, live string) string {
+		return ` or exists (select from ` + row + ` where request #>> '{session,extra,session}' = $1
+			and coalesce(request #>> '{session,jwk_thumbprint}', '') <> $2 and ` + live + `)`
 	}
 	err = s.db(ctx).QueryRow(ctx, `select exists (select from enrollments where session_id = $1 and thumbprint <> $2
 			and revoked_at is null and enrollment_lease_live(lease_expires_at))`+
-		token("oauth_access_tokens")+token("oauth_narrowed_access_tokens"), session, jkt).Scan(&another)
+		token("oauth_access_tokens a", `a.active and a.expires_at > now() and (select origin.live from `+originSQL("a.request")+` origin)`)+
+		token("oauth_narrowed_access_tokens n", NarrowedLive), session, jkt).Scan(&another)
 	if err != nil {
 		return false, fmt.Errorf("read the keys that hold a session name: %w", err)
 	}

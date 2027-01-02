@@ -122,7 +122,8 @@ func (p *Provider) sessionTokenClaims(asked wire.SessionTokenRequest) (oauthwire
 	if person == "" {
 		return oauthwire.Claims{}, fmt.Errorf("%w: person is empty", ErrSessionTokenInvalid)
 	}
-	if !exchange.ValidSession(asked.Session) || !native.ValidNativeSessionID(asked.Session) || exchange.DaemonNamed(asked.Session) {
+	if !exchange.ValidSession(asked.Session) || !native.ValidNativeSessionID(asked.Session) || exchange.DaemonNamed(asked.Session) ||
+		asked.Session == oauthwire.DispatchJudge {
 		return oauthwire.Claims{}, fmt.Errorf("%w: session is no name that a session at the hub can have", ErrSessionTokenInvalid)
 	}
 	projects := append([]string{}, asked.Projects...)
