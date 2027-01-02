@@ -546,6 +546,87 @@ func TestAFinishedTurnStartsTheFailedStartsOfATaskProcessOver(t *testing.T) {
 	h.wantState(StateExhausted)
 }
 
+func TestATaskProcessThatGetsReadyAndDiesWithoutAFinishedTurnRunsOutOfDeaths(t *testing.T) {
+	t.Parallel()
+	for name, resumeFails := range map[string]bool{"each process gets ready": false, "each second process dies before it is ready": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h, dies, told := taskProcessHarness(t)
+			limit := h.deps.Limits.LaunchFailures
+			for n := 1; n <= limit; n++ {
+				h.wantState(StateQueued)
+				h.clock.Advance(time.Second)
+				if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
+					t.Fatalf("start %d of the task's process: %v", n, err)
+				}
+				h.reach(StateReady)
+				h.observe(runtime.Gone)
+				h.wantBudgets(Budgets{Deaths: n})
+				if resumeFails && n < limit {
+					dies()
+					h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: n})
+				}
+				if n < limit {
+					h.restart()
+				}
+			}
+			h.wantState(StateExhausted)
+			if c := h.claim(); c.FailureCause != CauseDied {
+				t.Errorf("the claim failed for %q, want %q", c.FailureCause, CauseDied)
+			}
+			if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err == nil {
+				t.Error("the task's process starts again after its deaths ran out")
+			}
+			lost := 0
+			for _, f := range *told {
+				if f.Kind == RoleProcessLost {
+					lost++
+				}
+			}
+			if lost != limit {
+				t.Errorf("the record of failures got %+v, want %d lost processes", *told, limit)
+			}
+		})
+	}
+}
+
+func TestTheStartsAfterDeathsWithoutAFinishedTurnWaitLongerEachTime(t *testing.T) {
+	t.Parallel()
+	h, _, _ := taskProcessHarness(t)
+	for range h.deps.Limits.LaunchFailures {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+		h.reach(StateReady)
+		h.observe(runtime.Gone)
+	}
+	h.clock.mu.Lock()
+	slept := slices.Clone(h.clock.slept)
+	h.clock.mu.Unlock()
+	if want := h.deps.Limits.LaunchFailures - 1; len(slept) != want {
+		t.Fatalf("the starts waited %v, want %d waits, one before each start but the first", slept, want)
+	}
+	for i, got := range slept {
+		if step := testLaunchBackoff << i; got < step/2 || got > step {
+			t.Errorf("wait %d is %v, want between %v and %v", i+1, got, step/2, step)
+		}
+	}
+}
+
+func TestADeathAfterAFinishedTurnOfTheSameProcessIsNoDeathWithWork(t *testing.T) {
+	t.Parallel()
+	h, _, _ := taskProcessHarness(t)
+	for range h.deps.Limits.LaunchFailures + 1 {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+		h.reach(StateIdle)
+		h.observe(runtime.Gone)
+		h.wantState(StateQueued)
+		h.wantBudgets(Budgets{})
+	}
+}
+
 const testLaunchBackoff = 2 * time.Second
 
 func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
