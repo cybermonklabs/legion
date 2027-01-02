@@ -1344,6 +1344,10 @@ The six share one module, which pins their dependency versions, and one image; t
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
 
+- Each statement of the Go code that writes an attempt's row in the queue (`delivery_intents`), or the notice that its kept copy ran out (`kept_delivery_expiries`), locks the attempt (`comment_deliveries`) first.
+  The whole order is the issue or document, the post, the attempt, the row in the queue, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes it.
+  So a relay, a Stop and the end of a kept copy wait for one another in one direction, and a trigger can carry a write of the queue to its attempt without a deadlock.
+
 - `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
   A kind that a migration writes in SQL is outside these declarations.
   The links that triggers and the copy job bring from the tables of the priorities and the workflow records are declared all the same: `TestEachLinkOfTheWorkRecordsIsADeclaredLink` (`checks/graph-kinds`) reads their names from `prioritystore` and `workflowstore`.
