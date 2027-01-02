@@ -18,7 +18,7 @@ const (
 )
 
 // BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
-// acp_roles names the role.
+// acp_roles names the role. Provider is the one provider whose models it serves, empty for a backend that serves several.
 type BackendInfo struct {
 	Name         string
 	Roles        []claim.Role
@@ -26,6 +26,7 @@ type BackendInfo struct {
 	Runtimes     []string
 	PromptPart   string
 	AgentProgram string
+	Provider     string
 }
 
 var Backends = map[Backend]BackendInfo{
@@ -40,6 +41,7 @@ var Backends = map[Backend]BackendInfo{
 		PromptPart: "claude-mechanics.md",
 
 		AgentProgram: shimwire.AgentProgramClaudeCode,
+		Provider:     "anthropic",
 	},
 	BackendCodex: {
 		Name:         "Codex",
@@ -48,6 +50,7 @@ var Backends = map[Backend]BackendInfo{
 		Runtimes:     []string{"tmux", "kubernetes"},
 		PromptPart:   "codex-mechanics.md",
 		AgentProgram: shimwire.AgentProgramCodex,
+		Provider:     "openai",
 	},
 }
 

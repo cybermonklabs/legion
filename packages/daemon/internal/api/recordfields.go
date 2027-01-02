@@ -62,6 +62,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "ServingRetroRun", Column: ColumnWithheld,
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "TaskStartRow", Column: ColumnWithheld,
+		Reason: "the outbox number that the claim's last task start took, by which the daemon tells an end written before that start from one written after it"},
 	{Field: "StoppedStartRow", Column: ColumnWithheld,
 		Reason: "the outbox row that a stop queued to release the claim, or 0 if none: it bars an older queued start or relaunch even after the issue's own resume"},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},

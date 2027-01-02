@@ -138,7 +138,7 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
-		c.tree, c.last_start_row, c.stopped_start_row, c.role, c.given_entry, c.role_entries,
+		c.tree, c.last_start_row, c.task_start_row, c.stopped_start_row, c.role, c.given_entry, c.role_entries,
 		c.last_ready, c.handshake_entry, c.handshake_generation, c.handshake_queued_at, c.handshake_confirmed_at,
 		c.update_round, c.serving_retro_run, c.serving_check_look, c.serving_check_opened_at,
 		c.session, c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
@@ -166,7 +166,7 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		var servingOpened *time.Time
 		var servingRetro, taskRetro uint64
 		var assignmentID string
-		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow, &held.StoppedStartRow,
+		if err := rows.Scan(&token, &held.State, &held.Launch, &held.Tree, &held.LastStartRow, &held.TaskStartRow, &held.StoppedStartRow,
 			&held.Role, &held.GivenEntry, &roleEntries, &ready, &held.Handshake.Entry, &held.Handshake.Generation, &handshakeQueued, &handshakeConfirmed,
 			&held.UpdateRound, &servingRetro, &held.ServingCheckLook.Look, &servingOpened,
 			&held.Session, &held.CompletedPhase.Session, &held.CompletedPhase.Generation, &held.CompletedPhase.Phase, &held.CompletedPhase.PlanTask, &held.CompletedPhase.Entry,

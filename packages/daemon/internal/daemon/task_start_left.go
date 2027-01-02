@@ -163,8 +163,10 @@ func (s *taskStart) settleLeft(ctx context.Context, step taskgraph.StartStep) (o
 	case taskgraph.TellLaunchEnd:
 		return s.tellLaunchEnd(ctx)
 	case taskgraph.ReserveLaunch:
-		err = s.reserve(ctx)
 		l.Reserved = true
+		if over, err = s.reserve(ctx); over {
+			return true, err
+		}
 	case taskgraph.AdmitWorker:
 		return false, s.admit(ctx)
 	case taskgraph.HoldWorker:
@@ -449,26 +451,31 @@ func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 }
 
 // reserve saves the next launch of the attempt. A living process whose session was lost serves it from the
-// start.
-func (s *taskStart) reserve(ctx context.Context) (err error) {
+// start. The first launch of an attempt waits for a stop that the daemon still owes the worker: the take moves the
+// worker's last start, and a stop that was written before the take would end nothing after that.
+func (s *taskStart) reserve(ctx context.Context) (over bool, err error) {
 	w, number := s.w, uint64(1)
 	if s.found {
 		number = s.launch.Launch + 1
 	} else if launches := s.attempt.Launches; s.facts.Left.Merges && len(launches) != 0 {
 		number = launches[len(launches)-1].Number + 1
 	}
+	next := claim.TaskLaunch{Issue: s.snapshot.Issue, Task: s.slot.Key, Attempt: s.attempt.ID, Launch: number}
 	// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
 	// repeats the old failure.
 	if s.facts.Left.Exists && s.newAttempt {
+		s.launch.TaskLaunch = next
+		if waits, err := s.stopComesFirst(ctx); waits || err != nil {
+			return true, err
+		}
 		position, err := w.bootStore.TaskTakePosition(ctx, s.snapshot.Issue, s.slot.Key, s.attempt.TeamRun, s.attempt.ID)
 		if err != nil {
-			return err
+			return true, err
 		}
 		if err := s.m.TakeNewTaskAttempt(ctx, position); err != nil {
-			return err
+			return true, err
 		}
 	}
-	next := claim.TaskLaunch{Issue: s.snapshot.Issue, Task: s.slot.Key, Attempt: s.attempt.ID, Launch: number}
 	if s.facts.Left.Exists {
 		// The process can have ended while Dispatch took the end of the launch before.
 		s.c = s.m.View().Claim
@@ -482,10 +489,10 @@ func (s *taskStart) reserve(ctx context.Context) (err error) {
 		launch, err = w.bootStore.ReserveTaskLaunch(ctx, next, s.attempt.TeamRun, s.worker)
 	}
 	if err != nil {
-		return err
+		return true, err
 	}
 	s.launch, s.found = launch, true
-	return nil
+	return false, nil
 }
 
 func (s *taskStart) admit(ctx context.Context) error {

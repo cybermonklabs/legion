@@ -47,6 +47,17 @@ func (r Recorder) harnessOf(ctx context.Context, c supervise.Claim, session stri
 	return r.Harness(c.Role), nil
 }
 
+func formerRun(c supervise.Claim) supervise.Claim {
+	a := c.Abandoned
+	if a.Role != "" && a.Role != c.Role {
+		c.Role, c.SessionRun.ServesAs = a.Role, ""
+	}
+	if a.Backend != "" {
+		c.Session, c.SessionRun.Backend = a.Session, a.Backend
+	}
+	return c
+}
+
 func (r Recorder) Registered(ctx context.Context, c supervise.Claim) {
 	if !recordable(c) {
 		return
@@ -155,7 +166,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		if h, ok := heldOf[a.Session]; ok {
 			at = earliest(at, h.RecordedAt)
 		}
-		restore(c, a.Session, a.SessionFile, at.UTC())
+		restore(formerRun(c), a.Session, a.SessionFile, at.UTC())
 	}
 	for _, h := range held {
 		c, ok := loaded[h.Claim]

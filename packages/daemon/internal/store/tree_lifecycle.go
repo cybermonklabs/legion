@@ -173,13 +173,13 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
-		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)
+		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStart())
 		if err != nil {
 			return err
 		}
 		if stop != 0 {
 			return fmt.Errorf("launch claim %s: start row %d at or before stop row %d: %w",
-				c.Token, c.LastStartRow, stop, supervise.ErrStartStopped)
+				c.Token, c.LastStart(), stop, supervise.ErrStartStopped)
 		}
 		return nil
 	}

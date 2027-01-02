@@ -1,0 +1,22 @@
+-- 20270102090000_claims_task_start_row.up.sql — the place of a claim's last task start in the order
+-- of the outbox's rows.
+--
+-- A start for a task comes from no outbox row, so last_start_row does not move with it, and a stop
+-- whose row was written before that start ended the worker that the start had just made. Each task
+-- start takes a number of the outbox's sequence and keeps it here (supervise.Claim.TaskStartRow). A
+-- stop ends the worker only when its own row has a later number. A row no task start has written
+-- since this migration holds 0, which leaves the claim to last_start_row alone.
+--
+-- The column has a constant default, so adding it rewrites no row, and no index reads it. The release
+-- before this one names each column of claims it reads and writes (the claim store's claimSelect and
+-- upsertClaim), so it boots with the column standing, reads none of it, and leaves it as it is on
+-- every write: a rollback needs nothing taken off. A number that release leaves behind is earlier
+-- than each row written after it, so it holds back no later stop.
+--
+-- To drop the column anyway, run this transaction with every daemon sharing the database stopped:
+--
+-- begin;
+-- alter table claims drop column if exists task_start_row;
+-- delete from schema_version where version = 20270102090000;
+-- commit;
+alter table claims add column task_start_row bigint not null default 0;
