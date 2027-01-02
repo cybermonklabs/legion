@@ -29,13 +29,12 @@ const (
 	refreshWaveSweep           = 100 * time.Millisecond
 	refreshWaveRounds          = 25
 	refreshNoInstallRole       = claim.RoleReviewer
-	refreshWaveCluster         = "https://127.0.0.1:1"
 	observationUnderLaunchLine = "supervise: an observation of the process a waiting launch replaces decides nothing"
 )
 
 func refreshWaveConfig(t *testing.T) config.Config {
 	t.Helper()
-	cfg := kubernetesConfig(t, refreshWaveCluster)
+	cfg := actorsConfig(t)
 	cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = testWakeRate, testWakeBurst
 	cfg.WorkerBootTimeout = time.Hour
 	cfg.ProbeInterval = time.Hour

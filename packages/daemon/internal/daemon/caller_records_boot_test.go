@@ -107,7 +107,7 @@ func (s *recordServer) seen() (requests, bearers []string, updates []corev1.Conf
 func TestTheBootWritesTheCallerRecordWithTheClientOfTheCallerRecordsKubeconfig(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	cfg.Runtime = actorsRuntime()
 	// The record is <project>-callers, named by the project token: the test's project, T and
 	// upper-case hex digits, lowercased.
 	name := strings.ToLower(cfg.Project) + "-callers"

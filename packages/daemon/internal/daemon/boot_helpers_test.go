@@ -20,6 +20,14 @@ func actorsRuntime() config.Runtime {
 	return config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}
 }
 
+// actorsConfig is testConfig with the actors runtime block.
+func actorsConfig(t *testing.T) config.Config {
+	t.Helper()
+	cfg := testConfig(t)
+	cfg.Runtime = actorsRuntime()
+	return cfg
+}
+
 // bootField is the string field of the daemon's "legion daemon started" log line.
 func bootField(t *testing.T, logged, field string) string {
 	t.Helper()
