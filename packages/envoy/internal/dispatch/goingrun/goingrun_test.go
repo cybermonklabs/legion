@@ -475,6 +475,7 @@ func TestAFollowUpPlansWhatAPartlyMadeChangeLeft(t *testing.T) {
 		{"all made", "field", "done", "done", "", true, false},
 		{"one failed", "field", "failed", "done", "", false, false},
 		{"one never written", "field", "approved", "approved", "", false, false},
+		{"one whose outcome is not known", "field", "unknown", "approved", "", false, false},
 		{"one failed after a new issue was made", "create", "failed", "done", "", true, false},
 		{"the rest left out by its person", "field", "skipped", "done", "", true, false},
 		{"turned down by its person", "", "skipped", "rejected", "", false, true},
@@ -557,7 +558,7 @@ func TestARunThatEndsUnfinishedNamesEachApprovedChangeItDidNotMake(t *testing.T)
 func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool
-	const unmade = "approved changes 2 and 3 were not made"
+	const unmade = "approved changes 2 and 3 were not made; approved change 4 is possibly done"
 	for _, tc := range []struct {
 		name, login string
 		end         func(t *testing.T, id string)
@@ -590,7 +591,8 @@ func TestARunThatEndsForItsWorkerNamesTheApprovedChangesItDidNotMake(t *testing.
 		run := createTestRun(t, pool, tc.login)
 		execTest(t, pool, `insert into going_plans (run_id, plan, state, step, summary, version, proposal) values ($1, 1, 'approved', 1, 's', 'v', '{}')`, run.ID)
 		execTest(t, pool, `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
-			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}')`, run.ID)
+			values ($1, 1, 0, '{}', '{}', 'done', '{}'), ($1, 1, 1, '{}', '{}', 'approved', '{}'), ($1, 1, 2, '{}', '{}', 'approved', '{}'),
+			($1, 1, 3, '{}', '{}', 'unknown', '{}')`, run.ID)
 		tc.end(t, run.ID)
 		var reason string
 		if err := pool.QueryRow(ctx, `select coalesce(stop_reason, '') from going_runs where id = $1`, run.ID).Scan(&reason); err != nil {
