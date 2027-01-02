@@ -75,11 +75,12 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	const (
 		accessAccount = "system:serviceaccount:agent-secrets:broker"
 		bothRoles     = "system:serviceaccount:ops:both-roles"
+		writeLogin    = "POST /api/internal/access/logins"
 	)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	readers := []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}}
 	accounts := []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}}
-	reads := map[string]string{
+	targets := map[string]string{
 		"GET /api/v2/access/projects/{key}/repositories": "/api/v2/access/projects/SEEN/repositories",
 		"GET /api/internal/projects/{key}/repositories":  "/api/internal/projects/SEEN/repositories",
 		"GET /api/v1/projects/{key}/membership":          "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
@@ -88,6 +89,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		"GET /api/v1/access/person":                      "/api/v1/access/person?person=" + apitest.AccessFull,
 		"GET /api/v2/access/person":                      "/api/v2/access/person?person=" + apitest.AccessFull,
 		"GET /api/internal/access/person":                "/api/internal/access/person?person=" + apitest.AccessFull,
+		writeLogin:                                       "/api/internal/access/logins",
 	}
 	for _, lists := range []struct {
 		name              string
@@ -121,8 +123,14 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					listed := 0
 					for _, route := range core.RoutesAndEntries(table) {
 						name := route.Method + " " + route.Pattern
-						target, hasList := reads[name]
+						target, hasList := targets[name]
 						status, code := http.StatusUnauthorized, apicode.Unauthorized
+						var body any
+						success := http.StatusOK
+						if name == writeLogin {
+							body = map[string]any{"session": "the-route-walk-login", "person": apitest.AccessFull, "projects": []string{"SEEN"}, "project_scope": "named"}
+							success = http.StatusNoContent
+						}
 						if hasList {
 							listed++
 							status, code = http.StatusForbidden, apicode.AccessAccountRequired
@@ -132,12 +140,12 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 								admitted = caller.reader && len(lists.readers) > 0
 							}
 							if admitted {
-								status, code = http.StatusOK, apicode.Code{}
+								status, code = success, apicode.Code{}
 							}
 						} else {
 							target = walkTarget(route.Pattern)
 						}
-						asked := testserver.AtPublicAddress(t, table, route, target, nil)
+						asked := testserver.AtPublicAddress(t, table, route, target, body)
 						response := apitest.AgentRequest(t, handler, asked.Method, asked.Target, asked.Body, token)
 						visits.Add(route)
 						want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), code)
@@ -145,8 +153,8 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 							t.Errorf("%s at %s answered %d %s, want %d %s", name, asked.Target, response.Code, apitest.FirstLine(response.Body.String()), status, want)
 						}
 					}
-					if listed != len(reads) || len(table) < 500 {
-						t.Fatalf("walked %d listed addresses in a table of %d routes, want %d listed addresses and hundreds of other routes", listed, len(table), len(reads))
+					if listed != len(targets) || len(table) < 500 {
+						t.Fatalf("walked %d listed addresses in a table of %d routes, want %d listed addresses and hundreds of other routes", listed, len(table), len(targets))
 					}
 					apitest.WantAccess(t, "GET /ws/live", apitest.AgentRequest(t, handler, http.MethodGet, "/ws/live", nil, token), http.StatusUnauthorized, apicode.Unauthorized)
 				})

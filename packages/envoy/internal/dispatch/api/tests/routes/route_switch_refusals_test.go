@@ -28,8 +28,8 @@ type accountsQuery struct {
 	Issue *string `query:"issue"`
 }
 
-// A service account that the list of one case names is at the other case what it is at the address
-// of that one: a token that Dispatch does not know.
+// A service account listed for one case is refused by the other case just as it is at that
+// case's own address.
 func TestAServiceAccountReachesTheCaseWhoseListNamesItAlone(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
@@ -51,7 +51,11 @@ func TestAServiceAccountReachesTheCaseWhoseListNamesItAlone(t *testing.T) {
 		for _, kind := range []string{"access", "repositories"} {
 			old := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/made-up-"+kind, nil, token)
 			switched := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/made-up-accounts?kind="+kind+"&issue="+rig.issue, nil, token)
-			if switched.Code != old.Code || apitest.RefusalCode(switched.Body.Bytes()) != apitest.RefusalCode(old.Body.Bytes()) || (switched.Code == http.StatusUnauthorized) != (kind != own) {
+			want := http.StatusOK
+			if kind != own {
+				want = http.StatusForbidden
+			}
+			if switched.Code != want || old.Code != want || apitest.RefusalCode(switched.Body.Bytes()) != apitest.RefusalCode(old.Body.Bytes()) {
 				t.Errorf("%s at the case %s: answered %d %s\nthe address of the case %d %s", subject, kind, switched.Code, switched.Body.String(), old.Code, old.Body.String())
 			}
 		}

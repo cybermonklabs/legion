@@ -595,6 +595,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
 			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
 		}},
+		{"POST /api/internal/access/logins", []callerCase{
+			{why: "a person at a browser", caller: person, refusal: apicode.AccessAccountRequired},
+			{why: "a session's own token", caller: session("s-1"), dpop: true, refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts do not list", caller: serviceAccount("system:serviceaccount:other:other"), refusal: apicode.AccessAccountRequired},
+			{why: "a service account the access accounts list", caller: serviceAccount(listedAccessAccount), admitted: true},
+		}},
 		{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
@@ -830,9 +836,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if admits != c.admitted {
 						t.Errorf("callerRuleAdmits answers %t of a caller the gate answered %d %s", admits, response.Code, response.Body.String())
 					}
-					holdsPerson := core.ResolvedCallerActorForTest(&c.caller).Credential.Holds(model.ScopePerson)
-					if own := core.CallerRuleRefusalCodeForTest(route.Caller); !admits && !own.IsZero() && c.refusal == own && lateRefusal != refusalIsLate(route.Caller, holdsPerson) {
-						t.Errorf("callerRuleAdmits answers late %t of the rule's own refusal, and refusalIsLate(%t) answers %t", lateRefusal, holdsPerson, !lateRefusal)
+					actor := core.ResolvedCallerActorForTest(&c.caller)
+					if own := core.CallerRuleRefusalCodeForTest(route.Caller); !admits && !own.IsZero() && c.refusal == own {
+						wantLate := refusalIsLate(route.Caller, actor.Credential)
+						if lateRefusal != wantLate {
+							t.Errorf("callerRuleAdmits answers late %t of the rule's own refusal, want %t", lateRefusal, wantLate)
+						}
 					}
 				}
 				if c.admitted {
@@ -905,8 +914,11 @@ func callerRuleAdmits(s *api.ServerForTest, route core.ApiRouteForTest, r *http.
 	return admits, early && !admits
 }
 
-func refusalIsLate(rule routing.Caller, holdsPerson bool) bool {
+func refusalIsLate(rule routing.Caller, credential *model.Credential) bool {
+	if rule.Kind == routing.CallerAccessAccount {
+		return credential == nil || !credential.ServiceAccount
+	}
 	facts := core.CallerKindFactsOfForTest(rule.Kind)
 	early, late := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts), core.CallerKindFactsLateRefusesForTest(&facts) != nil || core.CallerKindFactsLateRefusesUnlistedForTest(&facts) || core.CallerKindFactsLateGateForTest(&facts) != nil || facts.FenceRefuses != nil
-	return late && (!early || !holdsPerson)
+	return late && (!early || !credential.Holds(model.ScopePerson))
 }
