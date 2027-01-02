@@ -703,8 +703,12 @@ function programsIn(processes: Process[]) {
       (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
     );
     const claude = own.some((each) => each.claude);
-    const omp = claude ? [] : tops.filter(({ name }) => name === "omp");
+    const leadsToOmp = (each: Process): boolean =>
+      each.name === "omp" || below(each.pid).some(leadsToOmp);
+    const omp = claude ? [] : tops.filter(leadsToOmp);
     const program = omp.length > 0 ? omp : [...tops];
+    for (const each of omp)
+      if (each.name !== "omp") omp.push(...below(each.pid).filter(leadsToOmp));
     if (claude && !tops.some(({ name }) => name === "claude"))
       for (const each of program)
         if (each.name !== "claude")
@@ -1054,23 +1058,45 @@ function conversationIn(files: [string, string][]): Line[] {
 }
 
 async function readStored(sessions: string[]) {
-  const sql = new Bun.SQL(sessionsDatabase(), { max: 1 });
+  let sql: InstanceType<typeof Bun.SQL> | undefined;
   try {
+    const database = new Bun.SQL(sessionsDatabase(), { max: 1 });
+    sql = database;
+    const textOf = async (session: string, files: { path: string }[]) => {
+      for (const { path } of files) {
+        const [row] = await database`select f.content || coalesce((
+            select string_agg(p.content, '' order by p.start_offset)
+            from public.omp_session_files_parts p where p.path = f.path), '') as text
+          from public.omp_session_files f where f.path = ${path}`;
+        const head: string[] = row?.text.split("\n", 5) ?? [];
+        const header = head.find((line) => line.includes('"type":"session"'));
+        if (header && JSON.parse(header).id.toLowerCase() === session) return row.text;
+      }
+    };
     const texts = [];
-    for (const session of sessions) {
-      const [row] = await sql`select f.content || coalesce((
-          select string_agg(p.content, '' order by p.start_offset)
-          from public.omp_session_files_parts p where p.path = f.path), '') as text
-        from public.omp_session_files f join public.omp_session_files_ids i using (path)
-        where i.session_id = ${session.toLowerCase()} order by f.mtime_ms desc, f.path limit 1`;
-      if (row) texts.push(row.text);
+    for (const session of sessions.map((each) => each.toLowerCase())) {
+      const name = `_${session}.jsonl`;
+      const text =
+        (await textOf(
+          session,
+          await sql`select path from public.omp_session_files_ids i
+            join public.omp_session_files f using (path)
+            where i.session_id = ${session} order by f.mtime_ms desc, path`
+        )) ??
+        (await textOf(
+          session,
+          await sql`select path from public.omp_session_files
+            where right(path, ${name.length}) = ${name} order by mtime_ms desc, path`
+        ));
+      if (text) texts.push(text);
     }
     console.log(JSON.stringify(texts));
   } catch (error) {
-    const { code } = error as { code?: unknown };
-    throw new Error(`the database of the conversations gives no answer: ${code}`);
+    const { code, message } = error as { code?: unknown; message: string };
+    const why = message.startsWith("no process names") ? message : code;
+    throw new Error(`the database of the conversations gives no answer: ${why}`);
   } finally {
-    await sql.close();
+    await sql?.close();
   }
 }
 
@@ -1080,6 +1106,7 @@ type Row = {
   copyOf?: string;
   timestamp?: string;
   customType?: string;
+  attribution?: string;
   content?: string | RowPart[];
   message?: {
     role?: string;
@@ -1093,54 +1120,48 @@ type Row = {
   };
 };
 type RowPart = { type?: string; id?: string; name?: string; text?: string; arguments?: unknown };
-function storedIn(texts: string[]): Line[] {
+const byTime = (a: Line, b: Line) => (a.at ?? 0) - (b.at ?? 0);
+function storedIn(text: string): Line[] {
   const known = new Set<string>();
-  const wordsOf = (content: string | RowPart[] = []) =>
-    (typeof content === "string" ? [{ type: "text", text: content }] : content)
-      .filter((part) => part.type === "text")
-      .map((part) => part.text ?? "");
-  return texts
-    .flatMap((text) => text.split("\n").map((line) => entryOf(line) as Row | undefined))
+  const neverRan = new Set<string>();
+  const partsOf = (content: string | RowPart[] = []) =>
+    typeof content === "string" ? [{ type: "text", text: content }] : content;
+  return text
+    .split("\n")
+    .map((line) => entryOf(line) as Row | undefined)
     .flatMap((row): Line[] => {
       const id = row?.copyOf ?? row?.id;
       if (!row || !id || known.has(id)) return [];
-      const at = row.timestamp ? Date.parse(row.timestamp) / 1000 : null;
-      const lines = (kind: Line["kind"], name: string, texts: string[]) =>
-        texts.map((text) => ({ at, id, kind, name, text }));
       const said = row.type === "message" ? row.message : undefined;
       if (!said && row.type !== "custom_message") return [];
       known.add(id);
-      if (!said) return lines("message", row.customType ?? "custom", wordsOf(row.content));
-      if (said.role === "toolResult")
-        return [
-          {
-            at,
-            id: said.toolCallId ?? "",
-            kind: "result",
-            name: said.toolName ?? "",
-            text: wordsOf(said.content).join("\n"),
-          },
-        ];
-      if (said.role !== "assistant") {
-        const own = said.role === "user" && said.attribution === "agent" ? "agent" : said.role;
-        return lines("message", own === "user" ? "" : (own ?? ""), wordsOf(said.content));
+      const at = row.timestamp ? Date.parse(row.timestamp) / 1000 : null;
+      const parts: RowPart[] = partsOf(said ? said.content : row.content);
+      const words = parts.filter(({ type }) => type === "text").map(({ text }) => text ?? "");
+      const lines = (kind: Line["kind"], name: string, texts: string[]) =>
+        texts.map((text) => ({ at, id, kind, name, text }));
+      if (said?.role === "toolResult") {
+        const call = said.toolCallId ?? "";
+        if (neverRan.has(call)) return [];
+        const text = words.join("\n");
+        return [{ at, id: call, kind: "result", name: said.toolName ?? "", text }];
       }
-      const parts = typeof said.content === "string" ? [] : (said.content ?? []);
-      const answer = typeof said.content === "string" ? wordsOf(said.content) : [];
-      const failed =
-        said.stopReason === "error"
-          ? [`API Error: ${[said.errorStatus, said.errorMessage].filter(Boolean).join(" ")}`]
-          : [];
-      return [
-        ...lines("answer", "", answer),
-        ...parts.flatMap((part): Line[] => {
-          if (part.type === "text") return lines("answer", "", [part.text ?? ""]);
-          if (part.type !== "toolCall") return [];
-          const text = JSON.stringify(part.arguments ?? {});
-          return [{ at, id: part.id ?? "", kind: "call", name: part.name ?? "", text }];
-        }),
-        ...lines("answer", "", failed),
-      ];
+      if (said?.role !== "assistant") {
+        const kind = said ? (said.role ?? "") : (row.customType ?? "custom");
+        const by = (said ?? row).attribution ?? (kind === "user" ? "user" : "");
+        return lines("message", by === "user" ? "" : kind === "user" ? by : kind, words);
+      }
+      if (said.stopReason === "error" || said.stopReason === "aborted") {
+        for (const part of parts) if (part.type === "toolCall") neverRan.add(part.id ?? "");
+        const why = [said.errorStatus, said.errorMessage].filter(Boolean).join(" ");
+        return said.stopReason === "error" ? lines("answer", "", [`API Error: ${why}`]) : [];
+      }
+      return parts.flatMap((part): Line[] => {
+        if (part.type === "text") return lines("answer", "", [part.text ?? ""]);
+        if (part.type !== "toolCall") return [];
+        const text = JSON.stringify(part.arguments ?? {});
+        return [{ at, id: part.id ?? "", kind: "call", name: part.name ?? "", text }];
+      });
     });
 }
 
@@ -1362,14 +1383,20 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const paths = agentsIn(work, role).map((key) => `-path './${key}/claude/projects/*.jsonl'`);
       const files = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
-      if (files.length > 0) return conversationIn(files);
       const sessions = sessionsOf(work, agentsIn(work, role));
-      const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(sessions)})`;
+      if (sessions.length === 0 && files.length === 0)
+        for (const claim of await claimsOf("--issue", issue))
+          if (claim.role === role && claim.session) sessions.push(claim.session);
+      const missing = sessions.filter(
+        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
+      );
+      const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
       const stored: string[] =
-        sessions.length === 0 ? [] : JSON.parse(await inPod(pod, "bun", "-e", read));
-      if (stored.length === 0)
+        missing.length === 0 ? [] : JSON.parse(await inPod(pod, "bun", "-e", read));
+      if (files.length + stored.length === 0)
         throw new Error(`no conversation of the ${role} is on the disk or in the database`);
-      return storedIn(stored);
+      if (stored.length === 0) return conversationIn(files);
+      return [...conversationIn(files), ...stored.flatMap(storedIn)].sort(byTime);
     }
     case "saved": {
       const pod = await podOf(issue);
@@ -1839,20 +1866,23 @@ async function selfTest() {
     ...more,
   });
   const pidsOf = (...processes: Process[]) => programsIn(processes).map((each) => each.pids);
+  const plain = { claude: false };
+  const underLegion = [
+    tree(8, 1, "legion", plain),
+    tree(9, 8, "omp", plain),
+    tree(10, 9, "omp", plain),
+    tree(11, 1, "omp daemon brok", plain),
+  ];
   same(
     "the program without what it started",
     [
       pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(7, 6, "bash"), tree(8, 7, "claude")),
       pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep"), tree(8, 1, "envoy-agent")),
-      pidsOf(
-        tree(9, 1, "omp", { claude: false }),
-        tree(10, 9, "bash", { claude: false }),
-        tree(11, 1, "omp daemon brok", { claude: false })
-      ),
-      programsIn([tree(9, 1, "omp", { claude: false })])[0].program,
+      pidsOf(...underLegion),
+      programsIn(underLegion)[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
-    [[[5, 6]], [[6]], [[9]], "omp", "claude-code"]
+    [[[5, 6]], [[6]], [[8, 9]], "omp", "claude-code"]
   );
 
   const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
@@ -1979,6 +2009,10 @@ async function selfTest() {
     content: [{ type: "thinking" }, { type: "text", text: "I look" }, bash],
   };
   const only = { role: "assistant", content: [{ ...bash, id: "c2" }] };
+  const cut = (id: string) => [
+    { type: "text", text: "half" },
+    { ...bash, id },
+  ];
   const kept = [
     '{"type":"session","id":"s"}',
     omp("1", { role: "user", attribution: "user", content: [{ type: "text", text: "a task" }] }),
@@ -1998,17 +2032,32 @@ async function selfTest() {
     omp("5", { role: "user", attribution: "agent", content: "a job ended" }),
     omp("6", { role: "developer", content: [{ type: "text", text: "a rule" }] }),
     '{"type":"custom_message","id":"7","customType":"envoy","content":"a notice"}',
+    '{"type":"custom_message","id":"7b","customType":"skill-prompt","attribution":"user","content":"a skill"}',
     omp("8", {
-      ...{ role: "assistant", content: [], stopReason: "error" },
+      ...{ role: "assistant", content: cut("c3"), stopReason: "error" },
       ...{ errorStatus: 529, errorMessage: "busy" },
     }),
-    '{"type":"compaction","id":"9","summary":"x"}',
+    omp("8b", { role: "toolResult", toolCallId: "c3", toolName: "bash", content: "not run" }),
+    omp("8c", { role: "assistant", content: cut("c4"), stopReason: "aborted" }),
+    omp("8d", { role: "assistant", content: "I go on", stopReason: "stop" }),
+    '{"type":"compaction","id":"9","content":"x"}',
     '{"type":"message","id":"10',
   ].join("\n");
   const line = (id: string, kind: string, name: string, text: string, at: number | null = 9.5) => ({
     ...{ at, id, kind, name, text },
   });
-  same("a conversation of Oh My Pi", storedIn([kept, kept]), [
+  const at = (second: number, id: string) =>
+    omp(id, { role: "user", content: `${second}` }).replace("09.500", `0${second}.000`);
+  const two = [`${at(1, "a")}\n${at(4, "b")}`, `${at(2, "a")}\n${at(3, "b")}`];
+  same(
+    "two sessions of one agent",
+    two
+      .flatMap(storedIn)
+      .sort(byTime)
+      .map(({ text }) => text),
+    ["1", "2", "3", "4"]
+  );
+  same("a conversation of Oh My Pi", storedIn(kept), [
     line("1", "message", "", "a task"),
     line("2", "answer", "", "I look"),
     line("c1", "call", "bash", '{"command":"ls"}'),
@@ -2017,7 +2066,9 @@ async function selfTest() {
     line("5", "message", "agent", "a job ended"),
     line("6", "message", "developer", "a rule"),
     line("7", "message", "envoy", "a notice", null),
+    line("7b", "message", "", "a skill", null),
     line("8", "answer", "", "API Error: 529 busy"),
+    line("8d", "answer", "", "I go on"),
   ]);
   same(
     "the sessions of the agents",

@@ -102,12 +102,16 @@ Times are in Unix seconds.
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
   A call and its result have one `id`, and the text of a call is its input as JSON.
-  In place of the role it takes the name of one agent, and gives the lines of that agent alone.
+  In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
   Claude Code's conversation is a file on the disk of the pod.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  The workflow names the sessions, and for an agent that has no task, such as the architect, the daemon does.
+  Where an agent had several sessions, their lines stand in the order of their times.
   Oh My Pi can write a row again as a copy of an earlier one, and each row counts once, also when only its copy is there.
   The `name` of a message is empty when it came from outside, and for Oh My Pi it says what else the message is: `agent`, `developer` or the type of an extension's message.
-  An answer of the model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
+  An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
+  An answer that was cut off gives no line.
+  Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
   The conversations of other programs cannot be read.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
