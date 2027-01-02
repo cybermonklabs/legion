@@ -173,7 +173,12 @@ async function run(argv: string[], stdin?: string): Promise<string> {
   return out;
 }
 
-async function until<T>(what: string, seconds: number, met: () => Promise<T | undefined>) {
+async function until<T>(
+  what: string,
+  seconds: number,
+  met: () => Promise<T | undefined>,
+  every = 1000
+) {
   const end = Date.now() + seconds * 1000;
   let why = "";
   while (Date.now() < end) {
@@ -184,7 +189,7 @@ async function until<T>(what: string, seconds: number, met: () => Promise<T | un
     } catch (error) {
       why = `: ${error instanceof Error ? error.message : error}`;
     }
-    await Bun.sleep(1000);
+    await Bun.sleep(every);
   }
   throw new Error(`${what} did not come within ${seconds} s${why}`);
 }
@@ -369,6 +374,16 @@ class Agent {
       method
     );
   }
+  async isKnown(session: string): Promise<boolean> {
+    const token = readFileSync(this.system.listener.token_file, "utf8").trim();
+    const path = `/v1/registry/${session}?include=unresponsive`;
+    const answer = await fetch(`${this.system.listener.url}${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (answer.ok || answer.status === 404) return answer.ok;
+    throw new Error(`the listener's registry: HTTP ${answer.status}: ${await answer.text()}`);
+  }
+
   /** Moves the issue, as a person. */
   async setStatus(status: string) {
     const path = `/api/v2/issues/${this.issue}`;
@@ -600,26 +615,44 @@ async function pod(agent: Agent, staging: (...words: string[]) => Promise<string
   };
 }
 
-type Early = { sent: string[]; refused: string[]; control: string[] };
-/** Writes to the agent's session when the daemon names it, before Envoy's program beside the agent runs. */
+type Early = { sent: string[]; refused: string[]; later: string; control: string[] };
 async function writesEarly(agent: Agent): Promise<Early> {
-  const claim = await until("the session of the launch", 900, () => agent.claim());
-  const runs = async () => (await agent.programs().catch(() => [])).length > 0;
-  const before = await runs();
+  const claim = await until("the session of the launch", 900, () => agent.claim(), 100);
+  const before = await agent.isKnown(claim.session);
   const { sent, refused } = await agent.writeAll("starting", claim);
-  const after = await runs();
-  agent.note("written to the session", claim.session, "in the state", claim.state, { before, after });
+  const after = await agent.isKnown(claim.session);
+  const wrote = Date.now();
+  agent.note("written to", claim.session, "in the state", claim.state, { before, after });
+  for (const kind of kinds.filter((each) => refused.some((text) => text.includes(each))))
+    await until(`a message of the kind ${kind} that is taken`, 180, async () => {
+      const text = word(`again-${kind}`);
+      refused.push(text);
+      await agent.write(kind, `${text}: answer OK.`, claim);
+      refused.pop();
+      sent.push(text);
+      return true;
+    });
+  const later = Math.round((Date.now() - wrote) / 100) / 10;
+  const names = [...new Set(refused.map(nameOf))].join(", ");
+  const isKnown = await until("the agent in Envoy's registry", 300, async () =>
+    (await agent.isKnown(claim.session)) ? true : undefined
+  ).catch(() => false);
   return {
     sent,
     refused,
-    control: holds(!after, "Envoy's program ran when the messages were written"),
+    later: names ? `; refused to its sender: ${names}; one was taken after ${later} s` : "",
+    control: [
+      ...holds(!after, "Envoy knew the session when the messages were written"),
+      ...holds(isKnown, "Envoy's registry never names the session"),
+    ],
   };
 }
-async function starting(agent: Agent, { sent, refused, control }: Early): Promise<Found> {
+async function starting(agent: Agent, { sent, refused, later, control }: Early): Promise<Found> {
   const { lines } = await agent.gets(sent, 600, 30);
+  const came = refused.filter((text) => times(lines, text) > 0);
   return {
-    wrong: [...named(refused, "refused"), ...once(lines, sent)],
-    counts: countsOf(lines, sent),
+    wrong: [...once(lines, sent), ...named(came, "refused and came")],
+    counts: `${countsOf(lines, sent)}${later}`,
     control: [...control, ...heldBack(lines, sent)],
   };
 }
@@ -1089,7 +1122,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
     );
   };
   let agent: Agent | undefined;
-  let early: Early = { sent: [], refused: [], control: ["nothing was written"] };
+  let early: Early = { sent: [], refused: [], later: "", control: ["nothing was written"] };
   try {
     const spec = join(here, "agent-mail-texts/messages.md");
     await runner("create", "--case", `agent-mail-${program}-${mail}`, "--spec-file", spec);
