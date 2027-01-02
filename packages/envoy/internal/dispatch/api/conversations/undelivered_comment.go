@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 var outboxActor = model.Actor{Kind: "system", ID: "dispatch-outbox"}
@@ -62,8 +61,6 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return untold(slog.LevelError, "the row of what was sent is gone")
-	case errors.Is(err, errLeftToLaterRelease):
-		return untold(slog.LevelInfo, "a later release still sends the post to this role")
 	case err != nil:
 		return nil, fmt.Errorf("read what was undelivered to role %s: %w", end.Role, err)
 	case !owed:
@@ -121,7 +118,7 @@ func roleOfAnotherProject(role, project string) bool {
 }
 
 func readUndeliveredSenders(ctx context.Context, tx pgx.Tx, end rolesend.End) ([]model.Actor, error) {
-	rows, err := tx.Query(ctx, undeliveredSendersQuery, end.EventID, end.Post.Kind, end.Post.ID, "role:"+end.Role, end.Attempts)
+	rows, err := tx.Query(ctx, undeliveredSendersQuery, end.EventID, end.Post.ID, "role:"+end.Role, end.Attempts)
 	if err != nil {
 		return nil, err
 	}
@@ -157,21 +154,6 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	event, err := readUndeliveredEvent(ctx, tx, end.EventID)
 	if err != nil {
 		return undeliveredSend{}, false, err
-	}
-	kind := DispatchPostKind(event.EventType)
-	if (kind == listenerwire.DispatchPostComment || kind == listenerwire.DispatchPostMessage) && event.PostID != "" {
-		var leftToLaterRelease bool
-		if err := tx.QueryRow(ctx, `
-			select exists (
-				select 1 from comment_deliveries d
-				where d.comment_id = $1 and d.target = $2 and `+model.MentionLeftToLaterReleaseSQL("d")+`
-			)
-		`, event.PostID, "role:"+end.Role).Scan(&leftToLaterRelease); err != nil {
-			return undeliveredSend{}, false, err
-		}
-		if leftToLaterRelease {
-			return undeliveredSend{}, false, errLeftToLaterRelease
-		}
 	}
 	sent = undeliveredSend{
 		owner: core.OwnerOf(event.Owner()), project: event.Project(), what: event.Name(),
