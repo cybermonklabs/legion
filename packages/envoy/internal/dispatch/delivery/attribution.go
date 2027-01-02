@@ -26,7 +26,7 @@ import (
 // the five above, that names an issue as above, and of that source's issues the first that is held
 // for the repository the pull request is in (attributionCandidateHeld). pull_request_heads.attribution_rule records
 // the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
-// rule that judged it is older than this one (StalePullRequestHeads, pull_request_heads.go).
+// rule that judged it is older than this one (StalePullRequestHeads, stale_heads.go).
 // 0 is what a row written before that column has: the rule that took the first candidate
 // outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
 // repository and ranked the title and the body first. 2 is the order above, with the two links and

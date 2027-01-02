@@ -1,5 +1,7 @@
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FORM_AS_OF } from "@legion/cipher-client/wire";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
@@ -9,11 +11,14 @@ import {
   type WhoamiAgent,
 } from "@legion/contracts";
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import { cipherTokenResponse } from "@legion/test-fixtures/cipher-exchange";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { askListAnswer, askReadAnswer } from "../../test/ask-answers";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
+import { forgetBrokerClients } from "../broker-credential";
 import { runDispatchCli } from "../dispatch-cli";
+import type { DispatchEnvironment } from "../dispatch-config";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import {
@@ -82,9 +87,7 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
-  "/api/v1/references",
   "/api/v2/references",
-  "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
   "/api/v2/agents/states",
@@ -657,19 +660,14 @@ function answerFor(
       return openAsks(query, when);
     case "GET /api/v2/me/inbox":
       return inbox(when);
-    case "GET /api/v1/references":
+    case "GET /api/v2/references":
       return {
         body: {
           node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
-          edges: [],
+          items: [],
+          total: 0,
         },
       };
-    case "GET /api/v2/references":
-      return {
-        body: { node: { kind: "issue", id: query.get("to") ?? "" }, items: [], total: 0 },
-      };
-    case "GET /api/v1/issues/{key}/references":
-      return { body: { members: [], truncated: false } };
     case "GET /api/v2/issues/{key}/reference-summary": {
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
       return { body: { links: none, linked_from: none } };
@@ -694,6 +692,7 @@ export interface Call {
 
 export interface StandInOptions {
   readonly whoamiCut?: string;
+  readonly credential?: "traded" | "token file" | { readonly tradedAt: string };
   readonly legionIssue?: string;
   readonly legacyCheckoutConfig?: boolean;
   readonly acknowledges?: boolean;
@@ -712,6 +711,54 @@ export function refusal(status: number, code: string, error: string): Response {
   return Response.json({ code, error }, { status });
 }
 
+export function brokerCut(ms: number): string {
+  return iso(ms).replace(/Z$/, "000Z");
+}
+
+function secretPresented({ credential }: StandInOptions, secret: string): string {
+  if (credential === undefined) return `Bearer ${secret}`;
+  return credential === "token file" ? `DPoP ${secret}` : secret;
+}
+
+function credentialEnvironment(
+  { credential }: StandInOptions,
+  secret: string,
+  brokerUrl: string,
+  directory: string
+): DispatchEnvironment {
+  if (credential === undefined) return { DISPATCH_TOKEN: secret };
+  const file = join(directory, "token");
+  if (credential === "token file") {
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    writeFileSync(join(directory, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }));
+    writeFileSync(
+      file,
+      JSON.stringify({
+        access_token: secret,
+        token_type: "DPoP",
+        expires_at: iso(Date.now() + HOUR),
+        session: SESSION,
+      })
+    );
+    return {
+      AGENT_SECRETS_URL: brokerUrl,
+      AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+      AGENT_SECRETS_KEY_DIR: directory,
+      AGENT_SECRETS_SESSION: SESSION,
+      CIPHER_TOKEN_FILE: file,
+    };
+  }
+  writeFileSync(file, secret);
+  return {
+    AGENT_SECRETS_URL: brokerUrl,
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: file,
+    ...(credential === "traded"
+      ? {}
+      : { DISPATCH_TOKEN_BROKER_READ: "1", DISPATCH_TOKEN_BROKER_AS_OF: credential.tradedAt }),
+  };
+}
+
 export interface AsOfStandIn {
   run(argv: readonly string[], options?: StandInOptions): Promise<Run>;
   stop(): void;
@@ -720,10 +767,24 @@ export interface AsOfStandIn {
 export function startAsOfStandIn(name: string): AsOfStandIn {
   const makeDirectory = temporaryDirectories(name);
   const runs = new Map<string, { readonly calls: Call[]; readonly options: StandInOptions }>();
+  const trade = async (request: Request): Promise<Response> => {
+    const form = new URLSearchParams(await request.text());
+    const held = runs.get(form.get("subject_token") ?? "");
+    if (held === undefined) return refusal(401, "UNAUTHORIZED", "the subject token is no run's");
+    const asOf = form.get(FORM_AS_OF);
+    const token = fixtureSecret("broker");
+    runs.set(`DPoP ${token}`, {
+      calls: held.calls,
+      options:
+        asOf === null ? held.options : { ...held.options, whoamiCut: brokerCut(cutTime(asOf)) },
+    });
+    return cipherTokenResponse(token, 600);
+  };
   const server = Bun.serve({
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
+      if (url.pathname === "/v1/oauth/token") return trade(request);
       const held = runs.get(request.headers.get("Authorization") ?? "");
       if (held === undefined) return refusal(401, "UNAUTHORIZED", "the bearer is no run's");
       const { route, params, ...matched } = matchRoute(request.method, url.pathname);
@@ -782,10 +843,7 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
       }
       const response = Response.json(answered.body);
       if (acknowledged) {
-        response.headers.set(
-          DISPATCH_AS_OF_HEADER,
-          new Date(when.ms).toISOString().replace(/Z$/, "000Z")
-        );
+        response.headers.set(DISPATCH_AS_OF_HEADER, brokerCut(when.ms));
         if ((answered.absent ?? []).length > 0) {
           response.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, (answered.absent ?? []).join(","));
         }
@@ -795,24 +853,26 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
   });
   return {
     async run(argv, options = {}) {
-      const bearer = fixtureSecret("dsp");
       const calls: Call[] = [];
-      runs.set(`Bearer ${bearer}`, { calls, options });
       resetAdviceMemory();
+      forgetBrokerClients();
       forgetShownPictures(SESSION);
       const stateDir = makeDirectory();
       if (options.legacyCheckoutConfig) {
         mkdirSync(join(stateDir, ".opencode"));
         writeFileSync(join(stateDir, ".opencode", "envoy.json"), "{}");
       }
+      const url = `http://127.0.0.1:${server.port}`;
+      const secret = fixtureSecret("dsp");
+      runs.set(secretPresented(options, secret), { calls, options });
       let stdout = "";
       let stderr = "";
       const code = await runDispatchCli(
         argv,
         {
           HOME: stateDir,
-          DISPATCH_URL: `http://127.0.0.1:${server.port}`,
-          DISPATCH_TOKEN: bearer,
+          DISPATCH_URL: url,
+          ...credentialEnvironment(options, secret, url, stateDir),
           DISPATCH_STATE_DIR: stateDir,
           DISPATCH_HOST: "omp",
           DISPATCH_SESSION_ID: SESSION,

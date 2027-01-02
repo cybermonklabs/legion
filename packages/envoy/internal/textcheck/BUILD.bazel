@@ -21,7 +21,9 @@ go_test(
         ":dispatch_sources",  # keep
         ":outside_turn_sources",  # keep
         "//packages/dispatch:design_lint_sources",  # keep
+        "//packages/envoy/cmd/envoy-follow/follow:go_files",  # keep
         "//packages/envoy/cmd/envoy-probe/probe:go_files",  # keep
+        "//packages/envoy/internal/fanout/fanouttest/driver:go_files",  # keep
         "//packages/envoy/nativeclient:BUILD.bazel",  # keep
     ],
     embed = [":textcheck"],

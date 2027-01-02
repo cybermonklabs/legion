@@ -333,7 +333,7 @@ export function handoffBody() {
   };
 }
 
-export function stepsBody() {
+export function runsBody() {
   const run = {
     issue: ISSUE,
     task: "default",
@@ -345,52 +345,49 @@ export function stepsBody() {
   };
   return {
     issue: ISSUE,
-    tasks: [
+    tasks: [],
+    runs: [
       {
-        task: "default",
-        steps: [
-          {
-            ...run,
-            id: UUID,
-            step: 2,
-            role: "implementer",
-            type: "implementation",
-            agent: "legion-dsp-dsp-1-implementer",
-            session: SESSION,
-            model: "anthropic/claude-opus-5",
-            set_model: "anthropic/claude-opus-5",
-            answers: [
-              { model: "anthropic/claude-opus-5", calls: 3 },
-              { model: "anthropic/claude-sonnet-4-5", calls: 1 },
-            ],
-            started_at: AT,
-            ended_at: AT,
-            result: "passed",
-            start_commit: COMMIT,
-            end_commit: COMMIT,
-            fix_check: "k-ci",
-          },
-          {
-            ...run,
-            id: OTHER_UUID,
-            step: 3,
-            role: "tester",
-            type: "testing",
-            agent: "legion-dsp-dsp-1-tester",
-            session: "",
-            model: "",
-            set_model: "",
-            answers: null,
-            started_at: AT,
-            ended_at: null,
-            result: "",
-            start_commit: COMMIT,
-            end_commit: null,
-            fix_check: null,
-          },
+        ...run,
+        id: UUID,
+        step: 2,
+        role: "implementer",
+        type: "implementation",
+        agent: "legion-dsp-dsp-1-implementer",
+        session: SESSION,
+        model: "anthropic/claude-opus-5",
+        set_model: "anthropic/claude-opus-5",
+        answers: [
+          { model: "anthropic/claude-opus-5", calls: 3 },
+          { model: "anthropic/claude-sonnet-4-5", calls: 1 },
         ],
+        started_at: AT,
+        ended_at: AT,
+        result: "passed",
+        start_commit: COMMIT,
+        end_commit: COMMIT,
+        fix_check: "k-ci",
+      },
+      {
+        ...run,
+        id: OTHER_UUID,
+        step: 3,
+        role: "tester",
+        type: "testing",
+        agent: "legion-dsp-dsp-1-tester",
+        session: "",
+        model: "",
+        set_model: "",
+        answers: null,
+        started_at: AT,
+        ended_at: null,
+        result: "",
+        start_commit: COMMIT,
+        end_commit: null,
+        fix_check: null,
       },
     ],
+    next: null,
   };
 }
 

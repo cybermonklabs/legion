@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
+func decisionMemberLink(t *testing.T, read nodes.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -135,8 +135,8 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 			t.Fatalf("turn %s off: %v", setting, err)
 		}
 	}
-	rows, err := tx.Query(ctx, `explain (costs off) `+issues.DecisionEntriesReadForTest(), key,
-		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), issues.EntryFactKindsForTest, pmdoc.WaitingTypes())
+	rows, err := tx.Query(ctx, `explain (costs off) `+nodes.DecisionEntriesReadForTest(), key,
+		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes())
 	if err != nil {
 		t.Fatalf("read the plan of the entries statement: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 	askEntries := 0
 	for _, entry := range entries {
-		if entry.Node == (issues.DecisionEntryNodeForTest{Kind: graphstore.KindAsk, ID: answered}) {
+		if entry.Node == (nodes.DecisionEntryNodeForTest{Kind: graphstore.KindAsk, ID: answered}) {
 			askEntries++
 		}
 		if entry.Document != nil && entry.Document.ArtifactID == notes.Id && entry.Document.BlockID == "a1" {
@@ -299,7 +299,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	decidedBy := apitest.RequireDecidedByNode(t, database, "the agent's decision", choices.Address("d1"), graphstore.KindSession, apitest.DecidingSession)
 	if !strings.Contains(d1.Text, viewD1Words) || d1.Kind != "agent" || d1.Uncertainty == nil || *d1.Uncertainty != "low" ||
 		d1.UncertaintyReason == nil || *d1.UncertaintyReason != viewD1Reason || d1.DecidedBy == nil ||
-		*d1.DecidedBy != (issues.DecisionDeciderForTest{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
+		*d1.DecidedBy != (nodes.DecisionDeciderForTest{Kind: decidedBy.ToKind, ID: decidedBy.ToID}) {
 		t.Errorf("the agent's decision's entry = %s, want its words %q, uncertainty low, the reason %q and the author %s:%s",
 			apitest.AsJSON(t, d1), viewD1Words, viewD1Reason, decidedBy.ToKind, decidedBy.ToID)
 	}
@@ -485,7 +485,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Fatalf("the heavy spec's blocks are indexed at version %d, want them owed", *indexed)
 	}
 	heavyEntries := testserver.ReadEntries(t, handler, heavyIssue.Key)
-	if len(heavyEntries) != 1 || heavyEntries[0].Node != (issues.DecisionEntryNodeForTest{Kind: refs.BlockNodeKind, ID: heavySpec.Address("h1")}) ||
+	if len(heavyEntries) != 1 || heavyEntries[0].Node != (nodes.DecisionEntryNodeForTest{Kind: refs.BlockNodeKind, ID: heavySpec.Address("h1")}) ||
 		!strings.Contains(heavyEntries[0].Text, "The heavy spec decides once.") || heavyEntries[0].ChangedVersion != 1 {
 		t.Fatalf("the heavy spec's Decisions read answers %s, want its one decision %s, its words, at version 1", apitest.AsJSON(t, heavyEntries), heavySpec.Address("h1"))
 	}
@@ -518,8 +518,8 @@ func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
 	}
 	read := apitest.DecodeBody[struct {
 		Entries []struct {
-			Node      issues.DecisionEntryNodeForTest `json:"node"`
-			DecidedBy map[string]any                  `json:"decided_by"`
+			Node      nodes.DecisionEntryNodeForTest `json:"node"`
+			DecidedBy map[string]any                 `json:"decided_by"`
 		} `json:"entries"`
 	}](t, response)
 	deciders := map[string]map[string]any{}
@@ -560,11 +560,11 @@ func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues/%s/decisions: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 	}
 	type readEntry struct {
-		Node          issues.DecisionEntryNodeForTest `json:"node"`
-		Kind          string                          `json:"kind"`
-		DecidedBy     map[string]any                  `json:"decided_by"`
-		Kept          map[string]any                  `json:"kept"`
-		WaitingReview *bool                           `json:"waiting_review"`
+		Node          nodes.DecisionEntryNodeForTest `json:"node"`
+		Kind          string                         `json:"kind"`
+		DecidedBy     map[string]any                 `json:"decided_by"`
+		Kept          map[string]any                 `json:"kept"`
+		WaitingReview *bool                          `json:"waiting_review"`
 	}
 	read := apitest.DecodeBody[struct {
 		Entries []readEntry `json:"entries"`
@@ -624,7 +624,7 @@ func (read decisionReadOf) same(other decisionReadOf) bool {
 		read.keptSum == other.keptSum && read.keptAt.Equal(other.keptAt) && read.keptVersion == other.keptVersion
 }
 
-func readOfEntry(entry issues.DecisionEntryForTest) decisionReadOf {
+func readOfEntry(entry nodes.DecisionEntryForTest) decisionReadOf {
 	read := decisionReadOf{words: entry.Text, sum: entry.TextSHA256}
 	if entry.KeptBy != nil {
 		read.keptBy = *entry.KeptBy
@@ -638,7 +638,7 @@ func readOfEntry(entry issues.DecisionEntryForTest) decisionReadOf {
 	return read
 }
 
-func entryReadings(entry issues.DecisionEntryForTest) []string {
+func entryReadings(entry nodes.DecisionEntryForTest) []string {
 	held := make([]string, 0, len(entry.Readings))
 	for _, reading := range entry.Readings {
 		author := "nobody"
@@ -680,7 +680,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
 	d1, g1 := choices.Address("d1"), choices.Address("g1")
 	decisionNode := refs.BlockNodeKind + ":" + d1
-	readD1 := func(what string) issues.DecisionEntryForTest {
+	readD1 := func(what string) nodes.DecisionEntryForTest {
 		t.Helper()
 		return testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), what, decisionNode)
 	}
@@ -774,24 +774,20 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	if changed := readD1("the agent's decision after its words changed"); !changed.WaitingReview || changed.TextSHA256 == first.sum {
 		t.Errorf("the decision reads %s after its words changed, want a new sum and waiting for review again", apitest.AsJSON(t, changed))
 	}
-	keptHistory := func() (int, int) {
+	agreed := func() (stored string) {
 		t.Helper()
-		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleKeptBy)
-		if err != nil {
-			t.Fatalf("read d1's kept_by history: %v", err)
+		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(login || ' ' || text_sha256 || ' ' || agreed_at, '; ' order by id), 'none')
+			from agreements where artifact_id = $1::uuid and block_id = 'd1'`, choices.Id).Scan(&stored); err != nil {
+			t.Fatalf("read the agreements with d1: %v", err)
 		}
-		sums, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.ValueKeptTextSum)
-		if err != nil {
-			t.Fatalf("read d1's kept_text_sum history: %v", err)
-		}
-		return len(by), len(sums)
+		return stored
 	}
-	byBefore, sumsBefore := keptHistory()
+	agreedBefore := agreed()
 	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": first.sum}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
-	if byAfter, sumsAfter := keptHistory(); byAfter != byBefore || sumsAfter != sumsBefore {
-		t.Errorf("the refused Keep wrote: d1 holds %d kept_by and %d kept_text_sum tuples, and held %d and %d", byAfter, sumsAfter, byBefore, sumsBefore)
+	if after := agreed(); agreedBefore == "none" || after != agreedBefore {
+		t.Errorf("the refused Keep wrote: d1 has the agreements %s, and had %s", after, agreedBefore)
 	}
 
 	replaced := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the replaced decision", refs.BlockNodeKind+":"+choices.Address("d2"))
@@ -1195,14 +1191,14 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 	fixture.RequireStale("control: the full read finds the stale mark", true)
 	path := "/api/v1/issues/" + fixture.Issue.Key + "/decisions"
 	full := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, path, nil, "alice")
-	if full.Code != http.StatusOK || len(apitest.DecodeBody[issues.IssueDecisionsForTest](t, full).Entries) != 2 {
+	if full.Code != http.StatusOK || len(apitest.DecodeBody[nodes.IssueDecisionsForTest](t, full).Entries) != 2 {
 		t.Fatalf("control: expected both decisions: %d %s", full.Code, full.Body)
 	}
 	narrow := apitest.DispatchRequest(t, fixture.Handler, http.MethodGet, path+"?view=spec-marks", nil, "alice")
 	if narrow.Code != http.StatusOK {
 		t.Fatalf("read the Spec marks: %d %s", narrow.Code, narrow.Body)
 	}
-	view := apitest.DecodeBody[issues.IssueDecisionsForTest](t, narrow)
+	view := apitest.DecodeBody[nodes.IssueDecisionsForTest](t, narrow)
 	if len(view.Entries) != 1 || len(view.Decisions) != 0 || len(view.OpenQuestions) != 0 ||
 		narrow.Body.Len() >= full.Body.Len() {
 		t.Fatalf("Spec needs only the decision that shaped it, not duplicate Decisions or questions; got %d entries, %d decisions, %d questions, %d bytes vs %d",
@@ -1238,7 +1234,7 @@ func TestSpecMarksReadKeepsAllLinksOnASharedDecision(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the Spec marks: %d %s", response.Code, response.Body)
 	}
-	scoped := testserver.RequireEntry(t, apitest.DecodeBody[issues.IssueDecisionsForTest](t, response).Entries, "the shared decision on Spec", node)
+	scoped := testserver.RequireEntry(t, apitest.DecodeBody[nodes.IssueDecisionsForTest](t, response).Entries, "the shared decision on Spec", node)
 	if !reflect.DeepEqual(scoped.Shaped, full.Shaped) {
 		t.Fatalf("the shared decision lost links in the Spec response: got %v want %v", testserver.ShapedTargets(scoped), want)
 	}

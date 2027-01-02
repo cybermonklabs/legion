@@ -12,6 +12,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WORK_LIMITS,
 } from "../src/agent-stream";
+import { AGENT_STREAM_TOOL_LIMITS } from "../src/agent-stream-tools";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
   ASSIGNEE_ACCEPTANCE_KIND,
@@ -332,6 +333,7 @@ import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSessionListGo } from "./gen-go-envoy-native-session-list";
 import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
 import { renderEnvoyNativeSessionReadGo } from "./gen-go-envoy-native-session-read";
+import { renderEnvoyNativeSessionSendGo } from "./gen-go-envoy-native-session-send";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
@@ -553,7 +555,7 @@ var ShortTopicNamespaces = []string{${SHORT_TOPIC_NAMESPACES.map((name) => JSON.
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
 
-// DispatchRecordTopicPrefix begins each issue's plan and step records.
+// DispatchRecordTopicPrefix begins each issue's record subjects.
 const DispatchRecordTopicPrefix = ${JSON.stringify(DISPATCH_RECORD_TOPIC_PREFIX)}
 
 // PrivatePrefix begins a private project's physical subject wrapper.
@@ -1660,7 +1662,7 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 	return ${legacyDispatchIssueSubjectText}
 }
 
-// DispatchRecordSubject names a Legion record of a run of an issue (step.recorded, plan.recorded)
+// DispatchRecordSubject names a record of an issue (step.recorded, plan.recorded, milestone.recorded)
 // under the issue's project and then its key
 // (notifications.dispatch.record.ACME.ACME-12.step.recorded): a row of Dispatch's event log that
 // no issue owns, which the outbox publishes on this family alone, and which no Legion daemon's
@@ -1844,6 +1846,10 @@ const (
 	AgentStreamPartChars = ${AGENT_STREAM_LIMITS.partChars}
 	AgentStreamToolChars = ${AGENT_STREAM_LIMITS.toolChars}
 	AgentStreamToolTitleChars = ${AGENT_STREAM_LIMITS.toolTitleChars}
+	AgentStreamToolLineChars = ${AGENT_STREAM_TOOL_LIMITS.lineChars}
+	AgentStreamToolDiffLines = ${AGENT_STREAM_TOOL_LIMITS.diffLines}
+	AgentStreamToolDiffChars = ${AGENT_STREAM_TOOL_LIMITS.diffChars}
+	AgentStreamToolViewBytes = ${AGENT_STREAM_TOOL_LIMITS.viewBytes}
 	AgentStreamModelChars = ${AGENT_STREAM_LIMITS.modelChars}
 	AgentStreamCommands = ${AGENT_STREAM_LIMITS.commands}
 	AgentStreamCommandNameChars = ${AGENT_STREAM_LIMITS.commandNameChars}
@@ -2671,6 +2677,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/heartbeat_generated.go"),
     rendered: renderEnvoyNativeHeartbeatGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_send_generated.go"),
+    rendered: renderEnvoyNativeSessionSendGo(),
     language: "go",
   },
   {

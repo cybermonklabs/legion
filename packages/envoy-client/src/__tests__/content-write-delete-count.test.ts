@@ -72,7 +72,7 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
 });
 
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
-  "POST /api/v1/artifacts/doc-spec/edits": true,
+  "POST /api/v2/artifacts/doc-spec/edits": true,
   "POST /api/v2/issues/DSP-42/artifacts": true,
   [`PATCH /api/v2/asks/${BLOCK_ASK}`]: true,
 };
@@ -168,9 +168,9 @@ function dispatch(
         const { file } = JSON.parse(String(init.body)) as { file: string };
         return json({ markdown: Buffer.from(file, "base64").toString("utf8") });
       }
-      case "POST /api/v1/artifacts/doc-spec/edits":
+      case "POST /api/v2/artifacts/doc-spec/edits":
         return json(
-          routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+          routeAnswer("POST /api/v2/artifacts/{id}/edits", {
             applied: 1,
             token: "sha256:after-edit",
           })
@@ -246,7 +246,7 @@ const WRITES: ContentWrite[] = [
     },
     before: ["GET /api/v2/issues/DSP-42"],
     read: "GET /api/v1/artifacts/doc-spec/text",
-    write: "POST /api/v1/artifacts/doc-spec/edits",
+    write: "POST /api/v2/artifacts/doc-spec/edits",
   },
   {
     command: "artifact --force over an issue's document",

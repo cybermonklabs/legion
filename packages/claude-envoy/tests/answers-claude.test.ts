@@ -1262,6 +1262,7 @@ describe("over NATS", () => {
             request.body["command_outcome"] === "ran",
         ),
       )
+      await takesRecorded(setup, command)
       const after = await startSubagent(setup, host, "AFTER-FINAL-COMMAND-REPLY")
       expectReference(
         after.body,

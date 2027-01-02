@@ -140,8 +140,7 @@ func TestAWaitingTextOfAHiddenProjectChangesNoAnswer(t *testing.T) {
 	deps := api.ServerDepsForTest(f.Served)
 	deps.MeaningVectorArms = true
 	deps.Embedder.(*apitest.FakeEmbedder).Vectors[word] = apitest.QueryVector()
-	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
-		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
 	graphs(t, f.Database)

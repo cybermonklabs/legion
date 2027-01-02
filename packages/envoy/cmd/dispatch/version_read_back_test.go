@@ -316,6 +316,9 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 			dropVersionMember(otherDoc, member.path)
 		}
 	}
+	if builds == acrossBuilds {
+		giveTheSharedCode(read.route, baseDoc, otherDoc)
+	}
 	if builds == acrossBuilds && read.pastVersionTree() {
 		if difference := removeAddedBlockIDs(baseDoc, otherDoc); difference != "" {
 			return difference, nil
@@ -1176,6 +1179,47 @@ func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
 			base := versionAnswer{status: http.StatusOK, body: []byte(`{"version":1}`), header: http.Header{"Content-Type": {"application/json"}, "Link": {row.previous}}}
 			current := versionAnswer{status: base.status, body: []byte(row.body), header: http.Header{"Content-Type": {"application/json"}, "Link": row.current}}
 			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
+}
+
+func giveTheSharedCode(route string, previous, current any) {
+	before, _ := previous.(map[string]any)
+	now, _ := current.(map[string]any)
+	if route != "GET /api/v2/artifacts/{id}/changes" || before["code"] != "INVALID_QUERY" || now["code"] != "INVALID_INPUT" {
+		return
+	}
+	before["code"] = now["code"]
+	if problem, typed := before["type"].(string); typed {
+		before["type"] = strings.Replace(problem, "#invalid_query", "#invalid_input", 1)
+	}
+}
+
+func TestReadBackAllowsOnlyTheSharedCodeOfAPairThatNoChangeSetCompares(t *testing.T) {
+	t.Parallel()
+	const route = "GET /api/v2/artifacts/{id}/changes"
+	const words = "version_from (1) must be below version_to (1)"
+	refusal := func(code, words string) versionAnswer {
+		return versionAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {problemContentType}, "Vary": slices.Clone(callerVaryFields)},
+			body: fmt.Appendf(nil, `{"type":"https://example.com/problems/#%s","title":"Bad Request","status":400,"detail":%q,"code":%q,"error":%q}`, strings.ToLower(code), words, code, words)}
+	}
+	for _, row := range []struct {
+		name, route       string
+		builds            readingBuilds
+		previous, current versionAnswer
+		equal             bool
+	}{
+		{"the pair takes the shared code", route, acrossBuilds, refusal("INVALID_QUERY", words), refusal("INVALID_INPUT", words), true},
+		{"same build changes", route, oneBuild, refusal("INVALID_QUERY", words), refusal("INVALID_INPUT", words), false},
+		{"the /api/v1 route", "GET /api/v1/artifacts/{id}/changes", acrossBuilds, refusal("INVALID_QUERY", words), refusal("INVALID_INPUT", words), false},
+		{"another code", route, acrossBuilds, refusal("INVALID_QUERY", words), refusal("INVALID_VERSION", words), false},
+		{"the shared code lost", route, acrossBuilds, refusal("INVALID_INPUT", words), refusal("INVALID_QUERY", words), false},
+		{"other words", route, acrossBuilds, refusal("INVALID_QUERY", words), refusal("INVALID_INPUT", "another refusal"), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if difference, _ := answerDifference(versionRead{route: row.route}, row.previous, row.current, row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}
 		})
