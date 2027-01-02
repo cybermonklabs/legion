@@ -602,7 +602,7 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	w := newSearchAtCutWorld(t, "ASNF", "Fill the keyword table", "The fill's notes.")
 	w.Comment(t, "The lighthouse log, before the fill.")
 	before := w.Cut(t)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		refusal := requireNotFilled(t, w.handler, testserver.WithAsOf(t, path+"?"+apitest.Keywords("lighthouse").Encode(), before))
 		if through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader); through != "" {
 			t.Errorf("%s with no fill names %s %q, want none: the fill has reached no time", path, contracts.DispatchAsOfFilledThroughHeader, through)
@@ -618,7 +618,7 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 		t.Fatalf("read the comment's event: %v", err)
 	}
 	cut := apitest.DatabaseCut(t, w.database)
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		refusal := requireNotFilled(t, w.handler, testserver.WithAsOf(t, path+"?"+apitest.Keywords("lighthouse").Encode(), cut))
 		through := refusal.Header().Get(contracts.DispatchAsOfFilledThroughHeader)
 		reach, err := time.Parse(time.RFC3339Nano, through)
@@ -638,9 +638,10 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 	var refusal struct {
 		Code    string          `json:"code"`
 		Results json.RawMessage `json:"results"`
+		Items   json.RawMessage `json:"items"`
 	}
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-	if response.Code != http.StatusConflict || refusal.Code != contracts.DispatchAsOfSearchNotFilled || refusal.Results != nil {
+	if response.Code != http.StatusConflict || refusal.Code != contracts.DispatchAsOfSearchNotFilled || refusal.Results != nil || refusal.Items != nil {
 		t.Fatalf("GET %s: status=%d body=%s, want 409 %s and no result", target, response.Code, response.Body.String(), contracts.DispatchAsOfSearchNotFilled)
 	}
 	return response

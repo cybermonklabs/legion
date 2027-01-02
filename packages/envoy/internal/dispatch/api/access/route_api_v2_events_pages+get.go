@@ -24,8 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"events_limit is its issue's last page. Payloads, trees and totals are not returned. No issues, " +
 			"more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue " +
 			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +
-			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Like the per-issue v2 route, " +
-			"this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
+			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Unlike the per-issue v2 route, " +
+			"this read answers no past time: it admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
 			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
 		Handler:  (&Server{Server: s}).listEventPagesV2,
 		Resource: "pages", Kind: routing.KindReport,

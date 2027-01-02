@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -309,55 +307,50 @@ func TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute(t *testing.T) {
 	equalEventPagesToIssueRoute(t, get, keys, before, 7, get("/api/v2/events/pages?"+eventPagesTestQuery(keys, before, 7).Encode()))
 }
 
-func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
+func TestV2EventPagesRefuseACutThatTheIssueRouteAnswers(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	tour := &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}
 	key := tour.IssueOfEvents(t, 13)
 	get := eventPagesTestGet(t, tour, "alice")
-	paths := []string{"/api/v2/issues/" + key + "/events", "/api/v2/events/pages?issue=" + key}
-	for _, value := range []string{apitest.DatabaseClock(t, rig.Database).Add(-time.Hour).UTC().Format(time.RFC3339Nano), "yesterday"} {
-		for _, path := range paths {
-			separator := "?"
-			if strings.Contains(path, "?") {
-				separator = "&"
-			}
-			response := get(path + separator + url.Values{"as_of": {value}}.Encode())
-			refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
-				t.Fatalf("%s as_of=%s: %d %s, want the issue route's 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
-			}
-			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
-				t.Fatal("a refused cut carries Dispatch-As-Of")
-			}
+	cut := apitest.DatabaseCut(t, rig.Database)
+	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
+	log, pages := "/api/v2/issues/"+key+"/events", "/api/v2/events/pages?issue="+key
+	for _, value := range []string{cut.String(), "yesterday"} {
+		response := get(testserver.WithAsOfValue(t, pages, value))
+		refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
+			t.Fatalf("%s as_of=%s: %d %s, want 400 QUERY_KEY_UNKNOWN for as_of", pages, value, response.Code, response.Body.String())
+		}
+		if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			t.Fatal("a refused cut carries Dispatch-As-Of")
 		}
 	}
+	if response := get(testserver.WithAsOfValue(t, log, "yesterday")); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), contracts.DispatchInvalidAsOf) {
+		t.Fatalf("%s as_of=yesterday: %d %s, want 400 %s", log, response.Code, response.Body.String(), contracts.DispatchInvalidAsOf)
+	}
 	caller := testserver.NewBrokerCaller(t)
-	cut := asof.CutAt(apitest.DatabaseClock(t, rig.Database).Add(-time.Hour))
 	const token = "event-pages-token-with-a-cut"
 	testserver.SayCutToken(t, rig, caller, token, cut)
-	for index, path := range paths {
-		pattern := "GET /api/v2/issues/{key}/events"
-		if index == 1 {
-			pattern = "GET /api/v2/events/pages"
+	present := func(target string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(response, caller.Presenting(t, http.MethodGet, target, token, nil))
+		return response
+	}
+	for what, response := range map[string]*httptest.ResponseRecorder{
+		"as_of": get(testserver.WithAsOf(t, log, cut)), "a token with a cut": present(log), "a token with a cut beside another as_of": present(log + "?as_of=yesterday"),
+	} {
+		if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+			t.Fatalf("%s with %s: %d %s, want 200 as of %s", log, what, response.Code, response.Body.String(), cut)
 		}
-		for _, extra := range []string{"", "as_of=yesterday"} {
-			target := path
-			if extra != "" {
-				separator := "?"
-				if strings.Contains(path, "?") {
-					separator = "&"
-				}
-				target += separator + extra
-			}
-			response := httptest.NewRecorder()
-			rig.Handler.ServeHTTP(response, caller.Presenting(t, http.MethodGet, target, token, nil))
-			if problem := testserver.CutTokenRefusalDifference(response, cut, pattern); problem != "" {
-				t.Fatalf("%s: %s", target, problem)
-			}
-			if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
-				t.Fatal("a refused cut token carries Dispatch-As-Of")
-			}
+	}
+	for _, target := range []string{pages, pages + "&as_of=yesterday"} {
+		response := present(target)
+		if problem := testserver.CutTokenRefusalDifference(response, cut, "GET /api/v2/events/pages"); problem != "" {
+			t.Fatalf("%s: %s", target, problem)
+		}
+		if response.Header().Get(contracts.DispatchAsOfHeader) != "" {
+			t.Fatal("a refused cut token carries Dispatch-As-Of")
 		}
 	}
 }

@@ -132,15 +132,15 @@ func IssueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// EventLogFields are the fields of an event of the three event logs. A deleted post's own
+// EventLogFields are the fields of an event of an event log at prefix. A deleted post's own
 // events lose their body, as attachPostMarks marks them.
-func EventLogFields() []AbsentField {
+func EventLogFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},
-		{Pointer: "/*/payload/revision", Reason: ReasonParts},
-		{Pointer: "/*/payload/options/*/id", Reason: ReasonParts},
-		{Pointer: "/*/payload/answer/id", Reason: ReasonParts},
-		{Pointer: "/*/payload/body", Reason: reasonBody},
+		{Pointer: prefix + "/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/payload/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/body", Reason: reasonBody},
 	}
 }
 
@@ -264,19 +264,19 @@ func SessionAnswersFields() []AbsentField {
 	}
 }
 
-// SearchFields are the fields of a search answer. An ask hit's href links the ask's typed block
+// SearchFields are the fields of a search hit at prefix. An ask hit's href links the ask's typed block
 // only while the block is a node of the reference graph, which is the graph now: it is left out
 // where the block's document changed after the cut. An ask hit's snippet, and its tree in an
 // answer with display trees, come from the keyword table's version of the ask at the cut, which
 // holds the wording of the ask's newest event at the cut: they are left out where the ask's
 // wording at the cut no record gives (AsksWordingUnknownStatement). The plan's list names the
 // snippet tree, and not the snippet.
-func SearchFields() []AbsentField {
+func SearchFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: "/results/*/href", Reason: ReasonGraph},
-		{Pointer: "/results/*/snippet", Reason: ReasonAskWording},
-		{Pointer: "/results/*/snippet_tree", Reason: ReasonAskWording},
-		{Pointer: "/results/*/snippet_tree_task_comments", Reason: ReasonAskWording},
+		{Pointer: prefix + "/href", Reason: ReasonGraph},
+		{Pointer: prefix + "/snippet", Reason: ReasonAskWording},
+		{Pointer: prefix + "/snippet_tree", Reason: ReasonAskWording},
+		{Pointer: prefix + "/snippet_tree_task_comments", Reason: ReasonAskWording},
 	}
 }
 

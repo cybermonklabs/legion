@@ -281,7 +281,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 	plantEvents(t, f, planted)
 	hidden, visible = planted[:len(hidden)], planted[len(hidden):]
 	last := planted[len(planted)-1].id
-	list := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1)
+	list, past := fmt.Sprintf("/api/v2/events?after=%d&before=%d", after, last+1), apitest.DatabaseCut(t, f.Rig.Database)
 	requireIn := func(path string, reader eventReader, sees bool) {
 		t.Helper()
 		_, rows := eventRows(t, f, path, reader)
@@ -304,6 +304,7 @@ func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
 		t.Helper()
 		requireIn(fmt.Sprintf("/api/v1/events/log?after=%d", after), reader, sees)
 		requireIn(list, reader, sees)
+		requireIn(testserver.WithAsOf(t, list, past), reader, sees)
 	}
 	outsider, elsewhere := personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key)
 	onProject := tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key)
@@ -375,7 +376,8 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 			f := routedrives.NewSightFixture(t)
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, never, "full", "")
 			row.open(t, f)
-			log := fmt.Sprintf("/api/v1/events/log?after=%d", apitest.EventHead(t, f.Rig.Database))
+			head := apitest.EventHead(t, f.Rig.Database)
+			log := fmt.Sprintf("/api/v1/events/log?after=%d", head)
 			nothing := map[string]any{}
 			then := []plantedEvent{
 				{name: "an event of a visible issue", issue: f.Seen.Issue, kind: "comment.created", payload: nothing},
@@ -404,21 +406,26 @@ func TestTheLogAtAPastTimeGoesByTodaysAccess(t *testing.T) {
 					}
 				}
 			}
-			past := testserver.WithAsOf(t, log, cut)
+			past := func(when, login string, held, left []plantedEvent) {
+				t.Helper()
+				for _, path := range []string{log, fmt.Sprintf("/api/v2/events?after=%d", head)} {
+					require(when, testserver.WithAsOf(t, path, cut), login, held, left)
+				}
+			}
 			for _, login := range append(slices.Clone(row.sawIt), apitest.SightControl) {
-				require("before the change", past, login, then, nil)
+				past("before the change", login, then, nil)
 			}
 			for _, login := range row.neverSaw {
-				require("before the change", past, login, then[:1], then[1:])
+				past("before the change", login, then[:1], then[1:])
 			}
 
 			row.shut(t, f)
 			plantEvents(t, f, later)
 			for _, login := range slices.Concat(row.sawIt, row.neverSaw) {
-				require("after the change", past, login, then[:1], slices.Concat(then[1:], later))
+				past("after the change", login, then[:1], slices.Concat(then[1:], later))
 				require("after the change", log, login, slices.Concat(then[:1], later[1:]), slices.Concat(then[1:], later[:1]))
 			}
-			require("after the change", past, apitest.SightControl, then, later)
+			past("after the change", apitest.SightControl, then, later)
 			require("after the change", log, apitest.SightControl, slices.Concat(then, later), nil)
 		})
 	}
@@ -538,6 +545,12 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 		}}, hidden, append(kept, "An answer", post), instead}
 	}
 	question := plantDocumentQuestion(t, f, f.Hidden.Document)
+	failedPost, retriedPost := plantDirectComment(t, f, "person:alice", seen), plantDirectComment(t, f, "person:alice", seen)
+	plantEvents(t, f, []plantedEvent{
+		{name: "the record of the question", document: f.Hidden.Document, kind: "ask.opened", payload: map[string]any{"id": question, "question": "Which one?"}},
+		{name: "the record of one direct post", kind: "comment.created", payload: map[string]any{"id": failedPost, "direct_session_id": seen, "body": "A note"}},
+		{name: "the record of the other direct post", kind: "comment.created", payload: map[string]any{"id": retriedPost, "direct_session_id": seen, "body": "A note"}},
+	})
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
 	rows := []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
@@ -582,11 +595,11 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 			payload: map[string]any{"message_id": plantMessage(t, f, "person:alice", "session:"+seen), "target": "session:" + seen, "session_id": seen, "state": "failed", "error": core.PossiblySentReplacedText}},
 			nil, []string{seen, core.PossiblySentReplacedText}, ""},
 		{plantedEvent{name: "a direct post that a hidden agent failed in a visible one's place", kind: "comment.delivery", direct: true, actor: agent,
-			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+			payload: map[string]any{"comment_id": failedPost, "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
 				"state": "failed", "error": "the hidden agent's reason"}},
 			[]string{"the hidden agent's reason"}, []string{seen}, failed},
 		{plantedEvent{name: "a direct post that a hidden agent tried again", kind: "comment.delivery", direct: true, actor: agent,
-			payload: map[string]any{"comment_id": plantDirectComment(t, f, "person:alice", seen), "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
+			payload: map[string]any{"comment_id": retriedPost, "direct_session_id": seen, "target": "session:" + seen, "session_id": seen,
 				"state": "failed", "error": core.SupersededText("post", false)}},
 			nil, []string{seen, core.SupersededText("post", false)}, ""},
 		{plantedEvent{name: "a mention that a hidden agent refused", kind: "comment.delivery", payload: delivery("session:"+f.HiddenSession, f.HiddenSession, refused)},
@@ -684,6 +697,10 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	}
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
+	cut := apitest.DatabaseCut(t, f.Rig.Database)
+	for _, path := range slices.Collect(maps.Keys(lists)) {
+		lists[testserver.WithAsOf(t, path, cut)] = lists[path]
+	}
 	public := false
 	require := func(reader eventReader, sees bool) {
 		t.Helper()
@@ -1240,7 +1257,7 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 		member, others []row
 		hidden         int64
 	}
-	answers := map[string]answer{}
+	answers, past := map[string]answer{}, apitest.DatabaseCut(t, f.Rig.Database)
 	for _, base := range []string{"/api/v1", "/api/v2"} {
 		member, others, hidden := lists(base)
 		answers[base] = answer{member, others, hidden}
@@ -1251,6 +1268,16 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	seen := []eventReader{personReader(t, apitest.SightControl), agentReader(t, f, f.Hidden.Key)}
 	place := func(rows []row, kept func(row) bool) []row {
 		return slices.DeleteFunc(slices.Clone(rows), func(event row) bool { return !kept(event) })
+	}
+	atACut := func(rows []row) []row {
+		rows = slices.Clone(rows)
+		for index, event := range rows {
+			rows[index].Payload = maps.Clone(event.Payload)
+			for _, absent := range []string{"referenced_by_count", "revision"} {
+				delete(rows[index].Payload, absent)
+			}
+		}
+		return rows
 	}
 	same := func(path string, reader eventReader, got, want []row) {
 		t.Helper()
@@ -1267,6 +1294,9 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 			}
 			path, first := base+"/issues/"+parent+"/events", answer.member[0].ID
 			same(path, reader, read(path, reader), rows)
+			if at := testserver.WithAsOf(t, path, past); base == "/api/v2" {
+				same(at, reader, read(at, reader), atACut(rows))
+			}
 			ids := fmt.Sprintf("?ids=%d,%d", answer.hidden, first)
 			same(path+ids, reader, read(path+ids, reader), place(rows, func(event row) bool { return event.ID == answer.hidden || event.ID == first }))
 			for _, kind := range slices.Concat(contracts.DispatchChildEventTypes(), []string{contracts.DispatchWithheldEvent, "issue.created"}) {

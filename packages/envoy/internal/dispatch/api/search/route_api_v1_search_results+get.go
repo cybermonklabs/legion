@@ -27,5 +27,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchResultsRouteQuery{},
 	},
-	AbsentFields: asof.SearchFields(),
+	AbsentFields: asof.SearchFields("/results/*"),
 })
