@@ -475,7 +475,7 @@ function ReadersTree({
   }, [first]);
 
   const opened = useRef(false);
-  const openedOn = useRef<string | null>(null);
+  const openedOn = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
     opened.current = true;
@@ -535,6 +535,7 @@ function ReadersTree({
   }, [focusRow, list, selected, target, tree.rows, visible]);
 
   useEffect(() => {
+    if (target !== openedOn.current) openedOn.current = undefined;
     if (target === null) {
       shownTarget.current = null;
       return;

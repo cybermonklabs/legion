@@ -86,7 +86,7 @@ interface Tab {
   readonly drawn: () => boolean;
   readonly row: (id: string) => HTMLElement;
   readonly firstQ2: () => string | undefined;
-  readonly retarget: (id: string) => void;
+  readonly retarget: (id: string | null) => void;
   readonly box: HTMLElement;
 }
 
@@ -752,6 +752,25 @@ test("a row the reader picks from a control of the page before the landing has m
     expect(document.activeElement, "the pick was lost").toBe(tab.row(POST));
     await rest(100);
     expect(document.activeElement, "the landing took the focus back").toBe(tab.row(POST));
+  });
+});
+
+test("a link back to the row the page opened on moves the focus to it, from another row and from the tree without a row in its address", async () => {
+  await withoutTheWait(async () => {
+    for (const between of [POST, null]) {
+      const tab = await drawAfter(R3, () => undefined);
+      expect(document.activeElement).toBe(tab.row(R3));
+      const link = pageControl('<a href="#elsewhere">The row</a>', "a");
+      act(() => link.focus());
+      act(() => tab.retarget(between));
+      if (between !== null) {
+        await waitFor(() => expect(document.activeElement).toBe(tab.row(between)), SEEN);
+        act(() => link.focus());
+      }
+      act(() => tab.retarget(R3));
+      await waitFor(() => expect(document.activeElement).toBe(tab.row(R3)), SEEN);
+      for (const unmount of unmounts.splice(0)) unmount();
+    }
   });
 });
 
