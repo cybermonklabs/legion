@@ -22,7 +22,6 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
   type IssueWith,
-  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, issueTopic } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -53,6 +52,7 @@ import {
   type ClosingNote,
   closeAccount,
   dispatchAnswered,
+  failedWrite,
   refusalWithCode,
   searchNotRun,
   unansweredDryRun,
@@ -631,11 +631,11 @@ async function endedCloseCommand(
       reason,
     });
   } catch (error) {
-    if (error instanceof DispatchWriteLandedError) throw error;
-    const told = `the close of ${issueKey} may already have taken effect. Read the issue: if it is not closed, run the command again, which sends a new request_id`;
-    if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
-    if (writeOutcomeUnknown(error)) throw withAccount(error, told);
-    throw refusalWithCode(error, `${issueKey} was not closed`);
+    throw failedWrite(
+      error,
+      `the close of ${issueKey} may already have taken effect. Read the issue: if it is not closed, run the command again, which sends a new request_id`,
+      `${issueKey} was not closed`
+    );
   }
   let disposition: "verified" | "cancelled" | undefined;
   let told = "was already closed, so this close changed nothing";

@@ -1,12 +1,13 @@
-import type { DpopKey } from "@legion/cipher-client/dpop";
-import { processKey } from "@legion/cipher-client/environment";
+import { createHash, randomUUID } from "node:crypto";
 import {
-  LegionEmptyResponse,
-  LegionErrorResponse,
-  LegionPlanRegisterRequest,
-  LegionPlanRegisterResponse,
-  LegionTaskTakeResponse,
-} from "@legion/contracts/legion-api";
+  PlanTaskArchiveSchema,
+  PlanTaskCancellationSchema,
+  PlanTaskTransferSchema,
+  VerifiedCloseRecordSchema,
+  type VerifiedCloseRequest,
+  VerifiedCloseStateSchema,
+} from "@legion/contracts/dispatch-api-v2";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import {
   ARCHITECT_COMMANDS,
@@ -14,36 +15,24 @@ import {
   PLAN_REGISTER_COMMAND,
   TASK_TAKE_COMMAND,
 } from "./dispatch-architect-command-list";
+import { resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import { dispatchAnswered, failedWrite, withAccount } from "./dispatch-commands/failures";
+import type { DispatchClient, RouteAnswer } from "./dispatch-http";
 import { messageFor } from "./errors";
 
-const DAEMON_URL = "LEGION_DAEMON_URL";
-const ANSWER_MS = 45_000;
-const RESTART_MS = 50_000;
-const RETRY_MS = 2_000;
+const TRIES = 3;
+const OID_NAMESPACE = "6ba7b812-9dad-11d1-80b4-00c04fd430c8";
 
 type ArchitectCommand = (typeof ARCHITECT_COMMANDS)[number]["name"];
-type Environment = Readonly<Record<string, string | undefined>>;
 type Flags = Readonly<Record<string, string>>;
+type Lists = Readonly<Record<string, unknown>>;
 
 export interface ArchitectCommandIo {
   stdout(text: string): void;
   stderr(text: string): void;
-  documentId(issue: string, reference: string): Promise<string>;
-  readonly fetchImpl?:
-    | ((...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>)
-    | undefined;
-  readonly sleep?: (ms: number) => Promise<void>;
-  readonly now?: () => number;
+  dispatch(): Promise<DispatchClient | { readonly problem: string }>;
 }
-
-interface DaemonRequest {
-  readonly method: "POST";
-  readonly path: string;
-  readonly body: Readonly<Record<string, unknown>>;
-}
-
-class NotDone extends Error {}
 
 const FLAGS: Readonly<
   Record<
@@ -59,6 +48,48 @@ const FLAGS: Readonly<
   [ISSUE_CLOSE_COMMAND]: { required: ["issue", "reason"], optional: [] },
 };
 
+const wholeId = /* @__PURE__ */ lazySchema("architectDocumentId", () => z.uuid());
+
+const planLists = /* @__PURE__ */ lazySchema("architectPlanLists", () =>
+  z.object({
+    cancellations: z.array(PlanTaskCancellationSchema.strict()),
+    transfers: z.array(PlanTaskTransferSchema.strict()),
+    archives: z.array(PlanTaskArchiveSchema.strict()),
+  })
+);
+
+const planRecord = /* @__PURE__ */ lazySchema("architectPlanRecord", () =>
+  z.object({
+    id: z.uuid(),
+    generation: z.number().int().positive(),
+    plan_group: z.string().optional(),
+    artifact_id: z.string().nullable(),
+    version: z.number().int().nullable(),
+    tasks: z
+      .array(
+        z.object({
+          id: z.string(),
+          block_id: z.string().optional(),
+          role: z.string().optional(),
+          agent: z.string().optional(),
+          model: z.string().optional(),
+          needs: z.array(z.string()).nullable(),
+        })
+      )
+      .nullable(),
+  })
+);
+
+const workflow = /* @__PURE__ */ lazySchema("architectWorkflow", () =>
+  z.object({ plan: planRecord.nullable() })
+);
+
+const taskGrant = /* @__PURE__ */ lazySchema("architectTaskGrant", () =>
+  z.object({ task: z.string(), attempt: z.string() })
+);
+
+type PlanRecord = z.output<typeof planRecord>;
+
 export function architectCommand(argv: readonly string[]): ArchitectCommand | undefined {
   return ARCHITECT_COMMANDS.find(({ name }) =>
     name.split(" ").every((word, index) => argv[index] === word)
@@ -68,7 +99,6 @@ export function architectCommand(argv: readonly string[]): ArchitectCommand | un
 export async function runArchitectCommand(
   command: ArchitectCommand,
   argv: readonly string[],
-  env: Environment,
   io: ArchitectCommandIo
 ): Promise<number> {
   const rest = argv.slice(command.split(" ").length);
@@ -81,37 +111,29 @@ export async function runArchitectCommand(
     command,
     rest.filter((arg) => arg !== "--dry-run")
   );
-  const lists = command === PLAN_REGISTER_COMMAND ? planLists(flags, problems) : {};
+  const lists = command === PLAN_REGISTER_COMMAND ? givenLists(flags, problems) : {};
   if (problems.length > 0) {
     io.stderr(
       `${problems.map((problem) => `dispatch ${command}: ${problem}\n`).join("")}Run dispatch ${command} --help.\n`
     );
     return USAGE;
   }
+  if (dryRun) {
+    io.stdout(`${JSON.stringify(requestOf(command, flags, lists), null, 2)}\n`);
+    return OK;
+  }
   try {
-    if (dryRun) {
-      io.stdout(
-        `${JSON.stringify(requestOf(command, flags, flags["document"] ?? "", lists), null, 2)}\n`
-      );
-      return OK;
+    const dispatch = await io.dispatch();
+    if ("problem" in dispatch) {
+      io.stderr(`${dispatch.problem}\n`);
+      return REFUSED;
     }
-    const signer = await daemonSigner(env);
-    const documentId = await documentIdOf(flags, io);
-    const answer = await askDaemon(signer, requestOf(command, flags, documentId, lists), flags, io);
-    io.stdout(`${answerText(command, flags, answer)}\n`);
+    io.stdout(`${await done(command, dispatch, flags, lists)}\n`);
     return OK;
   } catch (error) {
     io.stderr(`dispatch ${command}: ${messageFor(error)}\n`);
     return REFUSED;
   }
-}
-
-async function documentIdOf(flags: Flags, io: ArchitectCommandIo): Promise<string> {
-  const { issue = "", document = "" } = flags;
-  if (document === "" || LegionPlanRegisterRequest.shape.artifactId.safeParse(document).success) {
-    return document;
-  }
-  return await io.documentId(issue, document);
 }
 
 function readFlags(
@@ -146,11 +168,10 @@ function readFlags(
   return { flags, problems };
 }
 
-function planLists(flags: Flags, problems: string[]): Readonly<Record<string, unknown>> {
+function givenLists(flags: Flags, problems: string[]): Lists {
   if (flags["version"] !== undefined && !/^[1-9][0-9]*$/.test(flags["version"])) {
     problems.push("--version is a whole number from 1");
   }
-  const shape = LegionPlanRegisterRequest.shape;
   const lists: Record<string, unknown> = {};
   for (const name of ["cancellations", "transfers", "archives"] as const) {
     const text = flags[name];
@@ -162,180 +183,239 @@ function planLists(flags: Flags, problems: string[]): Readonly<Record<string, un
       problems.push(`--${name} is not JSON`);
       continue;
     }
-    const parsed = shape[name].safeParse(given);
+    const parsed = planLists.shape[name].safeParse(given);
     if (parsed.success) lists[name] = parsed.data;
     else problems.push(`--${name}: ${z.prettifyError(parsed.error)}`);
   }
   return lists;
 }
 
-function requestOf(
-  command: ArchitectCommand,
-  flags: Flags,
-  documentId: string,
-  lists: Readonly<Record<string, unknown>>
-): DaemonRequest {
-  const { issue } = flags;
-  switch (command) {
-    case PLAN_REGISTER_COMMAND:
-      return {
-        method: "POST",
-        path: "/legion/v1/plans/register",
-        body: { issue, artifactId: documentId, version: Number(flags["version"]), ...lists },
-      };
-    case TASK_TAKE_COMMAND:
-      return {
-        method: "POST",
-        path: "/legion/v1/tasks/take",
-        body: { issue, task: flags["task"] },
-      };
-    case ISSUE_CLOSE_COMMAND:
-      return {
-        method: "POST",
-        path: "/legion/v1/roots/close",
-        body: { issue, reason: flags["reason"] },
-      };
-  }
+interface AnswerSchema<T> {
+  safeParse(
+    value: unknown
+  ): { readonly success: true; readonly data: T } | { readonly success: false };
 }
 
-interface DaemonSigner {
-  readonly base: string;
-  readonly key: DpopKey;
+interface ArchitectRequest {
+  readonly method: "POST" | "PUT";
+  readonly path: string;
+  readonly body: Readonly<Record<string, unknown>>;
 }
 
-async function daemonSigner(env: Environment): Promise<DaemonSigner> {
-  const base = env[DAEMON_URL]?.trim() ?? "";
-  if (base === "") {
-    throw new NotDone(
-      `${DAEMON_URL} is not set. Only an agent that Legion started can run this command.`
-    );
-  }
-  if (!/^https?:\/\//.test(base) || !URL.canParse(base)) {
-    throw new NotDone(`${DAEMON_URL} is not an http or https URL.`);
-  }
-  try {
-    return { base, key: await processKey(env) };
-  } catch (error) {
-    throw new NotDone(
-      `no key signs the request: ${messageFor(error)}. Only an agent that Legion started can run this command.`
-    );
-  }
-}
-
-async function askDaemon(
-  { base, key }: DaemonSigner,
-  request: DaemonRequest,
-  flags: Flags,
-  io: ArchitectCommandIo
-): Promise<unknown> {
-  const fetchImpl = io.fetchImpl ?? fetch;
-  const now = io.now ?? Date.now;
-  const sleep = io.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-  const url = new URL(request.path, base).href;
-  const deadline = now() + RESTART_MS;
-  const uncertain = (error: unknown) =>
-    new NotDone(
-      `the Legion daemon gave no answer: ${messageFor(error)}. It may have done it. Read ${flags["issue"]} in Dispatch before you run the command again.`
-    );
-  let nonce: string | undefined;
-  let late = "did not answer in time";
-  for (;;) {
-    const proof = await key.proof({ method: request.method, url, ...(nonce && { nonce }) });
-    if (now() >= deadline) {
-      throw new NotDone(
-        `the Legion daemon ${late}. Nothing was done. Run the command again later.`
-      );
-    }
-    let response: Response;
-    try {
-      response = await fetchImpl(url, {
-        method: request.method,
-        redirect: "error",
-        signal: AbortSignal.timeout(ANSWER_MS),
-        headers: {
-          DPoP: proof,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(request.body),
-      });
-    } catch (error) {
-      if (!neverSent(error)) throw uncertain(error);
-      await sleep(Math.max(0, Math.min(RETRY_MS, deadline - now())));
-      late = `takes no connection: ${messageFor(error)}`;
-      continue;
-    }
-    let text: string;
-    try {
-      text = await response.text();
-    } catch (error) {
-      throw uncertain(error);
-    }
-    if (response.status === 200) return jsonOf(text);
-    const refusal = LegionErrorResponse.safeParse(jsonOf(text));
-    const code = refusal.success ? refusal.data.code : undefined;
-    if (response.status === 401 && code === "USE_DPOP_NONCE") {
-      const given = response.headers.get("DPoP-Nonce");
-      if (given && nonce === undefined) {
-        nonce = given;
-        continue;
-      }
-      throw new NotDone(
-        "the Legion daemon started again during this command. Nothing was done. Run the command again."
-      );
-    }
-    throw new NotDone(
-      refusal.success
-        ? `${refusal.data.error}${code === undefined ? "" : ` (${code})`}`
-        : `the Legion daemon answered ${response.status} without a reason`
-    );
-  }
-}
-
-function neverSent(error: unknown): boolean {
-  const codes = [error, error instanceof Error ? error.cause : undefined].map((at) =>
-    typeof at === "object" && at !== null && "code" in at ? at.code : undefined
-  );
-  return codes.some((code) =>
-    ["ConnectionRefused", "FailedToOpenSocket", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(
-      String(code)
-    )
-  );
-}
-
-function jsonOf(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function answerText(command: ArchitectCommand, flags: Flags, answer: unknown): string {
-  const issue = flags["issue"] ?? "";
+function requestOf(command: ArchitectCommand, flags: Flags, lists: Lists): ArchitectRequest {
+  const { issue = "", document = "", version, task = "", reason } = flags;
   switch (command) {
     case PLAN_REGISTER_COMMAND: {
-      const { plan } = read(LegionPlanRegisterResponse, answer, issue);
-      const registered = `Version ${flags["version"]} of the plan of ${issue} is registered.`;
-      return plan === undefined ? registered : `${registered}\n${JSON.stringify(plan, null, 2)}`;
+      const named = wholeId.safeParse(document).success;
+      return {
+        method: "PUT",
+        path: `${issuePath(issue)}/plans/<ID of the registered plan, or of the issue's first>`,
+        body: {
+          generation: "<that of the registered plan, or 1>",
+          plan_group: '<that of the registered plan, or "owner">',
+          ...planBody(named ? document : `<ID of ${document}>`, Number(version), lists),
+        },
+      };
     }
-    case TASK_TAKE_COMMAND: {
-      const taken = read(LegionTaskTakeResponse, answer, issue);
-      return `Your team has the task ${taken.task} of ${taken.issue} now, in attempt ${taken.attempt}. The task and its result stay on ${taken.issue}.`;
-    }
+    case TASK_TAKE_COMMAND:
+      return { method: "POST", path: takePath(issue, task), body: { request_id: "<new UUID>" } };
     case ISSUE_CLOSE_COMMAND:
-      read(LegionEmptyResponse, answer, issue);
-      return `The request to close ${issue} is saved. Dispatch closes the issue if nothing holds it open. Otherwise you get the reason as a message.`;
+      return {
+        method: "POST",
+        path: `${issuePath(issue)}/close`,
+        body: {
+          request_id: "<new UUID>",
+          expected_revision: `<revision of ${issue}>`,
+          comment: reason,
+        },
+      };
   }
 }
 
-function read<T>(
-  schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
-  answer: unknown,
-  issue: string
-): T {
-  const parsed = schema.safeParse(answer);
-  if (parsed.success) return parsed.data;
-  throw new NotDone(
-    `the Legion daemon took the request, but this command cannot read its answer. Read ${issue} in Dispatch before you run the command again.`
+async function done(
+  command: ArchitectCommand,
+  dispatch: DispatchClient,
+  flags: Flags,
+  lists: Lists
+): Promise<string> {
+  const { issue = "", document = "", version, task = "", reason = "" } = flags;
+  switch (command) {
+    case PLAN_REGISTER_COMMAND:
+      return await registerPlan(dispatch, issue, document, Number(version), lists);
+    case TASK_TAKE_COMMAND:
+      return await takeTask(dispatch, issue, task);
+    case ISSUE_CLOSE_COMMAND:
+      return await closeIssue(dispatch, issue, reason);
+  }
+}
+
+async function registerPlan(
+  dispatch: DispatchClient,
+  issue: string,
+  document: string,
+  version: number,
+  lists: Lists
+): Promise<string> {
+  const artifact = wholeId.safeParse(document).success
+    ? document.toLowerCase()
+    : await resolveIssueDocumentId(dispatch, issue, document);
+  const named = `version ${version} of the plan of ${issue}`;
+  const perhaps = `${named} may be registered. Run the command again: it changes nothing where the version is registered`;
+  let held = await registeredPlan(dispatch, issue);
+  for (let attempt = 1; attempt <= TRIES; attempt++) {
+    const request: ArchitectRequest = {
+      method: "PUT",
+      path: `${issuePath(issue)}/plans/${held?.id ?? firstPlanId(issue)}`,
+      body: {
+        generation: held?.generation ?? 1,
+        plan_group: held === null ? "owner" : held.plan_group,
+        ...planBody(artifact, version, lists),
+      },
+    };
+    const undone = `${named} is not registered`;
+    const written = await write(dispatch, request, planRecord, { perhaps, undone });
+    if (written.artifact_id !== artifact || written.version !== version) {
+      throw new Error(
+        `${named} is not registered. Version ${written.version} of document ${written.artifact_id} stays the plan, because a plan takes only a higher version number, also from another document. Write the plan as a version above ${written.version} and register that one.`
+      );
+    }
+    let selected: PlanRecord | null;
+    try {
+      selected = await registeredPlan(dispatch, issue);
+    } catch (error) {
+      throw withAccount(error, perhaps);
+    }
+    if (selected?.id === written.id) return registeredText(issue, written, held);
+    held = selected;
+  }
+  throw new Error(
+    `${named} is not registered: Dispatch selected another plan of ${issue} during each of ${TRIES} tries. Run the command again.`
   );
+}
+
+function registeredText(issue: string, written: PlanRecord, before: PlanRecord | null): string {
+  const tasks = written.tasks ?? [];
+  const had = new Set(
+    before?.id === written.id ? (before.tasks ?? []).map((task) => task.block_id) : []
+  );
+  const plan = {
+    version: written.version,
+    added: tasks.filter((task) => !had.has(task.block_id)).map((task) => task.id),
+    tasks: tasks.map(({ id, role, agent, model, needs }) => ({
+      id,
+      role,
+      agent,
+      model,
+      needs: needs ?? [],
+    })),
+  };
+  return `Version ${written.version} of the plan of ${issue} is registered.\n${JSON.stringify(plan, null, 2)}`;
+}
+
+async function registeredPlan(dispatch: DispatchClient, issue: string): Promise<PlanRecord | null> {
+  const answer = await dispatch.readRoute(`${issuePath(issue)}/workflow`);
+  return readAnswer(workflow, answer, `the registered plan of ${issue} is not known`).plan;
+}
+
+async function takeTask(dispatch: DispatchClient, issue: string, task: string): Promise<string> {
+  const named = `the task ${task} of ${issue}`;
+  const request: ArchitectRequest = {
+    method: "POST",
+    path: takePath(issue, task),
+    body: { request_id: randomUUID() },
+  };
+  const taken = await write(dispatch, request, taskGrant, {
+    perhaps: `your team may have ${named}. Run the command again: it changes nothing where your team has the task`,
+    undone: `your team did not get ${named}`,
+  });
+  return `Your team has the task ${taken.task} of ${issue} now, in attempt ${taken.attempt}. The Legion daemon starts it. If it cannot, it gives the task back and sends you the reason as a message. The task and its result stay on ${issue}.`;
+}
+
+async function closeIssue(
+  dispatch: DispatchClient,
+  issue: string,
+  comment: string
+): Promise<string> {
+  const path = `${issuePath(issue)}/close`;
+  const undone = `${issue} was not closed`;
+  const perhaps = `${issue} may be closed. Run the command again: it changes nothing where the issue is closed`;
+  for (let attempt = 1; ; attempt++) {
+    const state = await dispatch.readRoute(path);
+    const body = {
+      request_id: randomUUID(),
+      expected_revision: readAnswer(VerifiedCloseStateSchema, state, undone).revision,
+      comment,
+    } satisfies VerifiedCloseRequest;
+    try {
+      const request: ArchitectRequest = { method: "POST", path, body };
+      const closed = await write(dispatch, request, VerifiedCloseRecordSchema, { perhaps, undone });
+      return closed.outcome === "already_closed"
+        ? `${issue} was closed already. This command changed nothing and posted no comment.`
+        : `${issue} is closed as verified. Your words are a comment on it.`;
+    } catch (error) {
+      const moved = dispatchAnswered(error, 409) && error.code === "CLOSE_REVISION_STALE";
+      if (!moved || attempt === TRIES) throw error;
+    }
+  }
+}
+
+async function write<T>(
+  dispatch: DispatchClient,
+  request: ArchitectRequest,
+  schema: AnswerSchema<T>,
+  told: { readonly perhaps: string; readonly undone: string }
+): Promise<T> {
+  let answer: RouteAnswer;
+  try {
+    answer = await dispatch.sendRoute(request.method, request.path, JSON.stringify(request.body));
+  } catch (error) {
+    throw failedWrite(error, told.perhaps, told.undone);
+  }
+  return readAnswer(schema, answer, told.perhaps);
+}
+
+function planBody(artifact: string, version: number, lists: Lists) {
+  return {
+    source: "owner",
+    artifact_id: artifact,
+    version,
+    tasks: null,
+    tasks_from_document: true,
+    ...lists,
+  };
+}
+
+function issuePath(issue: string): string {
+  return `/api/v2/issues/${encodeURIComponent(issue)}`;
+}
+
+function takePath(issue: string, task: string): string {
+  return `${issuePath(issue)}/tasks/${encodeURIComponent(task)}/take`;
+}
+
+function firstPlanId(issue: string): string {
+  return nameId(nameId(OID_NAMESPACE, "legion-plan-record"), `${issue}/1`);
+}
+
+function nameId(namespace: string, name: string): string {
+  const bytes = createHash("sha1")
+    .update(Buffer.from(namespace.replaceAll("-", ""), "hex"))
+    .update(name)
+    .digest();
+  bytes.writeUInt8((bytes.readUInt8(6) & 0x0f) | 0x50, 6);
+  bytes.writeUInt8((bytes.readUInt8(8) & 0x3f) | 0x80, 8);
+  const hex = bytes.toString("hex", 0, 16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+function readAnswer<T>(schema: AnswerSchema<T>, answer: RouteAnswer, account: string): T {
+  const parsed = schema.safeParse("payload" in answer ? answer.payload : undefined);
+  if (parsed.success) return parsed.data;
+  throw new Error(`this command cannot read Dispatch's answer; ${account}.`);
 }

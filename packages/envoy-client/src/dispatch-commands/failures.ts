@@ -5,7 +5,9 @@ import {
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
-  type DispatchWriteUnsettledError,
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -267,6 +269,12 @@ export function withAccount(error: unknown, account: string): Error {
     ? `${message} ${account.charAt(0).toUpperCase()}${account.slice(1)}`
     : `${message}; ${account}`;
   return new Error(told, { cause: error });
+}
+
+export function failedWrite(error: unknown, perhaps: string, refused: string): unknown {
+  if (error instanceof DispatchWriteLandedError) return error;
+  if (error instanceof DispatchWriteUnsettledError) return unsettledWithAccount(error, perhaps);
+  return writeOutcomeUnknown(error) ? withAccount(error, perhaps) : refusalWithCode(error, refused);
 }
 
 const MISSING_CODES = {
