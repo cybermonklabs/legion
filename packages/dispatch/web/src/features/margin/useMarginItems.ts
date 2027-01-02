@@ -361,8 +361,6 @@ async function readIssueMarginComments(
     }
     before = page.before;
   } while (before !== null);
-  // A reply can move its thread to a different activity page. Preserve the
-  // flat read's order when two anchors have the same placement.
   return comments.sort(
     (left, right) =>
       compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)

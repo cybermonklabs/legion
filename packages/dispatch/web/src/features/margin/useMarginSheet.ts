@@ -467,7 +467,6 @@ export function useMarginSheet(
         atComposer &&
         sheetThreadKey === undefined
       ) {
-        // Move the caret before the box disappears so its focus handoff has nothing to restore.
         documentBridge.focusComment(anchor);
         if (window.matchMedia(COMPACT_VIEWPORT_QUERY).matches) {
           readerClosed.current.review = false;
