@@ -1,0 +1,44 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// Scratch of the tester of INFRA-7364: brings a copy of the filled database to the migrations of this commit.
+func TestT11MigratesTheFilledDatabase(t *testing.T) {
+	name := os.Getenv("T11_MIGRATE")
+	if name == "" {
+		t.Skip("no database named")
+	}
+	ctx, began := context.Background(), time.Now()
+	config, err := pgxpool.ParseConfig(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.ConnConfig.Database = name
+	database, err := store.OpenConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	for try := 1; ; try++ {
+		err := database.Migrate(ctx)
+		if err == nil {
+			break
+		}
+		if try == 5 {
+			t.Fatal(err)
+		}
+		t.Logf("try %d: %v", try, err)
+		time.Sleep(10 * time.Second)
+	}
+	t.Logf("migrated %s in %s", name, time.Since(began).Round(time.Millisecond))
+}
