@@ -58,7 +58,7 @@ func TestEventStoreReaderSignsInWithARoleToken(t *testing.T) {
 
 			monitor := files[storeUnitDir+"event-store-nats-token-monitor.service"]
 			require.Contains(t, monitor, ` -e "ROLE_TOKEN_METRIC_NAMESPACE=\"Envoy/example-store\"" -e "ROLE_TOKEN_METRIC_ENVIRONMENT=\"example-store\"" `)
-			require.Contains(t, monitor, " /bin/sh -e /etc/event-store/nats-token-monitor "+storeTokenFile+"\n")
+			require.Contains(t, monitor, " --entrypoint /bin/sh "+exampleStoreArgs().EnvoyImage+" -e /etc/event-store/nats-token-monitor "+storeTokenFile+"\n")
 
 			reader := files[storeUnitDir+"event-store-reader.service"]
 			require.Contains(t, reader, " --env-file "+storeReaderNATSEnv+" ")
@@ -236,7 +236,7 @@ func TestEventStoreRestartsItsReaderOnlyForANewerToken(t *testing.T) {
 }
 
 func TestEventStoreHostDocumentsStayUnderTheirLimits(t *testing.T) {
-	name := "example-event-store-of-a-deployment"
+	name := "example-event-store-of-deployment"
 	children, _, err := runStoreNamedOn(t, zonedStoreMocks(), name, replicatedStoreArgs())
 	require.NoError(t, err)
 	var documents int

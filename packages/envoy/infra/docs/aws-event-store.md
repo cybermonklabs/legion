@@ -2,13 +2,13 @@
 
 `aws:EventStore` runs ClickHouse and a Redpanda Connect bus reader on Amazon EC2.
 Set `image` and `readerImage` to image digests for the instance architecture.
-Give the reader `natsUrls` and `natsSeedSecretArn` for a hub user with the `clickHouse` grant.
+Give the reader `natsUrls`, `natsAudience`, `instanceRoleArn` and `envoyImage`, as [The reader's NATS sign-in](#the-readers-nats-sign-in) says.
 The hub and listener create the `clickhouse-notifications` and `clickhouse-ci` JetStream durables that the reader binds.
 Dispatch applies the `events` schema using `httpUrl`, `schemaUser` and `schemaPasswordSecretArn`.
 
 Provide `vpcId`, `subnetId`, and `natsSecurityGroupId` to admit a store to a hub in a deployment-managed VPC.
 Use `clients` or `ingressCidrBlocks` to admit ClickHouse clients to TCP ports 8123 and 9000.
-The reader connects to the primary on port 9000 through Docker's host gateway and sends the NKey seed and ClickHouse password from files fetched by the EC2 host.
+The reader connects to the primary on port 9000 through Docker's host gateway and sends the ClickHouse password from a file fetched by the EC2 host.
 Redpanda Connect answers `/ping` on the host's loopback port 4195.
 Every host uses AWS Systems Manager (SSM) State Manager to apply its own versioned command document after its data volume is attached.
 The instance role can register with SSM, receive Run Command messages on `ssmmessages` control channels, and read its own component document.
@@ -40,6 +40,29 @@ aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$instanc
   --query 'InstanceInformationList[0].PingStatus' --output text
 ```
 
+## The reader's NATS sign-in
+
+The reader signs in to NATS through the auth service's callout as the user `clickhouse`, with an AWS role token for `natsAudience`.
+The component reads no NATS seed, and it refuses `natsSeedSecretArn`.
+Make `instanceRoleArn` before the component, as you make a listener's `taskRoleArn`: an IAM role that `ec2.amazonaws.com` can assume, with a path such as `/envoy/`.
+With a copy, `replicaCount: 2`, also make `replicaInstanceRoleArn`, a second role of the same form: the primary's role writes the backups, and the copy's role only reads them.
+The component attaches its own inline policies to each role: `sts:GetWebIdentityToken` for `natsAudience`, the read of the reader's ClickHouse password, and the writes to its log group.
+It also makes each host's instance profile.
+`iamPath` and `permissionsBoundaryArn` apply to the roles that the component still makes, such as the keepers' and the seed role, and not to the roles you give.
+
+List each role in the broker's `BROKER_NATS_SERVICES` as `clickhouse/-/*=<role ARN>`, one entry for the primary and one for the copy.
+Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` as for a listener with `natsAudience`.
+The broker needs a release with the `clickhouse` service kind. An older one takes the password of the user `clickhouse` for a NATS user JWT and refuses the token.
+Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the roles.
+
+Set `envoyImage` to a digest-pinned Envoy image that includes `envoy-infra`.
+On each host, `event-store-nats-token.service` runs `envoy-infra aws-role-token` from that image on the host network, writes the token to `/run/event-store/nats-token/token` and renews it before it ends.
+Before each start, the reader's unit waits up to 240 seconds for a current token, then writes it with the user to `/run/event-store/reader-nats.env`, which only root can read.
+When the token file changes, `event-store-reader-token.path` restarts the reader with the new token.
+`event-store-reader-token.timer` checks again each minute, in case the path unit misses a change.
+`event-store-nats-token-monitor.service` reports the metric `RoleTokenFresh` in the namespace `Envoy/<name>` each minute.
+The alarm `<name>-nats-token-stale` fires after three minutes in which a host lacks a current token or no monitor reports, and notifies `alarmTopicArn` when you set it.
+
 ## Data volumes on a new install
 
 Pulumi prepares an empty ext4 filesystem in an Elastic Block Store snapshot encrypted with the region's default EBS key.
@@ -61,7 +84,8 @@ The component leaves the preparation snapshot in the account when you remove the
 
 ## Verify an upgrade on a populated stack
 
-Use a disposable AWS stack with a private subnet that can reach a running NATS hub and with the event reader's seed in Secrets Manager.
+Use a disposable AWS stack with a private subnet that can reach a running NATS hub.
+The published baseline reads the event reader's seed from Secrets Manager, so keep that secret until the candidate runs.
 Set `allowedAccountIds` to your trial account ID and supply its own `iamPath` and `permissionsBoundaryArn` when required.
 Install the published baseline plugin first, then change the `envoy-infra` package version to the candidate version in the same project and stack.
 For an unpublished candidate, install its built plugin and schema at that version in the Pulumi home used by the trial.
@@ -165,6 +189,18 @@ store_ids > before.json
 As a control, change only `readerImage` while the published baseline is selected and run `pulumi preview --diff`.
 The baseline preview must flag replacement of the instance for changed user data.
 Restore the baseline image input before the candidate preview and leave the baseline stack running.
+
+The candidate refuses `natsSeedSecretArn`.
+Before you change the package version, make the trial's instance role, list it in the broker as [The reader's NATS sign-in](#the-readers-nats-sign-in) says, and let the broker roll out with the entry.
+Then, in the same update that changes the version, replace `natsSeedSecretArn` with these inputs.
+
+```yaml
+      envoyImage: ${envoyImage}
+      natsAudience: ${natsAudience}
+      instanceRoleArn: ${instanceRoleArn}
+```
+
+The preview deletes the component's own `<name>-instance-role` and its policies, and points `<name>-instance-profile` at the role you give.
 
 Keep `replicaSubnetIds` unset for the first upgrade.
 Run `pulumi preview --diff --show-sames` after changing the package version.
