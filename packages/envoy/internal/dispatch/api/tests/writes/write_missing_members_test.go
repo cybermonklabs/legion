@@ -22,7 +22,7 @@ type requestThatNeedsAMember struct {
 }
 
 func TestAWriteRefusesARequestWithoutAMemberItNeeds(t *testing.T) {
-	fixture := fillWriteMatrixAlone(t, "asks", "comments", "documents", "messages", "records")
+	fixture := fillWriteMatrixAlone(t, "asks", "comments", "documents", "records")
 	t.Parallel()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
 	for _, drive := range requestsThatNeedAMember(t, rig) {
@@ -95,10 +95,6 @@ func requestsThatNeedAMember(t *testing.T, rig testserver.WriteRig) []requestTha
 			needs: map[string]string{"ops.*.with": "REPLACE_FIELDS", "precondition.document": "INVALID_PRECONDITION"},
 			body: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "with": "beta"}},
 				"precondition": map[string]any{"document": matrixStaleToken}}},
-		{route: "POST /api/v2/agents/{session_id}/messages", values: core.StepPathForTest{"session_id": apitest.UnreadableRowRecipient},
-			body: map[string]any{"body": "A message.", "delivery": "btw"}, needs: map[string]string{"delivery": "MESSAGE_INPUT"}},
-		{route: "POST /api/v2/messages/{id}/replies", values: core.StepPathForTest{"id": matrixMessageID(matrixTargetedIssueMessage)},
-			body: map[string]any{"attempt": 1, "body": "A reply."}, needs: map[string]string{"attempt": "REPLY_FORBIDDEN"}},
 		{route: "POST /api/v2/issues/{key}/results", values: recorded, needs: map[string]string{"check": "RESULT_INPUT", "commit": "RESULT_INPUT", "verdict": "RESULT_INPUT"},
 			body: map[string]any{"check": matrixUnlinkedCheck, "commit": apitest.HeadCommit, "verdict": "fail"}},
 		{route: "POST /api/v2/issues/{key}/results", values: recorded, needs: map[string]string{"negative_control": "NEGATIVE_CONTROL_REQUIRED"},

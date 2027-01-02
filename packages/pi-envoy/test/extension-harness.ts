@@ -509,6 +509,8 @@ export function targetedDispatchEnvelope(
     readonly messageID?: string;
   } = {}
 ): string {
+  const id = frame.messageID ?? "11111111-1111-4111-8111-111111111111";
+  const target = "session:ses_delivery";
   return JSON.stringify({
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
@@ -523,14 +525,17 @@ export function targetedDispatchEnvelope(
           ...(frame.bodyTruncated === true ? { body_truncated: true } : {}),
           created_at: "2026-09-12T00:00:00Z",
           deliveries: [],
-          id: frame.messageID ?? "11111111-1111-4111-8111-111111111111",
-          in_reply_to: null,
+          id,
+          artifact_id: null,
+          artifact_name: "",
+          ask_id: null,
           issue_key: "CORE-1",
-          target: "session:ses_delivery",
+          mentions: [{ target, delivery: mode, session_id: "ses_delivery" }],
+          reply_to: null,
         },
-        type: "message.created",
+        type: "comment.created",
       },
-      delivery: { attempt: frame.attempt ?? 1, mode },
+      delivery: { attempt: frame.attempt ?? 1, mode, comment_id: id, target },
     }),
     payload_summary: `Delivery ${mode} ${dedupeKey}`,
     source: "dispatch",

@@ -63,6 +63,7 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 	threadReply := func(id, root, body string) map[string]any {
 		return map[string]any{"id": id, "issue_key": "LEGION-9", "body": body, "ask_id": nil, "reply_to": root}
 	}
+	direct, _ := directPost("ses_tester", "ses_tester", "m-2", 7, 1, "Hi?", nil)
 	for _, tc := range []struct {
 		name     string
 		handoff  intake.Handoff
@@ -73,10 +74,10 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 		because  string
 		wake     handoffWake
 	}{
-		{name: "a message sent to the agent", handoff: messageHandoff("ses_tester", "m-1", 1, "Why plum?"), kind: KindMessage},
-		{name: "a message on the conversation page", kind: KindMessage, handoff: dispatchHandoff("ses_tester", frame("message.created", person, nil,
-			map[string]any{"id": "m-2", "issue_key": nil, "body": "Hi?", "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))},
-		{name: "a message not sent to the agent", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("message.created", person, new("LEGION-9"),
+		{name: "a post to the agent on its issue", handoff: postHandoff("ses_tester", "m-1", 1, "Why plum?"), kind: KindMention},
+		{name: "a direct post to the agent", handoff: direct, kind: KindMention},
+		{name: "a late message to the agent", handoff: lateMessage("m-3", new("LEGION-9"), 1, "Why plum?"), kind: KindMention},
+		{name: "a message not sent to the agent", because: "with no delivery to answer", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("message.created", person, new("LEGION-9"),
 			map[string]any{"id": "m-3", "body": "status?"}))},
 		{name: "a comment mentioning the agent", kind: KindMention,
 			handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"), comment("c-1", nil, "@tester why?"), mention))},
@@ -148,18 +149,17 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 		{name: "a delivery receipt", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("message.delivery", agent, new("LEGION-9"), map[string]any{"id": "m-6"}))},
 		{name: "a claim", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("issue.claimed", agent, new("LEGION-9"), map[string]any{"key": "LEGION-9"}))},
 		{name: "an issue event", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("issue.updated", person, new("LEGION-9"), map[string]any{"key": "LEGION-9"}))},
-		{name: "the daemon's own post", handoff: dispatchHandoff("ses_tester", frame("message.created", daemon, new("LEGION-9"),
-			map[string]any{"id": "m-7", "body": "READY"}, map[string]any{"attempt": 1, "mode": "btw"}))},
-		{name: "the loop's own answer, by its body marker", handoff: dispatchHandoff("ses_tester", frame("message.created", agent, new("LEGION-9"),
-			map[string]any{"id": "m-8", "body": "Plum.\n\n<!-- legion-answer:abc -->"}, map[string]any{"attempt": 1, "mode": "btw"}))},
+		{name: "the daemon's own post", handoff: dispatchHandoff("ses_tester", frame("comment.created", daemon, new("LEGION-9"),
+			comment("m-7", nil, "READY"), mention))},
+		{name: "the loop's own answer, by its body marker", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"),
+			comment("m-8", nil, "Plum.\n\n<!-- legion-answer:abc -->"), mention))},
 		{name: "the loop's gh comment, by its footer's answer key", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"),
 			comment("c-8", nil, `Done. <!-- legion: {"session":"ses_x","phase":"testing","answer":"q.1"} -->`), mention))},
 		{name: "the loop's dispatch comment mentioning the agent, by its mark", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"),
 			comment("c-31", nil, "@tester why?"+dispatchtool.Mark("dispatch:m-1", 3)), mention))},
-		{name: "the loop's dispatch message to the agent, by its mark", handoff: dispatchHandoff("ses_tester", frame("message.created", agent, new("LEGION-9"),
-			map[string]any{"id": "m-9", "issue_key": "LEGION-9", "body": "Why plum?" + dispatchtool.Mark("dispatch:m-1", 4), "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))},
-		{name: "the loop's dispatch message to the agent's session, by its mark", handoff: dispatchHandoff("ses_tester", frame("message.created", agent, nil,
-			map[string]any{"id": "m-10", "issue_key": nil, "body": "Hi?" + dispatchtool.Mark("dispatch:m-1", 5), "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))},
+		{name: "the loop's direct post to the agent's session, by its mark", handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, nil,
+			map[string]any{"id": "m-10", "issue_key": nil, "direct_session_id": "ses_tester", "body": "Hi?" + dispatchtool.Mark("dispatch:m-1", 5)},
+			map[string]any{"attempt": 1, "mode": "btw", "comment_id": "m-10", "target": "session:ses_tester"}))},
 		{name: "another agent's Envoy message", kind: KindEnvoy, maySkip: true,
 			handoff: envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-1", "agent.ses_tester.0123456789abcdef0123456789abcdef", "Which fruit?")},
 		{name: "an Envoy message with the loop's dedupe key", handoff: envoyHandoff("notifications.role.x", "ses_tester", "evt-2", "legion-answer:q1", "Plum.")},
@@ -214,9 +214,10 @@ func TestTheLoopsMarkIsItsOwnOnlyFromASession(t *testing.T) {
 		return dispatchHandoff("ses_tester", bare("comment.created", actor, new("LEGION-9"),
 			map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": body, "ask_id": askID, "reply_to": nil, "ask_waiting_on": "agent"}))
 	}
-	message := func(actor intake.DispatchActor, body string) intake.Handoff {
-		return dispatchHandoff("ses_tester", frame("message.created", actor, new("LEGION-9"),
-			map[string]any{"id": "m-1", "issue_key": "LEGION-9", "body": body, "target": "session:ses_tester"}, map[string]any{"attempt": 1, "mode": "btw"}))
+	mention := func(actor intake.DispatchActor, body string) intake.Handoff {
+		return dispatchHandoff("ses_tester", frame("comment.created", actor, new("LEGION-9"),
+			map[string]any{"id": "m-1", "issue_key": "LEGION-9", "body": body},
+			map[string]any{"attempt": 1, "mode": "btw", "comment_id": "m-1", "target": "session:ses_tester"}))
 	}
 	root := func(actor intake.DispatchActor, body string) intake.Handoff {
 		return dispatchHandoff("ses_tester", bare("comment.created", actor, new("LEGION-9"),
@@ -231,12 +232,12 @@ func TestTheLoopsMarkIsItsOwnOnlyFromASession(t *testing.T) {
 		wake     handoffWake
 	}{
 		{name: "a person's reply handing the agent's ask back, quoting the loop's answer", handoff: reply(person, quoted), kind: KindAskReply, decision: true},
-		{name: "a person's message to the agent, quoting the loop's answer", handoff: message(person, quoted), kind: KindMessage},
-		{name: "a person's message to the agent, quoting the loop's gh comment", handoff: message(person, footer), kind: KindMessage},
+		{name: "a person's post to the agent, quoting the loop's answer", handoff: mention(person, quoted), kind: KindMention},
+		{name: "a person's post to the agent, quoting the loop's gh comment", handoff: mention(person, footer), kind: KindMention},
 		{name: "a person's root comment, quoting the loop's answer", handoff: root(person, quoted), wake: wakesAgent},
 		{name: "an agent's reply on the agent's ask, carrying the loop's marker", handoff: reply(agent, quoted), own: true},
-		{name: "an agent's message to the agent, carrying the loop's marker", handoff: message(agent, quoted), own: true},
-		{name: "an agent's message to the agent, carrying a footer's answer key", handoff: message(agent, footer), own: true},
+		{name: "an agent's post to the agent, carrying the loop's marker", handoff: mention(agent, quoted), own: true},
+		{name: "an agent's post to the agent, carrying a footer's answer key", handoff: mention(agent, footer), own: true},
 		{name: "an agent's root comment, carrying the loop's marker", handoff: root(agent, quoted), own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -299,12 +300,12 @@ func TestADecisionNamesItsIDThePersonWhereAndWhat(t *testing.T) {
 	}
 }
 
-func TestAQuestionsIdentityIsItsMessageOrDedupeKey(t *testing.T) {
-	first, err := ReadOrigin(messageHandoff("ses_tester", "m-1", 1, "Why?"))
+func TestAQuestionsIdentityIsItsCommentOrDedupeKey(t *testing.T) {
+	first, err := ReadOrigin(postHandoff("ses_tester", "m-1", 1, "Why?"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	later, err := ReadOrigin(messageHandoff("ses_tester", "m-1", 2, "Why?"))
+	later, err := ReadOrigin(postHandoff("ses_tester", "m-1", 2, "Why?"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,12 +322,12 @@ func TestAQuestionsIdentityIsItsMessageOrDedupeKey(t *testing.T) {
 }
 
 func TestAQuestionsAskerIsTheLoginOrTheSessionWithItsTitle(t *testing.T) {
-	person, err := ReadOrigin(messageHandoff("ses_tester", "m-1", 1, "Why?"))
+	person, err := ReadOrigin(postHandoff("ses_tester", "m-1", 1, "Why?"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if person.Asker != "user:person@example.com" || person.Ref != "dispatch://LEGION-9/message/m-1" {
-		t.Fatalf("Dispatch origin asker %q, ref %q; want the login and the message's reference", person.Asker, person.Ref)
+	if person.Asker != "user:person@example.com" || person.Ref != "dispatch://LEGION-9/comment/m-1" {
+		t.Fatalf("Dispatch origin asker %q, ref %q; want the login and the comment's reference", person.Asker, person.Ref)
 	}
 	untitled := envoyHandoff("notifications.agent.ses_tester", "ses_tester", "evt-1", "agent.ses_tester.k1", "Which?")
 	agent, err := ReadOrigin(untitled)

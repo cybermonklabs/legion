@@ -27,6 +27,9 @@ export function refuseUnsavedDueDate(
   );
 }
 
+export const NO_STATE_WRITE =
+  "this Dispatch has no PUT /api/v2/issues/{key}/state, the write that stores a reason with its close, so the close did not take effect and this call stored no reason. If no release is in progress, upgrade the server";
+
 export function refuseServerWithoutAdvances(issue: IssueWith): void {
   if (issue.advances_revision !== undefined) return;
   throw new Error(
@@ -72,6 +75,16 @@ export function refuseUnplacedComment(
   )
     return;
   throw new Error(`Dispatch posted comment ${comment.id} ${lost}`);
+}
+
+export function unmarkedNoteLines(
+  comment: { readonly note?: boolean | undefined },
+  note: boolean
+): string[] {
+  if (!note || comment.note === true) return [];
+  return [
+    "This Dispatch server predates note, so the comment has no mark: unless it names a person, it stands under Agents in the issue's Conversation, not under All. To reach a person, name them with dispatch comment --mention-person <login>.",
+  ];
 }
 
 export function refuseUnplacedAsk(

@@ -171,18 +171,6 @@ export function commentFollowersBody() {
   };
 }
 
-export function messageBody() {
-  return {
-    id: UUID,
-    issue_key: ISSUE,
-    author: actor,
-    body: "Implementation started.",
-    to: [],
-    created_at: AT,
-    deliveries: [],
-  };
-}
-
 export function artifactBody(name = "design.md", kind = "doc") {
   return {
     id: ARTIFACT_ID,

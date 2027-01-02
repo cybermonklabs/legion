@@ -49,7 +49,8 @@ test("a card holds one mark for each name on one root line, and quoted or nested
     eventId: "post-1",
     dedupeKey: "dispatch:message:1",
     person: {
-      resource: "message",
+      resource: "comment",
+      direct: true,
       id: "message-1",
       target: "session:recipient",
       mode: "steer",
@@ -84,7 +85,8 @@ test("a record knows older words of the same attempt as a repeat, and the marks 
     eventId: "older-words",
     dedupeKey: "agent.recipient.post-1:steer",
     person: {
-      resource: "message" as const,
+      resource: "comment" as const,
+      direct: true as const,
       id: "019c0000-0000-7000-8000-000000000002",
       target: "session:recipient",
       mode: "steer" as const,
@@ -102,7 +104,8 @@ test("a record knows older words of the same attempt as a repeat, and the marks 
 
 test("the input of a person's words has one UUID for each text of each attempt, whatever its mode", () => {
   const person: PersonIdentity = {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: "019c0000-0000-7000-8000-000000000002",
     target: "session:recipient",
     mode: "aside",

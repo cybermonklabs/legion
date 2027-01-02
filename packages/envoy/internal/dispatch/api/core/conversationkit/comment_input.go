@@ -101,6 +101,30 @@ func commentTurnRefusal(input core.CommentInput, askThread bool) error {
 	return nil
 }
 
+func commentNoteRefusal(owner core.Owner, actor model.Actor, input core.CommentInput, parties threads.Parties) error {
+	if !input.Note {
+		return nil
+	}
+	var why string
+	switch {
+	case owner.IssueKey == nil:
+		why = "note marks a comment for everyone on its issue, and a comment on a project document is on no issue"
+	case actor.Kind != "session":
+		why = "note marks an agent's comment, and a person's comment stands under All in the issue's Conversation already"
+	case input.ReplyTo != nil || input.AskID != nil:
+		why = "note marks the first comment of a thread, and a reply stands in the thread that it answers"
+	case input.Anchor != nil || input.Suggestion != nil:
+		why = "note marks a comment on the issue itself, and one on a document's text stands under All in the issue's Conversation already"
+	case len(parties.People) > 0:
+		why = "note marks a comment that names nobody, and one that names a person stands under All in the issue's Conversation already"
+	case len(parties.Targets) > 0:
+		why = "note marks a comment for everyone on the issue, and this one goes to the agents that it names"
+	default:
+		return nil
+	}
+	return core.Errorf(apicode.InvalidComment, "%s: send it without note", why)
+}
+
 func commentBodyRefusal(input core.CommentInput) error {
 	if input.Suggestion == nil && strings.TrimSpace(input.Body) == "" {
 		return core.Errorf(apicode.InvalidComment, "comment body is required")

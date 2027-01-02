@@ -25,6 +25,7 @@ import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import {
+  type RetiredCall,
   type RetiredCommand,
   retiredCommand,
   retiredCommandCall,
@@ -514,6 +515,9 @@ const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it rep
 const INCLUDE_PARENT_RETIRED =
   "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
 
+const READ_MESSAGE_RETIRED =
+  "is no flag of dispatch read any more: use dispatch read --comment <id>";
+
 const RETIRED_FLAGS: readonly {
   readonly tool: string;
   readonly flag: string;
@@ -544,6 +548,8 @@ const RETIRED_FLAGS: readonly {
     takesValue: false,
     why: INCLUDE_PARENT_RETIRED,
   },
+  { tool: "dispatch_read", flag: "--message", takesValue: true, why: READ_MESSAGE_RETIRED },
+  { tool: "dispatch_read", flag: "--message-file", takesValue: true, why: READ_MESSAGE_RETIRED },
 ];
 
 const DASH_OR_SHORT_FLAG = /^-[a-z]?$/i;
@@ -987,7 +993,7 @@ function namedSession(caller: RetiredCommandCaller): string | undefined {
   return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
 }
 
-function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+function sessionFirst(command: RetiredCall, caller: RetiredCommandCaller): string {
   const again = `run \`dispatch ${command.name}\` again`;
   if ("problem" in caller) {
     const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
@@ -1001,9 +1007,11 @@ export function retiredCommandRefusal(
   command: RetiredCommand,
   caller: RetiredCommandCaller
 ): string {
+  const gone = `dispatch ${command.name} was not called: this command is gone.`;
+  if ("instead" in command) return `${gone} Use ${command.instead}.`;
   const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
-  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
+  return `${gone} ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

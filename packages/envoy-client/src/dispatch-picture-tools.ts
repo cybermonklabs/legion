@@ -224,11 +224,10 @@ export async function eventTextsWhole(
     events.map(async (event) => {
       const item = bodyWasCut(event.payload) ? carriedItem(event) : undefined;
       if (item === undefined) return eventTexts(event);
-      const key = `${item.resource}:${item.id}`;
-      let body = reads.get(key);
+      let body = reads.get(item.id);
       if (body === undefined) {
         body = wholeCarriedBody(client, item, undefined, read);
-        reads.set(key, body);
+        reads.set(item.id, body);
       }
       const stored = await body;
       return stored === undefined

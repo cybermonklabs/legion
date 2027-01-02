@@ -181,7 +181,7 @@ describe("a card whose hand-over is saved first", () => {
           expected === "withdrawn"
             ? [
                 {
-                  path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+                  path: `/api/v1/comments/${RECORDED_MESSAGE}/direct-replies`,
                   body: expect.objectContaining({ attempt, error: STOP_NOT_SAVED }),
                 },
               ]
@@ -219,7 +219,7 @@ describe("a card whose hand-over is saved first", () => {
         dispatch.answer = (url, init) => {
           if (
             take === "take allowed after restart" &&
-            /\/deliveries\/\d+\/(?:accept|state)$/.test(url.pathname)
+            /\/deliveries\/\d+\/state$/.test(url.pathname)
           ) {
             return Response.json(
               { code: "FORBIDDEN", error: "the session cannot take this attempt yet" },
@@ -312,7 +312,7 @@ for (const refusal of ["failed", "stale"] as const) {
       else {
         const answer = dispatch.answer.bind(dispatch);
         dispatch.answer = (url, init) =>
-          url.pathname.endsWith("/accept")
+          url.pathname.endsWith("/state")
             ? Response.json(
                 { code: "ACCEPT_STALE", error: "the attempt is too old" },
                 { status: 409 }

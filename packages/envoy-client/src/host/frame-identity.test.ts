@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Envelope } from "@legion/contracts";
+import { asLateMessage } from "@legion/test-fixtures/late-message";
 import { renderInbound } from "../delivery";
 import { marksOf, personInputUuid } from "./card-correlation";
 import { frameIdentity } from "./frame-identity";
@@ -11,6 +12,7 @@ import { completion, EFFECT, found, HOUR, T0 } from "./records-test-fixtures";
 const SESSION = "01a01111-2222-7333-8444-555555555555";
 const SENDER = "01a0cccc-dddd-7eee-8fff-0123456789ab";
 const OWN_TOPIC = `notifications.agent.${SESSION}`;
+const OWN_ADDRESS = `session:${SESSION}`;
 const ISSUE_TOPIC = "notifications.dispatch.issue.CORE.CORE-1.message.created";
 const BINDING = { sessionId: SESSION, journalId: "journal-a" };
 
@@ -200,6 +202,75 @@ function arrives(fields: Fields) {
   const rendered = renderInbound(JSON.stringify(fields), SESSION, topic);
   return { content: rendered.content, identity: frameIdentity(SESSION, rendered) };
 }
+
+describe("a message that an older server sent and the session ended before its update", () => {
+  const ID = "44444444-4444-4444-8444-444444444444";
+  const NOON = "2026-12-27T12:00:00Z";
+  const late = (attempt: number, edited_at: string | null = null) => {
+    const alice = { kind: "user", id: "alice" };
+    const sent = {
+      event: {
+        id: 7,
+        seq: 7,
+        actor: alice,
+        notify: false,
+        created_at: NOON,
+        payload: { id: ID, author: alice, body: "look", created_at: NOON, edited_at },
+      },
+      delivery: { attempt, mode: "steer" },
+    };
+    const payload = asLateMessage(JSON.stringify(sent));
+    const names = {
+      event_id: `late-${attempt}-${edited_at}`,
+      dedupe_key: `agent.${SESSION}.${ID}:steer`,
+    };
+    return arrives(mail({ ...names, source: "dispatch", source_session: undefined, payload }))
+      .identity;
+  };
+  const ended: HandledIdentity = {
+    sessionId: SESSION,
+    source: "dispatch",
+    eventId: "another-route",
+    person: { resource: "comment", id: ID, target: OWN_ADDRESS, mode: "steer", attempt: 1 },
+  };
+
+  test.each([
+    ["withdrawn", { kind: "withdrawn", shown: false, reason: "a Stop took it back" }],
+    ["refused", { kind: "refused", shown: false, reason: "the queue is full" }],
+    ["failed", { kind: "failed", shown: false, reason: "no answer" }],
+  ] as const)("stays away when it was %s, and its Retry and a correction arrive", (_, outcome) => {
+    for (const held of [ended, late(1)]) {
+      const view = found(projectRecords(BINDING, [{ ...completion(held, outcome), ...BINDING }]));
+      const decided = (next: HandledIdentity) =>
+        decideDelivery(view, next, undefined, T0 + HOUR).kind;
+      expect({
+        again: decided(late(1)),
+        retry: decided(late(2)),
+        corrected: decided(late(1, NOON)),
+      }).toEqual({ again: "handled", retry: "unseen", corrected: "unseen" });
+    }
+  });
+
+  test("shows once with the same words, and again with corrected ones", () => {
+    const seen = completion(late(1), { kind: "conversation", shown: true, effect: SEEN });
+    const view = found(projectRecords(BINDING, [{ ...seen, ...BINDING }]));
+    const decided = (next: HandledIdentity, after = HOUR) =>
+      decideDelivery(view, next, undefined, T0 + after).kind;
+    expect({
+      again: decided(late(1)),
+      retry: decided(late(2)),
+      laterRetry: decided(late(2), 73 * HOUR),
+      corrected: decided(late(1, NOON)),
+      correctedRetry: decided(late(2, NOON)),
+    }).toEqual({
+      again: "handled",
+      retry: "handled",
+      laterRetry: "unseen",
+      corrected: "unseen",
+      correctedRetry: "unseen",
+    });
+  });
+});
 
 const SEEN = {
   ...EFFECT,
@@ -477,6 +548,7 @@ describe("a card that today's release showed", () => {
   });
 });
 
+const POSTED = "44444444-4444-4444-8444-444444444444";
 const personPost = (
   edited_at: string | null,
   event_id: string,
@@ -497,15 +569,28 @@ const personPost = (
           body: `the text of ${event_id}`,
           created_at: "2026-12-27T11:59:00Z",
           edited_at,
-          deliveries: [],
-          id: "44444444-4444-4444-8444-444444444444",
-          in_reply_to: null,
+          deleted_at: null,
+          deleted_by: null,
+          id: POSTED,
           issue_key: null,
-          target: `session:${SESSION}`,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: SESSION,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          mentions: [{ target: `session:${SESSION}`, delivery: "steer", session_id: SESSION }],
+          deliveries: [],
+          reply_block: null,
         },
-        type: "message.created",
+        type: "comment.created",
       },
-      delivery: { attempt: 1, mode: "steer" },
+      delivery: {
+        attempt: 1,
+        mode: "steer",
+        comment_id: POSTED,
+        target: `session:${SESSION}`,
+      },
     }),
   });
 };

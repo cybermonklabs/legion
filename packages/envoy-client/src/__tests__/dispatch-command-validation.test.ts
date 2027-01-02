@@ -14,7 +14,7 @@ describe("the dispatch command surface", () => {
       args: { issue: "ACME-12" },
       dryRun: false,
     });
-    expect(parseCommand(["message", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
+    expect(parseCommand(["comment", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
       kind: "call",
       args: { issue: "ACME-12", body: "hi" },
     });
@@ -37,9 +37,9 @@ describe("the dispatch command surface", () => {
   });
 
   test("a key-shaped word after the first argument is refused, not taken as --issue", () => {
-    expect(parseCommand(["message", "--body", "hi", "SHA-256"], noFiles)).toEqual({
+    expect(parseCommand(["comment", "--body", "hi", "SHA-256"], noFiles)).toEqual({
       kind: "refused",
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       problems: [
         "unexpected argument SHA-256: a bare issue key is the --issue only as the first argument; otherwise write --issue SHA-256",
       ],
@@ -267,12 +267,9 @@ describe("the dispatch command surface", () => {
         dots("--retract", "..", "result"),
       ],
       [["resolve-comment", "--comment", "."], dots("--comment", ".", "comment")],
+      [["comment", "--session", "..", "--body", "Hello."], dots("--session", "..", "session")],
       [
-        ["send-to-agent", "--session", "..", "--body", "Hello."],
-        dots("--session", "..", "session"),
-      ],
-      [
-        ["send-to-agent", "--session", "", "--body", "Hello."],
+        ["comment", "--session", "", "--body", "Hello."],
         "--session is empty, so the call names no session: a variable that gives it may be empty or unset",
       ],
       [
@@ -314,10 +311,7 @@ describe("the dispatch command surface", () => {
       [["read", "--issue", "../"], dots("--issue", "../", "issue")],
       [["read", "--issue", ".//"], dots("--issue", ".//", "issue")],
       [["resolve-comment", "--comment", "/"], dots("--comment", "/", "comment")],
-      [
-        ["send-to-agent", "--session", "...", "--body", "Hello."],
-        dots("--session", "...", "session"),
-      ],
+      [["comment", "--session", "...", "--body", "Hello."], dots("--session", "...", "session")],
       [["doc-read", "--project", "ACME", "--artifact", "./"], dots("--artifact", "./", "document")],
       [["issue", "--project", "./", "--title", "A title"], dots("--project", "./", "project")],
       [["search", "--project", "./", "--query", "ship it"], dots("--project", "./", "project")],
