@@ -38,7 +38,7 @@ const (
 	agentStuckLine    = "run bounds test: a model call ignores its context\n"
 	agentCallbackLine = "run bounds test: a model loop's callback panics\n"
 
-	agentStuckGrace     = 30 * time.Second
+	agentStuckGrace     = 10 * time.Second
 	agentGaveUp         = "dispatch: a command-bar run's model call passed its deadline and did not return, so the agent gives up its lease"
 	agentExits          = "dispatch: the agent gives up its goroutines and exits"
 	agentPlanPanicked   = "dispatch: planning a change panicked"
