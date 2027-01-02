@@ -99,15 +99,32 @@ func refuseFullQueue(w http.ResponseWriter, r *http.Request, refusal error) {
 	WriteError(w, r, apicode.EditQueueFull, refusal.Error())
 }
 
-func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
-	busy := refused.Owner
-	if r == nil || busy.Kind == store.OwnerProject && ProjectSeen(r.Context())(busy.Key) ||
-		busy.Kind == store.OwnerIssue && IssueKeySeen(r.Context())(busy.Key) || busy.Kind == store.OwnerArtifact {
+func (s *Server) shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.TurnRefusedError {
+	if r == nil || s.ownerSeen(r.Context(), refused.Owner) {
 		return refused
 	}
 	shown := *refused
 	shown.Owner = store.Owner{}
 	return &shown
+}
+
+func (s *Server) ownerSeen(ctx context.Context, owner store.Owner) bool {
+	switch owner.Kind {
+	case store.OwnerProject:
+		return ProjectSeen(ctx)(owner.Key)
+	case store.OwnerIssue:
+		return IssueKeySeen(ctx)(owner.Key)
+	case store.OwnerArtifact:
+		if !ViewerHidesRows(ctx) {
+			return true
+		}
+		project, _, err := graphstore.ScopeOf(ctx, s.Deps.Store.Pool, nil, &owner.Key)
+		if err != nil {
+			slog.Warn("dispatch: read whether the caller may see the busy document of its write", apirefusal.LogFields(err)...)
+		}
+		return project != "" && ProjectSeen(ctx)(project)
+	}
+	return true
 }
 
 const indexedBytes = 2500
@@ -339,7 +356,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, shownTurnRefusal(r, turn))
+		refuseFullQueue(w, r, s.shownTurnRefusal(r, turn))
 		return
 	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
