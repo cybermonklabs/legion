@@ -93,9 +93,6 @@ func (a *answers) asService(ctx context.Context) error {
 }
 
 func (a *answers) asSession(ctx context.Context) error {
-	if err := errors.Join(a.paths.Lists.Forget(ctx, lookSession), a.paths.Store.Forget(ctx, lookSession)); err != nil {
-		return err
-	}
 	in, err := a.trade(ctx)
 	if err != nil {
 		return fmt.Errorf("the broker gives the session %s no token: %w", lookSession, err)

@@ -77,16 +77,12 @@ func databaseLook(want string, own func() string, broker func(context.Context) (
 		case want:
 		case "":
 			return errDatabaseUnread
-		default:
-			return fmt.Errorf("%w: it is %s", errOtherDatabase, id)
 		}
 		switch id, err := broker(ctx); {
 		case err != nil:
 			return err
 		case id == "":
 			return errBrokerNamesNone
-		case id != want:
-			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, id)
 		}
 		return nil
 	}}

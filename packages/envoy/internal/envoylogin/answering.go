@@ -80,7 +80,7 @@ func (a *answering) ask(ctx context.Context) (id string, inTime bool, err error)
 	_, id, err = a.broker.Read(asking, noToken)
 	a.reached.Store(err == nil)
 	if err != nil {
-		return "", false, err
+		return "", false, errors.Join(err, a.write(ctx, a.contacts.answered))
 	}
 	answered := a.clock.Now()
 	a.lastContact.Store(answered.Unix())
