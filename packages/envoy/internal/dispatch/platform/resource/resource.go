@@ -1,6 +1,6 @@
-// Package resource holds what the operations on every kind of thing repeat: the page of a list, and the
-// policy of a list, of a create and of a write of one thing. Huma's operation, the input and the output of
-// each stand where it is declared, and an operation that no policy here fits states its own.
+// Package resource holds the shared policies and pages of Dispatch's operations. A Kind supplies the
+// policy of a list, create or write; OffsetPage and TokenPage describe its pages, and Paging opens a
+// token page in the list's declared order. Each operation keeps its own Huma declaration and handler.
 package resource
 
 import (
@@ -60,7 +60,7 @@ var DecodedOffsetRefusals = []apicode.Refusal{
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
 	policy.Scope = ""
-	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
+	policy.List = Bounds
 	return policy
 }
 

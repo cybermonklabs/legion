@@ -2,7 +2,6 @@ package slice
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -192,7 +191,7 @@ func (c *core) holdOver() {
 	c.work(func(ctx context.Context) func() {
 		store, err := storeOf(ctx, c.d.Mailboxes, native.MailboxStream)
 		if err == nil && store.id != c.stores.Mailboxes.Now.Stream {
-			err = errors.New("the mailboxes have a new identity")
+			return func() { c.stop(ErrStoreChanged) }
 		}
 		if err != nil {
 			slog.WarnContext(ctx, "fanout: the end of a slice's hold is asked for again", "slice", c.cfg.Slice, "error", err)
