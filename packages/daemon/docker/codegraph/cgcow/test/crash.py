@@ -157,7 +157,8 @@ def run_case(loader, production_base, tmp, extension, mode, states, *, point=Non
             stdout, _ = child.communicate(timeout=20)
         stderr.seek(0)
         output = stderr.read()
-    expected = -signal.SIGKILL if point or delay is not None else 0
+    finished_before_signal = delay is not None and child.returncode == 0
+    expected = -signal.SIGKILL if point or (delay is not None and not finished_before_signal) else 0
     assert child.returncode == expected, (mode, point, delay, child.returncode, output[-2000:])
     if point:
         assert output.strip().endswith(f"cgcow test hook: {point.split(':', 1)[0]}"), (point, output)
@@ -194,7 +195,7 @@ def run_case(loader, production_base, tmp, extension, mode, states, *, point=Non
     events = Counter(line.removeprefix("cgcow test event: ") for line in output.splitlines()
                      if line.startswith("cgcow test event: "))
     shutil.rmtree(tmp)
-    return elapsed, events, k
+    return elapsed, events, None if finished_before_signal else k
 
 
 def ordinals(total, all_points):
@@ -211,7 +212,7 @@ def campaign(args):
     loader = load(args.production)
     initial_hash = file_digest(base)
     expected = {
-        "wal": {"slot-write", "slot-bit", "wal-sync", "checkpoint", "truncate", "truncate-base"},
+        "wal": {"slot-write", "slot-bit", "wal-sync", "checkpoint", "truncate", "truncate-base", "wal-truncate"},
         "delete": {"slot-write", "slot-bit", "rollback", "rollback-main", "truncate", "truncate-base"},
     }
     rng = random.Random(6812)
@@ -234,13 +235,22 @@ def campaign(args):
         # Sample the first half of an untraced production run. Each kill starts its
         # timer after the child has finished and logged its first transaction.
         ks = set()
+        misses = 0
         for _ in range(args.external):
             delay = rng.uniform(0.00005, elapsed / 2_000_000_000)
-            _, _, k = run_case(loader, base, args.directory / "external", args.production, mode,
-                               plain_states, delay=delay)
-            ks.add(k)
+            for _ in range(4):
+                _, _, k = run_case(loader, base, args.directory / "external", args.production, mode,
+                                   plain_states, delay=delay)
+                if k is not None:
+                    ks.add(k)
+                    break
+                misses += 1
+                delay /= 4
+            else:
+                raise AssertionError(f"{mode}: driver finished before four successive external kills")
         assert args.external > 0
-        print(f"{mode} external SIGKILL: {args.external} recovered; commit logs {sorted(ks)}", flush=True)
+        print(f"{mode} external SIGKILL: {args.external} recovered; commit logs {sorted(ks)}; "
+              f"finished before signal: {misses}", flush=True)
     loader.close()
     assert initial_hash == file_digest(base)
     print(f"all production reopens passed integrity_check, D_k/D_k+1 and base SHA-256: {initial_hash}")
@@ -254,9 +264,11 @@ def control(args):
     seed.close()
     plain = args.directory / "plain.db"
     shutil.copyfile(base, plain)
-    sql = "UPDATE t SET generation = 88 WHERE id = 1"
+    updates = ("UPDATE t SET generation = 88 WHERE id = 1",
+               "UPDATE t SET generation = 89 WHERE id = 1")
     db = unix_db(plain)
-    execute_step(db, sql)
+    for sql in updates:
+        execute_step(db, sql)
     expected = digest(db)
     db.close()
     loader = load(args.extension)
@@ -264,7 +276,8 @@ def control(args):
     before = file_digest(base)
     attach(loader, pointer, base)
     db = sqlite3.connect(pointer, isolation_level=None)
-    execute_step(db, sql)
+    for sql in updates:
+        execute_step(db, sql)
     db.close()
     after = file_digest(base)
     if before != after:

@@ -68,6 +68,10 @@ struct MappingFd {
     ino_t ino;
     int readonly_fd, writable_fd;
     unsigned refs;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    Header *private_header;
+    atomic_bool map_dirty;
+#endif
 };
 
 typedef enum { MAIN, WAL, JOURNAL } FileKind;
@@ -309,13 +313,23 @@ static MappingFd *acquire_mapping(const char *path, bool readonly, int *fd) {
     return ref;
 }
 
-static bool release_mapping(MappingFd *ref) {
+static bool release_mapping(MappingFd *ref, int *close_rc) {
+    (void)close_rc;
     sqlite3_mutex_enter(vfs_mutex);
     bool last = --ref->refs == 0;
     if (last) {
         MappingFd **link = &mapping_fds;
         while (*link != ref) link = &(*link)->next;
         *link = ref->next;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+        if (ref->private_header) {
+            if (atomic_load(&ref->map_dirty) &&
+                (pwrite_all(ref->writable_fd, ref->private_header, BLOCK + BITMAP_BYTES, 0) ||
+                 fdatasync(ref->writable_fd)) && *close_rc == SQLITE_OK)
+                *close_rc = SQLITE_IOERR_WRITE;
+            munmap(ref->private_header, DATA_OFFSET);
+        }
+#endif
         if (ref->readonly_fd >= 0) close(ref->readonly_fd);
         if (ref->writable_fd >= 0) close(ref->writable_fd);
         sqlite3_free(ref);
@@ -326,10 +340,12 @@ static bool release_mapping(MappingFd *ref) {
 
 static int wrapped_close(sqlite3_file *file) {
     CowFile *f = (CowFile *)file;
+#ifndef CGCOW_FAULT_SKIP_MAP_SYNC
     if (f->header) munmap(f->header, DATA_OFFSET);
+#endif
     if (f->base_fd >= 0) close(f->base_fd);
     int rc = f->real->pMethods->xClose(f->real);
-    if (f->mapping && release_mapping(f->mapping)) reap_retired(f->path);
+    if (f->mapping && release_mapping(f->mapping, &rc)) reap_retired(f->path);
     sqlite3_free(f->mirror);
 #ifdef CGCOW_TEST_HOOKS
     sqlite3_free(f->checkpoint_wal);
@@ -378,11 +394,13 @@ static int write_block(CowFile *f, uint64_t block, const unsigned char *buf) {
         kill_here("slot-write");
     }
 #endif
-#ifdef CGCOW_FAULT_DROP_PAGE
-    static _Atomic bool dropped;
-    /* Leave one changed page at its old contents and still report success. */
-    if (block > 0 && block < load_size(&f->header->base_limit) && !atomic_exchange(&dropped, true))
-        return SQLITE_OK;
+#ifdef CGCOW_FAULT_DROP_BLOCK
+    const char *option = getenv("CGCOW_FAULT_BLOCK");
+    if (option && *option >= '0' && *option <= '9') {
+        char *end;
+        unsigned long long target = strtoull(option, &end, 10);
+        if (!*end && target == block) return SQLITE_OK;
+    }
 #endif
     int rc = allocate_bitmap_page(f, block);
     if (rc != SQLITE_OK) return rc;
@@ -444,6 +462,9 @@ static int main_write(sqlite3_file *file, const void *buffer, int count, sqlite3
     if (offset < 0 || count < 0) return SQLITE_IOERR_WRITE;
     if ((uint64_t)offset + (uint64_t)count > MAX_SIZE) return SQLITE_FULL;
     if (!count) return SQLITE_OK;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    atomic_store(&f->mapping->map_dirty, true);
+#endif
 #ifdef CGCOW_TEST_HOOKS
     bool checkpoint = access(f->checkpoint_wal, F_OK) == 0;
     hook(checkpoint ? "checkpoint" : "rollback-main");
@@ -482,6 +503,9 @@ static int main_truncate(sqlite3_file *file, sqlite3_int64 length) {
     if (f->readonly) return SQLITE_READONLY;
     if (length < 0) return SQLITE_IOERR_TRUNCATE;
     if ((uint64_t)length > MAX_SIZE) return SQLITE_FULL;
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    atomic_store(&f->mapping->map_dirty, true);
+#endif
     uint64_t size = (uint64_t)length;
     uint64_t old_size = load_size(&f->header->logical_size);
     uint64_t end = blocks_for(size);
@@ -726,8 +750,18 @@ static const char *open_main(CowFile *f, const char *path) {
         f->real->pMethods->xFileControl(f->real, SQLITE_FCNTL_HAS_MOVED, &moved) != SQLITE_OK || moved ||
         opened.st_size < DATA_OFFSET || (uint64_t)(opened.st_size - DATA_OFFSET) > MAX_SIZE)
         return "invalid, missing or replaced container";
+#ifdef CGCOW_FAULT_SKIP_MAP_SYNC
+    sqlite3_mutex_enter(vfs_mutex);
+    void *region = f->mapping->private_header;
+    if (!region) {
+        region = mmap(NULL, DATA_OFFSET, PROT_READ | PROT_WRITE, MAP_PRIVATE, f->mapping_fd, 0);
+        if (region != MAP_FAILED) f->mapping->private_header = region;
+    }
+    sqlite3_mutex_leave(vfs_mutex);
+#else
     int prot = PROT_READ | (f->readonly ? 0 : PROT_WRITE);
     void *region = mmap(NULL, DATA_OFFSET, prot, MAP_SHARED, f->mapping_fd, 0);
+#endif
     if (region == MAP_FAILED) return "cannot map container";
     f->header = region;
     if (!header_valid(f->header, path)) return "invalid container header";
@@ -779,15 +813,119 @@ static int sidecar_read(sqlite3_file *file, void *buf, int count, sqlite3_int64 
     return real->pMethods->xRead(real, buf, count, offset);
 }
 
+#ifdef CGCOW_TEST_HOOKS
+enum { WAL_HEADER = 32, WAL_FRAME_HEADER = 24, WAL_MAX_PAGE = 65536 };
+
+static uint32_t wal_be32(const unsigned char *data) {
+    return (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 |
+           (uint32_t)data[2] << 8 | data[3];
+}
+
+static void wal_checksum(const unsigned char *data, int size, bool big, uint32_t *s1, uint32_t *s2) {
+    for (int i = 0; i < size; i += 8) {
+        uint32_t a = wal_be32(data + i);
+        uint32_t b = wal_be32(data + i + 4);
+        *s1 += (big ? a : __builtin_bswap32(a)) + *s2;
+        *s2 += (big ? b : __builtin_bswap32(b)) + *s1;
+    }
+}
+
+/* Shadow records use a big-endian 32-bit frame index followed by raw WAL bytes.
+ * Index 0 denotes the 32-byte WAL header. Index N >= 1 denotes the 24-byte
+ * frame header (page number, commit size, salts, checksums) and its page.
+ * One log belongs to a single cow database and follows its SQLite writer lock. */
+static int shadow_append(const char *path, const unsigned char *record, size_t size, bool commit) {
+    int fd = open(path, O_APPEND | O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return SQLITE_IOERR_WRITE;
+    ssize_t written;
+    do {
+        written = write(fd, record, size);
+    } while (written < 0 && errno == EINTR);
+    int rc = written == (ssize_t)size ? SQLITE_OK : SQLITE_IOERR_WRITE;
+    if (rc == SQLITE_OK && commit && fsync(fd)) rc = SQLITE_IOERR_FSYNC;
+    if (close(fd) && rc == SQLITE_OK) rc = SQLITE_IOERR_CLOSE;
+    return rc;
+}
+
+static int shadow_frame(sqlite3_file *real, const char *log, const unsigned char *header,
+                        uint32_t index, int page_size, bool header_only) {
+    unsigned char record[4 + WAL_FRAME_HEADER + WAL_MAX_PAGE];
+    unsigned char *frame = record + 4;
+    int size = WAL_FRAME_HEADER + page_size;
+    sqlite3_int64 start = WAL_HEADER + (sqlite3_int64)(index - 1) * size;
+    int rc = real->pMethods->xRead(real, frame, size, start);
+    if (rc == SQLITE_IOERR_SHORT_READ && header_only) return SQLITE_OK;
+    if (rc != SQLITE_OK) return rc;
+    if (memcmp(frame + 8, header + 16, 8)) return SQLITE_OK;
+
+    unsigned char prev[8];
+    sqlite3_int64 checksum_offset = index == 1 ? 24 : start - size + 16;
+    rc = real->pMethods->xRead(real, prev, sizeof(prev), checksum_offset);
+    if (rc != SQLITE_OK) return rc;
+    uint32_t s1 = wal_be32(prev), s2 = wal_be32(prev + 4);
+    bool big = (header[3] & 1) != 0;
+    wal_checksum(frame, 8, big, &s1, &s2);
+    wal_checksum(frame + WAL_FRAME_HEADER, page_size, big, &s1, &s2);
+    if (s1 != wal_be32(frame + 16) || s2 != wal_be32(frame + 20)) return SQLITE_OK;
+    record[0] = (unsigned char)(index >> 24);
+    record[1] = (unsigned char)(index >> 16);
+    record[2] = (unsigned char)(index >> 8);
+    record[3] = (unsigned char)index;
+    return shadow_append(log, record, 4 + size, wal_be32(frame + 4) != 0);
+}
+
+static int shadow_write(sqlite3_file *real, const char *log, sqlite3_int64 offset, int count) {
+    unsigned char record[4 + WAL_HEADER] = {0};
+    unsigned char *header = record + 4;
+    sqlite3_int64 end = offset + count;
+    if (!count || end < WAL_HEADER) return SQLITE_OK;
+    int rc = real->pMethods->xRead(real, header, WAL_HEADER, 0);
+    if (rc != SQLITE_OK) return rc;
+    uint32_t page_size = wal_be32(header + 8);
+    if ((wal_be32(header) & ~1u) != 0x377f0682 ||
+        page_size < 512 || page_size > WAL_MAX_PAGE || (page_size & (page_size - 1)))
+        return SQLITE_IOERR_WRITE;
+    if (offset == 0) {
+        rc = shadow_append(log, record, sizeof(record), false);
+        if (rc != SQLITE_OK) return rc;
+    }
+
+    int size = WAL_FRAME_HEADER + (int)page_size;
+    sqlite3_int64 start = offset > WAL_HEADER ? offset - WAL_HEADER : 0;
+    sqlite3_int64 first = start / size + 1;
+    sqlite3_int64 last = (end - WAL_HEADER) / size;
+    if (first > UINT32_MAX || last > UINT32_MAX) return SQLITE_IOERR_WRITE;
+    /* SQLite rewrites only the frame headers after overwriting spilled pages.
+     * Checksum verification distinguishes completed frames from a new header
+     * that happens to sit in front of stale page bytes at a reused offset. */
+    if (first > last && (end - WAL_HEADER) % size == WAL_FRAME_HEADER)
+        return shadow_frame(real, log, header, (uint32_t)first, (int)page_size, true);
+    for (sqlite3_int64 i = first; i <= last; ++i) {
+        rc = shadow_frame(real, log, header, (uint32_t)i, (int)page_size, false);
+        if (rc != SQLITE_OK) return rc;
+    }
+    return SQLITE_OK;
+}
+#endif
+
 static int sidecar_write(sqlite3_file *file, const void *buf, int count, sqlite3_int64 offset) {
     CowFile *f = (CowFile *)file;
     int rc = f->real->pMethods->xWrite(f->real, buf, count, offset);
+#ifdef CGCOW_TEST_HOOKS
+    if (rc == SQLITE_OK && f->kind == WAL) {
+        const char *log = getenv("CGCOW_SHADOW_LOG");
+        if (log && *log) rc = shadow_write(f->real, log, offset, count);
+    }
+#endif
     return rc == SQLITE_OK ? mirror_size(f, true) : rc;
 }
 
 static int sidecar_truncate(sqlite3_file *file, sqlite3_int64 length) {
     CowFile *f = (CowFile *)file;
     int rc = f->real->pMethods->xTruncate(f->real, length);
+#ifdef CGCOW_TEST_HOOKS
+    if (rc == SQLITE_OK && f->kind == WAL && length == 0) hook("wal-truncate");
+#endif
     return rc == SQLITE_OK ? mirror_size(f, false) : rc;
 }
 
@@ -1073,6 +1211,28 @@ static bool destination_path(const char *name, char *path, char *dir) {
     return put >= 0 && put < PATH_MAX;
 }
 
+#ifdef CGCOW_FAULT_COPY_BASE
+static int copy_base_blocks(int base_fd, int container_fd, const Header *h) {
+    uint64_t blocks = blocks_for(h->base_size);
+    for (uint64_t i = 0; i < blocks; ++i) {
+        unsigned char page[BLOCK] = {0};
+        uint64_t offset = i * BLOCK;
+        size_t count = h->base_size - offset < BLOCK ? (size_t)(h->base_size - offset) : BLOCK;
+        if (pread_all(base_fd, page, count, (off_t)offset) != (ssize_t)count ||
+            pwrite_all(container_fd, page, BLOCK, DATA_OFFSET + (off_t)offset)) return -1;
+    }
+    unsigned char bits[BLOCK];
+    memset(bits, 0xff, sizeof(bits));
+    uint64_t bytes = (blocks + 7) / 8;
+    for (uint64_t i = 0; i < bytes; i += sizeof(bits)) {
+        size_t count = bytes - i < sizeof(bits) ? (size_t)(bytes - i) : sizeof(bits);
+        if (i + count == bytes && blocks % 8) bits[count - 1] = (uint8_t)((1u << (blocks % 8)) - 1);
+        if (pwrite_all(container_fd, bits, count, BLOCK + (off_t)i)) return -1;
+    }
+    return 0;
+}
+#endif
+
 static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     (void)argc;
     char pointer[PATH_MAX], base[PATH_MAX], directory[PATH_MAX];
@@ -1153,6 +1313,9 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     strcpy(header.base_path, linked ? link_path : base);
     phase = "write container header";
     if (ftruncate(container_fd, DATA_OFFSET) || pwrite_all(container_fd, &header, sizeof(header), 0) ||
+#ifdef CGCOW_FAULT_COPY_BASE
+        copy_base_blocks(base_fd, container_fd, &header) ||
+#endif
         fsync(container_fd)) goto failed;
     /* No raw descriptor for the container survives publication. Its close
      * could otherwise release a concurrent SQLite connection's POSIX locks. */
