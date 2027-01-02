@@ -424,6 +424,42 @@ func TestABoardShowsNoZeroForATimeTheEventStoreLeavesOut(t *testing.T) {
 	}
 }
 
+// TestABoardShowsNoNumbersWhereTheEventStoreRefusesALaterRead: the event store answers the board's
+// first two reads with a row each and refuses the third. At both versions of the route, telemetry
+// says failed and every list of it is empty and not null, so the two rows do not show as if they were
+// all. Control: have readTelemetry keep its lists after an error and the two rows show.
+func TestABoardShowsNoNumbersWhereTheEventStoreRefusesALaterRead(t *testing.T) {
+	t.Parallel()
+	answer := answerBoardStatement(t)
+	var reads atomic.Int32
+	eventStore := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 3 {
+			http.Error(w, "the third read is refused", http.StatusInternalServerError)
+			return
+		}
+		statement, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, answer(string(statement)))
+	}))
+	testcleanup.Add(t, eventStore.Close)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Telemetry: telemetry.NewReader(telemetry.Config{URL: eventStore.URL, Read: telemetrytest.DispatchReader}),
+	})
+	seedBoardOnEventStore(t, handler, database)
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		reads.Store(0)
+		numbers := infraBoardFor(t, handler, version, "alice").Telemetry
+		want := core.LegionBoardTelemetryForTest{
+			State: "failed", Note: numbers.Note, Window: numbers.Window,
+			Segments: []telemetry.IssueSegment{}, Stages: []telemetry.IssueStage{},
+			StageStats: []telemetry.StageStat{}, TypeSummaries: []telemetry.TypeSummary{},
+		}
+		if !reflect.DeepEqual(numbers, want) {
+			t.Errorf("%s board: telemetry %+v, want failed with every list empty", version, numbers)
+		}
+	}
+}
+
 // TestABoardIsNotServedWhenTheVisibilityCannotBeRead: the statement that reads which projects are
 // private fails, and it alone: the project's Legion settings are still there to read. Dispatch then
 // cannot tell whether it may ask the event store about INFRA, so it sends the store nothing and

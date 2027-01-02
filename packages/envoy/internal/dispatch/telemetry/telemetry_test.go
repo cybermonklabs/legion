@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -546,4 +547,58 @@ func statementCode(statement string) string {
 		}
 	}
 	return strings.Join(strings.Fields(strings.Join(code, " ")), " ")
+}
+
+type silentStore struct{ answers int }
+
+func (s *silentStore) Query(ctx context.Context, _ string) (string, error) {
+	if s.answers > 0 {
+		s.answers--
+		time.Sleep(4 * time.Second)
+		return "", nil
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// A board reads its views one after another, and a store can take a statement and then say nothing.
+// The read that the store answers takes 4 seconds, so a limit for all reads together ends the silent
+// one too soon. Controls: a reader without a limit of its own waits for its caller here, and one that
+// leaves out its caller's context holds a caller who has gone.
+func TestABoardReadGivesUpOnASilentStore(t *testing.T) {
+	t.Parallel()
+	for name, silent := range map[string]struct {
+		answered        int
+		patience, after time.Duration
+	}{
+		"at the first read":   {patience: time.Hour, after: 10 * time.Second},
+		"at the second read":  {answered: 1, patience: time.Hour, after: 10 * time.Second},
+		"the caller gives up": {patience: time.Second, after: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				reader := &Reader{client: &silentStore{answers: silent.answered}}
+				ctx, cancel := context.WithTimeout(t.Context(), silent.patience)
+				defer cancel()
+				read := func() error {
+					_, err := reader.StageStats(ctx, Scope{Project: "INFRA", Visible: []string{"INFRA"}}, time.Now().AddDate(0, 0, -7), time.Now())
+					return err
+				}
+				for range silent.answered {
+					if err := read(); err != nil {
+						t.Fatalf("a read that the store answers: %v", err)
+					}
+				}
+				asked := time.Now()
+				err := read()
+				if waited := time.Since(asked); err == nil || waited != silent.after {
+					t.Fatalf("the silent read ended after %s with %v, want an error after %s", waited, err, silent.after)
+				}
+				if !strings.HasPrefix(err.Error(), "read events.stage_stats: ") {
+					t.Fatalf("the silent read's error %q does not name its view", err)
+				}
+			})
+		})
+	}
 }
