@@ -3,8 +3,8 @@ body: |-
   The skill for specs asks a person to approve again only when requirement wording changes.
   A check that is added, changed or made stronger for an unchanged requirement needs no person's
   approval. When a version that changes no requirement wording closes Legion's design gate, the skill
-  names the two routes that open it again without the person: restore the approved text, or request
-  approval again for an owner's proxy to approve.
+  names the only two routes that open it again without the person: restore the approved text, keeping
+  only changes that Dispatch carries, or request approval again, which an owner's proxy can approve.
 time: 2027-01-02T04:49:09Z
 custom:
   Issue: one-approval-rule

@@ -9,7 +9,7 @@ The parent architect's approval covers only the scope it assigned. Neither that 
 ## Workflow
 
 1. **Write your spec first.** Show user-facing changes that the root spec does not show. Ask the parent to share those changes with the person.
-2. **Submit for approval.** Until approval, submit each checked revision of the spec and Verification to the parent. After approval, submit only a changed requirement or scope. Add or strengthen a check for an unchanged requirement without a submission. Change the plan without a submission. If the approved goal or requirements need to change, get the person's decision through the parent.
+2. **Submit for approval.** Until approval, submit each checked spec and Verification revision to the parent. After approval, submit only a changed requirement, check or scope. Dispatch reads only checks the parent approved, so an unsubmitted check never runs. Change the plan without a submission. If the approved goal or requirements need to change, get the person's decision through the parent.
 3. **Agree with siblings before your own phases start.** Settle overlap and merge order with them through Envoy. Ask the parent to decide a contract between siblings. When your work needs a new issue, ask the project's controller or a person.
 4. **Notify affected workers.** Tell them what changed and link the decision. At acceptance, read the root's approved requirements that your issue serves.
 

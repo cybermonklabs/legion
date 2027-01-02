@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
-  After its spec is approved, a child architect submits to its parent only a changed requirement
-  or scope, and the parent reviews only those. A check that the child adds or makes stronger for an
-  unchanged requirement goes in without a submission, and a changed check no longer goes to the
-  person.
+  After its spec is approved, a child architect no longer sends a changed check to the person.
+  It submits a changed requirement, check or scope to its parent, because Dispatch reads a child's
+  checks only from the version that the parent approved. The parent approves an added or stronger
+  check at once with `dispatch parent-approve`.
 time: 2027-01-02T04:49:09Z
 custom:
   Issue: one-approval-rule
