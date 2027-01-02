@@ -184,6 +184,7 @@ var brokerRefusals = []string{
 	"ada@example.test's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.",
 	"ada@example.test's sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`.",
 	"The token names a project its person cannot see: OPS.",
+	"The token names the private project OPS, and a restricted member's machine login names a public one; set AGENT_SECRETS_PROJECTS to a public project this session works on.",
 	"The subject token was refused: its entry names the project OPS, which its person ada@example.test cannot see.",
 	"The subject token was refused: its entry names no project, and its person ada@example.test is a restricted member, who sees only the projects that name them.",
 	"The subject token was refused: the pod acts for ada@example.test, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.",

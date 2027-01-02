@@ -105,6 +105,7 @@ with_tools_test(
     name = "e2e_local",
     size = "medium",
     args = ["$(rootpath :e2e_local_binaries)"],
+    command_case = True,
     data = [
         "e2e-local.sh",
         ":e2e_local_binaries",
@@ -375,6 +376,7 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
+    command_case = True,
     data = [
         "lib/hub-file.sh",
         "lib/legacy-subjects-gate-publishers.jq",
@@ -811,6 +813,7 @@ lastseqfault_tests(
         name = "hooked_copy_path_%s_test" % group,
         size = "small",
         args = ["$(rootpath :%s_binaries)" % group],
+        command_case = True,
         data = [":%s_binaries" % group],
         test = ":hooked-copy-path.test.sh",
         tools = ["go_sdk"],
@@ -1093,6 +1096,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
@@ -1120,6 +1124,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -1150,7 +1155,10 @@ sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 exports_files(

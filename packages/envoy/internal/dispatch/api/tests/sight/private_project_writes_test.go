@@ -910,6 +910,7 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	above := rig.Issue(t, apitest.PrivateTestProject, "Set above a public issue", nil)
 	key := rig.Issue(t, apitest.BrokerTestProject, "Moved below a private issue", nil)
 	rig.MakePrivate(t)
+	testserver.AwaitSettledDocuments(t, rig.Database)
 	holder, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
