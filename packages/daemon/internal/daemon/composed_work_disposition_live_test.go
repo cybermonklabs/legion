@@ -385,51 +385,8 @@ step pushed-head "$BRANCH"
 		composedCheckMarkdown(issue.Key, "check-earlier", "earlier")+remaining+"\n")
 	earlierTask := composedOutsideTask("earlier")
 	earlierTask["repository"], earlierTask["pull_request"] = composedSourceRepo, obsoletePull.number
-	notes := f.issue(f.home, "Write the operator notes without any merge", "backlog", "")
-	notesRef := composedOutsideRef(notes.Key, "notes")
-	notesDoc := f.home.uploadDocument(notes.Key, "plan.md", "Write the operator notes; no change merges.\n\n"+
-		":::plan_task{#notes role=\"implementer\" merges=\"false\"}\nWrite the operator notes.\n:::\n\n"+
-		":::plan_task{#read-notes role=\"reviewer\" needs=\""+notesRef+"\" attests=\""+notesRef+"\"}\nRead the operator notes.\n:::\n")
-	readNotes := composedCheckingTask("read-notes", "notes")
-	readNotes["role"] = "reviewer"
-	legacy := composedPlanBody("owner", notesDoc, 1, composedOutsideTask("notes"), readNotes)
-	legacy["production_check_role"] = "tester"
-	f.selectPlan("selected-notes", notes.Key, planwords.PlanID(notes.Key, 1), legacy)
 	d.boot(doc, composedOutsideTask("obsolete"), composedCheckingTask("check-obsolete", "obsolete"),
 		earlierTask, composedCheckingTask("check-earlier", "earlier"))
-	f.admitWithApprovedSpec(f.home, notes)
-	f.home.approve(f.home.uploadDocument(notes.Key, "verification.md",
-		":::check{#notes-read when=\"default_branch\"}\nThe default branch carries the operator notes.\n:::\n"))
-	f.planTeam(f.home, notes.Key)
-	notesOwner := f.home.architects[notes.Key]
-	if status, body := dispatchAnswerWithClient(t, f.home.d.client, f.home.d.base, http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: sessionGrants(t, f.home.d, notesOwner.session, notesOwner.secret, notes.Key)(), Issue: notes.Key, ArtifactID: notesDoc, Version: 1,
-	}, func(req *http.Request) {
-		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
-	}); status != http.StatusOK {
-		t.Fatalf("register the notes plan: HTTP %d %s", status, body)
-	}
-	duties := func(label string) []string {
-		t.Helper()
-		pool, err := pgxpool.New(t.Context(), f.board.database)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer pool.Close()
-		rows, err := pool.Query(t.Context(), `select task_key from workflow_task_slots where issue_key = $1 and task_key like 'generated/%' order by task_key`, notes.Key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		composedCapture(t, d.name+"-duties-"+label+".json", keys)
-		return keys
-	}
-	if extra := duties("notes-registered"); len(extra) != 0 {
-		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks before any launch: %v", extra)
-	}
 
 	started := d.read("original")
 	obsoleteSlot, earlierSlot := d.slot(started, "obsolete"), d.slot(started, "earlier")
@@ -696,58 +653,8 @@ step pushed "$(git rev-parse HEAD)"
 	}
 	d.workerOnly("after the moved task went on")
 	t.Logf("transferred work to cont on slot %s and attempt %s (%s)", workSlot.Key, workWorker.start.Attempt, d.elapsed())
-
-	notesWorker := f.workerFor(f.home, notes.Key, claim.RoleImplementer, d.slot(d.readIssue("notes-start", notes.Key), "notes").Key)
-	notesGit := d.git("notes-push", `git clone -q "$ORIGIN" notes
-cd notes
-git checkout -q -b "$BRANCH"
-echo "operator notes" > NOTES.md
-git add NOTES.md
-git commit -q -m "Write the operator notes"
-git push -q origin "HEAD:refs/heads/$BRANCH"
-step pushed "$(git rev-parse HEAD)"
-`, "BRANCH="+claim.TaskBranch(notes.Key, "notes"))
-	notesReceipt := f.report(notesWorker, report.Facts{Summary: "Wrote the operator notes", Commit: notesGit["pushed"].value, Body: `{}`})
-	notesReader := f.worker(f.home, notes.Key, claim.RoleReviewer)
-	readReceipt := f.report(notesReader, report.Facts{Summary: "The operator notes cover the plan", Verdict: "pass", Commit: notesGit["pushed"].value, Body: `{}`})
-	if extra := duties("notes-reviewed"); len(extra) != 0 {
-		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks after its review: %v", extra)
-	}
-	trunk := f.gitHome.Head(t, "main")
-	if status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+notes.Key+"/results", map[string]any{
-		"check": "notes-read", "verdict": "pass", "commit": trunk, "observed": "The default branch at " + trunk + " carries the notes.",
-		"negative_control": "Remove the notes from the default branch. The check must fail.",
-	}, asPerson); status != http.StatusCreated {
-		t.Fatalf("record the notes check at %s: HTTP %d %s", trunk, status, answer)
-	}
-	notesClosed := f.readClose("notes-passed", notes.Key)
-	for deadline := time.Now().Add(15 * time.Second); notesClosed.State != "closed" && time.Now().Before(deadline); notesClosed = f.readClose("notes-passed", notes.Key) {
-		time.Sleep(testwait.Poll)
-	}
-	if notesClosed.State != "closed" || notesClosed.Disposition == nil || *notesClosed.Disposition != "verified" {
-		t.Fatalf("the notes issue did not close as verified on its passing check: %+v", notesClosed)
-	}
-	var roles []claim.Role
-	for _, launch := range f.workerRuntimes[f.home].launchesFor(notes.Key) {
-		if launch.task != "" {
-			roles = append(roles, launch.spec.Role)
-		}
-	}
-	if slices.Sort(roles); !slices.Equal(roles, []claim.Role{claim.RoleImplementer, claim.RoleReviewer}) {
-		t.Fatalf("the notes issue, which merges nothing, launched tasks as %v, want one implementer and one reviewer", roles)
-	}
-	closedNotes := d.readIssue("notes-closed", notes.Key)
-	for _, attempt := range closedNotes.Attempts {
-		if strings.HasPrefix(attempt.TaskKey, "generated/") || attempt.Definition.Role == "tester" {
-			t.Fatalf("the notes issue holds a tester or generated attempt that its plan never asked for: %+v", attempt)
-		}
-	}
-	if extra := duties("notes-closed"); len(extra) != 0 {
-		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks after its close: %v", extra)
-	}
-	t.Logf("closed %s with no merge on launches %v (%s)", notes.Key, roles, d.elapsed())
-	f.finish([]composedWorkerStart{obsoleteWorker.start, earlierWorker.start, earlierChecker.start, workWorker.start, notesWorker.start, notesReader.start},
-		[]report.Receipt{earlierReceipt, continued, notesReceipt, readReceipt})
+	f.finish([]composedWorkerStart{obsoleteWorker.start, earlierWorker.start, earlierChecker.start, workWorker.start},
+		[]report.Receipt{earlierReceipt, continued})
 }
 
 //nolint:paralleltest // The installed rig sets its broker and database environment.
@@ -924,4 +831,273 @@ step deleted "$BRANCH"
 	t.Logf("closed %s on the passing check at %s (%s)", issue.Key, merge, d.elapsed())
 	f.finish([]composedWorkerStart{goneWorker.start, workWorker.start, reviewer.start, merger.start},
 		[]report.Receipt{workReceipt, reviewReceipt, mergerReceipt})
+}
+
+//nolint:paralleltest // The installed rig sets its broker and database environment.
+func TestComposedZeroMergeRouteLive(t *testing.T) {
+	d := newWorkDisposition(t, "zero-merge-route")
+	f := d.f
+	notes := d.issue
+	notesRef := composedOutsideRef(notes.Key, "notes")
+	notesDoc := f.home.uploadDocument(notes.Key, "plan.md", "Write the operator notes; no change merges.\n\n"+
+		":::plan_task{#notes role=\"implementer\" merges=\"false\"}\nWrite the operator notes.\n:::\n\n"+
+		":::plan_task{#read-notes role=\"reviewer\" needs=\""+notesRef+"\" attests=\""+notesRef+"\"}\nRead the operator notes.\n:::\n")
+	readNotes := composedCheckingTask("read-notes", "notes")
+	readNotes["role"] = "reviewer"
+	legacy := composedPlanBody("owner", notesDoc, 1, composedOutsideTask("notes"), readNotes)
+	legacy["production_check_role"] = "tester"
+	f.selectPlan("selected-notes", notes.Key, planwords.PlanID(notes.Key, 1), legacy)
+	f.home.boot()
+	f.admitWithApprovedSpec(f.home, notes)
+	f.home.approve(f.home.uploadDocument(notes.Key, "verification.md",
+		":::check{#notes-read when=\"default_branch\"}\nThe default branch carries the operator notes.\n:::\n"))
+	f.planTeam(f.home, notes.Key)
+	notesOwner := f.home.architects[notes.Key]
+	if status, body := dispatchAnswerWithClient(t, f.home.d.client, f.home.d.base, http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: sessionGrants(t, f.home.d, notesOwner.session, notesOwner.secret, notes.Key)(), Issue: notes.Key, ArtifactID: notesDoc, Version: 1,
+	}, func(req *http.Request) {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+	}); status != http.StatusOK {
+		t.Fatalf("register the notes plan: HTTP %d %s", status, body)
+	}
+	duties := func(label string) []string {
+		t.Helper()
+		pool, err := pgxpool.New(t.Context(), f.board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		rows, err := pool.Query(t.Context(), `select task_key from workflow_task_slots where issue_key = $1 and task_key like 'generated/%' order by task_key`, notes.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		composedCapture(t, d.name+"-duties-"+label+".json", keys)
+		return keys
+	}
+	if extra := duties("notes-registered"); len(extra) != 0 {
+		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks before any launch: %v", extra)
+	}
+	notesWorker := f.workerFor(f.home, notes.Key, claim.RoleImplementer, d.slot(d.readIssue("notes-start", notes.Key), "notes").Key)
+	notesGit := d.git("notes-push", `git clone -q "$ORIGIN" notes
+cd notes
+git checkout -q -b "$BRANCH"
+echo "operator notes" > NOTES.md
+git add NOTES.md
+git commit -q -m "Write the operator notes"
+git push -q origin "HEAD:refs/heads/$BRANCH"
+step pushed "$(git rev-parse HEAD)"
+`, "BRANCH="+claim.TaskBranch(notes.Key, "notes"))
+	notesReceipt := f.report(notesWorker, report.Facts{Summary: "Wrote the operator notes", Commit: notesGit["pushed"].value, Body: `{}`})
+	notesReader := f.worker(f.home, notes.Key, claim.RoleReviewer)
+	readReceipt := f.report(notesReader, report.Facts{Summary: "The operator notes cover the plan", Verdict: "pass", Commit: notesGit["pushed"].value, Body: `{}`})
+	if extra := duties("notes-reviewed"); len(extra) != 0 {
+		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks after its review: %v", extra)
+	}
+	trunk := f.gitHome.Head(t, "main")
+	if status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+notes.Key+"/results", map[string]any{
+		"check": "notes-read", "verdict": "pass", "commit": trunk, "observed": "The default branch at " + trunk + " carries the notes.",
+		"negative_control": "Remove the notes from the default branch. The check must fail.",
+	}, asPerson); status != http.StatusCreated {
+		t.Fatalf("record the notes check at %s: HTTP %d %s", trunk, status, answer)
+	}
+	notesClosed := f.readClose("notes-passed", notes.Key)
+	for deadline := time.Now().Add(15 * time.Second); notesClosed.State != "closed" && time.Now().Before(deadline); notesClosed = f.readClose("notes-passed", notes.Key) {
+		time.Sleep(testwait.Poll)
+	}
+	if notesClosed.State != "closed" || notesClosed.Disposition == nil || *notesClosed.Disposition != "verified" {
+		t.Fatalf("the notes issue did not close as verified on its passing check: %+v", notesClosed)
+	}
+	var roles []claim.Role
+	for _, launch := range f.workerRuntimes[f.home].launchesFor(notes.Key) {
+		if launch.task != "" {
+			roles = append(roles, launch.spec.Role)
+		}
+	}
+	if slices.Sort(roles); !slices.Equal(roles, []claim.Role{claim.RoleImplementer, claim.RoleReviewer}) {
+		t.Fatalf("the notes issue, which merges nothing, launched tasks as %v, want one implementer and one reviewer", roles)
+	}
+	closedNotes := d.readIssue("notes-closed", notes.Key)
+	for _, attempt := range closedNotes.Attempts {
+		if strings.HasPrefix(attempt.TaskKey, "generated/") || attempt.Definition.Role == "tester" {
+			t.Fatalf("the notes issue holds a tester or generated attempt that its plan never asked for: %+v", attempt)
+		}
+	}
+	if extra := duties("notes-closed"); len(extra) != 0 {
+		t.Fatalf("the notes plan, which merges nothing, owes duties beyond its two tasks after its close: %v", extra)
+	}
+	t.Logf("closed %s with no merge on launches %v (%s)", notes.Key, roles, d.elapsed())
+	f.finish([]composedWorkerStart{notesWorker.start, notesReader.start}, []report.Receipt{notesReceipt, readReceipt})
+}
+
+//nolint:paralleltest // The installed rig sets its broker and database environment.
+func TestComposedCheckRepairLive(t *testing.T) {
+	d := newWorkDisposition(t, "check-repair")
+	f, issue := d.f, d.issue
+	workRef, repairRef := composedOutsideRef(issue.Key, "work"), composedOutsideRef(issue.Key, "repair")
+	doc := f.home.uploadDocument(issue.Key, "plan.md", "Deliver the change, then repair what its check finds.\n\n"+
+		":::plan_task{#work role=\"implementer\" merges=\"true\"}\nImplement the change.\n:::\n\n"+
+		":::plan_task{#review role=\"reviewer\" needs=\""+workRef+"\" attests=\""+workRef+"\"}\nReview the change.\n:::\n")
+	review := composedCheckingTask("review", "work")
+	review["role"] = "reviewer"
+	d.boot(doc, map[string]any{"id": "work", "role": "implementer", "merges": true, "needs": []string{}}, review)
+
+	var mergers []claim.Token
+	var starts []composedWorkerStart
+	var receipts []report.Receipt
+	deliver := func(task, reviewTask, file string) (string, string) {
+		t.Helper()
+		v := d.read("start-" + task)
+		producer := f.workerFor(f.home, issue.Key, claim.RoleImplementer, d.slot(v, task).Key)
+		branch := claim.TaskBranch(issue.Key, task)
+		pushed := d.git(task+"-push", `rm -rf "$TASK"
+git clone -q "$ORIGIN" "$TASK"
+cd "$TASK"
+git checkout -q -b "$BRANCH" origin/main
+echo "$TASK" > "$FILE"
+git add "$FILE"
+git commit -q -m "Change $FILE"
+git push -q origin "HEAD:refs/heads/$BRANCH"
+step pushed "$(git rev-parse HEAD)"
+`, "TASK="+task, "BRANCH="+branch, "FILE="+file)
+		head := pushed["pushed"].value
+		pull := f.openDeliveryPullAt(d.listener, issue.Key, branch, "main", head)
+		f.waitForPullOfIssue(pull, issue.Key)
+		receipts = append(receipts, f.report(producer, report.Facts{Summary: "Changed " + file, Commit: head, Body: `{}`, PullRequest: pull.result()}))
+		checker := f.workerFor(f.home, issue.Key, claim.RoleReviewer, d.slot(d.read("review-"+task), reviewTask).Key)
+		receipts = append(receipts, f.report(checker, report.Facts{Summary: "The change of " + file + " does what the plan says", Verdict: "pass", Commit: head, Body: `{}`}))
+		merger := f.worker(f.home, issue.Key, claim.RoleMerger, mergers...)
+		mergers = append(mergers, merger.start.Claim)
+		merged := d.git(task+"-merge", `cd "$TASK"
+git fetch -q origin
+git checkout -q -B main origin/main
+git merge -q --no-ff -m "Merge $BRANCH" "origin/$BRANCH"
+git push -q origin HEAD:refs/heads/main
+step merged "$(git rev-parse HEAD)"
+git push -q origin ":refs/heads/$BRANCH"
+`, "TASK="+task, "BRANCH="+branch)
+		merge := merged["merged"].value
+		object := maps.Clone(pull.object)
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		object["state"], object["merged"], object["merge_commit_sha"] = "closed", true, merge
+		object["merged_at"], object["closed_at"], object["updated_at"] = now, now, now
+		f.deliveryObservation(d.listener, "closed", pull, object)
+		testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to record the protected merge of "+task, func() bool {
+			for _, event := range scratchEventsOf(t, f.board.base, issue.Key) {
+				var finalized composedFinalization
+				if event.Type == "pull_request.finalized" && json.Unmarshal(event.Payload, &finalized) == nil &&
+					finalized.Number == pull.number && finalized.Merge == merge && finalized.Protected {
+					return true
+				}
+			}
+			return false
+		})
+		receipts = append(receipts, f.report(merger, report.Facts{Summary: "Merged " + file, Commit: head,
+			PullRequest: &report.ResultPullRequest{Repository: composedSourceRepo, Number: pull.number, MergeCommit: merge}}))
+		starts = append(starts, producer.start, checker.start, merger.start)
+		return head, merge
+	}
+	record := func(label, verdict, commit string) string {
+		t.Helper()
+		status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]any{
+			"check": dispositionCheck, "verdict": verdict, "commit": commit, "observed": "The check read " + commit + " for " + label + ".",
+			"negative_control": "Read the commit before the change. The check must fail.",
+		}, asPerson)
+		var recorded struct {
+			Result struct {
+				ID string `json:"id"`
+			} `json:"result"`
+		}
+		if status != http.StatusCreated || json.Unmarshal(answer, &recorded) != nil || recorded.Result.ID == "" {
+			t.Fatalf("record the %s %s of %s at %s: HTTP %d %s", label, verdict, dispositionCheck, commit, status, answer)
+		}
+		return recorded.Result.ID
+	}
+	blocked := func(state composedCloseState, rule string, keys ...string) bool {
+		return slices.ContainsFunc(state.Blockers, func(blocker composedCloseBlocker) bool {
+			return blocker.Rule == rule && slices.Equal(blocker.Keys, keys)
+		})
+	}
+	issueStatus := func() string {
+		t.Helper()
+		var read struct {
+			Status string `json:"status"`
+		}
+		dispatchCall(t, f.board.base, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &read)
+		return read.Status
+	}
+	held := func(stage string, want func(composedCloseState) bool) composedCloseState {
+		t.Helper()
+		var state composedCloseState
+		testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the close answer "+stage, func() bool {
+			state = f.readClose(stage, issue.Key)
+			return state.State != "open" || want(state)
+		})
+		if state.State != "open" || issueStatus() == "done" {
+			t.Fatalf("%s, the issue closed: %+v", stage, state)
+		}
+		if refused := f.closeRequest(stage, d.team, state, uuid.NewString(), http.StatusOK, http.StatusConflict); refused.Outcome != "refused" {
+			t.Fatalf("%s, a close request answered %s: %+v", stage, refused.Outcome, refused)
+		}
+		return state
+	}
+
+	_, first := deliver("work", "review", "work.txt")
+	if state := held("after the first merge", func(s composedCloseState) bool { return blocked(s, "CLOSE_CHECK_PENDING", dispositionCheck) }); !blocked(state, "CLOSE_CHECK_PENDING", dispositionCheck) {
+		t.Fatalf("after the first merge the close answer does not name the check without a result: %+v", state)
+	}
+	failed := record("first merge", "fail", first)
+	failedAt := func(s composedCloseState) bool {
+		return blocked(s, "CLOSE_CHECK_FAILED", dispositionCheck) && blocked(s, "CLOSE_DEFECT_OPEN", failed)
+	}
+	if state := held("after the fail at the first merge", failedAt); !failedAt(state) {
+		t.Fatalf("after the fail at the first merge the close answer does not name the failed check and its defect %s: %+v", failed, state)
+	}
+	record("first merge again", "pass", first)
+	if stays := testwait.Holds(time.Second, 50*time.Millisecond, func() bool {
+		return !blocked(f.readClose("pass-at-failed-merge", issue.Key), "CLOSE_DEFECT_OPEN", failed)
+	}); stays {
+		t.Fatalf("a pass at the merge that failed cleared defect %s with no repair: %+v", failed, f.readClose("cleared-without-repair", issue.Key))
+	}
+	if state := held("after a pass at the merge that failed", func(s composedCloseState) bool { return blocked(s, "CLOSE_DEFECT_OPEN", failed) }); !blocked(state, "CLOSE_CHECK_PENDING", dispositionCheck) {
+		t.Fatalf("a pass and a fail at one merge did not leave the check unknown: %+v", state)
+	}
+	between := f.gitHome.Commit(t, "main", map[string]string{"between.txt": "between the merges\n"}, "Change the default branch between the merges")
+	t.Logf("recorded the fail at %s and started the repair after %s (%s)", first, between, d.elapsed())
+
+	v2 := d.edit("plan-repair", map[string]string{"op": "insert", "after": "end", "markdown": ":::plan_task{#repair role=\"implementer\" merges=\"true\" fixes_defect=\"" +
+		failed + "\"}\nRepair what the check found.\n:::\n\n" +
+		":::plan_task{#review-repair role=\"reviewer\" needs=\"" + repairRef + "\" attests=\"" + repairRef + "\"}\nReview the repair.\n:::\n"})
+	if status, body := d.register("plan-repair", v2, nil, nil, nil); status != http.StatusOK {
+		t.Fatalf("the plan version with the repair of %s was refused: HTTP %d %s", failed, status, body)
+	}
+	_, second := deliver("repair", "review-repair", "repair.txt")
+	if !d.reaches(between, second) || d.reaches(second, between) {
+		t.Fatalf("the repair merge %s does not come after %s", second, between)
+	}
+	record("commit before the repair merge", "pass", between)
+	if state := held("after a pass before the repair merge", func(s composedCloseState) bool { return blocked(s, "CLOSE_CHECK_PENDING", dispositionCheck) }); !blocked(state, "CLOSE_CHECK_PENDING", dispositionCheck) {
+		t.Fatalf("a pass at %s, before the repair merge %s, counted for the close: %+v", between, second, state)
+	}
+	record("repair merge", "pass", second)
+	closed := f.readClose("repair-passed", issue.Key)
+	for deadline := time.Now().Add(15 * time.Second); closed.State != "closed" && time.Now().Before(deadline); closed = f.readClose("repair-passed", issue.Key) {
+		time.Sleep(testwait.Poll)
+	}
+	closes := 0
+	for _, event := range scratchEventsOf(t, f.board.base, issue.Key) {
+		if event.Type == "issue.closed" {
+			closes++
+		}
+	}
+	if status := issueStatus(); closed.State != "closed" || closed.Disposition == nil || *closed.Disposition != "verified" || closes != 1 || status != "done" {
+		t.Fatalf("after a pass at the repair merge %s the issue is %+v with %d close events and status %s, want one verified close and done",
+			second, closed, closes, status)
+	}
+	d.workerOnly("after the repair closed the issue")
+	t.Logf("closed %s on the pass at the repair merge %s (%s)", issue.Key, second, d.elapsed())
+	f.finish(starts, receipts)
 }
