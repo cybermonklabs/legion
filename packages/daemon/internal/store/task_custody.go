@@ -972,11 +972,10 @@ func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, lo
 // BindPreparedTaskPod binds the launch to the generation of the launcher's run that loc names, in a
 // pod or an actor, and keeps loc as the start prepared there until the claim records its process.
 func (s *Store) BindPreparedTaskPod(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
-	generation, launched := loc.LauncherGeneration()
-	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || !launched || loc.OutsideTask {
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, generation, nil, &loc)
+	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, nil, &loc)
 }
 
 func (s *Store) RestorePreparedTaskBinding(ctx context.Context, saved SavedTaskLaunch) error {
