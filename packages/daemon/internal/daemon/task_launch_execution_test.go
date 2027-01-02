@@ -290,7 +290,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	attempt := dispatch.WorkflowAttempt{ID: identity.Attempt, TaskKey: identity.Task,
 		Launches: []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: claimState.Session, Placement: place}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
-	if !taskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository) {
+	if !taskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository) {
 		t.Fatal("the matching bound process cannot be reused")
 	}
 	if taskSessionOwnsLaunch(claimState, held, "different-team") {
@@ -306,7 +306,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	if !taskSessionOwnsLaunch(claimState, wanted, team) {
 		t.Fatal("the placement test did not hold the owner and process fixed")
 	}
-	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository) {
+	if taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository) {
 		t.Fatal("the same holder reused a process in a different physical workspace")
 	}
 	newAttempt.Launches[0].Placement = &report.Placement{
@@ -316,7 +316,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	if !taskSessionOwnsLaunch(claimState, wanted, team) {
 		t.Fatal("the repository control must keep the owner and process fixed")
 	}
-	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, "example-org/other") {
+	if taskSessionPlacementMatches(snapshot, claimState.Tree, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, "example-org/other") {
 		t.Fatal("the same holder and placement key reused a process in a different repository")
 	}
 }
@@ -332,14 +332,138 @@ func TestArchitectSessionReuseRequiresItsRecordedRepository(t *testing.T) {
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue}
 	var launch store.SavedTaskLaunch
 	var attempt dispatch.WorkflowAttempt
-	if !taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "EXAMPLE-ORG/SOURCE") {
+	if !taskSessionPlacementMatches(snapshot, state.Tree, state, nil, launch, attempt, "EXAMPLE-ORG/SOURCE") {
 		t.Fatal("the architect could not reuse the issue workspace for its recorded repository")
 	}
-	if taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "example-org/other") {
+	if taskSessionPlacementMatches(snapshot, state.Tree, state, nil, launch, attempt, "example-org/other") {
 		t.Fatal("the architect reused its workspace for a different repository")
 	}
 	state.WorkingRepository = nil
-	if taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "example-org/source") {
+	if taskSessionPlacementMatches(snapshot, state.Tree, state, nil, launch, attempt, "example-org/source") {
 		t.Fatal("an architect with no recorded repository reused its session for a repository-bound task")
+	}
+}
+
+func TestATaskLaunchThatEndsBeforeItsSessionIsEndedInDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		session    string
+		inDispatch bool
+		want       bool
+	}{
+		{name: "its process stopped before a session", inDispatch: true, want: true},
+		{name: "control: Dispatch holds no such launch"},
+		{name: "control: a launch with a session", session: "ses-held", inDispatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			team, err := st.ReserveTaskTake(ctx, custodyTestIssue, "@plan", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker, err := claim.NewToken("legion", custodyTestIssue, claim.RolePlanner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: "legion",
+				Tree: custodyTestIssue, Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
+				t.Fatal(err)
+			}
+			key := claim.TaskLaunch{Issue: custodyTestIssue, Task: "default/planner", Attempt: custodyTestAttempt, Launch: 1}
+			saved, err := st.ReserveTaskLaunch(ctx, key, team.TeamRun, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			locator := runtime.Locator{Runtime: "fake", Claim: worker, Incarnation: "7:1"}
+			if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = 1, process_locator = $2::jsonb, session = $3
+				where binding_id = $1::uuid`, saved.BindingID, locator, tc.session); err != nil {
+				t.Fatal(err)
+			}
+			started, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ended := time.Now().UTC().Truncate(time.Microsecond)
+			if err := st.RecordObservedTaskExit(ctx, started, runtime.Observation{Kind: runtime.NotRecordedProcess, At: ended, Locator: locator}); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				asked = append(asked, req.Method+" "+req.URL.String())
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+			work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: dispatch.New(server.URL, 1, server.Client().Transport),
+				dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
+			if tc.inDispatch {
+				snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: key.Attempt, Task: "planner", TaskKey: key.Task, TeamRun: team.TeamRun,
+					TeamProject: "LEGION", Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: tc.session, BindingID: saved.BindingID}}}}
+			}
+			for range 2 {
+				if err := work.settleTaskDeliveries(ctx, snapshot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mu.Lock()
+			calls := slices.Clone(asked)
+			mu.Unlock()
+			var payloads []string
+			rows, err := st.Pool().Query(ctx, `select payload::text from outbox where kind = $1 and issue = $2`, taskExecutionKind, custodyTestIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var payload string
+				if err := rows.Scan(&payload); err != nil {
+					t.Fatal(err)
+				}
+				payloads = append(payloads, payload)
+			}
+			if rows.Close(); rows.Err() != nil {
+				t.Fatal(rows.Err())
+			}
+			after, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("the daemon asked Dispatch for %q, want no call: the outbox sends the end", calls)
+			}
+			if !tc.want {
+				if len(payloads) != 0 || after.ExecutionEndedAt != nil {
+					t.Fatalf("the daemon sent %v for the launch, end sent %v; want nothing", payloads, after.ExecutionEndedAt)
+				}
+				return
+			}
+			if len(payloads) != 1 {
+				t.Fatalf("the daemon queued %d ends of the launch, want 1: %v", len(payloads), payloads)
+			}
+			var sent struct {
+				SourceIssue string                 `json:"sourceIssue"`
+				Attempt     string                 `json:"attempt"`
+				Launch      uint64                 `json:"launch"`
+				Execution   report.LaunchExecution `json:"execution"`
+			}
+			if err := json.Unmarshal([]byte(payloads[0]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent.SourceIssue != key.Issue || sent.Attempt != key.Attempt || sent.Launch != key.Launch || sent.Execution.BindingID != saved.BindingID ||
+				sent.Execution.TeamRun != team.TeamRun || sent.Execution.EndedAt == nil || !sent.Execution.EndedAt.Equal(ended) ||
+				sent.Execution.ExecutionModel != nil || sent.Execution.ScopeEnd != nil {
+				t.Fatalf("the daemon queued %+v, want the end %s of launch 1 of %s bound %s", sent, ended, key.Attempt, saved.BindingID)
+			}
+			if after.ExecutionEndedAt == nil || !after.ExecutionEndedAt.Equal(ended) {
+				t.Fatalf("the launch holds the sent end %v, want %s", after.ExecutionEndedAt, ended)
+			}
+		})
 	}
 }

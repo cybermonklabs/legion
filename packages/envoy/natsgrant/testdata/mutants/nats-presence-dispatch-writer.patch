@@ -5,7 +5,7 @@
 +++ b/packages/envoy/natsgrant/families.go
 @@ -125,7 +125,7 @@
  		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
- 		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+ 		family(levelFourRoleBarrier, writerHeldOperator, writerStoreOperator),
  		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 -		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 +		listenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),

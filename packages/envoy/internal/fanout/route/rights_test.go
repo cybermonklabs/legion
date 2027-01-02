@@ -146,6 +146,25 @@ func TestMailUnderANameOfTheOldDelivery(t *testing.T) {
 	}
 }
 
+func TestALimitedMembersCopyNamesItsSenderByTheIDAlone(t *testing.T) {
+	t.Parallel()
+	sender := map[string]any{"session_id": "ses_x", "title": "a title", "directory": "/work/priv", "machine": "host-7", "roles": []string{"legion-priv-priv-7-implementer"}}
+	for context, shown := range map[string]map[string]any{"full": sender, limitedTo: {"session_id": "ses_x"}} {
+		t.Run(context, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withList(privates))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: context, Projects: []string{"ACME"}})
+			v := w.apply(w.message(agentA, envelope(agentA, "sender", sender)))
+			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) {
+				t.Fatalf("copies for %v, want ses_a", got)
+			}
+			if got, want := bodyOf(t, v.Copies[0]).Body, string(envelope(agentA, "sender", shown)); got != want {
+				t.Errorf("the copy holds %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestAMessageOfNoKnownProjectArrivesOnlyForWhoSeesEveryProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -589,14 +608,14 @@ func TestAWithheldTextThatCannotBeReadComesWithItsError(t *testing.T) {
 
 func TestAMessageThatIsAppliedAgainIsCountedOnce(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, func(s *State) { s.visible = failingOnce{new(bool)} })
+	w := newWorld(t, func(s *State) { s.visible = unknownAnswerOnce{new(bool)} })
 	w.list("ses_c")
 	m := w.message(agentC, envelope(agentC))
 	if _, err := w.s.Apply(m); err == nil {
-		t.Fatal("Apply gave no error for a judgement that failed")
+		t.Fatal("Apply gave no error for an answer that it does not know")
 	}
 	if got := w.s.Counts(); got != (Counts{}) {
-		t.Errorf("counts %+v after a judgement that failed, want none before the message is applied again", got)
+		t.Errorf("counts %+v after an unknown answer, want none before the message is applied again", got)
 	}
 	w.apply(m)
 	if got := w.s.Counts(); got != (Counts{AgentName: 1}) {
@@ -604,14 +623,14 @@ func TestAMessageThatIsAppliedAgainIsCountedOnce(t *testing.T) {
 	}
 }
 
-type failingOnce struct{ failed *bool }
+type unknownAnswerOnce struct{ failed *bool }
 
-func (f failingOnce) Judge(Judgement) (Answer, []byte, error) {
+func (f unknownAnswerOnce) Judge(Judgement) visible.Verdict {
 	if !*f.failed {
 		*f.failed = true
-		return NotNow, nil, errors.New("no judgement")
+		return visible.Verdict{Answer: AnotherSession + 1}
 	}
-	return Whole, nil, nil
+	return visible.Verdict{Answer: Whole}
 }
 
 func TestTheSourceCheckGoesByThePublicName(t *testing.T) {

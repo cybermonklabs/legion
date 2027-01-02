@@ -1,5 +1,5 @@
+import type { InboxRow } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { InboxRow } from "../web/src/api/types";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";

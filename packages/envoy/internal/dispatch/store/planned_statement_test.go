@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -119,7 +121,7 @@ func TestAStatementPlannedAheadStandsOnAConnectionThatNamesNoStatement(t *testin
 //nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestAStatementPlannedAheadIsTimedInItsRequestAndTracedWithoutItsConstants(t *testing.T) {
 	trace := &tracedStatements{}
-	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = withRequestTime(trace) })
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = withRequestTime(trace, requestTimer{}) })
 	logged := captureRequestLines(t)
 	const statement, words = `select $1::text, pg_sleep(0.2) where $2::bool`, "the words of a search"
 	serveLogged(func(_ http.ResponseWriter, r *http.Request) {

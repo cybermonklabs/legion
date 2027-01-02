@@ -5,7 +5,7 @@ var (
 	// /api/v2/search-records/{id}/opened-hits) that names no record the caller may list: no search
 	// made it, the caller may not list it (GET /api/v2/search-records), or the search's record is not
 	// stored yet, which a hit opened before that store ends meets.
-	SearchRecordMissing = Condition{"search record missing"}
+	SearchRecordMissing = shared("search record missing", SearchRecordNotFound)
 )
 
 var (
@@ -15,16 +15,17 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
-	// SearchCoverageCountsUnfilled is a search coverage asked before the counts the search upkeep
-	// worker keeps have activated, on a schema without the old count triggers.
+	// SearchCoverageCountsUnfilled is a search coverage asked while the search upkeep is not active
+	// and the older count triggers no longer work, so no counts are ready.
 	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
-	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
-	// into the counts it reads than the read reads.
+	// SearchCoverageCountsBehind is a search coverage asked while more marked writes wait to be
+	// applied, or more deltas wait to be folded, than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
 	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
-	// project: the report counts the items of every project, so it is answered only to a caller
-	// that may read them all, and refused as a read nobody holds, 404 NOT_FOUND.
-	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project"}
+	// project, or by a limited member: the report counts the items of every project, so it is
+	// answered only to a caller that may read them all and is no limited member, and refused as a
+	// read nobody holds, 404 NOT_FOUND.
+	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project, or that is a limited member"}
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -243,56 +242,10 @@ func signingKeyFingerprints(t *testing.T) []string {
 func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, legion_state_intake, heartbeat_at)
-		values (gen_random_uuid(), '', $1, $2, $3, $4, $5, now() + interval '1 hour')`,
-		signingKeyFingerprints(t), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.LegionStateIntake); err != nil {
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), '', $1, $2, $3, $4, now() + interval '1 hour')`,
+		signingKeyFingerprints(t), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
 		t.Fatalf("register a process of the release before the owed row: %v", err)
-	}
-}
-
-func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
-	t.Parallel()
-	for _, schema := range []struct {
-		name  string
-		open  func(t testing.TB) *store.Store
-		sides []*largeVersionSide
-	}{
-		{
-			name: "fresh head schema",
-			open: storetest.Open,
-			sides: []*largeVersionSide{
-				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-					registerProcess(t, database, "")
-				}},
-				{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
-					registerProcess(t, database, "")
-					registerProcessOwingExcerptsByRow(t, database)
-				}},
-			},
-		},
-		{
-			name: "upgraded from original 20261205112557",
-			open: func(t testing.TB) *store.Store {
-				t.Helper()
-				migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, migrations.MigrateUpgradedFromMain8684184e)
-			},
-			sides: []*largeVersionSide{
-				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-					processestest.DeregisterMainProcess(t, database)
-					registerProcess(t, database, "")
-				}},
-				{name: "beside main's column-only registered process", byRow: true, stage: func(t *testing.T, database *store.Store) {
-					processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-					registerProcess(t, database, "")
-				}},
-			},
-		},
-	} {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			largeVersionsOnEachSide(t, schema.open, schema.sides)
-		})
 	}
 }
 
@@ -306,7 +259,17 @@ type largeVersionSide struct {
 	seq      int64
 }
 
-func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store, sides []*largeVersionSide) {
+func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
+	t.Parallel()
+	sides := []*largeVersionSide{
+		{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
+			registerProcess(t, database, "")
+		}},
+		{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
+			registerProcess(t, database, "")
+			registerProcessOwingExcerptsByRow(t, database)
+		}},
+	}
 	ctx := context.Background()
 	const mentions = 50
 	targets := make([]string, mentions)
@@ -372,7 +335,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 	}
 
 	for _, s := range sides {
-		s.database = open(t)
+		s.database = storetest.Open(t)
 		s.service = blockIndexServiceOn(t, s.database)
 		s.service.blockIndexBound = smallBlockIndexBound
 		installRefsUpdateTrigger(t, s.database)

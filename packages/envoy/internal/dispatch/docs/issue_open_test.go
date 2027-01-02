@@ -1229,7 +1229,7 @@ func copyQueuesLocked(state *roomState) (queued []queuedUpdate, parked []parkedB
 	}
 	parked = slices.Clone(state.parked)
 	for i := range parked {
-		parked[i].update = bytes.Clone(parked[i].update)
+		parked[i].update.Update = bytes.Clone(parked[i].update.Update)
 	}
 	return queued, parked
 }
@@ -2423,7 +2423,7 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 			}()
 			testwait.Receive(t, "the wake to begin its close", parked)
 			runtime.KeepAlive(original)
-			sweepIdleRoomsNow(service)
+			service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 			if service.roomHeld(artifactID) {
 				t.Fatal("the original room is still held, so nothing here is tested")
 			}
@@ -2658,7 +2658,7 @@ func TestAnIssueWakeLoadsNoRoomInPlaceOfTheOneItLost(t *testing.T) {
 		err := inject(ctx, info)
 		if err == nil && info.Room == artifactID && isRoomClose(ctx) && !swept {
 			swept = true
-			sweepIdleRoomsNow(service)
+			service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 			if service.roomHeld(artifactID) {
 				t.Error("the idle sweep left the room, so the wake lost none")
 			}

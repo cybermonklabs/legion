@@ -46,8 +46,8 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 		if authority != nil || !errors.As(err, &refused) || refused.Code != "membership_held" {
 			t.Fatalf("enrolment %d while %s is held answered %+v, %v; want no authority and the broker's membership_held refusal, so the session neither enrols under this machine nor loses the sign-in", i, person, authority, err)
 		}
-		if want := "the secrets broker refused " + person + "'s sign-in on this machine: HTTP 400 membership_held"; !strings.Contains(err.Error(), want) {
-			t.Fatalf("enrolment %d while %s is held answered %q; want it to name the identity refused, %q", i, person, err, want)
+		if !strings.Contains(refused.Identity, person) || !strings.Contains(err.Error(), refused.Identity) || !strings.Contains(err.Error(), "400") || refused.Identity == refusedIdentity(nil) {
+			t.Fatalf("enrolment %d while %s is held answered %q, refusing %q; want it to name %s's sign-in, the identity refused, and the status", i, person, err, refused.Identity, person)
 		}
 		if n := len(rig.broker.Requests()); n != i+1 {
 			t.Fatalf("enrolment %d while %s is held: %d trades; want %d, each enrolment trading again rather than remembering the sign-in as refused", i, person, n, i+1)
@@ -70,26 +70,29 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 	t.Parallel()
 	const tokenFile = "/var/run/secrets/tokens/not-a-secret-path"
+	brokerNoEntry := brokerCorpusDescription(t, "no entry lists the service account ")
 	for _, tc := range []struct {
 		name   string
 		source Source
-		names  string
 	}{
 		{"a pod's projected token", &scriptedSource{token: "projected.service.account.token", tokenType: oauthwire.SubjectTokenTypeKubernetes,
-			describe: NewProjectedToken(tokenFile).Describe()}, "this machine's identity"},
+			describe: NewProjectedToken(tokenFile).Describe()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-				return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this identity"}
+				return 400, map[string]any{"error": "invalid_request", "error_description": brokerNoEntry}
 			})
 			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, err = client.Token(context.Background())
-			want := "the secrets broker refused " + tc.names + ": HTTP 400 invalid_grant: no entry lists this identity"
-			if err == nil || err.Error() != want {
-				t.Fatalf("the refusal reads %v; want %q", err, want)
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.Status != 400 || refused.Code != "invalid_request" || refused.Description != brokerNoEntry {
+				t.Fatalf("the refusal reads %v; want the broker's status, code and description", err)
+			}
+			if refused.Identity != refusedIdentity(tc.source) || !strings.Contains(err.Error(), refused.Identity) || !strings.Contains(err.Error(), brokerNoEntry) {
+				t.Fatalf("the refusal reads %q, refusing %q; want it to name the machine's identity, %q, and carry the broker's words", err, refused.Identity, refusedIdentity(tc.source))
 			}
 			if strings.Contains(err.Error(), tokenFile) {
 				t.Fatalf("the refusal reads %q: it prints the token file's path, a configured value", err)

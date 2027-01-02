@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -500,12 +501,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		issue := pair.Issue(t, "ROQ", siblingChecks)
 		var other string
 		pair.each(func(stack *parityStack) {
-			response := apitest.DispatchRequest(t, stack.rig.Handler, http.MethodPost, "/api/v1/issues",
-				map[string]any{"project": "ROQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("create the other issue on the stack of %s: status=%d body=%s", stack.who, response.Code, response.Body.String())
-			}
-			key := apitest.DecodeBody[model.Issue](t, response).Key
+			key := apitest.CreateIssue(t, stack.rig.Handler, map[string]any{"project": "ROQ", "title": "Another issue's work", "spec": "A spec\n"}, "alice").Key
 			if other != "" && key != other {
 				t.Fatalf("the stack of %s made the other issue %s, want %s", stack.who, key, other)
 			}
@@ -1318,7 +1314,7 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 	pair.github = parityScript{pair: pair}
 	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.Jkt, parityTestSession, time.Now().Add(apitest.PastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
-	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
+	pair.writing.ProjectScope, pair.writing.Scope = cipheroauth.ProjectScopePerson, ""
 	return pair
 }
 
@@ -1538,7 +1534,7 @@ func (s *parityStack) normalized(t *testing.T, body string) string {
 				switch member {
 				case "verification_artifact_id", "artifact_id", "check_artifact_id", "created_at", "event_seq":
 					value[member] = "cleared"
-				case "id":
+				case "id", "supersedes":
 					if id, isString := inner.(string); isString {
 						if index := slices.Index(s.ids, id); index >= 0 {
 							value[member] = fmt.Sprintf("result %d", index)

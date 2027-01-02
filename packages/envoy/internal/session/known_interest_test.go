@@ -51,7 +51,7 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 				return found && held.LastSeen == stored.LastSeen
 			})
 			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, entry, true, func(context.Context) ([]string, bool, error) { return []string{kept, added}, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, entry, true, func(context.Context) ([]string, bool, error) { return []string{kept, added}, true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			got, found, err := known.Read(testwait.Context(t), sessionID)
@@ -72,39 +72,171 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 	}
 }
 
-func TestTopicsStoredAgainReturnOnlyToARecordOfTheEntrysProjects(t *testing.T) {
+func TestARecordTakesBackTheTopicsThatItAllows(t *testing.T) {
 	t.Parallel()
-	const kept, returned = "notifications.team.kept", "notifications.team.returned"
+	const kept, returned, added = "notifications.team.kept", "notifications.team.returned", "notifications.team.added"
 	const principal = "person:ada@example.com"
-	scope := func(project string) *KnownScope {
-		return NewKnownScope(principal, TokenProjects{Named: []string{project}})
-	}
 	both := []string{kept, returned}
+	pub, infra := []string{"PUB"}, []string{"INFRA"}
 	for _, row := range []struct {
-		name      string
-		scope     *KnownScope
-		row, want []string
+		name            string
+		projects, later []string
+		unscoped        bool
+		row, want       []string
+		asked           [][]string
 	}{
-		{"a record of the entry's projects", scope("PUB"), both, both},
-		{"a record of another project", scope("INFRA"), both, []string{kept}},
-		{"a record with no scope", nil, both, []string{kept}},
-		{"a row that lost the topic again", scope("PUB"), []string{kept}, []string{kept}},
+		{name: "a record whose projects allow the topic", projects: pub, row: both, want: both, asked: [][]string{pub}},
+		{name: "a record whose projects do not", projects: infra, row: both, want: []string{kept}, asked: [][]string{infra}},
+		{name: "a record with no scope", unscoped: true, row: both, want: []string{kept}, asked: [][]string{nil}},
+		{name: "a row that lost the topic again", projects: pub, row: []string{kept}, want: []string{kept}, asked: [][]string{pub}},
+		{name: "a row with a topic that was not stored again", projects: pub, row: []string{kept, added, returned}, want: both, asked: [][]string{pub}},
+		{name: "a registration whose projects do not allow it writes the record first", projects: pub, later: infra, row: both, want: []string{kept}, asked: [][]string{pub, infra}},
+		{name: "a registration whose projects allow it writes the record first", projects: infra, later: pub, row: both, want: both, asked: [][]string{infra, pub}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			known, ctx := openKnown(t, stillNow()), testwait.Context(t)
 			const sessionID = "ses_topics_stored_again"
-			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{kept}, Principal: principal, Scope: row.scope}); err != nil {
-				t.Fatalf("record the registration: %v", err)
+			put := func(projects []string) {
+				t.Helper()
+				record := KnownSession{SessionID: sessionID, Topics: []string{kept}, LastSeen: known.now().UnixMilli(), Principal: principal, PrincipalRecorded: true}
+				if !row.unscoped {
+					record.Scope = NewKnownScope(principal, TokenProjects{Named: projects})
+				}
+				value, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := known.watch().KV().Put(sessionID, value); err != nil {
+					t.Fatalf("write the record: %v", err)
+				}
+				if held := storedRecord(t, known, sessionID); held.ScopeRecorded() == row.unscoped {
+					t.Fatalf("the record holds a scope: %t, want %t", held.ScopeRecorded(), !row.unscoped)
+				}
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), false, func(context.Context) ([]string, bool, error) { return row.row, true, nil }, nil, returned); err != nil {
+			put(row.projects)
+			var asked [][]string
+			rowTopics := func(context.Context) ([]string, bool, error) {
+				if row.later != nil && len(asked) == 0 {
+					put(row.later)
+				}
+				return row.row, true, nil
+			}
+			allowed := func(record KnownSession) []string {
+				asked = append(asked, record.ScopeProjects())
+				if slices.Contains(record.ScopeProjects(), "PUB") {
+					return []string{returned}
+				}
+				return nil
+			}
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, rowTopics, nil, &RestoredTopics{Allowed: allowed}); err != nil {
 				t.Fatalf("complete the record after the topic was stored again: %v", err)
 			}
 			if got := storedRecord(t, known, sessionID).Topics; !slices.Equal(got, row.want) {
 				t.Errorf("the record holds topics %v, want %v", got, row.want)
 			}
+			if !slices.EqualFunc(asked, row.asked, slices.Equal) {
+				t.Errorf("the completion asked for records of the projects %v, want %v", asked, row.asked)
+			}
 		})
 	}
+}
+
+func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
+	t.Parallel()
+	const stream, kept, returned = "stream-a", "notifications.team.kept", "notifications.team.returned"
+	const sessionID, principal = "ses_topic_comes_back", "person:ada@example.com"
+	both := []string{kept, returned}
+	for _, row := range []struct {
+		name           string
+		streamID       string
+		registers      [][]string
+		without, taken bool
+		returns        bool
+		want           []ExpiryFollow
+	}{
+		{name: "the record was completed without it", without: true, want: []ExpiryFollow{{Topic: returned, AfterSequence: 41}}},
+		{name: "a registration recorded itself without it", streamID: stream, registers: [][]string{{kept}}, want: []ExpiryFollow{{Topic: returned, AfterSequence: 41}}},
+		{name: "a registration follows it from a later point", streamID: stream, registers: [][]string{{kept}, both}, want: []ExpiryFollow{{Topic: returned, AfterSequence: 90}}},
+		{name: "a registration on a stream that was made again", streamID: "stream-b", registers: [][]string{{kept}}},
+		{name: "the row lost it again", without: true, taken: true},
+		{name: "the session came back from the native path", returns: true},
+		{name: "the record was completed without it, and the session came back from the native path", without: true, returns: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			known, ctx := openKnown(t, stillNow()), testwait.Context(t)
+			registerAfter := func(streamID string, sequence uint64, topics []string) {
+				t.Helper()
+				if err := register(t, known, KnownSession{SessionID: sessionID, Topics: topics, Principal: principal, Expiry: &KnownExpiry{StreamID: streamID, RegisteredAfter: sequence}}); err != nil {
+					t.Fatalf("register with the topics %v: %v", topics, err)
+				}
+			}
+			reconcile := func(topics []string, restored *RestoredTopics) {
+				t.Helper()
+				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return topics, true, nil }, nil, restored); err != nil {
+					t.Fatalf("complete the record from a row with %v: %v", topics, err)
+				}
+			}
+			registerAfter(stream, 5, []string{kept})
+			registerAfter(stream, 41, both)
+			before := storedRecord(t, known, sessionID)
+			if want := []ExpiryFollow{{Topic: returned, AfterSequence: 41}}; before.Expiry == nil || !slices.Equal(before.Expiry.Follows, want) {
+				t.Fatalf("UNKNOWN: the record holds the evidence %+v before the topic is taken out, want the points %+v", before.Expiry, want)
+			}
+
+			if row.without {
+				reconcile([]string{kept}, nil)
+			}
+			for _, topics := range row.registers {
+				registerAfter(row.streamID, 90, topics)
+			}
+			if row.returns {
+				if err := known.UpdateExpiry(ctx, sessionID, func(record *KnownSession, _ uint64) error {
+					record.Return(7, stream, 20, both)
+					return nil
+				}); err != nil {
+					t.Fatalf("note the return: %v", err)
+				}
+			}
+			rowTopics := both
+			if row.taken {
+				rowTopics = []string{kept}
+			}
+			reconcile(rowTopics, &RestoredTopics{Allowed: func(KnownSession) []string { return []string{returned} }, Before: before})
+
+			record := storedRecord(t, known, sessionID)
+			if !slices.Equal(record.Topics, rowTopics) || !slices.Equal(record.Expiry.Follows, row.want) {
+				t.Errorf("the record holds topics %v from the points %+v, want %v from %+v", record.Topics, record.Expiry.Follows, rowTopics, row.want)
+			}
+		})
+	}
+}
+
+func TestADamagedRecordTakesNoTopicBack(t *testing.T) {
+	t.Parallel()
+	const sessionID, returned = "ses_topics_stored_again_damaged", "notifications.team.returned"
+	const principal = "person:ada@example.com"
+	topics, ctx := kvchunktest.Topics("damaged", 400), testwait.Context(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	if err := seedRecord(ctx, known, KnownSession{SessionID: sessionID, Topics: topics, Principal: principal, PrincipalRecorded: true, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}); err != nil {
+		t.Fatalf("record the record: %v", err)
+	}
+	requireKnownTopics(t, "the store that wrote the record", known, sessionID, topics)
+	kv := rawKnown(t, conn)
+	chunks := kvchunktest.LiveChunkKeys(t, kv)
+	if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+		t.Fatalf("delete a chunk: %v", err)
+	}
+	rowTopics := append(slices.Clone(topics), returned)
+	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil, &RestoredTopics{Allowed: func(KnownSession) []string {
+		t.Error("the completion asked which topics a damaged record may name")
+		return []string{returned}
+	}}); err != nil {
+		t.Fatalf("complete the record: %v", err)
+	}
+	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, stillNow()), sessionID, topics)
 }
 
 func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetentionBack(t *testing.T) {
@@ -140,7 +272,7 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			if err != nil {
 				t.Fatalf("admit the later registration: %v", err)
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the unsubscribe: %v", err)
 			}
 			got, found, err := known.Read(ctx, sessionID)
@@ -199,7 +331,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if err != nil {
 				t.Fatalf("admit the registration: %v", err)
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			wantSeen := old.LastSeen
@@ -250,7 +382,7 @@ func TestAnInterestChangeOverADamagedRecordOfARegistrationWithNoCredentialKeepsI
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return topics[:len(topics)-1], true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return topics[:len(topics)-1], true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			record, found, err := known.Read(ctx, sessionID)
@@ -344,7 +476,7 @@ func TestAReconcileOverADamagedHeadKeepsNoTopicWithoutACopyOfItsGeneration(t *te
 	known := openKnownOn(t, conn, stillNow())
 	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 		return append(slices.Clone(topics), view.Topics...), true, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	record := storedRecord(t, known, sessionID)
@@ -382,7 +514,7 @@ func TestAReconcileWritesNothingOverARecordOfABucketCreatedAgainSinceItsRead(t *
 			}
 		}
 		return []string{kept, otherTopic}, true, nil
-	}, nil)
+	}, nil, nil)
 	t.Logf("the reconcile answered %v", err)
 	stored, err := rawKnown(t, conn).Get(sessionID)
 	if err != nil {
@@ -590,7 +722,7 @@ func TestARemovalKeepsARecordReadableForTheRetentionFromTheRemoval(t *testing.T)
 				t.Fatal(err)
 			}
 			clock.set(start.Add(5 * time.Minute))
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the removal: %v", err)
 			}
 			clock.set(start.Add(KnownSessionRetention + time.Minute))
@@ -627,7 +759,7 @@ func TestARegistrationThatChangedTheRowWritesItsRecordWhereItsBytesMatch(t *test
 				t.Fatalf("record the registration: %v", err)
 			}
 			if row.stale {
-				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 					t.Fatalf("the reconcile after the delete: %v", err)
 				}
 				watcher := known.watch()
@@ -675,7 +807,7 @@ func TestARegistrationThatChangedTheRowWritesItsRecordWhereItsBytesMatch(t *test
 					return topics, true, nil
 				}
 				return nil, true, nil
-			}, nil)
+			}, nil, nil)
 			if err != nil {
 				t.Fatalf("the reconcile: %v", err)
 			}
@@ -729,7 +861,7 @@ func TestAnAdminDeleteOverADamagedRecordFencesAFirstRegistrationsHeldWrite(t *te
 				t.Fatalf("admit the registration: %v", err)
 			}
 			entry := SessionEntry{Title: "the first registration's", Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 				t.Fatalf("record the admin delete of the session's interests: %v", err)
 			}
 			registered := KnownSession{SessionID: sessionID, Title: entry.Title, Topics: []string{deleted}, Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"PUB"}})}

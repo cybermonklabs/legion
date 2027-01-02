@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -90,8 +92,9 @@ func failingArchitect(t *testing.T, issue string, failures int) supervise.Claim 
 // failing, which owes its parent LEGION-1 a remedy; a worker of the grandchild LEGION-3 ran out, which owes
 // LEGION-2's architect a remedy. The root's own architect ends before it decides and keeps failing its new
 // starts past the former limit of three, then a restarted daemon sees it recover. Each obligation reaches the
-// current architect of its issue directly, the root's architect reads its own failure facts, and no publish
-// goes to the controller or to anyone outside the two architects.
+// current architect of its issue directly, the root's architect reads its own failure facts, and none of the
+// four goes to the controller or to anyone outside the two architects. The controller has its own one notice
+// that the root's architect cannot start.
 func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchitectAlone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -100,14 +103,20 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateLaunching)
 	architectClaim(t, sup, "LEGION-2", supervise.StateLaunching)
-	limits := supervise.Limits{LaunchFailures: 3}
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
 	queueFailure := func(issue string, count int) {
-		notice := architectFailingNotice(failingArchitect(t, issue, count), limits)
-		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, notice, time.Now()))
+		t.Helper()
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return w.queueArchitectFailure(ctx, tx, failingArchitect(t, issue, count), false)
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	queueFailure("LEGION-2", 3)
-	waitForOutboxRows(t, pool, 1)
+	if got := outboxRows(t, pool); got != 1 {
+		t.Fatalf("the child's failure queued %d notices, want one for its parent", got)
+	}
 	worker := record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Testing,
 		Reason: "LEGION-3's tester ran out of launches", Failure: &record.NoticeFailure{Cause: string(supervise.CauseProviderError),
 			Detail: "launch failures ran out: 529 overloaded", StartFailure: "529 overloaded",
@@ -116,7 +125,13 @@ func TestEachIssuesObligationOutlivesItsDeadArchitectAndReachesItsCurrentArchite
 	for _, failures := range []int{3, 6} {
 		queueFailure("LEGION-1", failures)
 	}
-	waitForOutboxRows(t, pool, 4)
+	if got, told := outboxRows(t, pool), controllerNoticeRows(t, pool); got != 5 || told != 1 {
+		t.Fatalf("the issue failures queued %d notices, %d of them for the controller, want four separate issue notices and one for the controller", got, told)
+	}
+	// The controller's one notice goes, so that the rest follows the architects' four alone.
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = $1`, string(record.OutboxKindControllerNotice)); err != nil {
+		t.Fatal(err)
+	}
 
 	publisher := &everyTopicPublisher{holderPublisher: &holderPublisher{}}
 	publisher.setAbsent(architectTopic(t, "LEGION-1"), architectTopic(t, "LEGION-2"))

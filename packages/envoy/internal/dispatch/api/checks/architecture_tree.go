@@ -13,13 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(r.Context()).Pool
 	var tree model.ArchitectureTree
 	rows, err := pool.Query(r.Context(), `
 		select repo, branch, last_commit, last_sync_at, last_error from architecture_sources
@@ -109,7 +110,7 @@ func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, ArchitectureTreeRead{
+	routing.WriteJSON(w, http.StatusOK, ArchitectureTreeRead{
 		ArchitectureTree: tree,
 		NotArchitectural: notArchitectural,
 		RetiredLinks:     tree.RetiredLinks,
@@ -174,7 +175,7 @@ var treeIssuesQuery = `
 	`
 
 func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]treeIssue, error) {
-	rows, err := q.Query(ctx, treeIssuesQuery, project)
+	rows, err := q.Query(ctx, core.PriorityStatement(ctx, treeIssuesQuery), project)
 	if err != nil {
 		return nil, err
 	}
@@ -191,6 +192,7 @@ func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]tree
 		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
 			return nil, err
 		}
+		issue.Parent, issue.PriorityFrom = core.ShownIssueKey(ctx, issue.Parent), core.ShownIssueKey(ctx, issue.PriorityFrom)
 		issue.Components = components.Resolve(issue.Key)
 		issues = append(issues, issue)
 	}

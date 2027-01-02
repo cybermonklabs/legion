@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -18,8 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -34,11 +33,6 @@ const (
 )
 
 func v2SpecPath(project, list string) string { return "/api/v2/projects/" + project + "/" + list }
-
-func postV2Result(t *testing.T, rig *testserver.SpecResultsRig, project, token string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	return rig.Serve(rig.Caller.Presenting(t, http.MethodPost, v2SpecPath(project, v2ResultsList), token, body))
-}
 
 type v1SpecLists struct {
 	Results  []json.RawMessage `json:"results"`
@@ -98,7 +92,7 @@ func specRowOf(t *testing.T, project, check, commit string) specresults.Row {
 	workflow := ".github/workflows/ci-results.yaml"
 	return specresults.Row{
 		Project: project, Check: check, ProcedureDigest: specCheckDigest(t, check), Job: "go-checks", Verdict: "pass",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/main", SHA: commit, JobWorkflowSHA: commit, EventName: "push", RunnerEnvironment: "github-hosted",
 			Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,
@@ -119,10 +113,10 @@ func seedSpecRows(t *testing.T, rig *testserver.SpecResultsRig, seed func(ctx co
 func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
-	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
+	apitest.Stored201(t, rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", rig.Token(nil), apitest.PassOf(apitest.ProbeCheck))))
 	body := apitest.PassOf(apitest.ProbeCheck)
 	body["zz_undeclared"] = "a member the route does not declare"
-	written := postV2Result(t, rig, apitest.SpecResultsProject, rig.Token(nil), body)
+	written := rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), body)
 	answered := apitest.Stored201(t, written)
 
 	stored := readV1SpecLists(t, rig, apitest.SpecResultsProject, "commit="+apitest.SpecResultsCommit).Results
@@ -249,7 +243,7 @@ func TestAV2ResultWriteAnswersOneCodeForAGitHubReadThatFailed(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			setUp(rig.Github)
-			refused := postV2Result(t, rig, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
+			refused := rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
 			rig.RefusedWith(t, refused, http.StatusBadGateway, apicode.GitHubUnreadable.Name())
 		})
 	}
@@ -262,7 +256,7 @@ func TestAResultsTokenCallsTheV2ResultWriteAndNeitherV2Read(t *testing.T) {
 	named.Projects = []string{apitest.SpecResultsProject}
 	const session = "a-session-token-of-the-project"
 	rig.Broker.Says(session, named)
-	rig.RefusedWith(t, postV2Result(t, rig, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)),
+	rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)),
 		http.StatusForbidden, apicode.ResultsScopeRequired.Name())
 	for _, list := range []string{v2ResultsList, v2RunReadsList} {
 		path := v2SpecPath(apitest.SpecResultsProject, list) + "?commit=" + apitest.SpecResultsCommit
@@ -271,7 +265,7 @@ func TestAResultsTokenCallsTheV2ResultWriteAndNeitherV2Read(t *testing.T) {
 			t.Errorf("GET %s %s, want 403 %s", path, why, apicode.ResultsOnlyToken.Name())
 		}
 	}
-	apitest.Stored201(t, postV2Result(t, rig, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
+	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
 }
 
 func TestTheV2ResultsAreTheV1ResultsPageByPage(t *testing.T) {

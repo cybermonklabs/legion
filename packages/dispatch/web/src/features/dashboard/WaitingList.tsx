@@ -1,4 +1,5 @@
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,
   type ReactNode,
@@ -8,11 +9,10 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { primarySpec } from "../../api/issue-cache";
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
 import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
@@ -30,7 +30,7 @@ import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
+import { DETAILS_OR_PHONE_THREAD } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
@@ -42,7 +42,6 @@ import { RowText } from "../issue-page/RowText";
 import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 import { DashboardAskBody } from "./DashboardAskBody";
 import { DashboardReplyFocus } from "./reply-focus";
 import { textMarks } from "./row-text";
@@ -84,7 +83,7 @@ function AskItem({
     if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
-    if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+    if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
     setFocusedNode(undefined);
   };
   return (
@@ -103,7 +102,7 @@ function StaleItem({
   issue: IssueDetails;
 }): ReactNode {
   return (
-    <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`}>
+    <div className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`}>
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>

@@ -62,10 +62,10 @@ export class Bench {
       deliver(subject, data, reply, messageHeaders);
     };
     this.roles = new StandInRoleService(
-      { calls: this.server, pushes: this.server, heartbeats: withoutPublish(this.server) },
+      { calls: this.server, heartbeats: withoutPublish(this.server) },
       this.clock
     );
-    for (const verb of ["heartbeat", "list", "mail", "receipt", "refuse"] as const) {
+    for (const verb of ["heartbeat", "list", "mail", "receipt", "refuse", "read"] as const) {
       this.server.subscribe(`envoy.catchup.v1.${verb}.session.*.*`, {
         callback: (error, message) => {
           if (error !== null) throw error;

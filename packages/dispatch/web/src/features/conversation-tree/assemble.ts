@@ -1,10 +1,10 @@
+import type { Actor, Ask, DisplayTree } from "@legion/contracts";
 import { referenceSpans } from "@legion/contracts/reference-spans";
-import { cutText } from "@legion/contracts/text-cut";
-
-import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { storedReading } from "../decision-card/stored-reading";
 import { firstSentenceOf } from "../issue-page/first-line";
+import { chipWords } from "../issue-page/node-row-chip";
+import { parseDispatchReference } from "../refs/routes";
 import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
   type ConversationNode,
@@ -13,6 +13,7 @@ import {
   nodeAddress,
 } from "./conversation-wire";
 import { readNode } from "./read-node";
+import { rowIdOf } from "./row-id";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -58,10 +59,6 @@ export interface AssembledTree {
 }
 
 const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
-
-export function rowIdOf(kind: string, id: string): string {
-  return `${kind}/${id}`;
-}
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
@@ -273,20 +270,31 @@ function firstLineOfRow(row: WordedRow): string {
   return firstSentenceOf(words.trim() === "" ? chosenWords(row) : words);
 }
 
+function citedWords(tree: AssembledTree, address: string): string {
+  const cited = tree.rows.get(tree.byAddress.get(address) ?? "");
+  if (cited !== undefined) return firstLineOfRow(cited);
+  const route = parseDispatchReference(address);
+  return route?.kind === "issue" ? route.key : "";
+}
+
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
   const line = firstLineOfRow(row);
+  const citedLines = new Map<string, string>();
   let named = "";
   let at = 0;
   for (const { start, value } of referenceSpans(line, "dispatch://")) {
     if (named.length > limit) break;
-    const cited = tree.rows.get(tree.byAddress.get(value) ?? "");
-    const words = cited === undefined ? "" : firstLineOfRow(cited).slice(0, limit + 1);
+    let words = citedLines.get(value);
+    if (words === undefined) {
+      words = citedWords(tree, value);
+      citedLines.set(value, words);
+    }
     if (words === "") continue;
     named += `${line.slice(at, start)}${words}`;
     at = start + value.length;
   }
   named += line.slice(at);
-  return named.length > limit ? `${cutText(named, limit - 1).trimEnd()}…` : named;
+  return chipWords(named, limit);
 }
 
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {

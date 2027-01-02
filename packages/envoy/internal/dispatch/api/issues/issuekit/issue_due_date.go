@@ -9,7 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
-func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {
+// ParseIssueDueDate reads an omitted date, a date to clear, or a calendar day.
+func ParseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {
 	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {

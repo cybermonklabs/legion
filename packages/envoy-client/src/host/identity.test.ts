@@ -5,9 +5,11 @@ import {
   type HandledIdentity,
   HandledIdentitySchema,
   heldAs,
+  MAY_BE_A_REPEAT,
   mayRepeat,
   type PersonIdentity,
   repeats,
+  sayingRepeat,
 } from "./identity";
 import { projectRecords } from "./records";
 import {
@@ -31,6 +33,13 @@ test("an identity takes no field under a wrong name, and a record keeps the fiel
   // @ts-expect-error Code that builds a person's identity gives only the fields that it names.
   const person: PersonIdentity = { ...PERSON.person, editedAt: "2026-12-27T12:01:00Z" };
   expect(HandledIdentitySchema.parse({ ...mail, person })).toEqual({ ...mail, person });
+});
+
+test("a text says once that it may be a repeat, also one that an earlier release saved with its own line", () => {
+  const saved =
+    "Ship it.\nThis may be a repeat: the session ended before it could tell whether you had this message.";
+  expect(sayingRepeat(saved)).toBe(saved);
+  expect(sayingRepeat(sayingRepeat("Ship it."))).toBe(`Ship it.\n${MAY_BE_A_REPEAT}`);
 });
 
 describe("source-bound handled identities", () => {
@@ -214,6 +223,15 @@ describe("a second copy of a message on record", () => {
     const { dedupeKey: _key, ...held } = attempt(2);
     const person = { ...PERSON.person, attempt: 2, ...change };
     expect(mayRepeat(held, { ...held, eventId: "another-event", person })).toBe(expected);
+  });
+
+  test("a Retry under a key of its own may repeat a message that is a comment now", () => {
+    const held = attempt(2);
+    const before = {
+      ...held,
+      person: { ...PERSON.person, attempt: 2, resource: "message" },
+    } as const;
+    expect(mayRepeat(before, { ...attempt(3), dedupeKey: "another-key" })).toBe(true);
   });
 
   test("counts the 72 hours from the last time the agent saw an attempt of it", () => {

@@ -11,7 +11,7 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { place } from "@legion/envoy-client/host/placed";
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery";
 import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
-import type { DurableEffect } from "@legion/envoy-client/host/records";
+import type { DurableEffect, RowReference } from "@legion/envoy-client/host/records";
 import {
   type Acceptance,
   type HostMessage,
@@ -30,6 +30,7 @@ import {
   STOP_WITHDREW,
   type StoppedUserTurn,
 } from "@legion/pi-shared/stop-told";
+import { dispatchByPerson } from "./card-room";
 import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
 
 type Content = string | readonly ContentBlock[];
@@ -55,10 +56,11 @@ export interface MailHarnessHost {
   readonly records: Pick<RecordRuntime, "answered" | "mayOwnLine" | "took">;
   readonly unwritten: Pick<
     UnwrittenFrames,
-    "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
+    "adopt" | "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
   >;
   readonly showsEveryEvent: () => boolean;
   readonly requireHere: () => void;
+  readonly isUnread: (row: RowReference) => boolean;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
   readonly post: SessionMailHarness["post"];
   readonly stillHandling: SessionMailHarness["stillHandling"];
@@ -69,6 +71,10 @@ export interface MailHarnessHost {
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     isNew: () => Promise<boolean>
   ) => Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined>;
+  readonly readWhole: (
+    message: Pick<HostMessage, "rendered" | "subject">,
+    whole: WholeBody | undefined
+  ) => Promise<RenderInboundResult>;
   readonly prepareCard: (
     message: HostMessage,
     whole: WholeBody | undefined
@@ -113,14 +119,25 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     identity: HandledIdentity,
     deliverAs: CardDelivery,
     prepare: () => PreparedContent | Promise<PreparedContent>,
-    delivery?: DispatchDelivery
+    delivery?: DispatchDelivery,
+    begin?: () => Promise<void>,
+    origin?: { readonly topic: string; readonly byPerson: boolean }
   ): Placed<DurableEffect> => {
-    const tag = randomUUID();
+    let tag: string = randomUUID();
     return place(
       async (work) => {
+        const claim = lineClaim(work.end, work.fail);
+        const waiting = unwritten.adopt(identity, claim, tag);
+        if (waiting !== undefined) {
+          tag = waiting;
+          work.hand();
+          await begin?.();
+          return;
+        }
         const { content, pictures } = await prepare();
         if (work.isTaken()) return;
-        const claim = lineClaim(work.end, work.fail);
+        await begin?.();
+        if (work.isTaken()) return;
         const sent = unwritten.sendCard(
           sessionId,
           content,
@@ -129,7 +146,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           claim,
           delivery,
           false,
-          { tag }
+          { tag, ...origin }
         );
         if (sent === "closed") return;
         work.hand();
@@ -139,7 +156,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     );
   };
 
-  const show = (message: HostMessage): Placed<DurableEffect> => {
+  const show = (message: HostMessage, begin: () => Promise<void>): Placed<DurableEffect> => {
     const { identity, rendered, lines, startsTurn } = message;
     const wanted = rendered.delivery?.mode === "aside" ? "aside" : "card";
     return card(
@@ -158,16 +175,23 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         const { content, pictures } = await host.prepareCard(message, word?.whole);
         return { content: withLines(content, lines), pictures };
       },
-      rendered.delivery
+      rendered.delivery,
+      begin,
+      { topic: message.subject, byPerson: dispatchByPerson(rendered) }
     );
   };
 
-  const askAside = ({ delivery, rendered }: PersonMessage): Placed<PersonEnd> =>
+  const askAside = ({ delivery, rendered, subject }: PersonMessage): Placed<PersonEnd> =>
     place<PersonEnd>(
       async (work) => {
         const word = await host.controllerWord(rendered);
         if (work.isTaken()) return;
         if (word?.kind === "later") throw new Error(word.reason);
+        const question =
+          word?.kind === "refused"
+            ? rendered
+            : await host.readWhole({ rendered, subject }, word?.whole);
+        if (work.isTaken()) return;
         host.requireHere();
         work.hand();
         const ask = host.sideTurn();
@@ -176,7 +200,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
             ? { error: word.error }
             : ask === undefined
               ? { error: "This OMP host does not support BTW delivery" }
-              : await ask({ prompt: delivery.body }).then(
+              : await ask({ prompt: question.delivery?.body ?? delivery.body }).then(
                   ({ replyText }) => ({ body: replyText }),
                   (error: unknown) => ({ error: messageFor(error) })
                 );
@@ -207,6 +231,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     const { id, body } = delivery;
     return place<PersonEnd>(
       async (work) => {
+        const claim = lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail);
         const { content, pictures } = await host.prepareTurn(delivery);
         if (work.isTaken()) return;
         const isCommand = host.commandKind(body) !== undefined;
@@ -220,11 +245,12 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         unwritten.awaitTurn(id, {
           sessionID: sessionId,
           identity,
-          claim: lineClaim((effect) => work.end({ kind: "conversation", effect }), work.fail),
+          claim,
           via: "typed",
           delivery,
           mayBeRepeat: lines.length > 0,
           isCommand,
+          isNative: true,
         });
         const typed = host.typeInput(
           { messageId: id, body: [body, ...lines].join("\n"), mode },
@@ -281,10 +307,22 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         ? runShell(message, begin)
         : typeInput(message, mode, begin);
     },
+    takeOver(identity) {
+      let tag: string | undefined;
+      const waiting = place<DurableEffect>(
+        async (work) => {
+          tag = unwritten.adopt(identity, lineClaim(work.end, work.fail), randomUUID());
+          if (tag !== undefined) work.hand();
+        },
+        async (forStop) => (tag === undefined ? "taken" : unwritten.takeBackTagged(tag, forStop))
+      );
+      return tag === undefined ? undefined : waiting;
+    },
     findAnswer: (delivery) =>
       findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
     post: host.post,
     mayHaveSeen: (identity) => records.mayOwnLine(identity),
+    isUnread: async ({ row }) => host.isUnread(row),
     stillHandling: host.stillHandling,
   };
 }

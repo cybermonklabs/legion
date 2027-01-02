@@ -230,6 +230,8 @@ type fakeBucket struct {
 	objects map[string]map[int64][]byte
 	gen     int64
 	reads   []string
+	refusal error
+	refused string
 }
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]map[int64][]byte{}} }
@@ -255,42 +257,51 @@ func (b *fakeBucket) writeGeneration(object string, generation int64, data []byt
 	b.gen = max(b.gen, generation)
 }
 
-func (b *fakeBucket) replace(object string, data []byte) int64 {
+func (b *fakeBucket) refuse(err error, suffix string) {
 	b.mu.Lock()
-	b.objects[object] = nil
-	b.mu.Unlock()
-	return b.write(object, data)
+	defer b.mu.Unlock()
+	b.refusal, b.refused = err, suffix
 }
 
-func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) (BuildObject, bool, error) {
+func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) ([]byte, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads = append(b.reads, object)
+	if b.refusal != nil && strings.HasSuffix(object, b.refused) {
+		return nil, false, b.refusal
+	}
 	gens := b.objects[object]
 	if len(gens) == 0 {
-		return BuildObject{}, false, nil
+		return nil, false, nil
 	}
 	if generation == 0 {
 		generation = slices.Max(slices.Collect(maps.Keys(gens)))
 	}
 	data, ok := gens[generation]
 	if !ok {
-		return BuildObject{}, false, nil
+		return nil, false, nil
 	}
 	if int64(len(data)) > limit {
-		return BuildObject{}, false, ErrBuildObjectTooLarge
+		return nil, false, ErrBuildObjectTooLarge
 	}
-	return BuildObject{Data: data, Generation: generation}, true, nil
+	return data, true, nil
 }
 
 type memJournal struct {
 	mu           sync.Mutex
+	sendMu       sync.Mutex
 	events       []BuildEvent
 	readFail     bool
-	afterAppend  func(BuildEvent)
 	afterIntents func()
-	afterEvents  func()
 	refuseAppend func(BuildEvent) error
+}
+
+func (j *memJournal) TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error) {
+	if !j.sendMu.TryLock() {
+		return false, nil
+	}
+	defer j.sendMu.Unlock()
+	return true, send(ctx)
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
@@ -307,11 +318,7 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 		return err
 	}
 	j.events = append(j.events, kept)
-	after := j.afterAppend
 	j.mu.Unlock()
-	if after != nil {
-		after(e)
-	}
 	return nil
 }
 
@@ -337,11 +344,7 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 			out = append(out, e)
 		}
 	}
-	after := j.afterEvents
 	j.mu.Unlock()
-	if after != nil {
-		after()
-	}
 	return out, nil
 }
 
@@ -382,7 +385,6 @@ type fakeWatchStream struct {
 	ack           int
 	lists         int
 	listErrors    []error
-	listBlock     chan struct{}
 	endEmpty      int
 	lose          bool
 	active        int
@@ -417,17 +419,7 @@ func (w *fakeWatch) notify() {
 	w.changed = make(chan struct{})
 }
 
-func (w *fakeWatch) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
-	w.mu.Lock()
-	block := w.stream(q.Resource).listBlock
-	w.mu.Unlock()
-	if block != nil {
-		select {
-		case <-block:
-		case <-ctx.Done():
-			return BuildWatchBatch{}, ctx.Err()
-		}
-	}
+func (w *fakeWatch) ListWatch(_ context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.stream(q.Resource)
@@ -655,11 +647,8 @@ const rigLabel = "example.invalid/run-token"
 
 var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"legion-rt-template-run","labels":{"legion-remote-test/run":"legion-rt-template-run"},
 "annotations":{"theorem.dev/run":"legion-rt-template-run"}},
-"spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[{"name":"claim","env":[{"name":"RT_RUN","value":"legion-rt-template-run"},
-{"name":"RT_CLAIM","value":"out/legion/legion-rt-template-run/one-shot-claim"}]}],
-"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"},{"name":"RT_ONE_SHOT","value":"1"}]}]}}}}`)
-
-var rigArmJob = json.RawMessage(strings.Replace(string(rigNativeJob), `,{"name":"RT_ONE_SHOT","value":"1"}`, "", 1))
+"spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[],
+"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
 
 const (
 	rigWorker       = "dispatch"
@@ -708,8 +697,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	watchClock.MoveAtEachArm(t)
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
-			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
+			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2}.WithDefaults(),
 		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
 		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
 		PublishTargetReports: r.publishTargetReports,
@@ -1005,28 +993,18 @@ func (r *buildRig) armPart() int {
 }
 
 type jobRun struct {
-	objects        map[string][]byte
-	upload         func(BuildPod, string) []byte
-	manifest       func(*buildManifest)
-	manifestBytes  func(buildManifest) []byte
-	end            string
-	afterPublish   func(r *buildRig, job string, m buildManifest)
-	pods           []runPod
-	claim          string
-	workerToken    string
-	workerCluster  string
-	foreign        func(buildManifest) []byte
-	message        func(string) string
-	otherContainer bool
+	objects       map[string][]byte
+	upload        func() []byte
+	manifest      func(*buildManifest)
+	manifestBytes func(buildManifest) []byte
+	end           string
+	afterPublish  func(r *buildRig, job string, m buildManifest)
+	pods          []runPod
+	workerCluster string
 }
 
 type runPod struct {
-	name, owner                         string
-	hidden, endHidden, fails, publishes bool
-}
-
-func rigPodProofEnv(pod BuildPod, workerUID string) []string {
-	return []string{"PROOF_POD_NAME=" + pod.Name, "PROOF_POD_UID=" + pod.UID, "PROOF_JOB_UID=" + workerUID}
+	fails, succeeds bool
 }
 
 func (r *buildRig) admit(name string) {
@@ -1073,51 +1051,27 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 		cluster = rigWorker
 	}
 	token := r.token(name)
-	workerToken := run.workerToken
-	if workerToken == "" {
-		workerToken = token
-	}
 	workerUID := "uid-worker-" + name
 	worker, watched := r.tester.Workers[cluster].(*fakeWatch)
 	if !watched {
 		worker = newFakeWatch()
 	}
-	worker.send(BuildWatchJobs, BuildWatchObject{Token: workerToken, Job: &BuildJob{Name: jobName, UID: workerUID, Labels: map[string]string{rigLabel: workerToken}}}, false)
+	worker.send(BuildWatchJobs, BuildWatchObject{Token: token, Job: &BuildJob{Name: jobName, UID: workerUID, Labels: map[string]string{rigLabel: token}}}, false)
 	pods := run.pods
 	if len(pods) == 0 {
-		pods = []runPod{{publishes: true}}
+		pods = []runPod{{succeeds: true}}
 	}
 	observed := make([]BuildPod, len(pods))
-	var publisher BuildPod
-	for i, pod := range pods {
-		p := BuildPod{Name: pod.name, OwnerUID: pod.owner, Phase: "Running"}
-		if p.Name == "" {
-			p.Name = fmt.Sprintf("%s-pod-%d", name, i+1)
-		}
+	for i := range pods {
+		p := BuildPod{Name: fmt.Sprintf("%s-pod-%d", name, i+1), OwnerUID: workerUID, Phase: "Running"}
 		p.UID = "uid-" + p.Name
-		if p.OwnerUID == "" {
-			p.OwnerUID = workerUID
-		}
-		if pod.publishes {
-			publisher = p
-		}
 		observed[i] = p
-		if !pod.hidden {
-			worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
-		}
+		worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
 	}
-	arch := r.jobEvent(name, BuildJobIntent).Arch
-	if claim := run.claim; claim != "-" && arch != BuildArchArm {
-		if claim == "" {
-			claim = publisher.Name
-		}
-		r.bkt.write(r.tester.Settings.object(name, "one-shot-claim"), []byte(claim+" 2026-12-25T12:00:00Z"))
-	}
-	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256,
-		Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID}
+	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
 	var data []byte
 	if run.upload != nil {
-		data = run.upload(publisher, workerUID)
+		data = run.upload()
 	} else {
 		for _, objName := range slices.Sorted(maps.Keys(run.objects)) {
 			obj := run.objects[objName]
@@ -1132,16 +1086,12 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 			data = run.manifestBytes(m)
 		}
 	}
-	digest := sha256Hex(data)
-	if run.foreign != nil {
-		data = run.foreign(m)
-	}
 	r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), data)
 	if run.afterPublish != nil {
 		run.afterPublish(r, name, m)
 	}
 	for i, pod := range pods {
-		if pod.hidden || pod.endHidden || (!pod.publishes && !pod.fails) {
+		if !pod.fails && !pod.succeeds {
 			continue
 		}
 		p := observed[i]
@@ -1150,18 +1100,14 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 			p.Ended = []BuildContainerEnd{{Name: "test", ExitCode: 137}}
 		} else {
 			p.Phase = "Succeeded"
-			message := "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + digest + "\nLEGION_REMOTE_TEST_DISPATCHED=1\n"
-			if run.otherContainer {
-				p.Ended = append(p.Ended, BuildContainerEnd{Name: "sidecar", Message: message})
-			}
-			if run.message != nil {
-				message = run.message(message)
-			}
-			p.Ended = append(p.Ended, BuildContainerEnd{Name: "test", Message: message})
+			p.Ended = []BuildContainerEnd{{Name: "test", Message: rigTestEnd}}
 		}
 		worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
 	}
 }
+
+// rigTestEnd is the termination message that the launcher gives a test container that exited 0.
+const rigTestEnd = "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_DISPATCHED=1\n"
 
 func (r *buildRig) requireWorkerWitness(run string) {
 	r.t.Helper()
@@ -1172,20 +1118,15 @@ func (r *buildRig) requireWorkerWitness(run string) {
 	}
 	if end.Worker != rigWorker || end.Pod == nil || end.Pod.Name != run+"-pod-1" || end.Pod.UID != "uid-"+end.Pod.Name ||
 		end.Pod.OwnerUID != job.UID || end.Pod.Phase != "Succeeded" || len(end.Pod.Ended) != 1 || end.Pod.Ended[0].Name != "test" ||
-		!strings.Contains(end.Pod.Ended[0].Message, "LEGION_REMOTE_TEST_MANIFEST_SHA256=") {
+		end.Pod.Ended[0].Message != rigTestEnd {
 		r.t.Fatalf("worker pod of %s: end %+v", run, end.Pod)
 	}
 }
 
 func (r *buildRig) publishedEnd(run, phase string) BuildPod {
-	r.t.Helper()
-	object, found, err := r.bkt.Read(r.t.Context(), r.tester.Settings.object(run, BuildManifestObject), 0, maxBuildManifestBytes)
-	if err != nil || !found {
-		r.t.Fatalf("manifest of %s: present = %t, error = %v", run, found, err)
-	}
 	name := run + "-pod-1"
 	return BuildPod{Name: name, UID: "uid-" + name, OwnerUID: "uid-worker-" + run, Phase: phase,
-		Ended: []BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(object.Data) + "\n"}}}
+		Ended: []BuildContainerEnd{{Name: "test", Message: rigTestEnd}}}
 }
 
 func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
@@ -1334,15 +1275,6 @@ func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 	return r.read()
 }
 
-func (r *buildRig) atReadAgain(read BuildRead) BuildRead {
-	r.t.Helper()
-	if read.State != BuildPending || read.ReadAgainAt.IsZero() {
-		return read
-	}
-	r.now = read.ReadAgainAt
-	return r.read()
-}
-
 func wantNoResult(t *testing.T, read BuildRead, reason string) {
 	t.Helper()
 	if read.State != BuildNoResult {
@@ -1359,39 +1291,6 @@ func mustJSON(v any) []byte {
 		panic(err)
 	}
 	return data
-}
-
-func TestBuildWaitsForTheSuccessfulReplacementPod(t *testing.T) {
-	t.Parallel()
-	r := newBuildRig(t)
-	arm := r.armPart()
-	parts := r.toParts(jobRun{})
-	for i, part := range parts {
-		run := jobRun{objects: r.partObjects(i+1, 0, nil)}
-		if i+1 == arm {
-			run.pods = []runPod{{fails: true}, {publishes: true, endHidden: true}}
-		}
-		r.run(part, run)
-	}
-	read := r.read()
-	if want := r.now.Add(-time.Second).Add(r.tester.Settings.EndGrace); read.State != BuildPending || len(r.jr.kinds(BuildJobLost)) != 0 || !read.ReadAgainAt.Equal(want) {
-		t.Fatalf("while the replacement's end is in flight: state %v, reason %q, read again at %v; want pending until %v", read.State, read.Reason, read.ReadAgainAt, want)
-	}
-	reads := r.mgr.managerReads()
-	if read := r.read(); read.State != BuildPending || r.mgr.managerReads() != reads {
-		t.Fatalf("a read with no change: state %v, %d manager reads; want pending and none", read.State, r.mgr.managerReads()-reads)
-	}
-	part := parts[arm-1]
-	object, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(part, BuildManifestObject), 0, maxBuildManifestBytes)
-	if err != nil || !found {
-		t.Fatalf("replacement's manifest: present = %t, error = %v", found, err)
-	}
-	pod := BuildPod{Name: part + "-pod-2", UID: "uid-" + part + "-pod-2", OwnerUID: "uid-worker-" + part, Phase: "Succeeded",
-		Ended: []BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(object.Data) + "\n"}}}
-	r.workers.send(BuildWatchPods, BuildWatchObject{Token: r.token(part), Pod: &pod}, false)
-	if read := r.read(); read.State != BuildPassed {
-		t.Fatalf("after the replacement's end was saved: state %v, reason %q; want passed", read.State, read.Reason)
-	}
 }
 
 func TestBuildAdmissionBindsTheWorker(t *testing.T) {
@@ -1427,5 +1326,362 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 				t.Fatalf("Workload with no worker gave state %v and admission events %v", read.State, r.jr.kinds(BuildJobAdmitted))
 			}
 		})
+	}
+}
+
+func activeBuildParts(r *buildRig) int {
+	r.t.Helper()
+	n := 0
+	for _, e := range r.jr.kinds(BuildJobIntent) {
+		if e.Role != BuildRolePart {
+			continue
+		}
+		if j, found, err := r.mgr.GetJob(r.t.Context(), r.jobName(e.Job)); err != nil {
+			r.t.Fatal(err)
+		} else if found && !j.Complete && !j.Failed {
+			n++
+		}
+	}
+	return n
+}
+
+func withBuildCap(r *buildRig, parts, running int) {
+	r.t.Helper()
+	settings := r.tester.Settings
+	settings.Parts = parts
+	settings = withRemoteExecution(r.t, settings, running)
+	if err := settings.Validate(); err != nil {
+		r.t.Fatal(err)
+	}
+	r.restart(func(t *BuildTester) { t.Settings = settings })
+}
+
+// TestBuildRunsAtMostMaxRunningPartsAtOnce: with remote execution, a run of 4 native parts and an
+// Arm part under a cap of 2 has at most 2 part Jobs created and not ended after each read, sends
+// the rest in the plan's order as they end, and holds the same parts back across a restart.
+func TestBuildRunsAtMostMaxRunningPartsAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 4, 2)
+	r.targets = append(r.targets, buildTarget{Label: "//c:c_test", Test: true}, buildTarget{Label: "//d:d_test", Test: true})
+	arm := r.armPart()
+	sent := func() []int {
+		var parts []int
+		for _, name := range r.jobsOf(BuildRolePart) {
+			parts = append(parts, r.jobEvent(name, BuildJobIntent).Part)
+		}
+		return parts
+	}
+	read := func(want ...int) {
+		t.Helper()
+		if read := r.read(); read.State != BuildPending {
+			t.Fatalf("state %v (%s), want pending", read.State, read.Reason)
+		}
+		if got := sent(); !slices.Equal(got, want) {
+			t.Fatalf("the run sent parts %v, want %v", got, want)
+		}
+		if n := activeBuildParts(r); n > 2 {
+			t.Fatalf("%d part Jobs are created and not ended, want at most 2", n)
+		}
+	}
+	finish := func(part int) {
+		t.Helper()
+		for _, name := range r.jobsOf(BuildRolePart) {
+			if r.jobEvent(name, BuildJobIntent).Part == part {
+				r.run(name, jobRun{objects: r.partObjects(part, 0, nil)})
+				return
+			}
+		}
+		t.Fatalf("no Job of part %d", part)
+	}
+	read()
+	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	read(1, 2)
+	read(1, 2)
+	r.restart(nil)
+	read(1, 2)
+	finish(1)
+	r.restart(nil)
+	read(1, 2, 3)
+	finish(2)
+	finish(3)
+	read(1, 2, 3, 4, arm)
+	finish(4)
+	read(1, 2, 3, 4, arm)
+	finish(arm)
+	if read := r.read(); read.State != BuildPassed {
+		t.Fatalf("after every part ended: state %v (%s), want passed", read.State, read.Reason)
+	}
+}
+
+// TestBuildCapsThePartJobsOfEveryStagingTogether: the cap counts the tester's part Jobs of every
+// run. A second staging's run, whose plan ends while the first run's parts fill the cap, sends no
+// part until one of them ends, also across a restart, and then sends one part per freed slot.
+// A plan Job takes no slot.
+func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 2, 2)
+	first, firstPush := r.s, r.push
+	second := r.s
+	second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+	secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+	on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+	read := func(s Staging, push StagingPush, parts int) BuildRead {
+		t.Helper()
+		on(s, push)
+		read := r.read()
+		if got := len(r.jobsOf(BuildRolePart)); got != parts {
+			t.Fatalf("staging %s: %d part Jobs after the read (state %v, %s), want %d", s.ID, got, read.State, read.Reason, parts)
+		}
+		if n := activeBuildParts(r); n > 2 {
+			t.Fatalf("%d part Jobs of the two stagings are created and not ended, want at most 2", n)
+		}
+		return read
+	}
+	runPlan := func(s Staging, push StagingPush) {
+		t.Helper()
+		on(s, push)
+		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	}
+	runPart := func(s Staging, push StagingPush, i int) {
+		t.Helper()
+		on(s, push)
+		r.run(r.jobsOf(BuildRolePart)[i-1], jobRun{objects: r.partObjects(i, 0, nil)})
+	}
+	read(first, firstPush, 0)
+	read(second, secondPush, 0)
+	runPlan(first, firstPush)
+	read(first, firstPush, 2)
+	runPlan(second, secondPush)
+	if got := read(second, secondPush, 0); got.State != BuildPending {
+		t.Fatalf("a run held by the cap: state %v (%s), want pending", got.State, got.Reason)
+	}
+	read(second, secondPush, 0)
+	runPart(first, firstPush, 1)
+	read(second, secondPush, 1)
+	r.restart(nil)
+	read(second, secondPush, 1)
+	read(first, firstPush, 2)
+	runPart(first, firstPush, 2)
+	if got := read(first, firstPush, 2); got.State != BuildPassed {
+		t.Fatalf("the first run after its parts ended: state %v (%s), want passed", got.State, got.Reason)
+	}
+	read(second, secondPush, 2)
+	runPart(second, secondPush, 1)
+	runPart(second, secondPush, 2)
+	if got := read(second, secondPush, 2); got.State != BuildPassed {
+		t.Fatalf("the second run after its parts ended: state %v (%s), want passed", got.State, got.Reason)
+	}
+}
+
+// TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads: a run that the cap holds back reads its plan
+// again when a slot frees, here end_grace and more after its plan Job ended. A refused read of the
+// plan there loses the run only end_grace after the first refused read since the last good one.
+// After one refused read the next read sends the part, and a bucket that never answers still loses
+// the run, at that limit.
+func TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the bucket refuses the read")
+	for _, answers := range []bool{true, false} {
+		name := map[bool]string{true: "one_refused_read", false: "the_bucket_never_answers"}[answers]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			withBuildCap(r, 2, 2)
+			first, firstPush := r.s, r.push
+			second := r.s
+			second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+			secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+			on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+			r.read()
+			on(second, secondPush)
+			r.read()
+			on(first, firstPush)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			r.read()
+			on(second, secondPush)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			if got := r.read(); got.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+				t.Fatalf("setup: the second run is not held: state %v (%s), %d parts", got.State, got.Reason, len(r.jobsOf(BuildRolePart)))
+			}
+			r.now = r.now.Add(r.tester.Settings.EndGrace + 5*time.Minute)
+			on(first, firstPush)
+			r.run(r.jobsOf(BuildRolePart)[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			on(second, secondPush)
+			r.bkt.refuse(refused, "")
+			refusedAt := r.now
+			limit := refusedAt.Add(r.tester.Settings.EndGrace)
+			for _, at := range []time.Time{refusedAt, limit.Add(-time.Second)} {
+				if read, err := r.tester.Read(t.Context(), second, secondPush, at); !errors.Is(err, refused) {
+					t.Fatalf("a read of the held run's plan at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+				}
+				if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
+					t.Fatalf("a refused read at %v lost the held run: %+v", at, lost)
+				}
+				if answers {
+					break
+				}
+			}
+			if answers {
+				r.bkt.refuse(nil, "")
+				if read, err := r.tester.Read(t.Context(), second, secondPush, refusedAt.Add(time.Minute)); err != nil || read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 1 {
+					t.Fatalf("the read after one refused read: state %v (%s), err %v, %d parts; want the held part sent", read.State, read.Reason, err, len(r.jobsOf(BuildRolePart)))
+				}
+				return
+			}
+			read, err := r.tester.Read(t.Context(), second, secondPush, limit)
+			if err != nil {
+				t.Fatalf("read at the limit %v: %v", limit, err)
+			}
+			wantNoResult(t, read, refused.Error())
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
+				t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
+			}
+		})
+	}
+}
+
+func anotherBuildProcess(t *BuildTester) *BuildTester {
+	return &BuildTester{Settings: t.Settings, Manager: t.Manager, Workers: t.Workers, Bucket: t.Bucket,
+		Journal: t.Journal, Log: t.Log, Clock: t.Clock, PublishTargetReports: t.PublishTargetReports, MainRunsAt: t.MainRunsAt}
+}
+
+type meetingManager struct {
+	BuildManager
+	mu     sync.Mutex
+	counts int
+	both   chan struct{}
+}
+
+func (m *meetingManager) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
+	listed, err := m.BuildManager.ListWatch(ctx, q)
+	m.mu.Lock()
+	if m.counts++; m.counts == 2 {
+		close(m.both)
+	}
+	m.mu.Unlock()
+	select {
+	case <-m.both:
+	case <-time.After(time.Second):
+	case <-ctx.Done():
+	}
+	return listed, err
+}
+
+// TestBuildTwoProcessesKeepOneCap: two runs whose plans ended read at the same time under
+// max_running_parts 2, in one process and in two processes that share the journal and the
+// manager. Each count of the running part Jobs waits for the other count for up to a second. The
+// two runs together create at most 2 part Jobs either way.
+func TestBuildTwoProcessesKeepOneCap(t *testing.T) {
+	t.Parallel()
+	for _, processes := range []int{1, 2} {
+		t.Run(map[int]string{1: "one_process", 2: "two_processes"}[processes], func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			withBuildCap(r, 2, 2)
+			second := r.s
+			second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+			runs := []struct {
+				s    Staging
+				push StagingPush
+			}{{r.s, r.push}, {second, StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}}}
+			for _, run := range runs {
+				r.s, r.push = run.s, run.push
+				r.read()
+				r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			}
+			testers := []*BuildTester{anotherBuildProcess(r.tester)}
+			testers[0].Manager = &meetingManager{BuildManager: r.tester.Manager, both: make(chan struct{})}
+			testers = append(testers, testers[0])
+			if processes == 2 {
+				testers[1] = anotherBuildProcess(testers[0])
+			}
+			at := r.now.Add(time.Second)
+			var wg sync.WaitGroup
+			for i, run := range runs {
+				wg.Go(func() {
+					if read, err := testers[i].Read(t.Context(), run.s, run.push, at); err != nil || read.State != BuildPending {
+						t.Errorf("run %d: state %v (%s), err %v; want pending", i+1, read.State, read.Reason, err)
+					}
+				})
+			}
+			wg.Wait()
+			total := 0
+			for _, run := range runs {
+				r.s, r.push = run.s, run.push
+				total += len(r.jobsOf(BuildRolePart))
+			}
+			if total > 2 {
+				t.Fatalf("%d part Jobs of the two runs, want at most 2 under max_running_parts 2", total)
+			}
+			if n := activeBuildParts(r); n != total {
+				t.Fatalf("%d part Jobs run on the manager, want the %d that the journal holds", n, total)
+			}
+		})
+	}
+}
+
+type slowPlanBucket struct {
+	BuildBucket
+	once   sync.Once
+	during func()
+}
+
+func (b *slowPlanBucket) Read(ctx context.Context, object string, generation, limit int64) ([]byte, bool, error) {
+	b.once.Do(b.during)
+	return b.BuildBucket.Read(ctx, object, generation, limit)
+}
+
+// TestBuildSendsNoPartForARunDecidedDuringItsPlanRead: under max_running_parts 1, one process reads
+// the plan of a run whose first part ended. While that read waits, another process loses the run
+// and records its result. The read then answers well, and the first process creates no part Job
+// for the run that has its result.
+func TestBuildSendsNoPartForARunDecidedDuringItsPlanRead(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 2, 1)
+	r.read()
+	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.read()
+	parts := r.jobsOf(BuildRolePart)
+	if len(parts) != 1 {
+		t.Fatalf("setup: %d parts sent under a cap of 1", len(parts))
+	}
+	r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
+	slow, other := anotherBuildProcess(r.tester), anotherBuildProcess(r.tester)
+	at := r.now.Add(time.Second)
+	var decided BuildRead
+	slow.Bucket = &slowPlanBucket{BuildBucket: r.tester.Bucket, during: func() {
+		if err := other.append(t.Context(), r.s, r.push.N, BuildEvent{Kind: BuildJobLost, Job: parts[0], Reason: "the other process saw the Job lost", At: at}); err != nil {
+			t.Error(err)
+			return
+		}
+		for range 5 {
+			read, err := other.Read(t.Context(), r.s, r.push, at.Add(StagingInterval))
+			if err != nil {
+				t.Errorf("the other process's read: %v", err)
+				return
+			}
+			if decided = read; read.State != BuildPending {
+				break
+			}
+		}
+		if err := other.recordBuildResult(t.Context(), r.s, r.push.N, decided.forDecision(), at.Add(StagingInterval), false); err != nil {
+			t.Errorf("the other process's record: %v", err)
+		}
+	}}
+	read, err := slow.Read(t.Context(), r.s, r.push, at)
+	if err != nil {
+		t.Fatalf("the slow process's read: %v", err)
+	}
+	if decided.State != BuildNoResult {
+		t.Fatalf("setup: the other process decided %v (%s), want no result", decided.State, decided.Reason)
+	}
+	if late := slices.DeleteFunc(r.jobsOf(BuildRolePart), func(n string) bool { return slices.Contains(parts, n) }); len(late) != 0 {
+		t.Fatalf("the slow process (state %v, moved %v) created part Jobs %v for a run that has its result", read.State, read.Moved, late)
+	}
+	if next, err := slow.Read(t.Context(), r.s, r.push, at.Add(StagingInterval)); err != nil || next.State != BuildNoResult || !next.Replayed {
+		t.Fatalf("the slow process's next read: state %v (%s), replayed %v, err %v; want the recorded result", next.State, next.Reason, next.Replayed, err)
 	}
 }

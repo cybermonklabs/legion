@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,6 +35,8 @@ type taskLaunchSpec struct {
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
+	Way                 *agentWay
+	Worker              claim.Token
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -42,11 +45,25 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
-	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
 }
 
 func (task taskLaunchSpec) usesTaskWorktree() bool {
-	return task.Placement.Workspace == "worktree" && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+	return (task.Placement.Workspace == "worktree" || task.usesMergeCopy()) && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+}
+
+func (task taskLaunchSpec) usesMergeCopy() bool {
+	p := task.Placement
+	return task.mergeCopyAgent() && p.Repository != "" && p.PullRequest > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
+}
+
+func (task taskLaunchSpec) mergeCopyAgent() bool {
+	role, place := taskRuntimeRole(task.Definition.Role), task.Placement.Workspace
+	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside && task.Worker != "" && (place == "" || place == "issue")
+}
+
+func (task taskLaunchSpec) mergeCopy(issue string) string {
+	return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(task.Worker))
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
@@ -54,7 +71,11 @@ func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 	if task.SandboxWorktree != nil {
 		name = *task.SandboxWorktree
 	}
-	if name == "" {
+	switch {
+	case name != "":
+	case task.usesMergeCopy():
+		name = task.mergeCopy(issue)
+	default:
 		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
 	}
 	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
@@ -88,6 +109,18 @@ type undefinedTaskRoleError struct {
 
 func (e undefinedTaskRoleError) Error() string {
 	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
+}
+
+// serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
+// as, where that role's agents get their tasks by command. Every other such role runs on Oh My Pi.
+func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *claimRole) {
+	if resolved.source != stepplan.SourcePlan || serves == "" || s.backendFor == nil {
+		return
+	}
+	resolved.typeServes = serves
+	if backend := s.backendFor(serves); s.runsAgentProgram(c, backend) {
+		resolved.servesAs, resolved.def.Backend = serves, string(backend)
+	}
 }
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
@@ -132,6 +165,15 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 	if resolved.source == stepplan.SourceNone {
 		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
 	}
+	serves := resolved.def.Type.ServesAs()
+	if task.generatedRetro(c.Role) {
+		// The skills of the implementer hold the one that a retro follows.
+		serves = claim.RoleImplementer
+	}
+	if task.Way != nil {
+		s.way = *task.Way
+	}
+	s.serveByCommand(c, serves, &resolved)
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model
 	}

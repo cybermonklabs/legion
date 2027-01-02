@@ -104,7 +104,6 @@
 ["TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesNothing"]	300
 ["TestAnOlderFactOfAnUnrecordedIssueThatIsNoIssueEventStillApplies"]	300
 ["TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild"]	300
-["TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice"]	300
 ["TestAnOwnWriteSaysWhoAsked"]	300
 ["TestAnUnknownAskKindDecodesWithNoKindAndIsReported"]	300
 ["TestAnUnreadableClaimOrTurnIsNoFact"]	300
@@ -134,8 +133,6 @@
 ["TestDecodeOnlyWatchedForeignIssues"]	300
 ["TestDecodeProjectUpdatedRankOrder"]	300
 ["TestDecodeTheListenerWakeReport"]	300
-["TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages"]	300
-["TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCounted"]	300
 ["TestEveryDispatchFactIsReadBackBeforeItApplies"]	300
 ["TestEveryDispatchReadDecodesEachPriorityField"]	300
 ["TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound"]	300

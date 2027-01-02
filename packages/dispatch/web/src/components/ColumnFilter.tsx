@@ -5,6 +5,7 @@ import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
+import { RangeFilter } from "./RangeFilter";
 
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
@@ -32,6 +33,17 @@ export function ColumnFilter<TData>({
   const meta = column.columnDef.meta;
   const name = String(column.columnDef.header);
   const named = `Filter ${name}${waits === undefined ? "" : ` ${waits}`}`;
+  if (meta?.range) {
+    return (
+      <RangeFilter
+        column={column}
+        label={named}
+        onOpenChange={onOpenChange}
+        open={open}
+        size={size}
+      />
+    );
+  }
   if (meta?.text) {
     const value = (column.getFilterValue() as string | undefined) ?? "";
     return (
@@ -102,9 +114,8 @@ export function ColumnFilter<TData>({
       options={options}
       searchLabel={`Search ${name}`}
       selected={picks}
-      size={size}
       triggerAriaLabel={picks.length === 0 ? named : `${named}: ${picks.length} picked`}
-      triggerGlyph={{ icon: "funnel", tinted: picks.length > 0 }}
+      triggerGlyph={{ icon: "funnel", size, tinted: picks.length > 0 }}
     />
   );
 }

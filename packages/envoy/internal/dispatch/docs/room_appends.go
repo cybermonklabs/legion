@@ -46,22 +46,6 @@ type BrowserUpdate struct {
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
 
-type parkedEntryKey struct{}
-
-type carriedEntry struct {
-	admission      *schemaAdmission
-	othersMeasured int64
-	credit         *UpdateCredit
-}
-
-func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
-	entry, carried := ctx.Value(parkedEntryKey{}).(*carriedEntry)
-	if !carried {
-		return BrowserUpdate{Update: update}
-	}
-	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
-}
-
 func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
 	var scratch [4]*schemaAdmission
 	checked := scratch[:0]
@@ -83,9 +67,6 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 		}
 		checked = append(checked, admission)
 		return nil
-	}
-	if parked, ok := ctx.Value(parkedEntryKey{}).(*carriedEntry); ok {
-		return check(parked.admission)
 	}
 	var instance *roomInstance
 	for _, update := range updates {
@@ -165,7 +146,7 @@ func (tx *countedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	if flush != nil {
-		flush.service.awaitStoreDelay(ctx)
+		flush.service.safeDeleteHooks.AwaitStoreDelay(ctx, flush.service.clock)
 	}
 	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
@@ -465,10 +446,4 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	}
 	class.instance.unlistUnstored(class)
 	class.credit.landed()
-}
-
-func (s *Service) awaitStoreDelay(ctx context.Context) {
-	if delay := s.safeDeleteHooks.StoreDelay(); delay > 0 {
-		_ = s.clock.Sleep(ctx, delay)
-	}
 }

@@ -40,7 +40,7 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 	var asked atomic.Int64
 	pool := isolatedOutboxPool(t)
 	w := bootRuntimeOn(t, pool, func(rw http.ResponseWriter, r *http.Request) {
-		if serveFixtureRankOrder(t, rw, r, "CAPTURE", committed) {
+		if serveRankOrder(t, rw, r, dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: append([]string{}, committed...)}) {
 			asked.Add(1)
 			return
 		}
@@ -187,15 +187,13 @@ func startingLine(t *testing.T, w *workflowRuntime) []string {
 	return keys
 }
 
-func serveFixtureRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, project string, keys []string) bool {
-	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+project+"/rank-order" {
+func serveRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, order dispatch.RankOrder) bool {
+	t.Helper()
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/"+order.Project+"/rank-order" {
 		return false
 	}
-	if keys == nil {
-		keys = []string{}
-	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(dispatch.RankOrder{Project: project, Revision: 1, Keys: keys}); err != nil && !clientGone(r, err) {
+	if err := json.NewEncoder(w).Encode(order); err != nil && !clientGone(r, err) {
 		t.Errorf("write the committed order: %v", err)
 	}
 	return true

@@ -34,17 +34,6 @@ type taskNoticeRevision struct {
 	commit string
 }
 
-type taskNoticeCIFailure struct {
-	source     string
-	repository string
-	head       string
-	check      string
-}
-
-func ciFailureNoticeKey(f TaskCIFailure) taskNoticeCIFailure {
-	return taskNoticeCIFailure{f.Source, f.Repository, f.Head, f.Check}
-}
-
 type taskNoticeChange struct {
 	input   *TaskAttempt
 	commit  string
@@ -58,7 +47,7 @@ type TaskNoticeBasis struct {
 	attempts map[string]taskNoticeAttempt
 	attested map[taskNoticeRevision]bool
 	failing  map[string]bool
-	ci       map[taskNoticeCIFailure]bool
+	ciFixes  map[string]bool
 	defects  map[TaskDefect]bool
 }
 
@@ -67,7 +56,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		attempts: make(map[string]taskNoticeAttempt, len(w.Attempts)),
 		attested: make(map[taskNoticeRevision]bool),
 		failing:  make(map[string]bool),
-		ci:       make(map[taskNoticeCIFailure]bool, len(w.CIFailures)),
+		ciFixes:  make(map[string]bool, len(w.CIFailures)),
 		defects:  make(map[TaskDefect]bool, len(w.Defects)),
 	}
 	for _, defect := range w.Defects {
@@ -84,7 +73,9 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		}
 	}
 	for _, failure := range w.CIFailures {
-		basis.ci[ciFailureNoticeKey(failure)] = true
+		if failure.Fix != "" {
+			basis.ciFixes[failure.Fix] = true
+		}
 	}
 	for _, change := range w.taskAttestations(basis.failing) {
 		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
@@ -176,13 +167,21 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 			changes = append(changes, taskNoticeChange{input: input, commit: input.Report.Commit, receipt: a.Report.ID, change: "failed"})
 		}
 	}
+	notifiedFixes := maps.Clone(before.ciFixes)
 	for _, failure := range w.CIFailures {
 		input := w.Attempt(failure.Source)
-		if before.ci[ciFailureNoticeKey(failure)] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
+		if failure.Fix == "" || notifiedFixes[failure.Fix] || input == nil || input.Report == nil || input.Delivered {
 			continue
 		}
+		notifiedFixes[failure.Fix] = true
 		failed[input.ID] = true
-		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: failure.Fix})
+		// The notice names the fix as active only while it is current: a release can release a fix
+		// in the same write that started it (SettleHeldCI), and the next take then runs it.
+		fix := failure.Fix
+		if attempt := w.Attempt(fix); attempt == nil || !attempt.Current {
+			fix = ""
+		}
+		changes = append(changes, taskNoticeChange{input: input, commit: failure.Head, receipt: input.Report.ID, change: "failed", check: failure.Check, fix: fix})
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -236,7 +235,7 @@ func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFail
 			continue
 		}
 		source := w.Attempt(failure.Source)
-		if source == nil || source.ID != fix.Previous || source.TaskKey != fix.TaskKey {
+		if source == nil || source.TaskKey != fix.TaskKey {
 			continue
 		}
 		pull := w.ReportedPull(source)

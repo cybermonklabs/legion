@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type savedRequest struct {
 	savedAt    time.Time
 	wakeAt     time.Time
 	ownJob     bool
+	passed     bool
 	earlier    bool   // Only of a report: a wait is of the launch that its file names.
 	over       string // Why a wait does not count any more, and empty while it counts.
 	unreadable error
@@ -55,6 +57,10 @@ func (s savedRequest) report() bool {
 func (s savedRequest) wait() bool {
 	_, is := s.request.(launcherwire.SavedWait)
 	return is
+}
+
+func (s savedRequest) of(launch journal.Launch) bool {
+	return s.attempt != "" && s.attempt == launch.Attempt && s.launch == launch.Number
 }
 
 func (s savedRequest) unsent() bool {
@@ -92,6 +98,31 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
 	return unsent, nil
 }
 
+// UnsentWaits names the waits that the agent saved, that have no final answer and that still count now that no agent
+// runs. SendSaved can run beside it. It names none when the journal cannot be read, because SendSaved then sends none.
+func UnsentWaits(settings Settings) (unsent []string, err error) {
+	kept, err := journal.Look(settings.Journal)
+	if OutOfReach(err) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, nil
+	}
+	settings.Log = slog.New(slog.DiscardHandler)
+	r := newRunner(settings, kept)
+	r.programEnded.Store(true)
+	requests, all := r.savedRequests()
+	if !all {
+		return nil, errors.New("the saved waits cannot be read now")
+	}
+	for _, request := range requests {
+		if request.wait() && request.unsent() {
+			unsent = append(unsent, request.key)
+		}
+	}
+	return unsent, nil
+}
+
 // whyOver says why a wait does not count any more, and gives "" while it counts. later are the requests that were
 // saved after it, and launch is the one that the agent has now. What it says is true for one moment, so each user
 // reads the files and asks again when it needs to know.
@@ -104,6 +135,8 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
 		return "its time has passed"
 	case slices.ContainsFunc(later, sameLaunch):
 		return "a later report or wait of its launch is saved"
+	case wait.passed:
+		return "the agent has worked in a later turn"
 	case wait.ownJob && !programRuns:
 		return "the job that it waits for ended with the program of the agent"
 	}
@@ -138,7 +171,7 @@ func savedKeys(directory string) (keys []string, err error) {
 	}
 	for _, name := range names {
 		key, found := strings.CutSuffix(name, launcherwire.SavedRequestSuffix)
-		if found && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
+		if found && name != launcherwire.TaskFile && !strings.HasSuffix(name, launcherwire.SavedAnswerSuffix) {
 			keys = append(keys, key)
 		}
 	}
@@ -167,11 +200,13 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 		}
 		requests = append(requests, request)
 	}
-	var launch journal.Launch
-	if r.journal != nil {
-		launch, _ = r.journal.Launch()
+	state, err := r.taskState()
+	launch, started := taskLaunch(state)
+	if !started {
+		launch = journal.Launch{}
 	}
 	inOrder(requests, launch, !r.programEnded.Load(), time.Now())
+	all = all && !OutOfReach(err)
 	return requests, all
 }
 
@@ -193,6 +228,7 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	case launcherwire.SavedWait:
 		saved.issue, saved.attempt, saved.launch, saved.savedAt = request.Issue, request.Attempt, request.Launch, request.SavedAt
 		saved.number, saved.ownJob = request.Number, request.OwnJob
+		saved.passed = r.journal != nil && r.journal.WorkedSince(key)
 		var body struct {
 			Wait struct {
 				WakeAt time.Time `json:"wake_at"`
@@ -423,26 +459,23 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	return true, dir.Sync()
 }
 
-func (r *runner) earlier(launch journal.Launch, is func(savedRequest) bool) (path string) {
-	requests, _ := r.savedRequests()
-	for _, request := range slices.Backward(requests) {
-		if is(request) && request.attempt == launch.Attempt && request.launch < launch.Number {
-			return request.path
-		}
-	}
-	return ""
-}
-
 func (r *runner) dropSaved() {
+	state, err := r.taskState()
+	if err != nil {
+		return
+	}
+	launch, _ := taskLaunch(state)
+	if launch.Attempt == "" {
+		launch = r.left
+	}
 	requests, _ := r.savedRequests()
-	launch, _ := r.journal.Launch()
 	counts := counted(requests)
 	counts[""] = len(counts) > 0
 	for _, request := range requests {
 		stays := (request.wait() || request.countsNot()) && !counts[request.attempt] &&
 			(launch.Attempt == "" || request.attempt == "" || launch.Attempt == request.attempt)
 		settled := request.answered || request.over != ""
-		if stays || !request.earlier && (!settled || !r.journal.Given(request.key)) {
+		if stays || request.of(launch) || !request.earlier && (!settled || !r.journal.Given(request.key)) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

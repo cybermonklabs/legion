@@ -63,7 +63,7 @@ var (
 		version:     latestVersion,
 		hold:        callerHoldOldSnapshot,
 		absent:      []string{"search_items_kind_written_at"},
-		buildSet:    func(t *testing.T) []pgmigrate.Migration { return migratedTemplates.migrations(t) },
+		buildSet:    callerHeadSetWithAnIndexBuild,
 		matchBlocked: func(rig *callerControlRig, sql string) (int, bool) {
 			trimmed := strings.TrimSpace(sql)
 			for _, migration := range rig.set {
@@ -281,8 +281,9 @@ func callerCancellationBody(t, parent *testing.T, spec callerControlSpec) {
 		}
 	})
 	if spec.head {
-		ladder.migrations = migratedTemplates.migrations
-		ladder.migrateHead = migrateHeadOn
+		ladder.migrateHead = func(ctx context.Context, database *Store) error {
+			return migrateHeadSetOn(ctx, database, func() ([]pgmigrate.Migration, error) { return set, nil })
+		}
 	}
 	ladder.useBaseline = spec.useBaseline
 
@@ -484,6 +485,18 @@ func callerCancellationBody(t, parent *testing.T, spec callerControlSpec) {
 	bodyDone = true
 }
 
+func callerHeadSetWithAnIndexBuild(t *testing.T) []pgmigrate.Migration {
+	t.Helper()
+	own, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"migrations/29991231000001_caller_indexed.up.sql":       {Data: []byte("create table caller_indexed (id int);\n")},
+		"migrations/29991231000002_caller_indexed_build.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists caller_indexed_id on caller_indexed (id);\n")},
+	}, "migrations")
+	if err != nil {
+		t.Fatalf("load the control's own index build: %v", err)
+	}
+	return slices.Concat(migratedTemplates.migrations(t), own)
+}
+
 func callerSyntheticSet(t *testing.T, withBaseline, withChecksumGate bool) []pgmigrate.Migration {
 	t.Helper()
 	gate := fmt.Sprintf("set local lock_timeout = 0; select pg_advisory_xact_lock(%d);\n", callerControlGate)
@@ -628,7 +641,14 @@ func callerCheckCompletion(t *testing.T, rig *callerControlRig, spec callerContr
 		want := make([]int64, 0, len(rig.set))
 		for _, migration := range rig.set {
 			want = append(want, int64(migration.Version))
+			if migration.Baseline != nil {
+				for _, file := range migration.Baseline.Covers {
+					want = append(want, int64(file.Version))
+				}
+			}
 		}
+		slices.Sort(want)
+		want = slices.Compact(want)
 		var versions []int64
 		if err := rig.observer.QueryRow(t.Context(), "select array_agg(version order by version) from schema_migrations").Scan(&versions); err != nil || !slices.Equal(versions, want) {
 			t.Fatalf("committed versions are %v, want %v with no later records: %v", versions, want, err)

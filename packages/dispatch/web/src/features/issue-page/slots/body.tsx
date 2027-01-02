@@ -1,3 +1,4 @@
+import { ButtonLink } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -11,15 +12,10 @@ import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
-import {
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../../theme/shell-classes";
+import { focusIsLoose } from "../../../lib/roving";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
-import { focusIsLoose } from "../../shell/roving";
 import {
   type AddressFallback,
   landingPath,
@@ -36,7 +32,7 @@ import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
-import { KEY_REPORTS } from "../page-structure";
+import { KEY_REPORTS, STAGE_COLUMN } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { ContinuedRedirect, useFollowingReaderActs } from "../reader-acts";
@@ -133,7 +129,7 @@ export function BodySlot({
     <NoTooltips>
       {}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
+        className={`${STAGE_COLUMN} flex flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto`}
         data-issue-body=""
         ref={box}
       >
@@ -282,12 +278,11 @@ function NotFoundLine({
         {heading}
       </h2>
       <p className={textSecondaryOnCanvas}>{`${line.before}${issueKey}${line.after}`}</p>
-      <Link
-        className={`mt-4 inline-block rounded-lg px-3 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        to={presetPath(issueKey, "conversation")}
-      >
-        {`${ADDRESS_FALLBACK_WORDS.back.before}${issueKey}${ADDRESS_FALLBACK_WORDS.back.after}`}
-      </Link>
+      <div className="mt-4 flex">
+        <ButtonLink render={<Link to={presetPath(issueKey, "conversation")} />} variant="primary">
+          {`${ADDRESS_FALLBACK_WORDS.back.before}${issueKey}${ADDRESS_FALLBACK_WORDS.back.after}`}
+        </ButtonLink>
+      </div>
     </section>
   );
 }

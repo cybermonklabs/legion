@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -214,7 +215,7 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 	if epoch != r.place.epoch {
 		r.place = meaningPrewarmPlace{epoch: epoch, relations: map[uint32]meaningRelationPlace{}, rows: map[meaningRowsKey]meaningRowsPlace{}}
 	}
-	indexes, err := store.ReadMeaningVectorIndexes(bounded, database.Pool, nil)
+	indexes, err := store.ReadMeaningVectorIndexes(bounded, database.Pool)
 	if err != nil {
 		if bounded.Err() == nil {
 			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
@@ -241,7 +242,7 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 			return reads
 		}
 	}
-	var sessions sync.WaitGroup
+	var sessions duty.Work
 	for i := range reads {
 		sessions.Go(func() { reads[i] = pass.session(bounded, database, i) })
 	}

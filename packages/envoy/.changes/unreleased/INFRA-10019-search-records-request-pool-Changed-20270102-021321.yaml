@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The search records (`GET /api/v2/search-records`) run on the server's request pool. The server's rule of a record is its row policy's: once any project is private, no reader gets a record whose filter names a project that does not exist, and a reader who does not see every project gets no record of another agent whose project, when the record was stored, the reader does not see (every project, for an agent not recorded by then).
+time: 2027-01-02T02:13:21Z
+custom:
+  Issue: INFRA-10019

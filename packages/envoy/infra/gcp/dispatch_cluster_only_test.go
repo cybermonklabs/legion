@@ -138,6 +138,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"iapAudience", func(a *gcp.DispatchArgs) { a.IapAudience = pulumi.String(dispatchIAPAudience) }},
 		{"loadBalancerSourceRanges", func(a *gcp.DispatchArgs) { a.LoadBalancerSourceRanges = dispatchLoadBalancerRanges }},
 		{"networkEndpointGroupName", func(a *gcp.DispatchArgs) { a.NetworkEndpointGroupName = dispatchNEGName }},
+		{"signInFrontend", func(a *gcp.DispatchArgs) { a.SignInFrontend = signInFrontendInput() }},
 		{"envoyImage", func(a *gcp.DispatchArgs) { a.EnvoyImage = dispatchEnvoyImage }},
 		{"cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = dispatchProxyImage }},
 		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
@@ -149,6 +150,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
+		{"mergeBotProfiles", func(a *gcp.DispatchArgs) { a.MergeBotProfiles = map[string]string{"owner-a/repo-a": "OWNER_A_BOT"} }},
 		{"mergeWindowCIGateRepos", func(a *gcp.DispatchArgs) { a.MergeWindowCIGateRepos = []string{"owner-a/repo-a"} }},
 		{"mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
@@ -157,6 +159,8 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{"nats://one.example:4222"} }},
 		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
 		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
+		{"sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = "listener" }},
+		{"dispatchEndpoints", func(a *gcp.DispatchArgs) { a.DispatchEndpoints = true }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},

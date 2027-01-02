@@ -404,8 +404,9 @@ func TestIssueTreeReadsADeferredDocumentAtItsLastIndexedVersionAndRefusesOneWith
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		apitest.RequireRefusedNaming(t, fmt.Sprintf("a document with no index, trees=%v", trees), response,
-			http.StatusConflict, "BLOCK_INDEX_OWED")
+		t.Run(fmt.Sprintf("a document with no index, trees=%v", trees), func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, "BLOCK_INDEX_OWED")
+		})
 		if got, want := response.Header().Get("Retry-After"), strconv.Itoa(core.BlockIndexOwedRetryAfter); got != want {
 			t.Errorf("a document with no index, trees=%v: Retry-After = %q, want %q", trees, got, want)
 		}
@@ -444,11 +445,11 @@ func TestIssueTreeContainerPlacementUsesTheIndexedDocumentRevision(t *testing.T)
 	}
 	whole := apitest.StoredBlockText(t, database, issue.PrimaryArtifactID, "quoted")
 	apitest.SeedExec(t, database, "store a container revision beyond the tree's indexed stamp", `
-		insert into document_block_texts (artifact_id,block_id,version,text) values ($1::uuid,$2,2,$3)`,
+		insert into document_block_texts (artifact_id,block_id,version,kept_text) values ($1::uuid,$2,2,$3)`,
 		issue.PrimaryArtifactID, holder, "````\n  "+whole+"\n````")
 	apitest.RequireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
 	documentRef := apitest.QmArtifactRefKey(t, database, issue.PrimaryArtifactID)
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 		"on": "dispatch://" + documentRef + "#b-quoted", "kind": "pre-mortem",
 	}, "alice")
 	apitest.RequireTaken(t, "invoke a lens under the quoted requirement", invoked, http.StatusCreated)

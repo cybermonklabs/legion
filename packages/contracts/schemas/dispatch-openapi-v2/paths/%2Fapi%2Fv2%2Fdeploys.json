@@ -358,6 +358,7 @@
       "DEPLOY_RECEIPT_CONFLICT": 409,
       "DEPLOY_RECEIPT_FORBIDDEN": 403,
       "DEPLOY_RECEIPT_INVALID": 400,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -391,7 +392,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "deployment"
   }

@@ -107,6 +107,9 @@ func ArchitectStartTask(start ArchitectStart) string {
 	switch {
 	case reopened:
 		fmt.Fprintf(&task, "%s is open again. Record the next change on this issue and leave completed tasks as they stand.", start.Root.Key)
+		if repo, err := ghrepo.Parse("earlier merge repository", start.Root.NextChangeFollowsRepo); err == nil && start.Root.NextChangeFollows > 0 {
+			fmt.Fprintf(&task, " This change follows the merged pull request <https://github.com/%s/pull/%d>.", repo, start.Root.NextChangeFollows)
+		}
 		if len(start.CarriedRequests) != 0 {
 			task.WriteString(" Read the requested scope on the issue, including any reason the requester recorded for reopening it. The change carries these requests:")
 			task.WriteString(bulleted(reasonLines(start.CarriedRequests)))

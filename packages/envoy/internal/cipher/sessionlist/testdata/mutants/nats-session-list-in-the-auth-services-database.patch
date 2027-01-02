@@ -11,7 +11,7 @@
 +		projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid());
 +		create table if not exists public.session_list_looks (session text primary key, stamp uuid, finished_at timestamptz)`)
 +	fatal(err)
-+	paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
++	paths.lists.Pool, paths.lists.Schema, paths.lists.Writes = st.Pool, "public", nil
  	paths.log()
+ 	watchPathPool(registry, pathPool, login.Pool)
  	provider, err := oauth.New(oauth.Config{
- 		DeviceLifetime:  machineLoginPendingTTL,

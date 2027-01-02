@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"math"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -26,7 +28,7 @@ import (
 
 func GoingAgentReadRoute(pattern string) bool {
 	switch pattern {
-	case "/api/v2/me", "/api/v2/limit-set", "/api/v2/priorities", "/api/v2/agents",
+	case "/api/v2/me", "/api/v2/schema", "/api/v2/priorities", "/api/v2/agents",
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
 		"/api/v2/projects/{key}/architecture",
 		"/api/v2/users", "/api/v2/projects", "/api/v2/projects/{key}/labels",
@@ -223,10 +225,14 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 }
 
 func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCaller, tool, path string) (agentwire.CallAnswer, error) {
-	if tool != agentwire.ReadRoster {
+	switch tool {
+	case agentwire.ReadRoster:
+	case "dispatch_limits":
+		return limitsOfSchema(a.serveReadWithin(ctx, caller, path, math.MaxInt))
+	default:
 		return a.serveRead(ctx, caller, path), nil
 	}
-	listed, answer, err := core.GoingPages(nil, func(row core.AgentResponse) string { return row.SessionID },
+	listed, answer, err := core.GoingPages(url.Values{"sort": {"-last_seen"}}, func(row core.AgentResponse) string { return row.SessionID },
 		func(page url.Values) (agentwire.CallAnswer, error) {
 			return a.serveRead(ctx, caller, path+"?"+page.Encode()), nil
 		})
@@ -236,13 +242,34 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	return Of(a.S).goingRosterTold(ctx, caller.Actor, listed, answer)
 }
 
+func limitsOfSchema(answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
+	if answer.Status != http.StatusOK {
+		return withinCallBody(answer), nil
+	}
+	var schema struct {
+		Limits json.RawMessage `json:"limits"`
+	}
+	if err := json.Unmarshal(answer.Body, &schema); err != nil {
+		return agentwire.CallAnswer{}, fmt.Errorf("read the limits of %d bytes of the schema: %w", len(answer.Body), err)
+	}
+	answer.Body, answer.ETag = schema.Limits, ""
+	return withinCallBody(answer), nil
+}
+
+func withinCallBody(answer agentwire.CallAnswer) agentwire.CallAnswer {
+	if len(answer.Body) > agentwire.CallBodyLimit {
+		answer.Body, answer.Cut = answer.Body[:agentwire.CallBodyLimit], true
+	}
+	return answer
+}
+
 func (a *AgentListener) readPath(ctx context.Context, request agentwire.CallRequest) (string, *apirefusal.AgentRefusal) {
 	var path string
 	switch request.Tool {
 	case "dispatch_whoami":
 		path = "/api/v2/me"
 	case "dispatch_limits":
-		path = "/api/v2/limit-set"
+		path = "/api/v2/schema"
 	case "dispatch_priorities":
 		path = "/api/v2/priorities"
 	case agentwire.ReadRoster:
@@ -313,12 +340,16 @@ func withGoingCaller(ctx context.Context, caller core.ResolvedCaller) context.Co
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller core.ResolvedCaller, path string) agentwire.CallAnswer {
+	return a.serveReadWithin(ctx, caller, path, agentwire.CallBodyLimit)
+}
+
+func (a *AgentListener) serveReadWithin(ctx context.Context, caller core.ResolvedCaller, path string, limit int) agentwire.CallAnswer {
 	ctx = withGoingCaller(core.WithoutAuthTime(ctx), caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.S.Deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
-	out := &goingAgentResponse{header: make(http.Header)}
+	out := &goingAgentResponse{header: make(http.Header), limit: limit}
 	a.S.AgentReads.ServeHTTP(out, req)
 	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
@@ -326,6 +357,7 @@ func (a *AgentListener) serveRead(ctx context.Context, caller core.ResolvedCalle
 
 type goingAgentResponse struct {
 	header http.Header
+	limit  int
 	body   bytes.Buffer
 	status int
 	cut    bool
@@ -343,7 +375,7 @@ func (w *goingAgentResponse) WriteHeader(status int) {
 }
 func (w *goingAgentResponse) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
-	room := agentwire.CallBodyLimit - w.body.Len()
+	room := w.limit - w.body.Len()
 	if len(p) > room {
 		w.cut = true
 	}

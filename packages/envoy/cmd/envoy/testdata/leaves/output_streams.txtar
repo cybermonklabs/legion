@@ -8,33 +8,35 @@ env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 # leaf: mcp serve stderr
 exits 2 $CLI_BINARY mcp serve --clitest-unknown-flag
 ! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy mcp serve was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy mcp serve\n\z'
 exits 2 $CLI_BINARY mcp serve extra
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy mcp serve was not called: 1 problem\n- [^\n]+\n- Allowed flags: [^\n]+\n- Example: envoy mcp serve\n\z'
 
 # leaf: slack-poster serve stderr
 exits 2 $CLI_BINARY slack-poster serve --clitest-unknown-flag
 ! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy slack-poster serve\n\z'
 exits 2 $CLI_BINARY slack-poster serve extra
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- [^\n]+\n- Allowed flags: [^\n]+\n- Example: envoy slack-poster serve\n\z'
 
 exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --clitest-unknown-flag
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack message send was not called: 1 problem\n- [^\n]*clitest-unknown-flag[^\n]*\n- Allowed flags: [^\n]+\n- Example: envoy slack message send [^\n]+\n\z'
 exits 2 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt extra
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack message send was not called: 1 problem\n'
 exits 2 $CLI_BINARY slack message send --message-file body.txt
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack message send was not called: 1 problem\n- required flag\(s\) "channel" not set\n- Allowed flags: [^\n]+\n- Example: envoy slack message send [^\n]+\n\z'
 exits 2 $CLI_BINARY slack message send --channel C00000000
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack message send was not called: 1 problem\n- [^\n]*--message[^\n]*\n'
 exits 2 $CLI_BINARY slack message send --channel=
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack message send was not called: 2 problems\n- [^\n]+\n- [^\n]+\n- Allowed flags: '
 
 fake-idle listener
@@ -46,12 +48,12 @@ fake-idle slack
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage posted.json
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
-! stderr .
+! stderr '(?s).'
 stdout '\A[^\n]+\n\z'
 stdout 'C00000000'
 stdout '1700000000\.000200'
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
-! stderr .
+! stderr '(?s).'
 stdout '\A\{"channel":"C00000000","ts":"1700000000\.000200"[^\n]*\}\n\z'
 fake-idle listener
 

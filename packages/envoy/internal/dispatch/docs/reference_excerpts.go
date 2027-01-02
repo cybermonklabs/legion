@@ -127,6 +127,16 @@ func (s *Service) mostIndexWrites(part indexPart) int {
 	}
 }
 
+// mostIndexMoves is how many blocks a write gives another number before it leaves the index. An edit near the top of a
+// document whose numbers have no gaps gives every block another one. Such a row takes the edit less time than one that
+// it writes whole, so more of them fit into its second.
+func (s *Service) mostIndexMoves(part indexPart) int {
+	if part != indexUnlessMuchChanged {
+		return 0
+	}
+	return s.blockIndexBound * 5 / 2
+}
+
 // documentIndex is what the index of a version changes and states. left says that its blocks wait for
 // the pass.
 type documentIndex struct {
@@ -162,10 +172,10 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 	}
 	index, err := s.indexRenderedVersion(ctx, tx, renderedVersion{
 		artifactID: artifactID, number: version, at: versionAt,
-		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part),
+		markdown: markdown, blocks: rendered.offsets, tree: rendered.tree, settled: settled, mostWrites: s.mostIndexWrites(part), mostMoves: s.mostIndexMoves(part),
 	})
 	if errors.Is(err, refs.ErrTooManyBlockWrites) {
-		return leave(leftMuchChanged, "it changes more blocks and links than a write indexes in its own request")
+		return leave(leftMuchChanged, "it changes or moves more blocks and links than a write indexes in its own request")
 	}
 	return documentIndex{changes: index.changes, stated: index.stated}, err
 }
@@ -262,6 +272,7 @@ type renderedVersion struct {
 	// planned is versionBlocks' answer, for a caller that has read it in the same transaction.
 	planned    *refs.VersionBlocks
 	mostWrites int
+	mostMoves  int
 }
 
 // renderedIndex is what the index of a version changes and states, and the number of rows and links
@@ -288,7 +299,7 @@ func (s *Service) versionBlocks(ctx context.Context, tx pgx.Tx, version rendered
 		ArtifactID: artifactID, Record: record, Number: version.number, At: version.at,
 		Markdown: version.markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites,
+		PublicationSeq: version.publicationSeq, Ages: version.ages, MostWrites: version.mostWrites, MostMoves: version.mostMoves,
 	}, nil
 }
 
@@ -348,7 +359,7 @@ func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.Node) []refs.Pointer 
 	found := pmdoc.BlockPointers(tree)
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
-		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: pointer.Attribute, Target: pointer.Target, Targets: pointer.Targets}
+		pointers[index] = refs.Pointer{Block: pointer.Block, BlockType: pointer.BlockType, Kind: graphstore.SchemaLink(pointer.Attribute), Target: pointer.Target, Targets: pointer.Targets}
 	}
 	return pointers
 }
@@ -693,7 +704,8 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
 		schema := pmdoc.ServedSchema()
-		markdown, blocks, hasState, err := s.indexedRead(ctx, document.FromID)
+		rendered, hasState, err := s.indexedDocument(ctx, document.FromID)
+		markdown, blocks := rendered.markdown, rendered.offsets
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, undeferred, overtaken, ctx.Err()
@@ -735,7 +747,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 		}
 		s.serviceSeams.runAfterExcerptRead(document.FromID)
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, rendered.loaded, schema)
 		if err != nil && ctx.Err() != nil {
 			return documents, false, undeferred, overtaken, ctx.Err()
 		}
@@ -783,7 +795,7 @@ const (
 	excerptOvertaken
 )
 
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, schema pmdoc.Schema) (excerptRecordOutcome, error) {
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, loaded DocumentStamp, schema pmdoc.Schema) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return excerptRecorded, err
@@ -807,12 +819,27 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	stored, stamp, declared, digest, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
+	if stored == nil {
 		return excerptReadMismatch, nil
+	}
+	reading := &versionReading{Stored: versions.Stored{Number: document.Version, Text: *stored, RendererVersion: stamp, SchemaVersion: declared}, digest: digest}
+	if cut != nil && !reading.holdsUnder(schema, *cut) {
+		var cursor int64
+		if err := tx.QueryRow(ctx, `
+			select doc_update_version from artifact_versions where artifact_id = $1 and number = $2
+		`, document.FromID, document.Version).Scan(&cursor); err != nil {
+			return excerptRecorded, fmt.Errorf("read the stored update that version %d of %s holds: %w", document.Version, document.FromID, err)
+		}
+		if !olderRendering(reading, cursor, loaded) {
+			return excerptReadMismatch, nil
+		}
+		if changed, err := contentChangedSinceVersion(ctx, tx, document.FromID, cursor); err != nil || changed {
+			return excerptReadMismatch, err
+		}
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {
 		return excerptRecorded, err

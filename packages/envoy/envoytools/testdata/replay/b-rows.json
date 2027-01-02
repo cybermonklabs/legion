@@ -67,12 +67,12 @@
    },
    "name": "B-envoy_subscribe-a1 with a socket",
    "want": {
-    "source": "B-envoy_subscribe-a1: taken: result as A-P1a; 1 socket `POST /subscribe` and 1 socket `GET /session`; 0 listener requests (R17 P1, R42).  : ",
+    "source": "B-envoy_subscribe-a1: taken: result as A-P1a; 1 socket `POST /subscribe` and 2 socket `GET /session` (the pin, then the write's own read before the POST: #envoy-command's shared case B02, spec lines 282 and 310; R17 P6 gives the tool the command's behaviour); 0 listener requests (R17 P1, R42).  : ",
     "kind": "result",
     "requests": {
      "listener": 0,
      "socket POST /subscribe": 1,
-     "socket GET /session": 1
+     "socket GET /session": 2
     }
    }
   },
@@ -383,12 +383,12 @@
    },
    "name": "B-envoy_subscribe-e1 with a socket",
    "want": {
-    "source": "B-envoy_subscribe-e1: taken: result as A-P1a; 1 socket `POST /subscribe` and 1 socket `GET /session`; 0 listener requests (R17 P1, R42).  , as class (a) of this tool: ",
+    "source": "B-envoy_subscribe-e1: taken: result as A-P1a; 1 socket `POST /subscribe` and 2 socket `GET /session` (the pin, then the write's own read before the POST: #envoy-command's shared case B02, spec lines 282 and 310; R17 P6 gives the tool the command's behaviour); 0 listener requests (R17 P1, R42).  , as class (a) of this tool: ",
     "kind": "result",
     "requests": {
      "listener": 0,
      "socket POST /subscribe": 1,
-     "socket GET /session": 1
+     "socket GET /session": 2
     },
     "absent_from_bodies": "capture_unknown_member"
    }

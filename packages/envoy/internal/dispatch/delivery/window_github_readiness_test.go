@@ -80,7 +80,7 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		return p
 	}
 	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
-	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.direct[7] = pull("3000000017", "9007199254740993")
 	fake.readinessQueryTime = func(_ string, query string) {
 		if strings.Contains(query, "reviewRequests{totalCount}") &&
 			(strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}")) {
@@ -106,6 +106,9 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	}
 	primeReadiness(t, r)
 	require("census", repositoryID, pullID)
+	fake.mu.Lock()
+	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.mu.Unlock()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
@@ -178,8 +181,8 @@ func TestNativeConflictReadinessCensusRequiresCurrentPullIdentity(t *testing.T) 
 			if (err == nil) != tc.complete {
 				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
 			}
-			if renewed := readinessCoverageRenewed(t, r, seeded); renewed != tc.complete {
-				t.Errorf("the persisted completeness marker renewed = %t, want %t", renewed, tc.complete)
+			if !readinessCoverageRenewed(t, r, seeded) {
+				t.Errorf("the read left the completion clock at %v; want each read that ends its full read to renew it", readinessCoverage(t, r))
 			}
 			if got := readGitHubReadinessTest(t, r)["conflict"]; got != "CONFLICTING" {
 				t.Errorf("the same native observation must still block a merge: %v", got)
@@ -234,6 +237,7 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			incomplete := readinessTestPull("CONFLICTING", "base")
 			delete(incomplete, "baseRef")
+			incomplete["reviewDecision"] = "CHANGES_REQUESTED"
 			fake.pulls = []map[string]any{incomplete}
 			other := func(number int) map[string]any {
 				p := windowTestPull(number, "main")
@@ -243,6 +247,10 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			for n := 8; n <= 107; n++ {
 				fake.pulls = append(fake.pulls, other(n))
+			}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+				select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(8, 108) n`, repo); err != nil {
+				t.Fatal(err)
 			}
 			terminal := windowTestPull(7, "main")
 			terminal["state"] = tc.state
@@ -273,8 +281,8 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			if (err == nil) != tc.complete {
 				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
 			}
-			if renewed := readinessCoverageRenewed(t, r, seeded); renewed != tc.complete {
-				t.Errorf("the persisted completeness marker renewed = %t, want %t", renewed, tc.complete)
+			if !readinessCoverageRenewed(t, r, seeded) {
+				t.Errorf("the read left the completion clock at %v; want each read that ends its full read to renew it", readinessCoverage(t, r))
 			}
 		})
 	}
@@ -638,13 +646,15 @@ func readGitHubReadinessTest(t *testing.T, r *WindowReconcile) map[string]any {
 }
 
 // TestGitHubReadinessRepair records both the observed head and the current
-// target base and does not accept a test merge built on a stale base. A committed
+// target base and does not accept a test merge built on a base outside the default
+// branch's history (a test merge on an older commit in it counts: see
+// TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere). A committed
 // delivery wakes the repair of the fact it changed while the census is blocked.
 // A label-only delivery is journaled and keeps GitHub's review decision. A read
 // that began before a delivery, or a sweep that reads the old decision after it,
-// does not restore the review. A partial rollup does not advance the repository's
-// clock, a moved head reuses no observation, and a complete sweep replaces facts
-// when no event arrived.
+// does not restore the review. A partial rollup renews the repository's clock and
+// leaves the pull request's checks unread, a moved head reuses no observation, and
+// a complete sweep replaces facts when no event arrived.
 func TestGitHubReadinessRepair(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -657,6 +667,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, fake := newReadinessTestReconcile(t)
 			fake.pulls = []map[string]any{readinessTestPull(tc.mergeable, tc.parent)}
+			fake.comparisonOf = map[string]string{"base...previous-base": "diverged"}
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -1330,8 +1341,8 @@ func testReadinessCoverageCase(t *testing.T, kind string) {
 		t.Errorf("%s: unexpected sweep result %v", kind, err)
 	}
 	now, got := readAt(), readGitHubReadinessTest(t, r)
-	if kind == "incomplete_page" && (!now.Equal(first) || got["head_checks"] != nil) {
-		t.Fatalf("incomplete check page advanced the completeness clock or kept old checks: %s -> %s, %v", first, now, got)
+	if kind == "incomplete_page" && (!now.After(first) || got["head_checks"] != nil) {
+		t.Fatalf("an incomplete check page left the completion clock or kept old checks: %s -> %s, %v", first, now, got)
 	}
 	if kind == "lost_event" && (!now.After(first) || got["review"] != "CHANGES_REQUESTED" || got["conflict"] != "UNKNOWN") {
 		t.Fatalf("complete repair did not replace old facts or cover the explicit unknown: %s -> %s, %v", first, now, got)
@@ -1614,8 +1625,8 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessContinuesAfterAnIncompleteRollup still visits later subjects
-// but leaves the coverage clock at the last complete sweep.
+// TestGitHubReadinessContinuesAfterAnIncompleteRollup still visits later subjects,
+// renews the completion clock and leaves the truncated pull request's checks unread.
 func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1639,11 +1650,14 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 		fake.pulls = append(fake.pulls, p)
 	}
 	if err := r.sweepGitHubReadiness(ctx); err == nil {
-		t.Error("truncated check results advanced the completeness clock")
+		t.Error("truncated check results returned no error")
 	}
 	var after time.Time
-	if err := r.pool.QueryRow(ctx, coverage).Scan(&after); err != nil || !after.Equal(first) {
-		t.Fatalf("incomplete sweep kept clock %v, want %v: %v", after, first, err)
+	if err := r.pool.QueryRow(ctx, coverage).Scan(&after); err != nil || !after.After(first) {
+		t.Fatalf("the sweep left the clock at %v, want one after %v: %v", after, first, err)
+	}
+	if got := readGitHubReadinessTest(t, r)["head_checks"]; got != nil {
+		t.Fatalf("#7 kept checks from a truncated rollup: %v", got)
 	}
 	var head string
 	if err := r.pool.QueryRow(ctx, `select github_readiness->>'head' from pull_request_window_facts

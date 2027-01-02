@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -27,7 +28,7 @@ func (s *Server) getPush(w http.ResponseWriter, _ *http.Request) {
 	if s.Deps.PushPublicKey != "" {
 		key = &s.Deps.PushPublicKey
 	}
-	core.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
+	routing.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
 }
 
 type pushSubscriptionKeys struct {
@@ -96,8 +97,7 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "keys.auth must encode 16 bytes in base64url without padding")
 		return
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -106,6 +106,7 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	pool := s.StoreOf(ctx).Pool
 	stop := core.AuthTimeOf(ctx).Span()
 	generation, found, err := peoplestore.NewPgSessionStore(pool).CurrentSessionGeneration(ctx, actor.ID)
 	stop()
@@ -126,7 +127,7 @@ func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256([]byte(body.Endpoint))
-	core.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
+	routing.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
 }
 
 func (s *Server) currentBrowserSession(r *http.Request, login string, generation int64, found bool) bool {

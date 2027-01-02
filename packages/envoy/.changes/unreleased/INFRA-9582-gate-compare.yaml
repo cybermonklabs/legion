@@ -24,16 +24,16 @@ body: |-
   `AccountGate` depends on it. Pin the image of `compareJob` by its digest. **A
   `gcp:ClusteredNatsHub` with `accountLayout` takes the key `layout` out of the ConfigMap
   `envoy-deny-proofs` before each write of its StatefulSet,** with a Pulumi resource hook. A hub
-  without `accountLayout` has no hook. The hook asks with the kubeconfig of the component's own
-  providers. So a `kubeconfig` that a stack gives such a hub holds the text of the file: a path, which
-  Pulumi's Kubernetes provider also takes, fails the write. With `gkeCluster`, the hook runs
+  without `accountLayout` does not get this hook. The hook asks with the kubeconfig of the component's
+  own providers. So a `kubeconfig` that a stack gives such a hub holds the text of the file: a path,
+  which Pulumi's Kubernetes provider also takes, fails the write. With `gkeCluster`, the hook runs
   `gke-gcloud-auth-plugin`. A deploy stops before the write where its account may not `get` that
   ConfigMap, where it may not `update` it while the key stands or once a comparison has begun there,
   and where the Pulumi CLI has no resource hooks. **A transform of your stack that returns options for
-  the StatefulSet passes `args.Opts` on,** or it drops the hook. **A hub with `accountLayout` refuses
-  `listener`, `tailnet` and `bucketProvisioning`,** since the hub's own session listener and the Job
-  that makes buckets run inside the hub component, before `AccountGate` can compare. `websocket` works
-  without them.
+  the StatefulSet or for the ConfigMap `<name>-config` passes `args.Opts` on,** or it drops the
+  component's hooks there. **A hub with `accountLayout` refuses `listener`, `tailnet` and
+  `bucketProvisioning`,** since the hub's own session listener and the Job that makes buckets run
+  inside the hub component, before `AccountGate` can compare. `websocket` works without them.
 time: 2026-12-30T16:30:00Z
 custom:
   Issue: INFRA-9582

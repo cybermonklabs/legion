@@ -73,9 +73,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if err := hold.QueryRow(ctx, job.lock).Scan(&blocker); err != nil {
 				t.Fatalf("hold the later unit: %v", err)
 			}
+			_, natsURL := multiprocessNATS(t)
 			start := func(name string) *dispatchProcess {
 				return startDispatchProcessWith(t, releaseDSN(t, dsn, "application_name", name), dispatchOptions{
-					Env: env, SigningKey: multiprocessSigningKey,
+					NATSURL: natsURL, SkipProvision: true, Env: env, SigningKey: multiprocessSigningKey,
 				})
 			}
 			processes := map[string]*dispatchProcess{"repair-a": start("repair-a"), "repair-b": start("repair-b")}
@@ -253,21 +254,15 @@ var bootRepairTakeovers = []struct {
 		done:     `select count(*) from people where email in ('a@example.com', 'b@example.com') and refresh_token is null and confirmed_at is null`,
 	},
 	{
-		name: "seed-event-delivery-state", first: 500,
+		name: "rewrite-links", first: 1,
 		seed: func(t *testing.T, db *store.Store) {
-			migrateSQL(t, db, `
-				insert into events (id, seq, type, actor, payload, notify, published_at)
-				select n, n, 'loadtest.delivery_seed', '{"kind":"system","id":"dispatch"}', '{}'::jsonb, false, now()
-				from generate_series(1, 501) n;
-				select setval(pg_get_serial_sequence('events', 'id'), 501);
-				delete from event_delivery_queue;
-				delete from event_delivery_publications;
-				delete from event_delivery_state;
-				update event_delivery_rollout set cursor_id = 0, through_id = 501, seeded = false;`)
+			migrateSQL(t, db, bootRepairTwoIssues+`
+				insert into issue_external_links (issue_key, url, kind) values
+				('REL-1', 'https://github.com/acme/web/pull/1.diff', 'url'), ('REL-2', 'https://github.com/acme/web/pull/2.diff', 'url');`)
 		},
-		triggers: `create trigger repair_count after insert on event_delivery_state for each row when (new.id <= 501) execute function record_boot_repair_update('id');`,
-		lock:     `insert into event_delivery_state (id) values (501) returning pg_backend_pid()`,
-		done:     `select count(*) from event_delivery_state where id <= 501`,
+		triggers: `create trigger repair_count after update of url on issue_external_links for each row execute function record_boot_repair_update('issue_key');`,
+		lock:     `select pg_backend_pid() from issue_external_links where issue_key = 'REL-2' for no key update`,
+		done:     `select count(*) from issue_external_links where url like 'https://github.com/acme/web/pull/_#%'`,
 	},
 	{
 		name: "issue-ask-repair", first: 1,

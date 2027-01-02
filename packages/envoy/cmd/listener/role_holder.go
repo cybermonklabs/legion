@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -50,6 +51,17 @@ type leaderHolderSessions struct {
 
 func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
 	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout))
+}
+
+func (d *listenerDeps) holderEntry(ctx context.Context, sessionID string) (entry session.SessionEntry, listed bool, err error) {
+	entry, err = cachedThenLeaderHolderSessions{d.sessions, d.clk()}.Holder(ctx, sessionID)
+	if !errors.Is(err, nats.ErrKeyNotFound) {
+		return entry, false, err
+	}
+	if d.delivery == nil {
+		return session.SessionEntry{}, false, nil
+	}
+	return d.delivery.recipients.listedEntry(ctx, sessionID)
 }
 
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
@@ -177,6 +189,9 @@ func roleOwnSessionVerdict(ctx context.Context, registry *store.Registry, role s
 	}
 	if repairErr := registry.RoleClaimRepair().Err(); repairErr != nil {
 		return roleGrantGuarded, fmt.Errorf("role claim repair: %w", repairErr)
+	}
+	if registry.RoleClaimUnread(role) {
+		return roleGrantGuarded, fmt.Errorf("role claim view: role %s: %w", role, bus.ErrUnreadableSubject)
 	}
 	failure, failed, err := registry.RenewalFailedFor(ctx, role, claim.HolderSessionID, liveWindow)
 	switch {

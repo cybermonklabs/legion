@@ -67,10 +67,11 @@ func TestCommandSocketSessionThatIsNotAUUID(t *testing.T) {
 	}
 }
 
-// Spec R7, R9 and c-socket part (3): a one-shot command reads GET /session again before its write.
-// When only that second read answers a session that is not a UUID, the command exits 1 with
-// INVALID_SOCKET_SESSION, applied no, and nothing goes to the listener. The control: a second read
-// that names the same session lets the write go once.
+// Spec R7, R9, R10 and c-socket part (3): a one-shot command reads GET /session again before its
+// write. When only that second read answers a session that is not a UUID, the command exits 1 with
+// INVALID_SOCKET_SESSION, applied no, and nothing goes to the listener. The control: reads that
+// name the same session let the write go once, after three reads: the pin, the read that allows
+// the trade (c-socket part (3)) and the read at the write after the trade (B01, B30).
 func TestCommandPreWriteSessionThatIsNotAUUID(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args  []string
@@ -95,8 +96,8 @@ func TestCommandPreWriteSessionThatIsNotAUUID(t *testing.T) {
 			if c := rigEnvoy(t, r, "omp", "hello", tc.args...); c.exit != 0 {
 				t.Fatalf("exit %d, stderr %q; want the write done under session A", c.exit, c.stderr)
 			}
-			if reads, sent := len(r.SocketRequests("/session")), len(r.Requests(tc.route)); reads != 2 || sent != 1 {
-				t.Errorf("%d session reads and %d writes to %s; want two reads and one write", reads, sent, tc.route)
+			if reads, sent := len(r.SocketRequests("/session")), len(r.Requests(tc.route)); reads != 3 || sent != 1 {
+				t.Errorf("%d session reads and %d writes to %s; want three reads (the pin, the read before the trade, the read at the write) and one write", reads, sent, tc.route)
 			}
 		})
 	}
@@ -158,7 +159,7 @@ func TestCommandRefusalWithACutBody(t *testing.T) {
 		status any
 	}{
 		{"a 429 from the socket", agentsockettest.Answer{Status: http.StatusTooManyRequests, Body: `{"code":"rate_limited","error":"slow down"}`, Cut: true}, 1, "rate_limited", float64(http.StatusTooManyRequests)},
-		{"the control, a 2xx from the socket", agentsockettest.Answer{Body: `{"added":["` + topic + `"]}`, Cut: true}, outcomeUnknown, "OUTCOME_UNKNOWN", nil},
+		{"the control, a 2xx from the socket", agentsockettest.Answer{Body: `{"added":["` + topic + `"]}`, Cut: true}, outcomeUnknown, "OUTCOME_UNKNOWN", float64(http.StatusOK)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := socketRig(t, envoyopstest.SocketSession(sessionA, ""))
@@ -171,8 +172,8 @@ func TestCommandRefusalWithACutBody(t *testing.T) {
 			if tc.exit == outcomeUnknown {
 				wantEffects = 1
 			}
-			if writes, effects := len(r.SocketRequests("/subscribe")), len(r.Socket.Effects()); writes != 1 || effects != wantEffects || r.Socket.Dials() != 1 {
-				t.Errorf("%d writes, %d effects on %d connections; want one write on one connection and %d effects", writes, effects, r.Socket.Dials(), wantEffects)
+			if writes, effects := len(r.SocketRequests("/subscribe")), len(r.Socket.Effects()); writes != 1 || effects != wantEffects || r.Socket.Dials() != 2 {
+				t.Errorf("%d writes, %d effects on %d connections; want one write and %d effects on two connections, the pin's and the write's (B02)", writes, effects, r.Socket.Dials(), wantEffects)
 			}
 			expectNothingSent(t, r)
 		})

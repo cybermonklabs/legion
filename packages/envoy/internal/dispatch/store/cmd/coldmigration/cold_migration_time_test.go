@@ -3,18 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// A cut is due when the count in the log of coldmigration_test reaches the 12 s figure, which the
+// A cut is due when the count in the log of coldmigration_test reaches the figure of Mark, which the
 // log gives too: above the bound, coldmigration_test fails in main's own run
 // (.github/workflows/main-cache.yaml) for each change that reaches the store, and a cut can have to
 // wait for a deploy. A baseline takes many blocks of its own, so a cut gains little until many files
@@ -34,6 +36,13 @@ func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	}
 	if code != exitWithin {
 		t.Fatalf("cold migration exited %d: the lines above give the blocks and the bound, or why no measurement was taken", code)
+	}
+	inForce, err := calibration.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if due := fmt.Sprintf("a new baseline is due at %d, the 24 s figure", inForce.Figure(24)); !strings.Contains(stdout.String(), due) {
+		t.Errorf("the log lacks %q", due)
 	}
 }
 

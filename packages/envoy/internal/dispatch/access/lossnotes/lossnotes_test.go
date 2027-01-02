@@ -67,7 +67,7 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-func (r *rig) broker() *cipher.Client {
+func (r *rig) broker() Broker {
 	r.Helper()
 	server := httptest.NewServer(r.brokerRoute)
 	r.Cleanup(server.Close)
@@ -174,42 +174,108 @@ func (r *rig) failureLines() (lines []string) {
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
-func TestTheGaugeRisesWhileTheNotesCannotBeRead(t *testing.T) {
+func TestTheGaugeStaysZeroWhenAnEmptyQueueCannotBeRead(t *testing.T) {
 	r := newRig(t)
-	release := r.hold(`lock table access_losses`)
 	r.run(r.broker())
-	for read := range 10 {
-		r.clock.AwaitArmedAt(r, "the end of a read that hangs", r.clock.Now().Add(statementTimeout))
-		if read == 0 {
-			r.wantOldest("at the start", 0)
-		}
-		r.clock.Advance(statementTimeout)
-		r.idle()
-		r.clock.Advance(lookEvery)
-	}
-	r.wantOldest("after a minute without a good read", 60)
-	release()
 	r.idle()
-	r.wantOldest("after the next good read", 0)
+	r.wantKept("after the first successful read")
+	r.wantOldest("after a successful empty read", 0)
+
+	release := r.hold(`lock table access_losses`)
+	for _, elapsed := range []time.Duration{statementTimeout, time.Hour + time.Minute} {
+		r.clock.Advance(lookEvery)
+		r.clock.AwaitArmedAt(r, "the deadline of the blocked read", r.clock.Now().Add(statementTimeout))
+		r.clock.Advance(elapsed)
+		r.idle()
+	}
+	r.wantOldest("after failed reads for more than an hour", 0)
+
+	release()
+	r.clock.Advance(lookEvery)
+	r.idle()
+	r.wantOldest("after the next successful empty read", 0)
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestTheGaugeReportsTheAgeOfTheOldestWaitingNote(t *testing.T) {
+	r := newRig(t)
+	note := r.note(start)
+	r.run(r.broker())
+	r.wantAsked("the first request", note)
+	r.answered(http.StatusNotFound)
+
+	r.clock.Advance(59 * time.Minute)
+	r.wantAsked("the request at 59 minutes", note)
+	r.wantOldest("after the read at 59 minutes", 3540)
+	r.answered(http.StatusNotFound)
+
+	release := r.hold(`lock table access_losses`)
+	r.clock.Advance(lookEvery)
+	r.clock.AwaitArmedAt(r, "the deadline of the blocked read", r.clock.Now().Add(statementTimeout))
+	r.clock.Advance(2 * time.Minute)
+	r.idle()
+	r.wantOldest("after a known waiting note aged past the hour during a read failure", 3661)
+
+	release()
+	r.clock.Advance(lookEvery)
+	r.wantAsked("the request after reads resume", note)
+	r.wantOldest("after reading a note older than an hour", 3662)
+	r.answered(http.StatusNoContent)
+	r.wantKept("after the broker acknowledges the note")
+	r.wantOldest("after the broker acknowledges the note", 0)
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
 func TestADeleteThatHangsIsGivenUp(t *testing.T) {
 	r := newRig(t)
-	note := r.note(start)
+	note := r.note(start.Add(-time.Minute))
 	r.run(r.broker())
 	r.wantAsked("the request", note)
+	r.wantOldest("before the broker's acknowledgement", 60)
 	release := r.hold(`select from access_losses for update`)
 	r.answer <- http.StatusNoContent
 	r.clock.AwaitArmedAt(r, "the end of a delete that hangs", start.Add(statementTimeout))
 	r.clock.Advance(statementTimeout)
 	r.idle()
-	r.wantOldest("after a delete that hung", 5)
+	r.wantOldest("after the broker acknowledged the note and deletion hung", 0)
 	release()
 	r.clock.Advance(lookEvery)
 	r.wantAsked("the request after the delete that hung", note)
+	r.wantOldest("while retrying the acknowledged note", 0)
 	r.answered(http.StatusNoContent)
 	r.wantKept("after the next delete")
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestTheGaugeSeesPastAFullAcknowledgedBatch(t *testing.T) {
+	r := newRig(t)
+	var batch []string
+	for i := range cipherwire.MaxAccessLosses {
+		batch = append(batch, r.note(start.Add(-2*time.Hour+time.Duration(i)*time.Millisecond)))
+	}
+	waiting := r.note(start.Add(-61 * time.Minute))
+	r.run(r.broker())
+	r.wantAsked("the first full request", batch...)
+	r.wantOldest("before the first batch is acknowledged", 7200)
+
+	release := r.hold(`select from access_losses for update`)
+	r.answer <- http.StatusNoContent
+	r.clock.AwaitArmedAt(r, "the end of the blocked batch delete", start.Add(statementTimeout))
+	r.wantOldest("while the first batch delete hangs", 3660)
+	r.clock.Advance(statementTimeout)
+	r.idle()
+	r.wantOldest("after the first batch delete times out", 3665)
+
+	r.clock.Advance(lookEvery)
+	r.wantAsked("the retry of the first batch", batch...)
+	r.wantOldest("while retrying the acknowledged batch", 3666)
+	release()
+	r.answer <- http.StatusNoContent
+	r.wantAsked("the request for the waiting note", waiting)
+	r.wantOldest("while sending the waiting note", 3666)
+	r.answered(http.StatusNoContent)
+	r.wantKept("after both batches are deleted")
+	r.wantOldest("after the waiting note is acknowledged", 0)
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
@@ -227,7 +293,7 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantAsked("the request after a 404", first, second)
 	r.answered(http.StatusInternalServerError)
 	r.wantKept("after a 500", first, second)
-	refused := "oldest_seconds=0 error_types=[*cipher.Error] upstream_status=404"
+	refused := "oldest_seconds=0 error_types=[*ciphercontrol.RefusedError] upstream_status=404"
 	if lines := r.failureLines(); !slices.Equal(lines, []string{refused}) {
 		t.Errorf("two failures within a minute wrote %q, want only %q", lines, refused)
 	}
@@ -237,7 +303,7 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantOldest("a minute after the loss", 60)
 	r.answered(http.StatusOK)
 	r.wantKept("after a 200 with a page, which is no yes", first, second)
-	noYes := "oldest_seconds=60 error_types=[*cipher.Error] upstream_status=200"
+	noYes := "oldest_seconds=60 error_types=[*ciphercontrol.RefusedError] upstream_status=200"
 	if lines := r.failureLines(); !slices.Equal(lines, []string{refused, noYes}) {
 		t.Errorf("the failures of a minute wrote %q, want %q and %q", lines, refused, noYes)
 	}

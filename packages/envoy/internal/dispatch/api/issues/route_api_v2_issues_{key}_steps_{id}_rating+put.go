@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "a step record"}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: fmt.Sprintf("Write the rating of a retro's run, a bearer naming its session in actor: rating, %d to %d, is how well "+
 			"the plan the issue ran fit its work in the view of the agent that did the retro, and rating_reason its "+
 			"reason, not blank and at most %d characters counted as Unicode code points. The Legion daemon writes it under the id of the "+
@@ -22,11 +22,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so the "+
 			"rating is written once and lands before or after the retro's end. The actor must be session "+
 			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's daemon "+
-			"whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before the airlock a "+
+			"whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or "+
+			"403 ACTOR_SESSION_MISMATCH where the token proves another session). Before the airlock a "+
 			"bearer caller names its own session, so a caller whose credential proves no session and acts for no "+
 			"person, such as the shared token, can name the session of the issue's project's daemon; a credential that "+
-			"acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 "+
-			"STEP_WRITER whatever session it names. A broker token that proves the session of the issue's project's "+
+			"acts for a person, a sign-in, a personal agent token or a broker token that holds person, is refused "+
+			"whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the scope person "+
+			"names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. A broker token "+
+			"that proves the session of the issue's project's "+
 			"daemon writes only while it holds legion-status. "+stepEventText+" Answers 200 the record as it stands "+
 			"after the write, "+stepRecordText+"; a body every field of which the record holds as sent answers the "+
 			"record and writes nothing. A rating or reason outside its form, and a record that is not a retro's, "+
@@ -39,8 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: stepRatingInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.StepRecord{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		IDs:         &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
-		Refusals:    stepWriteRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		IDs:      &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
+		Refusals: stepWriteRefusals(),
 	}
 })

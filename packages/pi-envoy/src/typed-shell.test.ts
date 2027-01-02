@@ -473,6 +473,27 @@ describe("running a person's command", () => {
   });
 
   // If this test fails because it is brittle, delete it.
+  test("does not split a surrogate pair when cutting output at the bound", async () => {
+    const directory = scratch();
+    try {
+      const pad = SHELL_OUTPUT_MAX - 1;
+      const emoji = "\u{1F600}";
+      const result = await runShellCommand(
+        `printf '%s' "$(printf 'a%.0s' $(seq 1 ${pad}))${emoji}z"`,
+        {
+          cwd: directory,
+          limitMs: deadlineLimitMs(),
+        }
+      );
+      expect(result.cut).toBe(true);
+      expect(result.output).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(result.output.length).toBeLessThanOrEqual(SHELL_OUTPUT_MAX);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("bounds what an endless command writes to disk, not only what it reads back", async () => {
     const directory = scratch();
     const bound = 16 * SHELL_OUTPUT_MAX;
@@ -694,6 +715,30 @@ describe("the texts a command becomes", () => {
     expect(completedShellOutput(report, sent)).toBe(expected);
     const withheld = shellCommandWithheldReport(report);
     expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
+  });
+
+  test("have the form that the Go programs write", () => {
+    const rows: {
+      name: string;
+      line: string;
+      ended: { output: string; exitCode: number | null; ended: string };
+      report: string;
+    }[] = JSON.parse(
+      readFileSync(
+        new URL("../../contracts/fixtures/shell-command-reports.json", import.meta.url),
+        "utf8"
+      )
+    );
+    expect(rows).not.toBeEmpty();
+    for (const { name, line, ended, report } of rows) {
+      let status: string | undefined;
+      if (ended.ended === "limit") status = SHELL_COMMAND_REPORT_TEXT.timeout(120_000);
+      else if (ended.ended !== "exit") status = SHELL_COMMAND_REPORT_TEXT.stopped;
+      else if (ended.exitCode !== 0) status = SHELL_COMMAND_REPORT_TEXT.exitStatus(ended.exitCode);
+      const output = ended.output.trimEnd();
+      expect(shellCommandReport(line, { ...ran, output, status }), name).toBe(report);
+      expect(isShellCommandReport(report, line), name).toBe(true);
+    }
   });
 
   test("fence output Markdown would otherwise read as its own", () => {

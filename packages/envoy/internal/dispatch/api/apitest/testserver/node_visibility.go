@@ -79,7 +79,7 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 		return fixture
 	}
 	apitest.SeedExec(t, database, "the private block's text at version 1", `
-		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, 1, $3)
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, 1, $3)
 	`, fixture.SpecID, apitest.PrivateBlockID, "A passage about "+apitest.PrivateNodePhrase+".")
 	for _, link := range []struct{ from, fromNode, to string }{
 		{"first", fixture.First, fixture.Private},
@@ -113,10 +113,10 @@ func SeedPrivateNode(t *testing.T, private bool) apitest.PrivateNodeFixture {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: fixture.Private, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: fixture.Private, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}, graphstore.Node{
-		Kind: graphstore.KindComment, ID: fixture.PrivateComment, Supertag: graphstore.KindComment, State: graphstore.StateLive,
+		Type: graphstore.TypeComment, ID: fixture.PrivateComment, State: graphstore.StateLive,
 		MadeAt: at, MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the private nodes: %v", err)

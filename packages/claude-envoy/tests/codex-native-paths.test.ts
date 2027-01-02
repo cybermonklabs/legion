@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test"
-import { legacyAgentSubject } from "@legion/contracts"
+import { join } from "node:path"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import {
-  cardTo,
   moveToNative,
   moveToRelay,
   NATIVE,
@@ -11,75 +10,114 @@ import {
   startWithTurn,
   THREAD,
 } from "./codex-native-session"
-import { codexConversations, type Rollout, turnStarted } from "./codex-record-fixture"
-import { A, sharedCodexFixture } from "./codex-shared-fixture"
+import {
+  codexConversations,
+  type Rollout,
+  type TokenRequest,
+  turnStarted,
+} from "./codex-record-fixture"
+import { A, B, POD_SESSION, sharedCodexFixture } from "./codex-shared-fixture"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 
 const open = codexConversations()
-const { startSharedAppServer } = sharedCodexFixture()
+const { startSharedAppServer, stops } = sharedCodexFixture()
 
 const TEAM_TOPIC = "notifications.team.platform.all"
 const NO_NATIVE_SERVER = { ENVOY_NATIVE_NATS_URL: "" }
+const NATIVE_MODULES = join(import.meta.dir, "native-modules-preload.ts")
+
+const pathsNamed = (requests: readonly TokenRequest[]): readonly string[] => [
+  ...new Set(requests.flatMap(({ paths }) => paths ?? [])),
+]
 
 async function showsOnRelay(run: NativeRun, journal: Rollout): Promise<void> {
-  const sent = run.send({
-    subject: legacyAgentSubject(THREAD),
-    payload: cardTo(THREAD, "card-1"),
-  })
+  const sent = run.send(run.mail("evt-1", "card-1"))
   await runNext(run, journal)
   await run.until("the relay's answer", () => sent.answers().includes("done"))
 }
 
-test("the plugin's own program names no path in its token requests, and takes its mail from the relay", async () => {
-  const run = open(THREAD, { signsIn: true })
-  const journal = run.rollout({ made: 1 })
-  await run.start(journal)
-  expect(run.subscribed()).toBe(true)
-  await showsOnRelay(run, journal)
-  expect(await Promise.all(run.signatures)).toContain(true)
-  const hubTokens = run.hubTokens()
-  expect(run.tokenRequests.filter(({ token }) => hubTokens.includes(token))).not.toEqual([])
-  expect(run.tokenRequests.filter(({ body }) => body.includes("envoy_paths"))).toEqual([])
-})
-
-test("the plugin's own standby names no path in its token requests, and opens the relay", async () => {
-  const trades: URLSearchParams[] = []
-  const codex = await startSharedAppServer(0, { keepAppRunning: true, trades })
-  await codex.record(A, "alpha")
-  codex.spawnStandby()
-  await codex.until("the standby's relay for the thread to open", () => codex.live(A))
-  expect(trades).not.toEqual([])
-  expect(trades.filter((form) => form.has("envoy_paths"))).toEqual([])
-})
-
 test.each([
-  { who: "that cannot take a queued message back", launch: { native: { path: "legacy" } } },
-  {
-    who: "without a server for the native path",
-    launch: { env: NO_NATIVE_SERVER, native: { ...NATIVE, path: "legacy" } },
+  { who: "a session", options: {} },
+  { who: "a pod's session", options: { podSession: POD_SESSION } },
+] as const)(
+  "with a server for the native path, $who of the plugin's own program names both paths, and takes its mail from the relay where the answer says so",
+  async (row) => {
+    const run = open(THREAD, { ...row.options, signsIn: true, brokerSays: "legacy" })
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal, { preload: NATIVE_MODULES })
+    await showsOnRelay(run, journal)
+    expect(await Promise.all(run.signatures)).toContain(true)
+    expect(pathsNamed(run.tokenRequests)).toEqual(["legacy native"])
+    expect(run.logs("native module clock.ts")).toBe(true)
+    expect(run.timesLogged("native module ")).toBe(1)
   },
-] as const)("with the native path, a Codex $who names only the relay", async ({ launch }) => {
-  const run = open(THREAD, { signsIn: true })
+)
+
+test("where the answer names the native path, the plugin's own program loads the library and dials only that path's server", async () => {
+  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
+  try {
+    const run = open(THREAD, { signsIn: true, brokerSays: "native" })
+    const env = { ENVOY_NATIVE_NATS_URL: native.url }
+    await run.start(run.rollout({ made: 1 }), { env, preload: NATIVE_MODULES })
+    await run.until(
+      "the library to load and to dial the native path's server",
+      () => run.logs("native module mail-open.ts") && native.connects.length > 0,
+    )
+    expect(pathsNamed(run.tokenRequests)).toEqual(["legacy native"])
+    expect([run.hubTokens(), run.registrations]).toEqual([[], []])
+  } finally {
+    native.stopNow()
+  }
+})
+
+test("in the plugin's own standby each thread names both paths for itself, and each path's server sees only the tokens of the thread that is there", async () => {
+  const native = new FakeNatsServer({ nonce: crypto.randomUUID() })
+  stops.push(() => native.stopNow())
+  const trades: TokenRequest[] = []
+  const paths = { nativeUrl: native.url, onNative: A, trades }
+  const codex = await startSharedAppServer(0, { keepAppRunning: true, paths })
+  await codex.record(A, "alpha")
+  await codex.record(B, "beta")
+  codex.spawnStandby()
+  await codex.until(
+    "thread A to dial the native path's server, and the relay of thread B to open",
+    () => native.connects.length > 0 && codex.live(B),
+  )
+  expect(pathsNamed(trades)).toEqual(["legacy native"])
+  const tokensOf = (thread: string): readonly unknown[] =>
+    trades
+      .filter(({ session, paths }) => session === thread && paths !== null)
+      .map(({ token }) => token)
+  const shownTo = (server: FakeNatsServer): readonly unknown[] =>
+    server.connects.map((frame) => frame["auth_token"])
+  expect(tokensOf(A)).toEqual(expect.arrayContaining([...shownTo(native)]))
+  expect(tokensOf(B)).toEqual(expect.arrayContaining([...shownTo(codex.hub)]))
+  expect(codex.registrations.map(({ session }) => session)).not.toContain(A)
+})
+
+test("without a server for the native path, the plugin's own program names only the relay, in one trade, and loads nothing of the native path", async () => {
+  const run = open(THREAD, { signsIn: true, brokerSays: "legacy" })
   const journal = run.rollout({ made: 1 })
-  await run.start(journal, launch)
+  await run.start(journal, { env: NO_NATIVE_SERVER, preload: NATIVE_MODULES })
   await showsOnRelay(run, journal)
-  const { libraries, requests } = await run.native.look()
-  expect(requests).toEqual([{ session: THREAD, request: { paths: ["legacy"] } }])
-  expect(libraries).toEqual([])
+  expect(run.tokenRequests.map(({ paths }) => paths)).toEqual(["legacy"])
+  expect(run.logs("native module clock.ts")).toBe(true)
+  expect(run.timesLogged("native module ")).toBe(1)
 })
 
 test("where an answer names the native path and no server for it is set, neither path starts and Codex hears once why", async () => {
-  const run = open(THREAD, { signsIn: true })
+  const run = open(THREAD, { signsIn: true, brokerSays: "native" })
   const journal = run.rollout({ made: 1 })
   journal.append(turnStarted)
-  await run.start(journal, { env: NO_NATIVE_SERVER, native: NATIVE })
+  await run.start(journal, { env: NO_NATIVE_SERVER })
   await run.until("the line to wait for the hook", () => run.waiting() > 0)
   const told = await run.postToolUse()
   expect(told.split("ENVOY_NATIVE_NATS_URL")).toHaveLength(2)
-  const { libraries, requests } = await run.native.look()
-  expect(requests).toEqual([{ session: THREAD, request: { paths: ["legacy"] } }])
-  expect([libraries, run.hubTokens(), run.registrations]).toEqual([[], [], []])
+  const { error } = await run.askServer("envoy_whoami", {})
+  expect(error?.message).toContain("ENVOY_NATIVE_NATS_URL")
+  expect(run.tokenRequests.map(({ paths }) => paths)).toEqual(["legacy"])
+  expect([run.hubTokens(), run.registrations]).toEqual([[], []])
 })
 
 test("each path dials only the servers of its own setting", async () => {
@@ -114,32 +152,40 @@ test("the native path dials each wss server of its setting, and the relay none o
   }
 })
 
-test("a session that Legion starts stays on the relay in a program with the native path", async () => {
-  const run = open(THREAD, { managed: true })
-  const journal = run.rollout({ made: 1 })
-  const env = { ...run.managedRole(journal), NATS_AUTH: "broker" }
-  await run.start(journal, { env, native: NATIVE })
-  expect(run.subscribed()).toBe(true)
-  expect(await Promise.all(run.signatures)).toContain(true)
-  const { libraries, requests } = await run.native.look()
-  expect([libraries, requests]).toEqual([[], []])
-})
+test.each([
+  { how: "with", server: {} },
+  { how: "without", server: NO_NATIVE_SERVER },
+] as const)(
+  "a session that Legion starts names no path and stays on the relay, $how a server for the native path",
+  async (row) => {
+    const run = open(THREAD, { managed: true })
+    const journal = run.rollout({ made: 1 })
+    const env = { ...run.managedRole(journal), ...row.server, NATS_AUTH: "broker" }
+    await run.start(journal, { env })
+    expect(run.subscribed()).toBe(true)
+    expect(await Promise.all(run.signatures)).toContain(true)
+    expect(pathsNamed(run.tokenRequests)).toEqual([])
+  },
+)
 
 test.each([
-  { how: "after a stop", options: { native: { ...NATIVE, path: "legacy" } } },
-  { how: "in a program without the native path", options: {} },
-] as const)("a follow made before the list came goes to the relay, a taken back one not, $how", async (row) => {
-  const run = open(THREAD, { signsIn: true, follows: [TEAM_TOPIC] })
-  const journal = run.rollout({ made: 1 })
-  await run.start(journal, { native: NATIVE })
-  expect(await run.native.call("wholeList", THREAD)).toBe("not-known")
-  await run.callTool("envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] })
-  await run.callTool("envoy_unsubscribe", { topics: [TEAM_TOPIC] })
-  await run.kill()
-  await run.start(journal, row.options)
-  expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
-  expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
-})
+  { how: "after a stop", options: { native: { path: "legacy" } } },
+  { how: "without a server for the native path", options: { env: NO_NATIVE_SERVER } },
+] as const)(
+  "a follow made before the list came goes to the relay, a taken back one not, $how",
+  async (row) => {
+    const run = open(THREAD, { signsIn: true, follows: [TEAM_TOPIC] })
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal, { native: NATIVE })
+    expect(await run.native.call("wholeList", THREAD)).toBe("not-known")
+    await run.callTool("envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC, TEAM_TOPIC] })
+    await run.callTool("envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+    await run.kill()
+    await run.start(journal, row.options)
+    expect(run.firstRegistration()?.topics).toContain(ISSUE_MESSAGE_TOPIC)
+    expect(run.registrations.flatMap(({ topics }) => topics)).not.toContain(TEAM_TOPIC)
+  },
+)
 
 test("a topic that the agent named itself stays when it ends the wider form after a restart", async () => {
   const wide = `${TEAM_TOPIC}.>`
@@ -166,7 +212,7 @@ test.each([
 
   if (row.isStopped) {
     await run.kill()
-    await run.start(journal, { native: { ...NATIVE, path: "legacy" } })
+    await run.start(journal, { native: { path: "legacy" } })
   } else await moveToRelay(run)
   await run.until("the listener to hold the topic", () =>
     run.registrations.some(({ topics }) => topics.includes(ISSUE_MESSAGE_TOPIC)),

@@ -1,14 +1,19 @@
 package mergebot
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/x509"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,11 +30,10 @@ const (
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
-	// DefaultBuildNativePlatform is the platform used to query and run native parts.
-	DefaultBuildNativePlatform = "@rules_go//go/platform:linux_amd64"
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
-	// the native platform cannot run.
-	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
+	// the native platform cannot run, and on which the Arm part tests: rules_go's linux_arm64
+	// platform. Its go/platform labels are config settings, which Bazel refuses as a platform.
+	DefaultBuildArmPlatform = "@rules_go//go/toolchain:linux_arm64"
 	maxBuildManifestBytes   = 4 << 20
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
@@ -50,7 +54,12 @@ type WriterPin struct {
 }
 
 // BuildSettings names everything of the build service that the tester uses. Legion names none of
-// it; the deployment gives each value (plan task t-build-deploy).
+// it; the deployment gives each value (plan task t-build-deploy). RemoteExecutor
+// (grpcs://host:port), RemoteInstanceName, RemoteAudience (of the ID token that the Job's Google
+// identity signs), RemoteCA (PEM text) and RemoteExecImage (each action's container image) run the
+// Jobs' Bazel actions on the build service by remote execution, as main's full suite does: all are
+// set or none. MaxRunningParts bounds the tester's part Jobs that run on the manager at once, of
+// every run and staging; it is set with remote execution, and 0 is no bound.
 type BuildSettings struct {
 	Namespace                  string
 	TokenLabel                 string
@@ -65,12 +74,18 @@ type BuildSettings struct {
 	NativePlatform             string
 	ArmPlatform                string
 	BazelOptions               []string
-	RemoteCache                string
-	CacheCredentialHelper      string
+	RemoteExecutor             string
+	RemoteInstanceName         string
+	RemoteAudience             string
+	RemoteCA                   string
+	RemoteExecImage            string
+	MaxRunningParts            int
 	WriterPin                  map[string]WriterPin
 }
 
-// WithDefaults fills each unset limit with the spec's value.
+// WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
+// the native parts test, and the plan queries them, on Bazel's default platform, the one main's
+// full suite tests on.
 func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Parts == 0 {
 		s.Parts = DefaultBuildParts
@@ -89,9 +104,6 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	}
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
-	}
-	if s.NativePlatform == "" {
-		s.NativePlatform = DefaultBuildNativePlatform
 	}
 	if s.ArmPlatform == "" {
 		s.ArmPlatform = DefaultBuildArmPlatform
@@ -120,22 +132,96 @@ func (s BuildSettings) Validate() error {
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
 	}
-	if s.RemoteCache == "" {
-		if s.CacheCredentialHelper != "" {
-			return errors.New("build-service tester: cache_credential_helper needs remote_cache")
+	return s.validateRemoteExecution()
+}
+
+var (
+	buildRemoteExecutor = regexp.MustCompile(`^grpcs://[A-Za-z0-9.-]+:([0-9]{1,5})$`)
+	buildRemoteInstance = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
+	buildRemoteImage    = regexp.MustCompile(`^docker://[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
+)
+
+func (s BuildSettings) validateRemoteExecution() error {
+	var unset []string
+	for _, v := range s.remoteVars() {
+		if v.value == "" {
+			unset = append(unset, v.setting)
+		}
+	}
+	if len(unset) == len(s.remoteVars()) {
+		if s.MaxRunningParts != 0 {
+			return errors.New("build-service tester: max_running_parts needs remote execution")
 		}
 		return nil
 	}
-	cache, err := url.Parse(s.RemoteCache)
-	if err != nil || cache.Hostname() == "" || cache.User != nil || cache.RawQuery != "" || cache.Fragment != "" {
-		return errors.New("build-service tester: remote_cache must be a Bazel cache URL without embedded credentials, query, or fragment")
+	if len(unset) > 0 {
+		return fmt.Errorf("build-service tester: remote execution needs %s", strings.Join(unset, ", "))
 	}
-	switch cache.Scheme {
-	case "http", "https", "grpc", "grpcs":
-	default:
-		return errors.New("build-service tester: remote_cache must use http, https, grpc, or grpcs")
+	if m := buildRemoteExecutor.FindStringSubmatch(s.RemoteExecutor); m == nil {
+		return fmt.Errorf("build-service tester: remote_executor %q is not grpcs://<host>:<port>", s.RemoteExecutor)
+	} else if port, _ := strconv.Atoi(m[1]); port < 1 || port > 65535 {
+		return fmt.Errorf("build-service tester: remote_executor %q has no port from 1 to 65535", s.RemoteExecutor)
+	}
+	if !buildRemoteInstance.MatchString(s.RemoteInstanceName) {
+		return fmt.Errorf("build-service tester: remote_instance_name %q is not an instance name", s.RemoteInstanceName)
+	}
+	audience, err := url.Parse(s.RemoteAudience)
+	if err != nil || audience.Scheme != "https" || audience.Hostname() == "" || audience.User != nil || audience.Fragment != "" ||
+		strings.ContainsAny(s.RemoteAudience, " \t\r\n") {
+		return fmt.Errorf("build-service tester: remote_audience %q is not an https URL", s.RemoteAudience)
+	}
+	if err := pemCertificates(s.RemoteCA); err != nil {
+		return fmt.Errorf("build-service tester: the remote_ca_file certificate authority: %w", err)
+	}
+	if !buildRemoteImage.MatchString(s.RemoteExecImage) {
+		return fmt.Errorf("build-service tester: remote_exec_image %q is not a docker:// image pinned by @sha256:<digest>", s.RemoteExecImage)
+	}
+	if s.MaxRunningParts < 1 || s.MaxRunningParts > s.Parts+1 {
+		return fmt.Errorf("build-service tester: max_running_parts %d, want 1 to %d with remote execution", s.MaxRunningParts, s.Parts+1)
 	}
 	return nil
+}
+
+func pemCertificates(text string) error {
+	rest := []byte(text)
+	n := 0
+	for {
+		rest = bytes.TrimLeft(rest, " \t\r\n")
+		if len(rest) == 0 {
+			break
+		}
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+			return errors.New("it holds text that is not a PEM block")
+		}
+		block, after := pem.Decode(rest)
+		if block == nil {
+			return errors.New("a PEM block does not decode")
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("it holds a PEM block of type %q, not CERTIFICATE", block.Type)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("certificate %d does not parse: %w", n+1, err)
+		}
+		n++
+		rest = after
+	}
+	if n == 0 {
+		return errors.New("it holds no PEM certificate")
+	}
+	return nil
+}
+
+type buildRemoteVar struct{ name, setting, value string }
+
+func (s BuildSettings) remoteVars() []buildRemoteVar {
+	return []buildRemoteVar{
+		{"MB_REMOTE_EXECUTOR", "remote_executor", s.RemoteExecutor},
+		{"MB_REMOTE_INSTANCE_NAME", "remote_instance_name", s.RemoteInstanceName},
+		{"MB_REMOTE_AUDIENCE", "remote_audience", s.RemoteAudience},
+		{"MB_REMOTE_CA", "remote_ca_file", s.RemoteCA},
+		{"MB_REMOTE_EXEC_IMAGE", "remote_exec_image", s.RemoteExecImage},
+	}
 }
 
 func (s BuildSettings) object(job, name string) string { return s.Prefix + job + "/" + name }
@@ -163,9 +249,8 @@ type buildJobRequest struct {
 }
 
 type preparedBuildJob struct {
-	req     buildJobRequest
-	body    json.RawMessage
-	oneShot bool
+	req  buildJobRequest
+	body json.RawMessage
 }
 
 func randomLower(n int) (string, error) {
@@ -242,8 +327,10 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		{"MB_NATIVE_PLATFORM", s.NativePlatform}, {"MB_ARM_PLATFORM", s.ArmPlatform},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
-	if s.RemoteCache != "" {
-		vars = append(vars, [2]string{"MB_REMOTE_CACHE", s.RemoteCache}, [2]string{"MB_CACHE_CREDENTIAL_HELPER", s.CacheCredentialHelper})
+	if s.RemoteExecutor != "" {
+		for _, v := range s.remoteVars() {
+			vars = append(vars, [2]string{v.name, v.value})
+		}
 	}
 	if pin, ok := s.WriterPin[req.Arch]; ok {
 		vars = append(vars, [2]string{"MB_WRITER_URL", pin.URL}, [2]string{"MB_WRITER_SHA256", pin.SHA256})
@@ -268,18 +355,18 @@ func (s BuildSettings) PartCommand(job, arch string, part, parts int, commit, ba
 	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base})
 }
 
-func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, error) {
+func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	template, runner := s.jobTemplate(req.Arch)
 	if len(template) == 0 {
-		return nil, false, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
+		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
 	var job map[string]any
 	if err := json.Unmarshal(template, &job); err != nil {
-		return nil, false, errors.New("build-service tester: the Job template does not decode as a JSON object")
+		return nil, errors.New("build-service tester: the Job template does not decode as a JSON object")
 	}
 	test, err := testContainer(job)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	env, _ := test["env"].([]any)
 	old := map[string]string{}
@@ -290,7 +377,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 		old[name] = value
 	}
 	if old["RT_RUN"] == "" || old["RT_REF"] == "" {
-		return nil, false, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
+		return nil, errors.New("build-service tester: the Job template's test container has no RT_RUN or RT_REF")
 	}
 	replacer := strings.NewReplacer(old["RT_RUN"], req.Name, old["RT_REF"], req.Commit)
 	job = replaceStrings(job, replacer).(map[string]any)
@@ -307,14 +394,14 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 	setBuildLabel(job, s.TokenLabel, req.Token)
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
-		return nil, false, errors.New("build-service tester: the Job template has no spec")
+		return nil, errors.New("build-service tester: the Job template has no spec")
 	}
 	deadline := int64(s.Deadline / time.Second)
 	spec["activeDeadlineSeconds"] = deadline
 	podTemplate, _ := spec["template"].(map[string]any)
 	podSpec, _ := podTemplate["spec"].(map[string]any)
 	if podSpec == nil {
-		return nil, false, errors.New("build-service tester: the Job template has no pod spec")
+		return nil, errors.New("build-service tester: the Job template has no pod spec")
 	}
 	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
@@ -322,11 +409,15 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 	}
 	test, err = testContainer(job)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	set := map[string]string{"RT_REF": req.Commit, "RT_RUN": req.Name}
 	if _, ok := old["RT_STORE_KEY"]; ok {
 		set["RT_STORE_KEY"] = req.Name
+	}
+	remote := map[string]bool{}
+	for _, v := range s.remoteVars() {
+		remote[v.name] = true
 	}
 	if req.Arch == BuildArchKata {
 		args := []any{req.Ref, req.Commit, req.Base, req.Name, req.TargetsSHA256, fmt.Sprint(req.Part)}
@@ -334,8 +425,9 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 			args = append(args, label)
 		}
 		test["args"] = args
-		set["MB_REMOTE_CACHE"] = s.RemoteCache
-		set["MB_CACHE_CREDENTIAL_HELPER"] = s.CacheCredentialHelper
+		for _, v := range s.remoteVars() {
+			set[v.name] = v.value
+		}
 	} else {
 		set["RT_CMD"] = s.command(req)
 	}
@@ -347,7 +439,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 		if req.Arch == BuildArchKata && name == "RT_CMD" {
 			continue
 		}
-		if s.RemoteCache == "" && req.Arch != BuildArchKata && (name == "MB_REMOTE_CACHE" || name == "MB_CACHE_CREDENTIAL_HELPER") {
+		if req.Arch != BuildArchKata && remote[name] {
 			continue
 		}
 		if v, ok := set[name]; ok {
@@ -357,14 +449,18 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, er
 		}
 		kept = append(kept, e)
 	}
-	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD", "MB_REMOTE_CACHE", "MB_CACHE_CREDENTIAL_HELPER"} {
+	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
 		if v, ok := set[name]; ok {
 			kept = append(kept, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
 		}
 	}
+	for _, v := range s.remoteVars() {
+		if value, ok := set[v.name]; ok {
+			kept = append(kept, map[string]any{"name": v.name, "value": strings.ReplaceAll(value, "$", "$$")})
+		}
+	}
 	test["env"] = kept
-	body, err := json.Marshal(job)
-	return body, buildUsesOneShot(kept), err
+	return json.Marshal(job)
 }
 
 func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
@@ -403,16 +499,6 @@ func testContainer(job map[string]any) (map[string]any, error) {
 		}
 	}
 	return nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
-}
-
-func buildUsesOneShot(env []any) bool {
-	for _, item := range env {
-		entry, _ := item.(map[string]any)
-		if entry["name"] == "RT_ONE_SHOT" && entry["value"] == "1" {
-			return true
-		}
-	}
-	return false
 }
 
 func replaceStrings(v any, r *strings.Replacer) any {

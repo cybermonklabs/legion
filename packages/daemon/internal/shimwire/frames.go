@@ -162,6 +162,17 @@ type LauncherHello struct {
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
+	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
+	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
+	EnvoyProgram bool `json:"envoyProgram,omitempty"`
+	// EnvoyCommand says that this launcher says EnvoyProgram and that its image also has the commands envoy and
+	// dispatch, by which an agent without Envoy's plugin sends. The image of v61.0.0 has the program but no command
+	// envoy. So the daemon leaves the plugin out of a start of Claude Code only where the launcher says this.
+	EnvoyCommand bool `json:"envoyCommand,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -234,8 +245,8 @@ type LauncherHelloAck struct {
 	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
 	KernelKills bool                 `json:"kernelKills,omitempty"`
 	AgentKills  bool                 `json:"agentKills,omitempty"`
-	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
-	// neither without it, because an unknown frame ends the connection.
+	// AgentRuns says that this daemon takes launcher_turn_ended. A launcher does not send it without that,
+	// because an unknown frame ends the connection.
 	AgentRuns   bool `json:"agentRuns,omitempty"`
 	ActorFrames bool `json:"actorFrames,omitempty"`
 }
@@ -362,12 +373,13 @@ const (
 )
 
 type LauncherVolumeSize struct {
-	Path          string `json:"path"`
-	Bytes         int64  `json:"bytes"`
-	BytesOverHour int64  `json:"bytesOverHour"`
-	BytesOverDay  int64  `json:"bytesOverDay"`
-	Refused       string `json:"refused,omitempty"`
-	Refusals      int    `json:"refusals,omitempty"`
+	Path                 string `json:"path"`
+	Bytes                int64  `json:"bytes"`
+	BytesOverHour        int64  `json:"bytesOverHour"`
+	BytesOverDay         int64  `json:"bytesOverDay"`
+	Refused              string `json:"refused,omitempty"`
+	Refusals             int    `json:"refusals,omitempty"`
+	HardLinkLimitReached bool   `json:"hardLinkLimitReached,omitempty"`
 }
 
 type LauncherVolumeMissing struct {
@@ -381,6 +393,47 @@ const (
 	VolumeEpisodeRise     = "rise"
 )
 
+// LauncherVolumeReport: The size walk measures the directories that hold what a sweep can free
+// first (`/legion/scratch/tmp`, `/legion/go/build`, `/legion/scratch/cache` and
+// `/legion/scratch/bun`, from `ReclaimableRoots`), and only then lists `/legion` and measures the
+// rest in the order of their names. The walk has one minute. One of those four that first appears
+// during the walk is measured before the rest, once the listing of its parent finds it: one made
+// after its parent was listed can be missed. Each path gets an equal share of the time that is
+// left: that time divided by the number of paths that are not measured whole yet, where all that
+// `/legion` still has to be listed for count as one. The listing of `/legion` rests too when its
+// share is over, and the paths that rest go on before it does. So time that one path does not use
+// goes to the others. A path that is not measured whole when its share is over rests, and the walk
+// goes on with the next. When the walk has been at every path, it goes on with the ones that rest,
+// each where it stopped and again with equal shares, until each is whole or the minute is over:
+// first the ones that hold what a sweep can free, and then the others. No more than fifty paths
+// rest at once, and each further one is cut short at the end of its share. So a volume that the
+// walk can measure in one minute is measured whole, unless more than fifty of its paths need more
+// than their share. Beside a path that is too large, a path that a sweep can free can be cut short
+// too when it needs more than about half of the minute, because the other paths get their shares
+// first. A path that is cut short is told as at least the bytes counted until then, with `what was
+// left when its time was over` as the read that the walk could not make. Where it measured more
+// than fifty, it keeps the ones that a sweep can free, then the ones that were cut short, then the
+// largest of the others as it goes, fifty in all, still in the order it measured them, and counts
+// the rest, and the report carries those fifty and that count (`walkResult.keep`,
+// `packages/daemon/internal/launcher/volumewalk.go`).
+//
+// Sizes count allocated bytes. Within a size, the walk counts each hard-linked inode
+// with at least 1 MiB allocated once, up to 4096 inodes. If the walk encounters more eligible
+// inodes, it counts their links separately and marks that size with HardLinkLimitReached.
+//
+// Only a walk that its one-minute budget or the container's stop ended before it reached every path
+// is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the
+// walk did not list one in full — a directory it could not open or list or a file whose lstat was
+// refused, named with the read the kernel refused and its answer (`openat: permission denied`) and
+// never as a size, or, of a cut walk, one that it never began or a directory whose other contents
+// it did not list — is named as such; the trimmer's own line for that walk says the same facts.
+//
+// The launcher bounds what one report carries — how many sizes, how many names it could not measure,
+// how many refused `/proc` reads and how many recovered faults, with each path, reason and stack cut
+// in runes — and the report and the notice say how many entries that bound left out. The daemon holds
+// every report to the same caps on those four lists — 50 sizes, 50 unmeasured names, 25 refused
+// `/proc` reads and 3 faults (VolumeReportSizes and the three beside it) — and refuses a report that
+// holds more entries in any of them, whatever sent it (Validate).
 type LauncherVolumeReport struct {
 	Trimmer             string                  `json:"trimmer"`
 	Episode             int                     `json:"episode"`
@@ -414,6 +467,7 @@ type LauncherChild struct {
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {
@@ -428,7 +482,8 @@ const LauncherExitMissingCheckout = -3
 
 // LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
 // saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
-// UnansweredReports counts those of them about which Dispatch has not said anything yet.
+// UnansweredReports counts those of them about which Dispatch has not said anything yet, and, when no agent runs, the
+// declared waits of its last launch of which the same is true.
 type LauncherState struct {
 	Child                *LauncherChild `json:"child,omitempty"`
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
@@ -476,6 +531,10 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
+// ProcessKeyFileVariable names the private key with which the agent of a pane signs its requests to the daemon.
+// It is not AGENT_SECRETS_KEY_DIR, because on a box that has a sign-in of its own that one promises an enrolment.
+const ProcessKeyFileVariable = "LEGION_PROCESS_KEY_FILE"
+
 type SessionRefusal string
 
 const (
@@ -493,13 +552,21 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                  string         `json:"id"`
-	OK                  bool           `json:"ok"`
-	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	Session             SessionRefusal `json:"session,omitempty"`
-	CheckoutUnavailable bool           `json:"checkoutUnavailable,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.
@@ -1239,6 +1306,9 @@ func (f LauncherState) Validate() error {
 	if f.Child == nil {
 		return nil
 	}
+	if key := f.Child.ProcessKey; key != "" && !thumbprintShape.MatchString(key) {
+		return fmt.Errorf("%w: launcher_state child processKey is not a base64url SHA-256", ErrMalformedFrame)
+	}
 	return validateAgentSecrets("launcher_state child", f.Child.AgentSecrets)
 }
 
@@ -1596,10 +1666,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LegionSetModel](trimmed)
 	case TypeTurnEndAck:
 		return decodeInto[TurnEndAck](trimmed)
-	case TypeLauncherStartTask:
-		return decodeInto[LauncherStartTask](trimmed)
-	case TypeLauncherStartTaskAnswer:
-		return decodeInto[LauncherStartTaskAnswer](trimmed)
 	case TypeLauncherTurnEnded:
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
@@ -1620,6 +1686,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdmission](trimmed)
 	case TypeLauncherAdmissionAnswer:
 		return decodeInto[LauncherAdmissionAnswer](trimmed)
+	case TypeLauncherTaskWaits:
+		return decodeInto[LauncherTaskWaits](trimmed)
+	case TypeLauncherTaskWaitsAnswer:
+		return decodeInto[LauncherTaskWaitsAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

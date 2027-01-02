@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -55,15 +56,15 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			written := *apiissues.NewEntryJSONForTest(apiissues.EntryJSONFieldsForTest{Out: []byte{'['}})
+			written := *lists.NewEntryJSONForTest(apiissues.EntryJSONFieldsForTest{Out: []byte{'['}})
 			for index := range row.issues {
 				if index > 0 {
-					(*apiissues.EntryJSONOutForTest(&written)) = append((*apiissues.EntryJSONOutForTest(&written)), ',')
+					(*lists.EntryJSONOutForTest(&written)) = append((*lists.EntryJSONOutForTest(&written)), ',')
 				}
-				apiissues.WriteIssueSummaryJSONForTest(&written, &row.issues[index])
+				lists.WriteIssueSummaryJSONForTest(&written, &row.issues[index])
 			}
-			if got := append((*apiissues.EntryJSONOutForTest(&written)), ']'); apiissues.EntryJSONErrForTest(&written) != nil || !bytes.Equal(got, want) {
-				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, apiissues.EntryJSONErrForTest(&written), want)
+			if got := append((*lists.EntryJSONOutForTest(&written)), ']'); lists.EntryJSONErrForTest(&written) != nil || !bytes.Equal(got, want) {
+				t.Errorf("writeIssueSummaryJSON = %q (%v), want encoding/json's %q", got, lists.EntryJSONErrForTest(&written), want)
 			}
 		})
 	}
@@ -189,7 +190,7 @@ func TestAListedIssueLosesTheOriginOfAHiddenAgentAtEveryPlaceThatCanHoldOne(t *t
 	}
 	encode := func(origins *core.StreamOrigins, issues []displaymodel.IssueSummary) []byte {
 		t.Helper()
-		encoded, err := apiissues.EncodeIssuesForTest(t.Context(), origins, issues)
+		encoded, err := lists.EncodeIssuesForTest(t.Context(), origins, issues)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +256,7 @@ func TestActorsAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding/json: %v", err)
 			}
-			if got := apiissues.AppendActorJSONForTest(nil, row.actor); !bytes.Equal(got, want) {
+			if got := lists.AppendActorJSONForTest(nil, row.actor); !bytes.Equal(got, want) {
 				t.Errorf("appendActorJSON = %q, want encoding/json's %q", got, want)
 			}
 		})

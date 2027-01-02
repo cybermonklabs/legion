@@ -154,7 +154,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	bot := newMergeBot(boot, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{}, nil)
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Namespace != "builds" ||
 		len(bot.BuildTester.Workers) != 2 || bot.BuildTester.Workers["dispatch"] == nil || bot.BuildTester.Workers["theorem-us-central1"] == nil ||
-		bot.BuildTester.Settings.RemoteCache != "" || bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
+		bot.BuildTester.Settings.RemoteExecutor != "" || bot.BuildTester.Settings.MaxRunningParts != 0 || bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}
 	if bot.BuildTester.MainRunsAt == nil {
@@ -196,7 +196,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		t.Fatalf("finish the staging's landing: %t, %v", closed, err)
 	}
 	if err := bot.BuildTester.Journal.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+		Repo: repo, Staging: run.Staging, Push: run.Push, Kind: mergebot.BuildResult, Result: "failed",
 		MainCommit: landed, MainBase: parent, MainTree: tree,
 	}); err != nil {
 		t.Fatal(err)

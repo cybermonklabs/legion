@@ -1,5 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import { expect } from "@playwright/test";
-import type { Actor } from "../web/src/api/types";
 
 import { type FakeSession, setInterests, setLiveSessions } from "./agents";
 import {
@@ -283,7 +283,6 @@ export async function seedLayoutStress({
     commit: headOf(1),
     negative_control: "Dropped a row of the route table and the test named the route it lost.",
     observed: "every route of the router reviewed or excluded",
-    role: "tester",
     run: `packages/dispatch/e2e/__tests__/review-routes.test.ts::${"covers-every-route-of-the-router-reviewed-or-excluded-with-a-reason/".repeat(3)}`.slice(
       0,
       200

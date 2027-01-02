@@ -35,16 +35,16 @@ packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs th
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
-packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no CI job runs it: scripts/e2e/hub-file-restart-kind.sh builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
+packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no Bazel test runs it: .github/workflows/hub-file-restart-kind.yaml runs scripts/e2e/hub-file-restart-kind.sh, which builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
-packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
 packages/envoy/internal/storeaudit/release_test.go no CI job runs it: the release check of the store audit behind //go:build storerelease, whose runs watch each program for longer than the case cap of Bazel, runs with go test -tags storerelease,testhooks in builds Jobs (docs/testing/the-store-audit.md)
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs,testhooks -args -out <dir> (testdata/provenance.json)
+packages/envoy/cipherclient/send_live_test.go no job runs it today: the live send behind //go:build credentiallive trades this machine's broker identity at a real broker and sends one message through the listener that ENVOY_URL names, which a person runs by hand with go test -tags credentiallive -run TestLiveSend ./cipherclient; live_send_probe_test.go in //packages/envoy/cipherclient:cipherclient_test runs the same probe against a test listener
 EXCLUDED
 
 excluded() {
@@ -57,7 +57,21 @@ excluded() {
 }
 
 scratch=$(mktemp -d)
+reading=
 trap 'rm -rf -- "$scratch"' EXIT
+end_by() {
+  trap '' TERM INT HUP
+  if [[ -n $reading && -n ${!:-} ]]; then
+    kill -s TERM "$!" 2> /dev/null || true
+    wait "$!" || true
+  fi
+  rm -rf -- "$scratch" || true
+  trap - EXIT "$1"
+  kill -s "$1" "$$"
+}
+trap 'end_by TERM' TERM
+trap 'end_by INT' INT
+trap 'end_by HUP' HUP
 : > "$scratch/finding-fields"
 
 inventory_error() {
@@ -547,7 +561,10 @@ if result is not None and result.caps is not None:
 report_errors(problems)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
+reading=1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" &
+wait "$!" || exit 1
+reading=
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

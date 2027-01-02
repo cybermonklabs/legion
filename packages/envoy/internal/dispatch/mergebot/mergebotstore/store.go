@@ -3,11 +3,13 @@ package mergebotstore
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -139,15 +141,44 @@ func dayBounds(day time.Time) (start, end time.Time) {
 	return start, start.AddDate(0, 0, 1)
 }
 
-func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
+func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (isRecorded bool, _ error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
 	}
-	tx, err := s.pool.Begin(ctx)
+	var projects []string
+	var recorded []model.Event
+	err := s.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-groups", Subject: g.Repo,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			projects, err = s.broker.LockRepositoryProjects(ctx, tx, g.Repo)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			inserted, err := judgeAndInsertGroup(ctx, tx, &g)
+			if err != nil || !inserted {
+				return err
+			}
+			isRecorded = true
+			if recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
+				model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g))); err != nil {
+				return fmt.Errorf("record group of %s: %w", g.Repo, err)
+			}
+			return recordForkDepartures(ctx, tx, g)
+		},
+	})
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	s.broker.Publish(recorded...)
+	if isRecorded {
+		if err := s.pruneGroupHistory(ctx, g); err != nil {
+			slog.WarnContext(ctx, "dispatch: merge bot: the next group prunes what this one left", "repo", g.Repo, "error", err)
+		}
+	}
+	return isRecorded, nil
+}
+
+func judgeAndInsertGroup(ctx context.Context, tx pgx.Tx, g *mergebot.Group) (bool, error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
 		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
@@ -168,17 +199,12 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			return false, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, g.Repo)
+	last, found, err := oneGroup(ctx, tx, `where repo = $1`, g.Repo)
 	if err != nil {
 		return false, err
 	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
-	if err != nil {
-		return false, err
-	}
-	if len(groups) != 0 && mergebot.SameGroup(groups[0], g) {
-		return false, tx.Commit(ctx)
+	if found && mergebot.SameGroup(last, *g) {
+		return false, nil
 	}
 	if !isJudgedPass {
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
@@ -200,32 +226,74 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (repo, id) do nothing`,
 		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits), verdicts)
-	if err != nil {
-		return false, err
-	}
-	var recorded []model.Event
-	if tag.RowsAffected() == 1 {
-		projects, err := events.RepositoryProjects(ctx, tx, g.Repo)
-		if err != nil {
-			return false, err
-		}
-		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
-			model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
-		if err != nil {
-			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
-		}
-		if err := recordForkDepartures(ctx, tx, g); err != nil {
-			return false, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	for _, event := range recorded {
-		s.broker.Publish(event)
-	}
-	return tag.RowsAffected() == 1, nil
+	return err == nil && tag.RowsAffected() == 1, err
 }
+
+func (s *Store) pruneGroupHistory(ctx context.Context, g mergebot.Group) error {
+	var kept, pruned int64
+	if err := s.pool.QueryRow(ctx, pruneGroupHistorySQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention,
+		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue).Scan(&kept, &pruned); err != nil {
+		return fmt.Errorf("prune group history of %s: %w", g.Repo, err)
+	}
+	if pruned > 0 {
+		slog.InfoContext(ctx, "dispatch: merge bot: pruned group history", "repo", g.Repo, "kept_before_cutoff", kept, "pruned", pruned)
+	}
+	if _, err := s.pool.Exec(ctx, expireFirstReadinessSQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention); err != nil {
+		return fmt.Errorf("expire first readiness of %s: %w", g.Repo, err)
+	}
+	return nil
+}
+
+const expireFirstReadinessSQL = `
+	with expired as (
+		update pull_request_heads p set merge_bot_readiness_history_incomplete=true
+		from merge_bot_first_readiness r
+		where r.repo=$1 and lower(p.repo)=lower(r.repo) and r.number=p.number and p.state in ('closed','merged')
+			and coalesce(p.closed_at,p.merged_at) < $2::timestamptz - $3::interval
+			and not exists (
+				select from pull_request_heads other
+				where lower(other.repo)=lower(p.repo) and other.number=p.number
+					and (other.state in ('closed','merged')
+						and coalesce(other.closed_at,other.merged_at) < $2::timestamptz - $3::interval) is not true
+			)
+		returning r.repo,p.number
+	)
+	delete from merge_bot_first_readiness r using expired e where e.repo=r.repo and e.number=r.number`
+
+const pruneGroupHistorySQL = `
+	with retention as (
+		select date_trunc('day', $2::timestamptz - $3::interval, 'UTC') as cutoff,
+			(select min(read_at) from merge_bot_queue_reads where repo=$1) as first_queue_read
+	), old_proposals as materialized (
+		select g.id,g.judgement,g.pass_at,array(
+			select (omitted.value->>'number')::int from jsonb_array_elements(g.left_out) as omitted(value)
+			where omitted.value->>'reason'=$4 and omitted.value->>'fact'=$5
+				and omitted.value->>'number' is not null
+		) as queue_unread
+		from merge_bot_groups g, retention where g.repo=$1 and g.pass_at < retention.cutoff
+	), pruned as (
+		delete from merge_bot_groups g using old_proposals older, retention
+		where g.repo=$1 and g.id=older.id
+			and exists (
+				select from old_proposals dominating
+				where (dominating.judgement,dominating.pass_at,dominating.id) > (older.judgement,older.pass_at,older.id)
+					and dominating.pass_at >= older.pass_at
+					and dominating.pass_at < least(retention.cutoff,retention.first_queue_read)
+					and dominating.queue_unread <@ older.queue_unread
+			)
+			and not exists (
+				select from merge_bot_stagings s where s.repo=g.repo and s.group_id=g.id and (
+					s.ended_at is null
+					or (s.verdict='splits' and cardinality(s.consumed_halves) <
+						case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end)
+					or (s.verdict in ('unknown','stalled') and cardinality(s.told_members) <
+						case when jsonb_typeof(s.members)='array' then jsonb_array_length(s.members) else 0 end)
+					or exists (select from merge_bot_staging_left l where l.repo=s.repo and l.staging=s.id and l.told_at is null)
+				)
+			)
+		returning g.id
+	)
+	select (select count(*) from old_proposals) - count(*), count(*) from pruned`
 
 const groupColumns = `repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts`
 
@@ -257,9 +325,9 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	return g, nil
 }
 
-func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, repo)
+// oneGroup is the latest group where names, if any.
+func oneGroup(ctx context.Context, q store.Queryer, where string, args ...any) (mergebot.Group, bool, error) {
+	rows, err := q.Query(ctx, `select `+groupColumns+` from merge_bot_groups `+where+` order by judgement desc, pass_at desc, id desc limit 1`, args...)
 	if err != nil {
 		return mergebot.Group{}, false, err
 	}
@@ -270,23 +338,17 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 	return groups[0], true, nil
 }
 
+func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
+	return oneGroup(ctx, s.pool, `where repo = $1`, repo)
+}
+
 func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error) {
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
+	return oneGroup(ctx, s.pool, `where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
 			and not exists (
 				select 1 from jsonb_array_elements(left_out) as omitted(value)
 				where (omitted.value->>'number')::int = any($4::int[])
-					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)
-		order by judgement desc, pass_at desc, id desc limit 1`, repo, at, after, members,
+					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)`, repo, at, after, members,
 		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue)
-	if err != nil {
-		return mergebot.Group{}, false, err
-	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
-	if err != nil || len(groups) == 0 {
-		return mergebot.Group{}, false, err
-	}
-	return groups[0], true, nil
 }
 
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {

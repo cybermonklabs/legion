@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -119,9 +120,10 @@ type RoleSendHolder struct {
 
 // RoleSendAnswer is a role send's answer. EventID is the stored message's event_id, set for delivered
 // and stored alone, and on a repeat that of the first try. A delivered answer has no Holder only
-// where the listener hides the holder from the caller. RoleUnavailableMaybeStored says that the
-// message may be stored: the caller repeats the send under the same id. RoleSendRefusalKeyTaken
-// says that the id already holds another sender's message. RoleSendOutcomeEnded says that the first
+// where the caller may not see it, or where a repeat finds that the session holds the role no more.
+// RoleUnavailableMaybeStored says that the message may be stored: the caller repeats the send
+// under the same id. RoleSendRefusalKeyTaken
+// says that the id already holds another message. RoleSendOutcomeEnded says that the first
 // message under this id has ended unread, so the caller must not send it again; it has a Reason and
 // no Holder, EventID or RetryAfterMS.
 type RoleSendAnswer struct {
@@ -152,7 +154,7 @@ type RolePassAnswer struct {
 	RetryAfterMS uint64
 }
 
-var roleServiceVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+var roleServiceVerbPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`) })
 
 var roleDelegatedKinds = []string{RoleCallerSession, RoleCallerDispatch, RoleCallerDaemon, RoleCallerOperator, RoleCallerUnnamed}
 
@@ -176,7 +178,7 @@ func roleCallerSuffix(kind, identity, contextID string) (string, error) {
 // RoleServiceSubject is envoy.roles.v1.<verb>.<kind>.<identity>, followed by the context id of a
 // session or a listener.
 func RoleServiceSubject(verb, kind, identity, contextID string) (string, error) {
-	if !roleServiceVerbPattern.MatchString(verb) {
+	if !roleServiceVerbPattern().MatchString(verb) {
 		return "", fmt.Errorf("native: %q is no role service verb", verb)
 	}
 	suffix, err := roleCallerSuffix(kind, identity, contextID)
@@ -234,12 +236,8 @@ func ValidRoleServiceReply(reply string, caller RoleServiceCaller) bool {
 	if err != nil || len(reply) > SubjectMaxBytes || !strings.HasPrefix(reply, prefix+".") {
 		return false
 	}
-	for token := range strings.SplitSeq(reply, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(reply)
+	return !refused
 }
 
 func readRoleWord(r *recordReader, key string, words []string) string {

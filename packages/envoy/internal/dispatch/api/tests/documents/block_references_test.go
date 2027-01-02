@@ -32,7 +32,7 @@ import (
 func readBlockTexts(t *testing.T, database *store.Store, artifactID string, version int) map[string]*string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id, text from document_block_texts where artifact_id = $1 and version = $2
+		select block_id, text from document_block_history where artifact_id = $1 and version = $2
 	`, artifactID, version)
 	if err != nil {
 		t.Fatalf("read document_block_texts: %v", err)
@@ -322,7 +322,7 @@ func requireReferenceNotFound(t *testing.T, handler http.Handler, query url.Valu
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("GET /api/v1/references?%s: status=%d body=%s, want 404", query.Encode(), response.Code, response.Body.String())
 	}
-	if body := apitest.DecodeBody[apitest.ApiErrorBody](t, response); body.Code != "NOT_FOUND" || body.Error != message {
+	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); body.Code != "NOT_FOUND" || body.Error != message {
 		t.Fatalf("GET /api/v1/references?%s = %#v, want NOT_FOUND %q", query.Encode(), body, message)
 	}
 }

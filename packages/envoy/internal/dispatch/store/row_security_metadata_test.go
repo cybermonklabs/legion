@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -44,15 +46,15 @@ func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *tes
 			t.Errorf("actor=%s recorded=%t: home=%s writer=%v known=%t origin=%s recipient=%v", row.actor, row.recorded, home, writerProject, known, origin, recipientProject)
 		}
 	}
-	changeRow(t, database, `insert into messages (author, target, body) values
-		('{"kind":"user","id":"carol","project":"ALPHA"}', 'session:recipient', 'writer placement')`)
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "messages")
+	changeRow(t, database, `insert into comments (author, direct_session_id, body) values
+		('{"kind":"user","id":"carol","project":"ALPHA"}', 'recipient', 'writer placement')`)
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "comments")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var decides, known bool
 	var writerProject, recipientProject, origin string
-	statement := fmt.Sprintf(`select %s, %s, %s, %s, %s from public.messages t where t.body = 'writer placement'`, metadata.Placement.WriterDecides, metadata.Placement.WriterProject, metadata.Placement.WriterProjectKnown, metadata.Placement.WriterOrigin, metadata.Placement.RecipientProject)
+	statement := fmt.Sprintf(`select %s, %s, %s, %s, %s from public.comments t where t.body = 'writer placement'`, metadata.Placement.WriterDecides, metadata.Placement.WriterProject, metadata.Placement.WriterProjectKnown, metadata.Placement.WriterOrigin, metadata.Placement.RecipientProject)
 	if err := database.Pool.QueryRow(ctx, statement).Scan(&decides, &writerProject, &known, &origin, &recipientProject); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +138,6 @@ func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
 func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	changeRow(t, database, `alter table graph_tuples alter column who drop not null`)
 	var event int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify)
 		values (0, 'test.tuple', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
@@ -167,6 +168,7 @@ func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	messagesAlone(t, database)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -192,24 +194,9 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	}
 }
 
-func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
-	t.Parallel()
-	classes := maps.Clone(RowSecurityClasses)
-	entry := classes["refs"]
-	entry.Surface, entry.Unkeyed = "fixture-later-surface", true
-	classes["refs"] = entry
-	RegisterRowSecuritySurface(classes, "fixture-later-surface")
-	if classes["refs"].Unkeyed {
-		t.Fatal("surface registration did not activate its canonical relation")
-	}
-	if classes["messages"].Unkeyed != RowSecurityClasses["messages"].Unkeyed {
-		t.Fatal("registering another surface changed content activation")
-	}
-}
-
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {

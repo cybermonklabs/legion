@@ -35,6 +35,8 @@ type dispatchLogin struct {
 	Made         time.Time `json:"made"`
 }
 
+func (m *manager) inPane() bool { return m.cfg.PaneDispatch != nil }
+
 // dispatchLogin gives the login of the role's last run. In a pod that has had no run each saved request is of an
 // earlier one, so the login is one that is made now. The login of a tmux pane is older than each request.
 func (m *manager) dispatchLogin() (login dispatchLogin, err error) {
@@ -100,12 +102,12 @@ func (m *manager) sendAs(ctx context.Context, session string, send func(to *disp
 	settings := map[string]string{
 		cipherclient.IdentityVar: cipherclient.IdentityKubernetes, cipherclient.KeyDirVar: roleKeyDirHere(m.cfg, m.role),
 	}
-	key256, err := cipherclient.MachineKey(func(name string) string { return settings[name] })
+	key256, err := cipherclient.OwnKeyMachineKey(func(name string) string { return settings[name] }, "the Legion daemon's report as a role")
 	if err != nil {
 		return dispatch.ReportAnswer{}, unreadKey(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(podTokenFileOf(m.cfg)),
+		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(exchangeTokenFileOf(m.cfg)),
 		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: m.agentLog(),
 	})
 	if err != nil {
@@ -194,6 +196,17 @@ func (m *manager) unsentReports() (reports []launcherwire.SavedReport, err error
 	return reports, err
 }
 
+// unsentWaits names the waits of an agent that is gone. While an agent runs, its launch is open anyway.
+func (m *manager) unsentWaits() ([]string, error) {
+	m.mu.Lock()
+	runs := m.reporting != nil
+	m.mu.Unlock()
+	if runs {
+		return nil, nil
+	}
+	return agentrun.UnsentWaits(m.savedSettings())
+}
+
 // nextTry ends when the next send of a report has its result.
 func (m *manager) nextTry() <-chan struct{} {
 	m.mu.Lock()
@@ -213,7 +226,7 @@ func (m *manager) undecidedReport() (why string) {
 	defer m.mu.Unlock()
 	for _, report := range reports {
 		switch failure := m.reportTries[report.Key]; {
-		case !m.unanswered(report):
+		case !m.unanswered(report.Key):
 		case failure == nil:
 			return fmt.Sprintf("the report %s of the run before has not been sent yet", report.Key)
 		default:
@@ -224,8 +237,8 @@ func (m *manager) undecidedReport() (why string) {
 }
 
 // unanswered is called with mu held. An answer that can still change is an answer.
-func (m *manager) unanswered(report launcherwire.SavedReport) bool {
-	return !errors.Is(m.reportTries[report.Key], agentrun.ErrNotYet)
+func (m *manager) unanswered(key string) bool {
+	return !errors.Is(m.reportTries[key], agentrun.ErrNotYet)
 }
 
 // waitForReports waits until Dispatch has answered each report of the run before, because the next run gets a key

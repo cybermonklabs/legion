@@ -19,6 +19,7 @@ type fileSettings struct {
 	natsURLs       []string
 	nativeNatsURLs []string
 	inbound        *string
+	ignored        []Problem
 }
 
 type fileValue struct {
@@ -39,6 +40,8 @@ func (v fileValue) kind() string {
 		return "literal"
 	}
 }
+
+const unrecognizedKey = "Unrecognized key"
 
 var (
 	dispatchKeys = []string{"enabled", "serverUrl", "token"}
@@ -68,9 +71,10 @@ func decodeFile(data []byte) (fileSettings, []Problem) {
 	if raw, ok := top["envoy"]; ok {
 		problems = append(problems, checkEnvoy(raw, &file)...)
 	}
-	if len(problems) > 0 {
+	if slices.ContainsFunc(problems, func(p Problem) bool { return p.Reason != unrecognizedKey }) {
 		return fileSettings{}, problems
 	}
+	file.ignored = problems
 	return file, nil
 }
 
@@ -82,7 +86,7 @@ func section(name string, raw json.RawMessage, known []string) (map[string]json.
 	var problems []Problem
 	for _, key := range slices.Sorted(maps.Keys(members)) {
 		if !slices.Contains(known, key) {
-			problems = append(problems, Problem{name + "." + key, "Unrecognized key"})
+			problems = append(problems, Problem{name + "." + key, unrecognizedKey})
 		}
 	}
 	return members, problems

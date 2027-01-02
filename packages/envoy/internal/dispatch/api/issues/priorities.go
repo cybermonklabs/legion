@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -201,16 +203,8 @@ type createPriorityInput struct {
 	Actor       *model.Actor `json:"actor"`
 }
 
-func (s *Server) createPriority(w http.ResponseWriter, r *http.Request) {
-	var input createPriorityInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.createPriorityFrom(w, r, input)
-}
-
-func (s *Server) createPriorityFrom(w http.ResponseWriter, r *http.Request, input createPriorityInput) {
+func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
+	input := core.V2Body[createPriorityInput](r)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -390,7 +384,7 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		}
 	}
 	id := r.PathValue("id")
-	tx, err := s.Begin(r.Context())
+	tx, err := s.beginPriorityWrite(r.Context(), id, input.Rank != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -442,6 +436,24 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if isMoved {
+			if err := prioritystore.LockRankOrder(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := core.LockOwnersServing(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := store.LockRows(ctx, tx, `select 1 from priority_nodes where kind = $1 and id = $2 for update`,
+			prioritystore.KindPriority, id); err != nil {
+			return err
+		}
+		return core.LockProjectsServing(ctx, tx, id)
+	})
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {
@@ -505,31 +517,6 @@ func priorityChangedQuote(value string) string {
 		head += "…"
 	}
 	return fmt.Sprintf("%q", head)
-}
-
-func (s *Server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	id := r.PathValue("id")
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
-		s.RefusePriorityWrite(w, r, id, err)
-		return
-	}
-	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func priorityEvent(actor model.Actor, id, change string) model.Event {

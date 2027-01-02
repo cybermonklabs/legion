@@ -1,8 +1,6 @@
 package core
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -98,7 +96,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 	case routing.CallerAccessAccount:
 		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,
 			Services: serviceListAccessAccounts, LateRefusesUnlisted: true,
-			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers"}
+			Message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers and records a login"}
 	case routing.CallerProjectRepositoryReader:
 		return CallerKindFacts{Name: "callerProjectRepositoryReader", Auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			Services: serviceListProjectRepositoryReaders, RefusesUnlisted: true,
@@ -204,7 +202,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: ReportDaemonRefusal, LateGate: (*Server).gateRunReport}
 	case routing.CallerNamedSession:
 		return CallerKindFacts{Name: "callerNamedSession", Auth: "bearer", code: apicode.SessionScope, BrowserLate: true, Path: "session_id",
-			Message: "only the session itself reads its unsubscribe requests and its check-ins and reports its unsubscribe requests", LateGate: (*Server).gateNamedSession}
+			Message: "only the session itself reads its unsubscribe requests and its check-ins, and reports its unsubscribe requests and the messages it holds", LateGate: (*Server).gateNamedSession}
 	case routing.CallerIssuePlan:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}
@@ -218,7 +216,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			LateGate: (*Server).gateTaskCustodyWriter}
 	case routing.CallerIssueCloser:
 		return CallerKindFacts{Name: "callerIssueCloser", Auth: "any", code: apicode.CloseCallerForbidden, Path: "key",
-			Message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
+			Message:  "only the issue's proven project daemon, a proven architect session of its Legion tree or a person can close an issue on Dispatch's verified basis",
 			LateGate: (*Server).gateIssueCloser}
 	case routing.CallerResultSupersession:
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,
@@ -306,7 +304,7 @@ func refusesAPerson(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool 
 }
 
 func CallerRuleRefusalCode(rule routing.Caller) apicode.Code {
-	if rule.Kind == routing.CallerBearer {
+	if rule.Kind == routing.CallerBearer || rule.Kind == routing.CallerNamedSession && !rule.Refusal.IsZero() {
 		return rule.Refusal
 	}
 	return CallerKindFactsOf(rule.Kind).code
@@ -324,28 +322,6 @@ func DeclaredSocket(pattern string) RouteDecl {
 		}
 	}
 	panic("api: socketMounts declares no socket at " + pattern)
-}
-
-var ErrNoAdmittedCaller = errors.New("api: the request reached a layer behind the caller gate with no caller the gate admitted")
-
-type admittedCallerKey struct{}
-
-func AdmittedCallerOf(r *http.Request) (actor model.Actor, human, ok bool) {
-	return AdmittedCallerIn(r.Context())
-}
-
-func AdmitCaller(r *http.Request, caller ResolvedCaller) *http.Request {
-	ctx := r.Context()
-	noteRefusalCaller(ctx, caller)
-	if _, decided := ctx.Value(ResolvedCallerKey{}).(ResolvedCaller); !decided {
-		ctx = context.WithValue(ctx, ResolvedCallerKey{}, caller)
-	}
-	return r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller))
-}
-
-func AdmittedCallerIn(ctx context.Context) (actor model.Actor, human, ok bool) {
-	caller, ok := ctx.Value(admittedCallerKey{}).(ResolvedCaller)
-	return caller.Actor, caller.Human, ok
 }
 
 func (s *Server) AdmittedCaller(w http.ResponseWriter, r *http.Request) (actor model.Actor, human, ok bool) {
@@ -380,11 +356,6 @@ func refuseBearer(s *Server, w http.ResponseWriter, r *http.Request, rule routin
 	s.WriteHandlerError(w, r, BearerRefusal(rule))
 }
 
-func BearerRefusal(rule routing.Caller) error {
-	message, _ := BearerRefusalMessage(rule.Refusal)
-	return Errorf(rule.Refusal, "%s", message)
-}
-
 func refuseRemovalOfAnotherSession(_ *Server, w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	RefuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 		"a session may remove only its own subscription; removing session %s's needs the %s scope",
@@ -398,20 +369,6 @@ func refuseUnprovenRemover(w http.ResponseWriter, r *http.Request, named string)
 	}
 	RefuseMissingScope(w, r, model.ScopePerson, why+", so this removal is refused. "+
 		"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.")
-}
-
-func BearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
-	switch refusal {
-	case apicode.AcceptForbidden:
-		return "accept requires an agent bearer token", true
-	case apicode.HandoffForbidden:
-		return "a handoff is written by an agent session under a bearer token, naming itself in actor", true
-	case apicode.ReplyForbidden:
-		return "reply requires an agent bearer token", true
-	case apicode.CheckInOtherSession:
-		return "a reminder is recorded by the agent session the check-in names, under a bearer token", true
-	}
-	return "", false
 }
 
 func (s *Server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule routing.Caller) {

@@ -184,6 +184,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_webhook_redelivery"},
 		{Stream: "KV_envoy_webhook_handled"},
 		{Stream: "KV_envoy_presence"},
+		{Stream: "KV_envoy_transfers"},
 		{Stream: "KV_envoy_session_records"},
 		{Stream: "ENVOY_CI_COPIES"},
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
@@ -194,7 +195,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	for slice := range native.FanoutSlices {
 		want = append(want, reconcile.Change{Stream: "KV_" + native.FanoutBucket, Consumer: topology.FanoutRowsReaderName(slice)})
 	}
-	want = append(want, reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket})
+	want = append(want,
+		reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket},
+		reconcile.Change{Stream: native.MailboxStream},
+		reconcile.Change{Stream: native.MailboxStream, Consumer: topology.CatchupOldMailDurable})
 	require.Equal(t, want, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())

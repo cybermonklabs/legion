@@ -2,6 +2,7 @@ import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
+import { fileReadCause, fileReadReason, readBoundedFile } from "./bounded-file";
 import { DeviceLoginIdentity, deviceLoginSessionName } from "./device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "./device-login-file";
 import { type DpopKey, importDpopKey, newDpopKey } from "./dpop";
@@ -35,7 +36,7 @@ import {
   signInSessionName,
 } from "./signins";
 import type { TokenSource } from "./source";
-import { BrokerTokenClient, sleep } from "./token-client";
+import { BrokerTokenClient, type BrokerTokenClientOptions, sleep } from "./token-client";
 import { TOKEN_FILE_VAR, TokenFileClient } from "./token-file";
 import { SCOPE_READ, SUBJECT_TOKEN_TYPE_JWT } from "./wire";
 
@@ -206,6 +207,26 @@ export async function tokenFileClient(
   return new TokenFileClient(path, key, session, read);
 }
 
+export const PROCESS_KEY_FILE_VAR = "LEGION_PROCESS_KEY_FILE";
+
+export async function processKey(env: BrokerEnvironment): Promise<DpopKey> {
+  const file = env[PROCESS_KEY_FILE_VAR]?.trim() ?? "";
+  if (file !== "") {
+    const named = `the key file that ${PROCESS_KEY_FILE_VAR} names`;
+    let pem: string;
+    try {
+      pem = await readFile(file, "utf8");
+    } catch (error) {
+      throw new SettingError(`read ${named}: ${readErrorCode(error)}`);
+    }
+    return await importDpopKey(pem, named, SettingError);
+  }
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "")
+    throw new SettingError(`neither ${PROCESS_KEY_FILE_VAR} nor ${KEY_DIR_VAR} is set`);
+  return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
+}
+
 async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
@@ -345,12 +366,12 @@ async function holds(dir: string, name: string): Promise<boolean> {
 
 async function readEnrollmentFile(dir: string): Promise<string | undefined> {
   try {
-    return await readFile(join(dir, ENROLLMENT_FILE), "utf8");
+    return (await readBoundedFile(join(dir, ENROLLMENT_FILE))).toString("utf8");
   } catch (error) {
-    const code = readErrorCode(error);
-    if (code === "ENOENT") return undefined;
+    if (readErrorCode(error) === "ENOENT") return undefined;
     throw new SettingError(
-      `read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`
+      `read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${fileReadReason(error)}`,
+      fileReadCause(error)
     );
   }
 }
@@ -365,11 +386,13 @@ async function freshMarker(dir: string): Promise<boolean> {
 
 async function readKeyFile(dir: string): Promise<string | undefined> {
   try {
-    return await readFile(join(dir, ROLE_KEY_FILE), "utf8");
+    return (await readBoundedFile(join(dir, ROLE_KEY_FILE))).toString("utf8");
   } catch (error) {
-    const code = readErrorCode(error);
-    if (code === "ENOENT") return undefined;
-    throw new SettingError(`read ${ROLE_KEY_NAMED}: ${code}`);
+    if (readErrorCode(error) === "ENOENT") return undefined;
+    throw new SettingError(
+      `read ${ROLE_KEY_NAMED}: ${fileReadReason(error)}`,
+      fileReadCause(error)
+    );
   }
 }
 
@@ -390,10 +413,13 @@ export interface ReadTrade {
   readonly asOf?: string | undefined;
 }
 
+export type PathTrade = Pick<BrokerTokenClientOptions, "paths" | "replaces">;
+
 export async function brokerTokenClient(
   env: BrokerEnvironment,
   own = "",
-  read?: ReadTrade | undefined
+  read?: ReadTrade | undefined,
+  path?: PathTrade | undefined
 ): Promise<MadeBrokerClient | undefined> {
   const brokerUrl = value(env, BROKER_URL_VAR);
   const machine = machineIdentity(env);
@@ -416,6 +442,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own) || deviceLoginSessionName(await machine.thumbprint()),
       projects: tradeProjects(env),
+      ...path,
       ...(await heldApart()),
     });
     return { client, signIn: undefined };
@@ -429,6 +456,7 @@ export async function brokerTokenClient(
       subject: machine,
       session: tradeSession(env, own),
       launcherCredential: false,
+      ...path,
       ...narrowed,
     });
     return { client, signIn: undefined };
@@ -450,6 +478,7 @@ export async function brokerTokenClient(
     actor: machine,
     session: own.trim() || signInSessionName(record),
     projects: tradeProjects(env),
+    ...path,
     ...(await heldApart()),
   });
   return { client, signIn: { person: record.person, thumbprint: record.thumbprint } };

@@ -110,11 +110,14 @@ func runScopedReadDocumentsInventory(t *testing.T, groups ...scopedReadGroup) {
 
 func reservedReadOfEachKind(t *testing.T, f *scopedReadFixture, reads []scopedRead) map[string]bool {
 	t.Helper()
-	chosen := map[string]bool{}
-	for _, kind := range scopedTextKinds {
+	chosen, kinds := map[string]bool{}, scopedEveryKind()
+	if slices.ContainsFunc(reads, func(read scopedRead) bool { return slices.Contains(read.kinds, "message") }) {
+		kinds = scopedTextKinds
+	}
+	for _, kind := range kinds {
 		index := slices.IndexFunc(reads, func(read scopedRead) bool {
-			return !read.authorOnly && slices.ContainsFunc(read.expect, func(name string) bool {
-				return f.kinds[name] == kind && slices.Contains(scopedReadReserved, name)
+			return !read.authorOnly && slices.Contains(read.kinds, kind) && slices.ContainsFunc(read.expect, func(name string) bool {
+				return f.tells(kind, name) && slices.Contains(scopedReadReserved, name)
 			})
 		})
 		if index < 0 {
@@ -243,7 +246,7 @@ func requireReservedShortIDCandidates(t *testing.T, rig *testserver.LiveSocketRi
 		from asks source where candidate.id = $1::uuid and source.id = $2::uuid
 	`, f.id("pa2"), f.id("aD3"))
 	apitest.SeedExec(t, rig.Database, "short-id messages on the issue whose spec is reserved",
-		`update messages set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
+		`update comments set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
 	documents := map[string]map[string]string{
 		"comment": {"pc2": f.private},
 		"ask":     {"pa2": f.private},
@@ -260,8 +263,8 @@ func requireReservedShortIDCandidates(t *testing.T, rig *testserver.LiveSocketRi
 		}
 		kind := read.kinds[0]
 		variant := *f
-		if kind == "message" {
-			variant.issue = f.reservedIssue
+		if slices.Contains(read.expect, "pm1") {
+			kind, variant.issue = "message", f.reservedIssue
 		}
 		readScopes := *scopes
 		readScopes.f = &variant
@@ -545,9 +548,9 @@ func requireReservedSpecThreads(t *testing.T, rig *testserver.LiveSocketRig, f *
 	comment("bob", map[string]any{"body": "Bob joins the question.", "ask_id": f.id("kA")})
 	answerScopedAsk(t, rig.Handler, f.id("kA"), "carol")
 
-	f.Add("kM", "message", message("alice", map[string]any{"body": "A message on the kept threads."}))
+	f.Add("kM", "comment", message("alice", map[string]any{"body": "A message on the kept threads."}))
 	message("bob", map[string]any{"body": "Bob joins the message.", "in_reply_to": f.id("kM")})
-	f.Add("kMn", "message", message("carol", map[string]any{"body": "The message's newest reply.", "in_reply_to": f.id("kM")}))
+	f.Add("kMn", "comment", message("carol", map[string]any{"body": "The message's newest reply.", "in_reply_to": f.id("kM")}))
 	testserver.AwaitSettled(t, rig.Database, spec)
 	reserveScopedDocument(t, rig.Database, specKey)
 
@@ -669,7 +672,7 @@ func requireReaderPlaces(t *testing.T, rig *testserver.LiveSocketRig, scopes *sc
 									if len(placed.expect) == 0 {
 										t.Fatalf("%s at %s has no expected text for %s", read.Name(), at.Place(), reader.login)
 									}
-									for _, kind := range scopedTextKinds {
+									for _, kind := range scopedEveryKind() {
 										scopes.require(t, placed, reader, kind, answers[fmt.Sprintf("%s %t", reader.login, trees)])
 									}
 								})
@@ -732,8 +735,8 @@ func requireReservedQuotedMessage(t *testing.T, rig *testserver.LiveSocketRig, f
 	spec, specKey := scopedIssueSpec(t, rig.Database, key)
 	scopedBlockAsk(t, rig.Handler, spec, "km1")
 	root := apitest.CreateIssueMessage(t, rig.Handler, key, map[string]any{"body": "A message on #km1."}, "alice").ID
-	f.Add("kMq", "message", root)
-	f.Add("kMqb", "message", apitest.CreateIssueMessage(t, rig.Handler, key,
+	f.Add("kMq", "comment", root)
+	f.Add("kMqb", "comment", apitest.CreateIssueMessage(t, rig.Handler, key,
 		map[string]any{"body": "Quoting #km1.", "in_reply_to": root, "in_reply_to_block": "b1"}, "bob").ID)
 	testserver.AwaitSettled(t, rig.Database, spec)
 	reserveScopedDocument(t, rig.Database, specKey)
@@ -759,57 +762,29 @@ func requireReservedQuotedMessage(t *testing.T, rig *testserver.LiveSocketRig, f
 	})
 }
 
+const (
+	scopedFirstMessage  = "the row is its thread's first message, and in_reply_to_block needs in_reply_to"
+	scopedFirstComment  = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
+	scopedThreadRoot    = "the read answers its thread's first message, whichever message it is asked for"
+	scopedNoThread      = "the read answers an open ask without its thread"
+	scopedSetOnPurpose  = "only a document writes a link of a kind other than mentions, and only to a block of a document, so the row names a document"
+	scopedDocumentBlock = "a decision's shaped links go to blocks of documents alone, and each names its document in its own ref"
+)
+
+var scopedPlacesWithoutText = map[string]string{
+	"GET /api/v1/agents/{session_id}/messages [].message.reply_block":                  scopedFirstMessage,
+	"GET /api/v1/issues/{key}/messages [].message.reply_block":                         scopedFirstMessage,
+	"GET /api/v1/issues/{key}/messages threads[].message.reply_block":                  scopedFirstMessage,
+	"GET /api/v1/issues/{key}/comments threads[].comment.reply_block":                  scopedFirstComment,
+	"GET /api/v1/messages/{id} message.reply_block":                                    scopedThreadRoot,
+	"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]":             scopedNoThread,
+	"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[].reply_block": scopedNoThread,
+	"GET /api/v1/issues/{key}/decisions decisions[].links[].to":                        scopedDocumentBlock,
+	"GET /api/v1/issues/{key}/decisions entries[].shaped[].to":                         scopedDocumentBlock,
+}
+
 func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
-	const firstMessage = "the row is its thread's first message, and in_reply_to_block needs in_reply_to"
-	const firstComment = "the row is its thread's first comment, and reply_to_block needs reply_to or ask_id"
-	const threadRoot = "the read answers its thread's first message, whichever message it is asked for"
-	const noThread = "the read answers an open ask without its thread"
-	const setOnPurpose = "only a document writes a link of a kind other than mentions, and only to a block of a document, so the row names a document"
-	const documentBlock = "a decision's shaped links go to blocks of documents alone, and each names its document in its own ref"
-	cannotHold := map[string]string{}
-	for reason, places := range map[string][]string{
-		firstMessage: {
-			"GET /api/v1/agents/{session_id}/messages [].message.reply_block",
-			"GET /api/v1/broadcasts/{id} recipients[].message.reply_block",
-			"GET /api/v1/issues/{key}/messages [].message.reply_block",
-			"GET /api/v1/issues/{key}/messages threads[].message.reply_block",
-			"GET /api/v2/agents/{session_id}/messages items[].reply_block",
-			"GET /api/v2/broadcasts/{id} recipients[].message.reply_block",
-			"GET /api/v2/issues/{key}/messages items[].reply_block",
-			"GET /api/v2/issues/{key}/message-threads items[].reply_block",
-		},
-		firstComment: {
-			"GET /api/v1/issues/{key}/comments threads[].comment.reply_block",
-			"GET /api/v2/issues/{key}/comment-threads items[].reply_block",
-		},
-		threadRoot: {
-			"GET /api/v1/messages/{id} message.reply_block",
-			"GET /api/v2/messages/{id} reply_block",
-		},
-		noThread: {
-			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]",
-			"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
-			"GET /api/v2/issues/{key} open_asks[].thread.replies[]",
-			"GET /api/v2/issues/{key} open_asks[].thread.replies[].reply_block",
-			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[]",
-			"GET /api/v2/issues/{key}/decisions open_questions[].thread.replies[].reply_block",
-		},
-		setOnPurpose: {
-			"GET /api/v2/issues/{key}/reference-summary linked_from.deliberate[].node",
-			"GET /api/v2/issues/{key}/reference-summary links.deliberate[].node",
-		},
-		documentBlock: {
-			"GET /api/v1/issues/{key}/decisions decisions[].links[].to",
-			"GET /api/v1/issues/{key}/decisions entries[].shaped[].to",
-			"GET /api/v2/issues/{key}/decisions entries[].shaped[].to",
-			"GET /api/v2/issues/{key}/decisions items[].links[].to",
-		},
-	} {
-		for _, place := range places {
-			cannotHold[place] = reason
-		}
-	}
 	post := func(login, target string, input map[string]any, status int) {
 		t.Helper()
 		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, target, input, login); response.Code != status {
@@ -820,7 +795,10 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 	post("alice", issue+"/messages", map[string]any{"body": "On no message.", "in_reply_to_block": "b1"}, http.StatusBadRequest)
 	post("alice", issue+"/comments", map[string]any{"body": "On no comment.", "reply_to_block": "b1"}, http.StatusBadRequest)
 
-	post("bob", issue+"/comments", map[string]any{"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1"}, http.StatusCreated)
+	post("bob", issue+"/comments", map[string]any{
+		"body": "On that question, per #q1.", "ask_id": f.id("aS"), "reply_to_block": "b1",
+		"mentions": []map[string]any{{"target": "session:" + scopedReadSession}},
+	}, http.StatusCreated)
 	post("bob", issue+"/comments", map[string]any{"body": "On that open question, per #q1.", "ask_id": f.id("bq1")}, http.StatusCreated)
 	post("bob", "/api/v2/artifacts/"+f.project+"/comments",
 		map[string]any{"body": "On that question, per #p1.", "ask_id": f.id("aP"), "reply_to_block": "b1"}, http.StatusCreated)
@@ -831,14 +809,16 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		return []string{root, apitest.CreateIssueMessage(t, rig.Handler, f.issue,
 			map[string]any{"body": "On that block, per #q1.", "in_reply_to": root, "in_reply_to_block": "b1"}, "bob").ID}
 	}
-	apitest.SeedExec(t, rig.Database, "a conversation with the agent whose reply quotes a block",
-		`update messages set target = $1 where id = any($2::uuid[])`, "session:"+scopedReadSession, conversation())
+	apitest.SeedExec(t, rig.Database, "a conversation with the agent whose reply quotes a block", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1::uuid, 'session:' || $2::text, 'steer', $2::text)
+	`, conversation()[0], scopedReadSession)
 	apitest.SeedExec(t, rig.Database, "a broadcast's copy whose reply quotes a block", `
-		update messages set target = $1, issue_key = null, broadcast_id = case when in_reply_to is null then $2::uuid end
+		update comments set direct_session_id = $1, issue_key = null, broadcast_id = case when reply_to is null then $2::uuid end
 		where id = any($3::uuid[])
-	`, "session:"+scopedReadSession, f.broadcast, conversation())
+	`, scopedReadSession, f.broadcast, conversation())
 	apitest.SeedExec(t, rig.Database, "the short-id messages on the issue whose spec is reserved",
-		`update messages set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
+		`update comments set issue_key = $1 where id = any($2::uuid[])`, f.reservedIssue, []string{f.id("pm1"), f.id("pm2")})
 
 	var late []scopedRead
 	for _, read := range [][2]string{
@@ -872,7 +852,7 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 		for _, at := range read.texts {
 			name := place(read, at)
 			listed[name] = true
-			owed = owed || !judged[name] && (cannotHold[name] == "" || !answered[name])
+			owed = owed || !judged[name] && (scopedPlacesWithoutText[name] == "" || !answered[name])
 		}
 		if !owed {
 			continue
@@ -898,17 +878,17 @@ func requireEveryListedPlaceJudged(t *testing.T, rig *testserver.LiveSocketRig, 
 	}
 	t.Run("no listed place is left without a judged text", func(t *testing.T) {
 		for _, name := range slices.Sorted(maps.Keys(listed)) {
-			reason := cannotHold[name]
+			reason := scopedPlacesWithoutText[name]
 			switch {
 			case reason == "" && !judged[name]:
-				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged", name)
+				t.Errorf("%s is a listed place, and no answer held a text there whose document was judged: aim its row of scopedReadInventory at a text, or, where the place can hold none, give the reason in scopedPlacesWithoutText, each in the file of the route's subject, module_<subject>_test.go", name)
 			case reason != "" && judged[name]:
 				t.Errorf("%s held a text, against the reason that it cannot: %s", name, reason)
 			case reason != "" && !answered[name]:
 				t.Errorf("%s was read by no request, so nothing shows that it cannot hold a text: %s", name, reason)
 			}
 		}
-		for _, name := range slices.Sorted(maps.Keys(cannotHold)) {
+		for _, name := range slices.Sorted(maps.Keys(scopedPlacesWithoutText)) {
 			if !listed[name] {
 				t.Errorf("%s has a reason that it cannot hold a text, and the inventory does not list it", name)
 			}
@@ -957,12 +937,12 @@ func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRe
 				t.Errorf("%s expects %s, which the seed does not write", read.Name(), name)
 				continue
 			}
-			if !slices.Contains(read.kinds, kind) {
+			if !slices.ContainsFunc(read.kinds, func(told string) bool { return f.tells(told, name) }) {
 				t.Errorf("%s expects %s, a %s, but names the kinds %v", read.Name(), name, kind, read.kinds)
 			}
 		}
 		for _, kind := range read.kinds {
-			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.kinds[name] == kind }) {
+			if !slices.ContainsFunc(read.expect, func(name string) bool { return f.tells(kind, name) }) {
 				t.Errorf("%s names the kind %s but expects no %s among %v, so its %s subtest would judge no text it proved present",
 					read.Name(), kind, kind, read.expect, kind)
 			}
@@ -1015,7 +995,7 @@ func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id strin
 	if atCut {
 		ctx = asof.WithCut(ctx, s.f.cut)
 	}
-	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, kind, id)
+	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, scopedStoredKind(kind), id)
 	if err != nil {
 		t.Fatalf("read the scope of %s %s as %s (at the cut: %t): %v", kind, id, who.ID, atCut, err)
 	}
@@ -1028,7 +1008,7 @@ func (s *scopedExpectations) require(t *testing.T, read scopedRead, reader scope
 	found := scopedTextsOf(answer, read)
 	if !read.authorOnly || reader.login == scopedReaders[0].login {
 		for _, name := range read.expect {
-			if s.f.kinds[name] != kind {
+			if !s.f.tells(kind, name) {
 				continue
 			}
 			id := s.f.id(name)

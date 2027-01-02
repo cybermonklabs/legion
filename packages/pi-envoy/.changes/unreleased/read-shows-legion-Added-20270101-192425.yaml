@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch read --issue <KEY>` has a line `Legion`. It gives the phase that Legion has for the issue and what the issue waits for, for example its blockers or its place in the line. Where Dispatch tells why Legion has not started the issue, the line gives that reason. Without such a reason, an issue that lacks the label `legion` has a line with a phase only while Legion keeps an agent, a slot or a place in the line for it.
+time: 2027-01-01T19:24:26Z
+custom:
+  Issue: INFRA-8609

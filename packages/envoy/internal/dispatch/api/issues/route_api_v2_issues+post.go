@@ -10,7 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -68,6 +70,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
+		OwnerRules:             []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerWeighsRelatedTerms, store.OwnerReadsNearCopies},
 		Handler:                (&Server{Server: s}).createIssueV2,
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
@@ -86,14 +89,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProjectInBody,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
-			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, issueRefInvalidRefusal,
+			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, IssueRefInvalidRefusal,
 			ParentStatusConflictRefusal, core.DocumentServiceDownRefusal, core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},
 			apicode.Refusal{Condition: apicode.ExternalOfAnotherProject, Code: apicode.ExternalProjectMismatch},
 			apicode.Refusal{Condition: apicode.TitleNearCopy, Code: apicode.PossibleDuplicate},
-			apicode.Refusal{Condition: apicode.IssueProjectOutOfReach, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.NotFound},
 		)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

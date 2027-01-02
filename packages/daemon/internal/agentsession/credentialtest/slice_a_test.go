@@ -39,11 +39,18 @@ func runHarness(t *testing.T, files []File, env ...string) {
 	files = append(files, File{
 		Source: os.Getenv("LEGION_HARNESS_E2E_SCENARIO"), GuestPath: GuestDir + "/testdata/scenario.yaml", Mode: 0o644,
 	})
-	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), files, append(env, postgres+"="+os.Getenv(postgres))...)
+	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"run", "split"}, files, append(env, postgres+"="+os.Getenv(postgres))...)
 }
 
 func TestToolIdentity(t *testing.T) {
-	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []File{{
+	leaves := []string{
+		"the_tool_user",
+		"control:_the_executor's_own_user",
+		"file_tools_use_the_tool_identity",
+		"a_held_child_refuses_capabilities/exec",
+		"a_held_child_refuses_capabilities/file",
+	}
+	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), leaves, []File{{
 		Source: os.Getenv("LEGION_TEST_TOOLWRAP"), GuestPath: "/legion-toolwrap", Env: "LEGION_TEST_TOOLWRAP", Mode: 0o755,
 	}}, postgres+"="+os.Getenv(postgres))
 }

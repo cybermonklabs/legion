@@ -42,17 +42,17 @@ func DismissedScaleMessagePairs(t *testing.T, shape *DismissedScaleShape, label 
 	ctx := context.Background()
 	tag, err := shape.Database.Pool.Exec(ctx, `
 		with roots as (
-			insert into messages (issue_key, author, body, target, created_at)
-			select null, jsonb_build_object('kind', 'user', 'id', $1::text),
-			       $2::text || ' ask ' || g, 'session:' || $3::text,
-			       now() - (($5::int + 2 * g + 1) || ' minutes')::interval
+			insert into comments (direct_session_id, author, body, created_at, moved)
+			select $3::text, jsonb_build_object('kind', 'user', 'id', $1::text),
+			       $2::text || ' ask ' || g,
+			       now() - (($5::int + 2 * g + 1) || ' minutes')::interval, true
 			from generate_series(1, $4::int) g
 			returning id, body, created_at
 		)
-		insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-		select null, jsonb_build_object('kind', 'session', 'id', $3::text),
-		       replace(roots.body, ' ask ', ' answer '), roots.id, 'session:' || $3::text,
-		       roots.created_at + interval '1 minute'
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, created_at, moved)
+		select $3::text, jsonb_build_object('kind', 'session', 'id', $3::text),
+		       replace(roots.body, ' ask ', ' answer '), roots.id, roots.id, 'session:' || $3::text,
+		       roots.created_at + interval '1 minute', true
 		from roots
 	`, DismissedScaleLogin, label, DismissedScaleSession, count, olderThan)
 	if err != nil {
@@ -61,12 +61,6 @@ func DismissedScaleMessagePairs(t *testing.T, shape *DismissedScaleShape, label 
 	if tag.RowsAffected() != int64(count) {
 		t.Fatalf("seeded %d %s replies, want %d", tag.RowsAffected(), label, count)
 	}
-	SeedExec(t, shape.Database, "the "+label+" messages' nodes", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:' || $1::text, target]
-		from messages where target = 'session:' || $2::text and starts_with(body, $3::text || ' ')
-		on conflict do nothing
-	`, DismissedScaleLogin, DismissedScaleSession, label)
 }
 
 func MarkDismissedScaleThreads(t *testing.T, shape *DismissedScaleShape, count int) {

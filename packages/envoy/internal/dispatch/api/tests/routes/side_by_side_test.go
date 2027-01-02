@@ -26,13 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
@@ -43,7 +44,7 @@ import (
 )
 
 type sideBySideWorld struct {
-	server      callerServer
+	server      callerfixture.CallerServer
 	reads       bool
 	part, parts int
 }
@@ -82,12 +83,12 @@ func shareSteps(w sideBySideWorld, steps map[string][]testserver.TourStep, unsen
 }
 
 var sideBySideParts = map[sideBySideWorld]int{
-	{}:                                   4,
-	{server: callerServer{public: true}}: 4,
+	{}: 4,
+	{server: callerfixture.CallerServer{Public: true}}: 4,
 }
 
 func (w sideBySideWorld) tours() bool {
-	return !w.reads && !w.server.hooks && !w.server.issueCreateScope
+	return !w.reads && !w.server.Hooks && !w.server.IssueCreateScope
 }
 
 func sideBySideWorlds() []sideBySideWorld {
@@ -107,20 +108,21 @@ func sideBySideWorlds() []sideBySideWorld {
 	return worlds
 }
 
-// TestSideBySideList writes, with -side-by-side-list, each mount of the server (callerMounts) and
-// whether callerRequests holds a request for it, and each world.
+// TestSideBySideList writes, with -side-by-side-list, each mount of the server (callerfixture.CallerMounts) and
+// whether callerfixture.CallerRequests holds a request for it, and each world.
 //
 //nolint:paralleltest // it reads a flag, and runs alone in the side-by-side run's process
 func TestSideBySideList(t *testing.T) {
 	if *apitest.SideBySideList == "" {
 		t.Skip("the side-by-side run's list mode runs only with -" + sidebyside.ListFlag)
 	}
-	mounts := callerMounts(t)
-	requests := callerRequests(t, mounts)
+	mounts := callerfixture.CallerMounts(t)
+	requests := callerfixture.CallerRequests(t, mounts)
 	list := sidebyside.List{Form: sidebyside.Form}
 	for _, mount := range mounts {
+		method, pattern, caseName := mount.Address()
 		list.Mounts = append(list.Mounts, sidebyside.Mount{
-			Method: mount.method, Pattern: mount.pattern, Hook: mount.hook, Writes: mount.Writes(), Socket: mount.socket,
+			Method: method, Pattern: pattern, Case: caseName, Hook: mount.Hook, Writes: mount.Writes(), Socket: mount.Socket,
 			Driven: requests[mount.Name()] != nil, Refusals: sideBySideRefusals(mount), Optional: sideBySideOptional(mount),
 		})
 	}
@@ -192,8 +194,8 @@ type sideBySideServed struct {
 
 // TestSideBySideServe serves, with -side-by-side-serve, the world its file names: it migrates the
 // world's database with this build's migrations, builds the world's server with the world's options
-// (callerReadsOptions, callerWritesOptions) on the recorder's fakes, but for a listener and a secrets
-// broker of its own, with the two sign-in servers forCaller gives the going-run review routes, and an
+// (callerfixture.CallerReadsOptions, callerfixture.CallerWritesOptions) on the recorder's fakes, but for a listener and a secrets
+// broker of its own, with the two sign-in servers ForCaller gives the going-run review routes, and an
 // outbox relay beside it whose publisher it reads. Each request reaches the server from the address
 // the recorder's did (brokerTestAddress). A control server settles the world (sideBySideSettle), sets
 // what a drive set outside a request and the database (worldParts.set), answers what the world
@@ -257,7 +259,7 @@ func TestSideBySideServe(t *testing.T) {
 				http.Error(w, done.err.Error(), http.StatusBadRequest)
 				return
 			}
-			core.WriteJSON(w, http.StatusOK, done.published)
+			routing.WriteJSON(w, http.StatusOK, done.published)
 		case <-ended:
 			http.Error(w, "the serve mode ended before the work did", http.StatusServiceUnavailable)
 		}
@@ -313,6 +315,11 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database of %s: %v", of.Name, err)
 	}
+	filled, err := store.FillPersonNodes(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("fill the person nodes of %s: %v", of.Name, err)
+	}
+	t.Logf("person_nodes fill completed: world=%s rows=%d", of.Name, filled)
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes of %s: %v", of.Name, err)
 	}
@@ -323,44 +330,44 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err != nil {
 		t.Fatalf("encode the fakes of %s: %v", of.Name, err)
 	}
-	var fakes callerFakes
+	var fakes callerfixture.CallerFakes
 	if err := json.Unmarshal(encoded, &fakes); err != nil {
 		t.Fatalf("decode the fakes of %s: %v", of.Name, err)
 	}
 	world := &sideBySideServed{outbox: &apitest.RecordingOutboxPublisher{}, agents: conversations.NewAgentPublishRecorder()}
 	world.Secrets = apitest.NewTourSecretsBroker(t)
 	fakes.AgentSecrets = world.Secrets.Server.URL
-	setting := callerServer{hooks: of.Hooks, issueCreateScope: of.IssueCreateScope, public: of.Public}
+	setting := callerfixture.CallerServer{Hooks: of.Hooks, IssueCreateScope: of.IssueCreateScope, Public: of.Public}
 	var options testserver.TestServerOptions
 	if of.Writes {
 		listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
 		world.Listener, world.Moves = listener, &sync.Map{}
 		fakes.Envoy = testserver.TourDeliveryListener(t, listenerURL, world.Moves)
-		options = callerWritesOptions(t, setting, fakes, database, of.AppKey)
+		options = callerfixture.CallerWritesOptions(t, setting, fakes, database, of.AppKey)
 	} else {
-		fakes.Envoy = callerReadsListener(t)
-		options = callerReadsOptions(t, setting, fakes, database, of.AppKey)
+		fakes.Envoy = callerfixture.CallerReadsListener(t)
+		options = callerfixture.CallerReadsOptions(t, setting, fakes, database, of.AppKey)
 	}
 	options.Logger, options.DocumentLogger = logs, logs
 	options.AgentPublisher = world.agents
 	world.Stream = options.AgentStream.(*agentstream.Memory)
 	handler, served, deps, registered := testserver.NewRegisteredTestServer(t, options)
 	world.tags = captureSideBySideQuestionMaps(registered)
-	if setting.hooks {
-		callerHookedDocuments(t, registered, &deps, served)
+	if setting.Hooks {
+		callerfixture.CallerHookedDocuments(t, registered, &deps, served)
 	}
 	holdSideBySideRooms(t, registered, of.Rooms)
-	armSideBySidePauses(t, handler, of.Armed)
+	callerfixture.ArmSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.Served, world.database = handler, registered, served
-	testserver.RunRelayBesideUntil(registered, world.outbox, apitest.CleanupsOf(t))
+	testserver.RunRelayBesideUntil(t, registered, world.outbox, apitest.CleanupsOf(t))
 	for _, quiet := range testserver.QuietServersOn(served.Pool.Config().ConnConfig.Database) {
 		if quiet.Served == registered {
 			quiet.Relaying.Store(true)
 		}
 	}
 	world.urls = map[string]string{"": sideBySideListen(t, handler)}
-	identities := deps.Identity.(*callerIdentity)
-	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.cookie, generate.SignInIAP: identities.iap} {
+	identities := deps.Identity.(*callerfixture.CallerIdentity)
+	for name, signIn := range map[string]identity.Identity{generate.SignInCookie: identities.Cookie, generate.SignInIAP: identities.Iap} {
 		signedDeps := (*api.ServerDepsForTest(registered))
 		signedDeps.Identity = signIn
 		mux := http.NewServeMux()

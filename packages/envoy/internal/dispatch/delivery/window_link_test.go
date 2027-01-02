@@ -438,7 +438,7 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 	if got := headIssue(readHead(t, ctx, pool, repo, 20)); got != "LINK-1, read" {
 		t.Fatalf("the completed link read left %s, want LINK-1, read", got)
 	}
-	if _, err := StoreCommitPulls(ctx, pool, nil, pulls); err != nil {
+	if _, err := StoreCommitPulls(ctx, pool, nil, pulls, StoredCommitPulls{}); err != nil {
 		t.Fatalf("store the earlier results read: %v", err)
 	}
 	if head := readHead(t, ctx, pool, repo, 20); head.IssueKey == nil || *head.IssueKey != "LINK-1" {
@@ -925,4 +925,27 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 			t.Fatalf("%s: %s#%d after its link changed = %s, want unread for the delivery reconcile", row.name, row.repo, row.number, got)
 		}
 	}
+}
+
+func awaitParkingRace(t *testing.T, pool *store.Pool, pids <-chan uint32, done <-chan error) bool {
+	t.Helper()
+	pid := testwait.Receive(t, "the racing backend", pids)
+	early := false
+	testwait.Until(t, "the racing backend to wait or finish", func() (bool, bool) {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			early = true
+			return true, true
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	return early
 }

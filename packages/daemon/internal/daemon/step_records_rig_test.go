@@ -1004,6 +1004,8 @@ type stepClaimant struct {
 	turnsAtArrival atomic.Bool
 	begun          map[string]int
 	exited         atomic.Bool
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
@@ -1229,7 +1231,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 }
 
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
-	if c.role != claim.RoleArchitect {
+	if c.role != claim.RoleArchitect || c.holdArchitectPrompt != nil && c.holdArchitectPrompt(prompt) {
 		return false
 	}
 	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
@@ -1584,6 +1586,7 @@ func (c *stepClaimant) register(bootToken string) string {
 func (c *stepClaimant) registerSession(bootToken, session string, deferQueued bool) (string, bool) {
 	t := c.r.t
 	t.Helper()
+	asked := time.Now()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: session, OmpSessionFile: sessionFile(session),
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
@@ -1597,13 +1600,26 @@ func (c *stepClaimant) registerSession(bootToken, session string, deferQueued bo
 		}
 	}
 	if status != http.StatusOK {
-		t.Fatalf("register %s = %d %s, want 200", c.token, status, body)
+		held, found, err := c.r.st.ReadClaim(t.Context(), c.token)
+		if err != nil {
+			t.Fatalf("read the claim after the registration of %s was refused with %d %s: %v", c.token, status, body, err)
+		}
+		if deferQueued && status == claim.InvalidBootToken.Status && found && launchRetiredBefore(asked, held, bootToken) {
+			return "", false
+		}
+		t.Fatalf("register %s = %d %s, want 200; its claim is %s in generation %d, last ended by %+v",
+			c.token, status, body, held.State, held.Generation, held.EndCause)
 	}
 	var registered claim.RegisterResponse
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s: %v", c.token, err)
 	}
 	return registered.Secret, true
+}
+
+func launchRetiredBefore(asked time.Time, held supervise.Claim, bootToken string) bool {
+	return held.State == supervise.StateQueued && bytes.Equal(held.BootTokenHash, supervise.HashBootToken(bootToken)) &&
+		held.EndCause.Kind == supervise.EndRequested && held.EndCause.Generation == held.Generation && held.EndCause.At.Before(asked)
 }
 
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }

@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe/mailtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -44,16 +46,6 @@ const (
 	otherAuthority  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","OTHER"],"binding_generation":1,"on_behalf_of":"service:probe"}`
 	tokenLasts      = time.Hour
 )
-
-type handlerTransport struct{ handler http.Handler }
-
-func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	h.handler.ServeHTTP(recorder, r)
-	response := recorder.Result()
-	response.Request = r
-	return response, nil
-}
 
 type stubBroker struct {
 	mu     sync.Mutex
@@ -106,6 +98,7 @@ var errCut = errors.New("the test cut the connection")
 
 type stubHub struct {
 	t      *testing.T
+	mail   *mailtest.Service
 	mu     sync.Mutex
 	refuse error
 	answer func(native.HeartbeatRequest) *native.HeartbeatAnswer
@@ -215,8 +208,13 @@ func encoded(t *testing.T, answer native.HeartbeatAnswer) []byte {
 
 func (c *stubConnection) Close() { c.once.Do(func() { close(c.over) }) }
 
-func (c *stubConnection) Send(subject string, _ nats.Header, body []byte, id string) (nativeclient.Pending, error) {
+func (c *stubConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
 	h := c.hub
+	if answer, known := h.mail.Answers(subject, header, body); known {
+		p := &stubPending{c: c, id: id, answer: make(chan []byte, 1)}
+		p.answer <- answer
+		return p, nil
+	}
 	if !strings.HasPrefix(subject, "envoy.catchup.v1.heartbeat.session."+nativeID+".") {
 		h.t.Errorf("the session sent on %s, want its own heartbeat subject", subject)
 	}
@@ -232,6 +230,9 @@ func (c *stubConnection) Send(subject string, _ nats.Header, body []byte, id str
 	case h.raw != nil:
 		p.answer <- h.raw
 	case answer != nil:
+		if answer.Presence == native.HeartbeatPresenceStands {
+			answer.Mail = h.mail.Mail()
+		}
 		p.answer <- encoded(h.t, *answer)
 	default:
 		h.held = append(h.held, p)
@@ -260,6 +261,8 @@ type nativeRig struct {
 	client *cipherclient.Client
 	stop   context.CancelFunc
 	ended  chan struct{}
+	stays  atomic.Int32
+	left   atomic.Int32
 }
 
 func withNative(t *testing.T, test func(r *nativeRig)) {
@@ -277,8 +280,8 @@ func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 		t.Fatal(err)
 	}
 	r := &nativeRig{
-		stateRig: newStateRigOn(t, listener, handlerTransport{listener.server.Config.Handler}),
-		t:        t, broker: &stubBroker{status: http.StatusOK, answer: offeredNative()}, hub: &stubHub{t: t, answer: standing},
+		stateRig: newStateRigOn(t, listener, roundtrip.Handler(listener.server.Config.Handler), nativeID),
+		t:        t, broker: &stubBroker{status: http.StatusOK, answer: offeredNative()}, hub: &stubHub{t: t, mail: mailtest.New(t, nativeID), answer: standing},
 		start: stateStart, logs: &logtest.Buffer{},
 	}
 	key, err := proof.NewKey()
@@ -287,7 +290,7 @@ func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 	}
 	r.client, err = cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(token), Session: nativeID,
-		NoLauncherCredential: true, Paths: []string{"native"}, HTTP: &http.Client{Transport: handlerTransport{r.broker}},
+		NoLauncherCredential: true, Paths: []string{MailPathLegacy, MailPathNative}, HTTP: &http.Client{Transport: roundtrip.Handler(r.broker)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +298,15 @@ func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 	presence := nativePresence(func(name string) string {
 		return map[string]string{"ENVOY_MACHINE_ID": "machine-1", "ENVOY_MACHINE_LABEL": " probe host "}[name]
 	})
-	r.probe.native = newNativeSession(nativeID, nativeProcess, r.client, presence, r.clock, slog.New(slog.NewJSONHandler(r.logs, nil)), r.probe.out, r.probe.registry)
+	r.probe.log = slog.New(slog.NewJSONHandler(r.logs, nil))
+	r.probe.instance = nativeProcess
+	r.probe.native = r.probe.newNativeSession(r.client, presence)
+	r.probe.native.listens = func(ctx context.Context) {
+		r.stays.Add(1)
+		<-ctx.Done()
+		r.left.Add(1)
+	}
+	r.probe.third = r.probe.native.onListener(r.probe.holder.http)
 	return r
 }
 
@@ -321,7 +332,7 @@ func (r *nativeRig) finish() {
 		return
 	}
 	r.stop()
-	r.probe.native.end()
+	<-r.probe.native.ended
 	<-r.ended
 	r.stop = nil
 }
@@ -373,8 +384,8 @@ func (r *nativeRig) changes(want ...change) {
 			r.t.Errorf("%s of %s is %v, want %v, one for each line", NativeChangesMetric, state, value, n)
 		}
 	}
-	if logged := logtest.JSONLines(r.t, r.logs.String()); len(logged) != len(want) {
-		r.t.Errorf("the probe logged %d lines of its session on the native path, want one for each of its %d changes:\n%s", len(logged), len(want), r.logs.String())
+	if logged := r.logs.Lines(`"state":`); strings.Count(logged, "\n") != len(want) {
+		r.t.Errorf("the probe logged these lines of its session on the native path, want one for each of its %d changes:\n%s", len(want), logged)
 	}
 }
 
@@ -437,8 +448,8 @@ func TestAnAnsweredNativeHeartbeatStands(t *testing.T) {
 			got.Host != want.Host || got.MachineLabel != want.MachineLabel || got.Title != want.Title || got.TmuxPlace != nil {
 			t.Errorf("the presence is %+v, want %+v", got, want)
 		}
-		if asked := r.broker.asked; !slices.Equal(slices.Compact(slices.Clone(asked)), []string{"native"}) {
-			t.Errorf("the trades named the paths %q, want native in each", asked)
+		if asked := r.broker.asked; !slices.Equal(slices.Compact(slices.Clone(asked)), []string{"legacy native"}) {
+			t.Errorf("the trades named the paths %q, want legacy native in each", asked)
 		}
 	})
 }
@@ -645,6 +656,9 @@ func TestASessionNotOfferedTheNativePathLeavesTodaysProbeAsItIs(t *testing.T) {
 				if r.hub.dials != 0 {
 					t.Errorf("the session dialled the hub %d times, want none: a login stores the session's path for good", r.hub.dials)
 				}
+				if stays, left := r.stays.Load(), r.left.Load(); stays != 1 || left != 0 {
+					t.Errorf("the session went to the listener %d times and left it %d times, want it there", stays, left)
+				}
 			})
 		})
 	}
@@ -655,7 +669,7 @@ func (r *nativeRig) stillSends() {
 	at := stateStart.Add(time.Duration(r.sends+1) * DefaultInterval)
 	r.after(at.Sub(r.clock.Now()))
 	want := map[string]float64{}
-	for path, name := range paths {
+	for path, name := range paths[:nativeSessionPath] {
 		if words := r.deliver(r.t, r.listener.last(r.t, path)); !slices.Equal(words, []string{bus.RelayReplyReceived, bus.RelayReplyDone}) {
 			r.t.Fatalf("the probe answered its message on %s %v", name, words)
 		}
@@ -1217,6 +1231,7 @@ func TestTheSettingsRefuseANativeSessionThatCannotRun(t *testing.T) {
 		{"a third session", " ses_native ", "", "", nil},
 		{"a third session on servers of its own", "ses_native", "", " nats://127.0.0.1:4223 , ", nil},
 		{"no id of the native path", "ses.native", "", "", []string{NativeSessionSetting}},
+		{"an id that the listener cannot serve", "ses/native", "", "", []string{NativeSessionSetting, "consumer"}},
 		{"the probe's session", "ses_holder", "", "", []string{NativeSessionSetting, SessionSetting}},
 		{"the probe's sender", "ses_sender", "", "", []string{NativeSessionSetting, SenderSetting}},
 		{"beside a bearer file", "ses_native", "/a/bearer", "", []string{NativeSessionSetting, TokenFileSetting}},

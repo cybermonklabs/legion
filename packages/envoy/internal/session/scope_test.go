@@ -42,6 +42,8 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
 			case reflect.TypeFor[*KnownExpiry]():
 				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
+			case reflect.TypeFor[*KnownReturn]():
+				field.Set(reflect.ValueOf(&KnownReturn{Stay: 2, Ready: true}))
 			default:
 				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
 			}
@@ -665,6 +667,32 @@ func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	if renewed := read("after the edge's renewal"); !renewed.CredentialRecorded() || renewed.UpdatedAt == registered.UpdatedAt {
 		t.Errorf("the renewal left credential_at %d beside updated_at %d (before it %d), want the mark moved with the time", renewed.CredentialAt, renewed.UpdatedAt, registered.UpdatedAt)
 	}
+	for _, step := range []struct {
+		name     string
+		write    func() error
+		recorded bool
+	}{
+		{"a registration written without a credential", func() error {
+			_, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{}}.WithoutCredential(), nil)
+			return err
+		}, false},
+		{"its renewal", func() error {
+			_, err := r.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil)
+			return err
+		}, false},
+		{"control: the next registration", func() error {
+			_, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{}}, nil)
+			return err
+		}, true},
+	} {
+		now.Advance(time.Second)
+		if err := step.write(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := read("after " + step.name).CredentialRecorded(); got != step.recorded {
+			t.Errorf("%s: credential recorded %t, want %t", step.name, got, step.recorded)
+		}
+	}
 	put := func(fields map[string]any) {
 		t.Helper()
 		value, err := json.Marshal(fields)
@@ -911,7 +939,7 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	}
 	if err := known.ReconcileTopicsWithin(testwait.Context(t), registered, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 		return []string{"notifications.team.changed"}, true, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	if !recorded(registered, "the interest change's record") || !slices.Equal(storedProjects(t, known, registered), []string{"INFRA"}) {
@@ -933,8 +961,12 @@ func TestAKnownRecordsScopeStandsOnlyUnderThePrincipalItWasRecordedUnder(t *test
 	if err := register(t, known, scoped(cleared, person, []string{"INFRA"})); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
-	if _, err := known.AdmitRegistration(testwait.Context(t), cleared, other, nil, nil); err != nil {
+	admission, err := known.AdmitRegistration(testwait.Context(t), cleared, other, nil, nil)
+	if err != nil {
 		t.Fatalf("admit a registration as another principal: %v", err)
+	}
+	if received := admission.Received(); !slices.Equal(received, []string{"INFRA"}) {
+		t.Errorf("the admission that cleared the record answers the projects %v, want INFRA, which the record named before", received)
 	}
 	if recorded(cleared, "the cleared record") {
 		t.Errorf("a record whose principal an admission cleared reads its scope recorded")
@@ -1180,7 +1212,7 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	clock.Advance(time.Second)
 	if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) {
 		return []string{"notifications.team.changed"}, true, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatalf("record the interest change: %v", err)
 	}
 	requireScope("an interest change", read("the interest change's record"), []string{"PUB"})

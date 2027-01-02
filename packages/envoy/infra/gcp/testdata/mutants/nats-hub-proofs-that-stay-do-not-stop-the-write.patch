@@ -5,7 +5,7 @@
 +++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
 @@ -22,7 +22,8 @@
  		if !ok {
- 			return fmt.Errorf("the kubeconfig of %s is not known, so the proof of its accounts cannot be taken away", name)
+ 			return fmt.Errorf("the kubeconfig of %s is not known, so the proof of its accounts cannot be taken away", urn)
  		}
 -		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
 +		_ = accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())

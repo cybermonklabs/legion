@@ -31,7 +31,7 @@ func beginKeptWalk(t *testing.T, cfg listenerDeliveryHandlerConfig) *keptCopyWal
 	if err != nil {
 		t.Fatalf("read the newest kept message: %v", err)
 	}
-	return cfg.roleKeepDrains.walks.begin(0, end, leader)
+	return cfg.roleKeepDrains.walks.begin(newKeptRoleSweep(), end, leader)
 }
 
 func finishKeptWalk(t *testing.T, cfg listenerDeliveryHandlerConfig) *keptCopyWalk {
@@ -337,7 +337,7 @@ func TestADrainSearchesForItselfOnlyWhereNoWalkDoesItForIt(t *testing.T) {
 		{name: "a walk of a leader that gives no name, a long stretch", want: ended, searches: true,
 			walk: func(t *testing.T, cfg listenerDeliveryHandlerConfig) {
 				walk := beginKeptWalk(t, cfg)
-				cfg.roleKeepDrains.walks.begin(0, walk.end, bus.StreamLeader{})
+				cfg.roleKeepDrains.walks.begin(newKeptRoleSweep(), walk.end, bus.StreamLeader{})
 			}},
 	} {
 		cfg := harness.config
@@ -743,6 +743,7 @@ func TestThreeClaimsBehindADenseStretchShareItsSearches(t *testing.T) {
 			own := bustest.StartUnreadableReads(t, testnats.URL(t))
 			harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, own.URL()))
 			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+			lane.deps.delivery.now = clocktest.New(time.Now()).Now
 			keepUnended(t, harness.client, "dense-first")
 			row.before(t, *lane.deps.delivery)
 			keepManyOnAnotherRole(t, harness.client, "dense-other", keptBetweenSweepsAtTenTimesTheTraffic)
@@ -1256,10 +1257,12 @@ func TestTenClaimsThroughTwoChangesOfTheLeaderShareOneWalkForEachLeader(t *testi
 		case inTheFirstWalk:
 			far.awaitAsked(t, walking, claims)
 			cluster.MoveStreamLeader(t, bus.Stream, 1)
+			cluster.AwaitLeaderInterest(t, bus.Stream, 0)
 			clk.Advance(keptWalkLeaderRecheck)
 		case theSecondWalksFirst:
 			far.awaitAsked(t, walking, claims)
 			cluster.MoveStreamLeader(t, bus.Stream, 2)
+			cluster.AwaitLeaderInterest(t, bus.Stream, 0)
 			clk.Advance(keptWalkLeaderRecheck)
 		}
 	})

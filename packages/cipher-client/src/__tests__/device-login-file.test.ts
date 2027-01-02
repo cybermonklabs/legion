@@ -22,7 +22,9 @@ import {
 } from "../device-login";
 import {
   type DeviceLogin,
+  DeviceLoginLockLostError,
   deviceLoginPlace,
+  KeptCopyError,
   readDeviceLogin,
   saveDeviceLogin,
 } from "../device-login-file";
@@ -760,17 +762,26 @@ function readsSystemFiles(given: Readonly<Record<string, string | null>>) {
   );
   const reads = new Map<string, number>();
   const refused = () => Object.assign(new Error("refused"), { code: "EACCES" });
-  const realReadFile = fs.readFile;
-  const readSpy = spyOn(fs, "readFile").mockImplementation((async (
-    ...args: Parameters<typeof fs.readFile>
+  const realOpen = fs.open;
+  const openSpy = spyOn(fs, "open").mockImplementation((async (
+    ...args: Parameters<typeof fs.open>
   ) => {
     const at = String(args[0]);
     const file = files.get(at);
-    if (file === undefined) return await realReadFile(...args);
+    if (file === undefined) return await realOpen(...args);
     reads.set(at, (reads.get(at) ?? 0) + 1);
     if (file.text === null) throw refused();
-    return file.text;
-  }) as typeof fs.readFile);
+    let left = Buffer.from(file.text);
+    return {
+      stat: async () => ({ isFile: () => true, isDirectory: () => false }),
+      read: async (buffer: Buffer, offset: number) => {
+        const bytesRead = left.copy(buffer, offset);
+        left = left.subarray(bytesRead);
+        return { bytesRead, buffer };
+      },
+      close: async () => {},
+    } as unknown as fs.FileHandle;
+  }) as typeof fs.open);
   const realStat = fs.stat;
   const statSpy = spyOn(fs, "stat").mockImplementation((async (
     ...args: Parameters<typeof fs.stat>
@@ -788,7 +799,7 @@ function readsSystemFiles(given: Readonly<Record<string, string | null>>) {
         ? [...reads.values()].reduce((sum, count) => sum + count, 0)
         : (reads.get(at) ?? 0),
     restore: () => {
-      readSpy.mockRestore();
+      openSpy.mockRestore();
       statSpy.mockRestore();
     },
   };
@@ -1128,11 +1139,21 @@ test("an approved login whose lock was lost during its save keeps a whole copy, 
     ) => {
       const handle = await realOpen(...args);
       if (String(args[0]) === lock) {
-        const readHandle = handle.readFile.bind(handle);
-        handle.readFile = (async (...options: Parameters<typeof handle.readFile>) => {
-          lockReads += 1;
-          return lockReads === 1 ? "another process's value\n" : await readHandle(...options);
-        }) as typeof handle.readFile;
+        const readHandle = handle.read.bind(handle);
+        let begun = false;
+        let fake: Buffer | undefined;
+        handle.read = (async (...options: Parameters<typeof handle.read>) => {
+          if (!begun) {
+            begun = true;
+            lockReads += 1;
+            if (lockReads === 1) fake = Buffer.from("another process's value\n");
+          }
+          if (fake === undefined) return await readHandle(...options);
+          const [buffer, offset] = options as unknown as [Buffer, number];
+          const bytesRead = fake.copy(buffer, offset);
+          fake = fake.subarray(bytesRead);
+          return { bytesRead, buffer };
+        }) as typeof handle.read;
       }
       return handle;
     }) as typeof fs.open);
@@ -1146,23 +1167,25 @@ test("an approved login whose lock was lost during its save keeps a whole copy, 
     }
     expect(lost, `kept copy fails: ${keptCopyFails}`).toBeInstanceOf(Error);
     const message = (lost as Error).message;
+    const cause = (lost as Error).cause;
     expect(message).toContain("cred-lost-1");
-    expect(message).toContain("the new login was not kept in its place");
+    expect(message).toContain(started.verificationUri);
+    expect(message).not.toContain(dirname(path));
     const left = await leftBeside(path);
     expect(left.temporary, left.names.join(", ")).toEqual([]);
     expect(await stat(path).catch(() => null)).toBeNull();
     if (keptCopyFails) {
       expect(left.kept, left.names.join(", ")).toEqual([]);
       expect(message).not.toContain(".kept-");
-      expect(message).toContain(
-        `revoke it in Machine logins on ${stub.url}/credentials/machine, and log in again`
-      );
+      expect(cause).toBeInstanceOf(DeviceLoginLockLostError);
     } else {
       expect(left.kept, left.names.join(", ")).toHaveLength(1);
-      expect((await readDeviceLogin(join(dirname(path), left.kept[0] ?? ""))).credentialId).toBe(
-        "cred-lost-1"
-      );
-      expect(message).toContain("needs no revoke");
+      const kept = left.kept[0] ?? "";
+      expect((await readDeviceLogin(join(dirname(path), kept))).credentialId).toBe("cred-lost-1");
+      expect(cause).toBeInstanceOf(KeptCopyError);
+      expect((cause as KeptCopyError).suffix).toBe(kept.slice(basename(path).length));
+      expect(message).toContain((cause as KeptCopyError).suffix);
+      expect((cause as KeptCopyError).failure).toBeInstanceOf(DeviceLoginLockLostError);
     }
   }
 });

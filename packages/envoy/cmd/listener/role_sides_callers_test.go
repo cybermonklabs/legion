@@ -3,23 +3,30 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -52,7 +59,7 @@ func signSidesSession(t *testing.T, broker *ciphertokentest.StubBroker, key, ses
 		t.Fatal(err)
 	}
 	answer.Authority = authority
-	token := "sides-token-of-" + session
+	token := "sides-token-of-" + session + "-on-" + strings.Join(projects, "-")
 	broker.Says(token, answer)
 	return token
 }
@@ -356,6 +363,162 @@ func TestTheListenerKnowsTheHolderOfARoleWhoseProjectIsPrivate(t *testing.T) {
 	}
 }
 
+func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+	edge := rig.edgeBeside(t, "INFRA")
+	for _, at := range []*sidesRig{rig, edge} {
+		at.deps.delivery.recipients = &nativeRecipients{client: at.harness.client, clock: at.deps.clk(), delivery: at.deps.consumers, logger: at.harness.config.logger}
+	}
+	lists := &sessionConsumerRig{harness: rig.harness, deps: rig.deps}
+	const shown, hidden, ended, endedsRole = "ses_new_path_shown", "ses_new_path_hidden", "ses_new_path_ended", "INFRA.ended"
+	for _, holder := range []struct {
+		session, project, role string
+		list                   func(*listentry.List)
+	}{{shown, "INFRA", sidesRole, nil}, {hidden, "PRIV", sidesFree, nil}, {ended, "INFRA", endedsRole, func(list *listentry.List) { list.Ended = "session" }}} {
+		lists.putListEntry(t, holder.session, holder.project, holder.list)
+		rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: holder.session, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
+		if answer := rig.claimsItself(t, holder.session, holder.role, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
+			t.Fatalf("the claim of %s by %s itself is answered %+v", holder.role, holder.session, answer)
+		}
+	}
+	itself := signSidesSession(t, rig.broker, rig.caller.JKT(), shown, sidesPerson, native.TokenMemberFull, "INFRA")
+	another := rig.registerAs(t, sidesOther, sidesAnother, native.TokenMemberFull, "INFRA")
+	testwait.Eventually(t, "the edge listener to know the other session", func() bool {
+		_, err := edge.deps.sessions.Get(sidesOther)
+		return err == nil
+	})
+	requireHolders := func(where string, at *sidesRig, want map[string]string) {
+		t.Helper()
+		for role, holder := range want {
+			sent := at.publish(t, another, sidesOther, role, where+role)
+			var delivered listenerwire.PublishResponse
+			if err := json.Unmarshal(sent.Body.Bytes(), &delivered); err != nil || sent.Code != http.StatusOK || delivered.Holder != holder {
+				t.Errorf("%s, a send to %s is answered %d %s (%v), want its holder %q", where, role, sent.Code, sent.Body, err, holder)
+			}
+			claimed, named := at.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true}), ""
+			for _, session := range []string{shown, hidden, ended} {
+				if strings.Contains(claimed.Body.String(), session) {
+					named += session
+				}
+			}
+			if claimed.Code != http.StatusConflict || named != holder {
+				t.Errorf("%s, a soft claim of %s is answered %d %s, want a conflict that names its holder %q", where, role, claimed.Code, claimed.Body, holder)
+			}
+			for who, token := range map[string]string{"the session of the first role": itself, "another session": another} {
+				answer := at.call(t, http.MethodGet, token, "/v1/roles/"+role, "")
+				var held listenerwire.RoleHolder
+				if holder == "" {
+					if refused := roleRefusalOf(t, where+", the lookup of "+role+" by "+who, answer); refused.Reason != roles.Unclaimed || refused.Holder != "" {
+						t.Errorf("%s, %s hears %+v of %s, want a role that nobody holds", where, who, refused, role)
+					}
+				} else if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil || answer.Code != http.StatusOK || held.Holder != holder || held.ClientInstanceID != "epoch-1" || held.ClaimRevision != 0 {
+					t.Errorf("%s, %s hears %d %s of %s (%v), want its holder %s", where, who, answer.Code, answer.Body, role, err, holder)
+				}
+			}
+		}
+	}
+	requireHolders("with no private project", rig, map[string]string{sidesRole: shown, sidesFree: hidden, endedsRole: ended})
+	requireHolders("at an edge listener that serves one of the projects", edge, map[string]string{sidesRole: shown, sidesFree: "", endedsRole: ended})
+	rig.makePrivate(t, "PRIV")
+	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: "", endedsRole: ended})
+
+	elsewhere := rig.edgeBeside(t, "PRIV")
+	for _, at := range []*sidesRig{rig, edge} {
+		at.deps.sessions.StopWatch()
+		at.deps.known.StopWatch()
+	}
+	elsewhere.register(t, shown, "epoch-1", "PRIV")
+	for _, at := range []*sidesRig{rig, edge} {
+		_, recorded, err := at.deps.known.Look().Lookup(shown)
+		if _, unheard := at.deps.sessions.Get(shown); !errors.Is(unheard, natsgo.ErrKeyNotFound) || recorded || err != nil {
+			t.Fatalf("UNKNOWN: a listener whose copies stand still has heard of the registration: %v, %t (%v)", unheard, recorded, err)
+		}
+	}
+	requireHolders("at an edge listener that has not heard of the holder's registration for another project", edge, map[string]string{sidesRole: ""})
+	requireHolders("at a listener that has not heard of the holder's registration for the private project", rig, map[string]string{sidesRole: ""})
+}
+
+func TestAHolderThatHasComeBackIsNotNamedByItsOldList(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+	another := rig.registerAs(t, sidesOther, sidesAnother, native.TokenMemberFull, "INFRA")
+	rig.makePrivate(t, "PRIV")
+	lists := &sessionConsumerRig{harness: rig.harness, deps: rig.deps}
+	moves, reads := openMoveRecords(t, rig.url), &moveReads{Requester: bus.TransferReads(rig.harness.client).Requests}
+	rows := []struct {
+		name, session string
+		list          func(*listentry.List)
+		later         func(session string)
+		begins        int
+		named         bool
+	}{
+		{name: "the new path serves it", session: "ses_back_not", named: true},
+		{name: "the move back has ended its list", session: "ses_back_ended", list: func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) }},
+		{name: "the move back is over, and the end of its list is owed", session: "ses_back_owed", later: func(session string) { moves.put(t, session, moveEnded(native.SideLegacy, true)) }},
+		{name: "the move back is over, and a send is the first to ask", session: "ses_back_sent", begins: 1, later: func(session string) { moves.put(t, session, moveEnded(native.SideLegacy, true)) }},
+		{name: "the record of its move is damaged", session: "ses_back_damaged", later: func(session string) { moves.damage(t, session) }},
+		{name: "the record of its move does not know the side", session: "ses_back_unknown", later: func(session string) { moves.sayUnknown(t, session) }},
+		{name: "the record of its move cannot be read", session: "ses_back_unread", later: func(string) { reads.fail.Store(true) }},
+	}
+	for _, row := range rows {
+		moves.put(t, row.session, moveEnded(native.SideNative, false))
+		lists.putListEntry(t, row.session, "INFRA", row.list)
+		rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: row.session, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
+		if answer := rig.claimsItself(t, row.session, "INFRA."+row.session, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
+			t.Fatalf("the claim of %s itself is answered %+v", row.session, answer)
+		}
+	}
+	remembers := &sessionDelivery{consumers: rig.deps.consumers.consumers, paths: sessionpath.New(sessionpath.Options{
+		API: bus.JetStreamAPI{Requests: reads}, Clock: clocktest.New(time.Now()), Logger: rig.harness.config.logger.Slog(),
+	})}
+	ctx, stop := context.WithCancel(context.Background())
+	looks := make(chan struct{})
+	go func() {
+		defer close(looks)
+		_ = remembers.paths.Run(ctx, func(string) {})
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the looks at the records of moves to end", looks)
+	})
+	waitFor(t, "the first look at the records of moves", func() bool { return !remembers.paths.Measure().Complete.IsZero() })
+	rig.deps.delivery.recipients = &nativeRecipients{client: rig.harness.client, clock: rig.deps.clk(), delivery: remembers, logger: rig.harness.config.logger}
+
+	acts := []struct {
+		name string
+		do   func(role string) *httptest.ResponseRecorder
+	}{
+		{"the lookup", func(role string) *httptest.ResponseRecorder {
+			return rig.call(t, http.MethodGet, another, "/v1/roles/"+role, "")
+		}},
+		{"a send", func(role string) *httptest.ResponseRecorder {
+			return rig.publish(t, another, sidesOther, role, "to "+role)
+		}},
+		{"a soft claim", func(role string) *httptest.ResponseRecorder {
+			return rig.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true})
+		}},
+	}
+	for _, row := range rows {
+		if row.later != nil {
+			row.later(row.session)
+		}
+		for i := range acts {
+			act := acts[(row.begins+i)%len(acts)]
+			if side := remembers.lastSide(row.session, nil); i == 0 && (!side.Moved || side.Side != sessionpath.NotOld) {
+				t.Fatalf("UNKNOWN: the listener remembers %+v of %s, want its move to the new path", side, row.session)
+			}
+			var held listenerwire.RoleHolder
+			answer := act.do("INFRA." + row.session)
+			if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil || (held.Holder != "") != row.named {
+				t.Errorf("%s: %s is answered %d %s (%v), want its holder named: %t", row.name, act.name, answer.Code, answer.Body, err, row.named)
+			}
+		}
+	}
+}
+
 func TestACallForASessionThatIsHiddenFromTheCallerAnswersAsTodayAndReachesNobody(t *testing.T) {
 	t.Parallel()
 	for _, group := range []roles.Group{onListener(), onService()} {
@@ -504,6 +667,73 @@ func (r *sidesRig) daemonSends(t *testing.T, role string, fields map[string]any)
 		body[field] = value
 	}
 	return r.call(t, http.MethodPost, sidesDaemonToken, publishRoute, jsonOf(t, body))
+}
+
+func TestASendThatNamesNoSessionToASilentHolderShowsTheHolderAndItsTimeOnlyWhereNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		private, stops bool
+		status         int
+		named, timed   bool
+	}{
+		"nothing is private":                  {status: http.StatusNotFound, named: true, timed: true},
+		"the holder stopped under PRIV":       {private: true, stops: true, status: http.StatusNotFound, named: true},
+		"the holder is registered under PRIV": {private: true, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			later := rig.serviceOnAClock(t)
+			rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+			if row.private {
+				rig.makePrivate(t, "PRIV")
+				rig.harness.sessionClock.Advance(20*time.Second + 7*time.Millisecond)
+				hidden := rig.register(t, sidesHolder, "epoch-1", "PRIV")
+				if row.stops {
+					requireStatus(t, rig.call(t, http.MethodDelete, hidden, "/v1/sessions/"+sidesHolder, ""), http.StatusOK, "the stop of the holder")
+					testwait.Eventually(t, "the listener to remember the stopped registration", func() bool {
+						record, found := rig.deps.known.Get(sidesHolder)
+						return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"}) && rig.deps.sessions.LastSeenEntry(t.Context(), sidesHolder).UpdatedAt != 0
+					})
+					putSnapshotRecord(t, rig.privateRig, publicSnapshot(sidesHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+				}
+			}
+			later(6 * time.Minute)
+			lease := rig.lease(t, sidesRole)
+			seen := rig.deps.sessions.LastSeenEntry(t.Context(), sidesHolder).UpdatedAt
+			if lease.Holder != nil && lease.Holder.LastSeen != nil {
+				seen = *lease.Holder.LastSeen
+			}
+			if lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.Holder.HolderState == native.HolderLive || seen == 0 {
+				t.Fatalf("the service answers the lease %+v (holder %+v), want %s silent, with a last time there or at the listener", lease, lease.Holder, sidesHolder)
+			}
+			for caller, ask := range rig.services(t) {
+				for _, keep := range []bool{false, true} {
+					what := fmt.Sprintf("a send by %s with keep %t", caller, keep)
+					answer := ask(http.MethodPost, publishRoute, jsonOf(t, map[string]any{
+						"topic": contracts.RoleTopicPrefix + sidesRole, "message": "from nobody", "dedupe_key": strings.ReplaceAll(what, " ", "-"), "keep": keep,
+					}))
+					requireStatus(t, answer, row.status, what)
+					var refusal listenerwire.RoleRefusal
+					if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(answer.Body.String(), sidesHolder) != row.named {
+						t.Errorf("%s is answered %s, want the holder named: %t", what, answer.Body, row.named)
+					}
+					if row.named && strings.Contains(refusal.Error, noSourceSessionNotKept) != keep {
+						t.Errorf("%s is answered %s, want it to say that nothing was kept only where the send asks for it", what, answer.Body)
+					}
+					if row.timed && (refusal.LastSeen == nil || *refusal.LastSeen != seen) {
+						t.Errorf("%s is answered %s, want the last time %d", what, answer.Body, seen)
+					}
+					if !row.timed && (refusal.LastSeen != nil || strings.Contains(answer.Body.String(), strconv.FormatInt(seen, 10)) || row.named && !strings.Contains(refusal.Error, "(last seen unavailable)")) {
+						t.Errorf("%s is answered %s, want no time of the holder, and a named holder's called unavailable", what, answer.Body)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestADaemonsSendThatIsNotKeptIsPassedOnAsTheDaemonsOwn(t *testing.T) {

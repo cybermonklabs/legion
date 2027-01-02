@@ -19,10 +19,10 @@ type SearchTestOptions struct {
 	Embedder                  embed.Embedder
 	HedgeEmbedder             embed.Embedder
 	Reranking                 core.SearchReranking
-	SearchHedgeAfter          time.Duration
 	SearchAddedIssues         bool
 	SearchOneKeywordList      bool
 	SearchOneListRestricted   bool
+	SearchLiveMean            bool
 	KeywordListWideRows       int
 	SlotWait                  time.Duration
 	MeaningSlots              int
@@ -30,10 +30,10 @@ type SearchTestOptions struct {
 	WriteSearchBudget         time.Duration
 	CutStatementBound         time.Duration
 	RelatedBound              time.Duration
-	MeaningVectorArms         bool
+	MeaningVectorArms         core.MeaningVectorArms
 	ForceMeaningVectorWalk    bool
 	MeaningVectorExactWindows int64
-	MeaningWalkSettings       []core.MeaningSettingForTest
+	MeaningWalkSettings       []core.MeaningSetting
 	MeaningGraphTuning        func(store.MeaningGraphKind) store.MeaningGraphKind
 	MeaningColdBudget         time.Duration
 	MeaningQueueHelpers       int

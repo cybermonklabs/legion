@@ -1,10 +1,17 @@
+import type { Artifact, DisplayTree } from "@legion/contracts";
 import type { EditorView } from "@legion/proof-editor";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
-
-import type { Artifact, DisplayTree } from "../../api/types";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { focusOnDocument } from "../shell/roving";
+import { focusOnDocument } from "../../lib/roving";
 import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode, type NodeDocument } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
@@ -146,7 +153,7 @@ export function useNodeEditing({
   const report = useRef(onReport);
   report.current = onReport;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editingArtifact !== undefined) {
       const asked = { failed: false, hold: loadEditsHold() };
       load.current = asked;

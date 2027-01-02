@@ -15,7 +15,7 @@ const config = {
 const COMMENT = "3f0c8a52-6d1e-4b7a-9c2d-4e8f1a6b7c90";
 const PREFIX = "3f0c8a52";
 
-const THREAD_FOLLOWERS = `/api/v1/comments/${COMMENT}/followers`;
+const THREAD_FOLLOWERS = `/api/v2/comments/${COMMENT}/followers`;
 const ISSUE_SUBSCRIBERS = "/api/v2/issues/LEG-1/subscribers";
 
 const writer: CommentThreadFollower = {
@@ -258,7 +258,7 @@ describe("dispatch followers --issue", () => {
   test("an external reference prints the key Dispatch resolves it to", async () => {
     const dispatch = fakeDispatchFetch({
       routes: {
-        "/api/v1/issues/resolve": { key: "LEG-1" },
+        "/api/v2/issues": { items: [{ key: "LEG-1" }], total: 1, limit: 50, offset: 0 },
         [ISSUE_SUBSCRIBERS]: page([subscriber]),
       },
     });
@@ -266,7 +266,7 @@ describe("dispatch followers --issue", () => {
     const result = await runFollowers(dispatch, { issue: "acme/infra#12" });
 
     expect(dispatch.paths).toEqual([
-      "/api/v1/issues/resolve?ref=acme%2Finfra%2312",
+      "/api/v2/issues?ref=acme%2Finfra%2312",
       `${ISSUE_SUBSCRIBERS}?limit=200&offset=0`,
     ]);
     expect(result.text).toBe(

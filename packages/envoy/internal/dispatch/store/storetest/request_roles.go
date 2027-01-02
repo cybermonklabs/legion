@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package storetest
 
 import (
@@ -41,6 +43,16 @@ func (roles *RequestRoles) Watch(ctx context.Context, request string) context.Co
 	})
 }
 
+// Take returns what the watched requests ran until now, and roles starts again. So a test that stands between two statements
+// of one request requires the role of each.
+func (roles *RequestRoles) Take() *RequestRoles {
+	roles.mu.Lock()
+	defer roles.mu.Unlock()
+	taken := &RequestRoles{runs: roles.runs}
+	roles.runs = nil
+	return taken
+}
+
 // Require fails t unless the watched requests ran as role: store.OpenRole, store.RequestRole, or Login's for a pool of
 // RequestAsOwner. For the first two it passes over a transaction that a route's owner rule runs as the tables' owner,
 // and over one without a reader, which gets store.RequestRole in every state.
@@ -48,6 +60,16 @@ func (roles *RequestRoles) Require(t testing.TB, when, role string) {
 	t.Helper()
 	if faults := roles.faults(role); len(faults) > 0 {
 		t.Errorf("%s, the requests have to run as %s, but\n  %s", when, role, strings.Join(faults, "\n  "))
+	}
+}
+
+// RequireNone fails t if a watched request ran a transaction on a request pool.
+func (roles *RequestRoles) RequireNone(t testing.TB, when string) {
+	t.Helper()
+	roles.mu.Lock()
+	defer roles.mu.Unlock()
+	for run, sql := range roles.runs {
+		t.Errorf("%s, no request may ask the request pool, but %s ran as %s: %.160s", when, run.request, run.role, strings.Join(strings.Fields(sql), " "))
 	}
 }
 
@@ -94,4 +116,18 @@ func RequireRoleOf(t testing.TB, requests *store.Store, when, role string) {
 		t.Fatalf("%s, send a full member's read: %v", when, err)
 	}
 	roles.Require(t, when, role)
+}
+
+// HideFromRequests hides the rows of table that fit the condition rows from the role of requests. A statement that runs as the tables' owner
+// still finds them, the server's own access checks among them, so what is missing afterwards was read in the role of requests. rows names
+// columns of the table alone, and a test calls this once for each table. A table without row security gets it, open but for those rows.
+func HideFromRequests(t testing.TB, database *store.Store, table, rows string) {
+	t.Helper()
+	changeState(t, database, `do $$ begin
+			if not (select relrowsecurity from pg_catalog.pg_class where oid = 'public.`+table+`'::regclass) then
+				alter table public.`+table+` enable row level security;
+				create policy open_in_a_test on public.`+table+` using (true) with check (true);
+			end if;
+		end $$`,
+		`create policy hidden_in_a_test on public.`+table+` as restrictive for select to `+store.RequestRole+` using ((`+rows+`) is not true)`)
 }

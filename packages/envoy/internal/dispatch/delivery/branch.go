@@ -71,12 +71,6 @@ type BranchWrite struct {
 	Broker *events.Broker
 }
 
-func (c *Branches) CacheState() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return fmt.Sprintf("branches=%+v", c.known)
-}
-
 // BranchCarry keeps repository metadata learned by one read-only request. Its entries take
 // precedence over the process cache for the rest of that request. A writer passes nil and
 // updates the process cache instead.
@@ -148,24 +142,6 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed, FullName: held.fullName, ID: held.id}
 }
 
-// DefaultBranch (the empty branch argument) asks branchOf to resolve the default branch named
-// by GitHub. Callers can also pass an explicit branch name.
-//
-// A refused comparison answers BranchUnseen. A rate limit, server error, timeout, or cancelled
-// comparison answers BranchUnknown. Neither is stored as a membership answer.
-//
-// A writer passes carry nil. A read-only caller records newly learned repository metadata
-// in carry rather than updating the process cache. It also passes answers (HeadAnswers),
-// where a merge it learned supplies the same membership answer as the row a writer would
-// have stored (UpsertPullRequestHead).
-func (c *Branches) ApplyCommitOnBranch(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
-	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
-) BranchAnswer {
-	answer, _ := c.ObserveCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
-	return answer
-}
-
 // StoredBranchObservation is the effective stored answer that a comparison read or wrote.
 // An empty branch means that the comparison did not reach the stored lookup.
 type StoredBranchObservation struct {
@@ -195,8 +171,20 @@ func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) Br
 	return BranchUnknown
 }
 
-// ObserveCommitOnBranch also returns what its caller can verify later without contacting GitHub.
-// A writer passes write to record a default branch and GitHub id it reads; nil records none.
+// ObserveCommitOnBranch answers whether branch of repoFull holds the commit sha, and what its caller
+// can verify later without contacting GitHub. An empty branch argument asks for the default branch
+// that GitHub names.
+//
+// A refused comparison answers BranchUnseen. A rate limit, server error, timeout, or cancelled
+// comparison answers BranchUnknown. Neither is stored as a membership answer.
+//
+// A writer passes write to record a default branch and GitHub id it reads, and carry nil; a nil
+// write records none. A read-only caller records newly learned repository metadata in carry rather
+// than updating the process cache. It also passes answers (HeadAnswers), where a merge it learned
+// supplies the same membership answer as the row a writer would have stored (UpsertPullRequestHead).
+//
+// fetched is GitHub's answer where the caller asked for it earlier (PrefetchDefaultBranchCommit). Its
+// row carries the time of that question, so an answer that waited stands no longer than one that did not.
 func (c *Branches) ObserveCommitOnBranch(
 	ctx context.Context, write *BranchWrite, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -204,7 +192,7 @@ func (c *Branches) ObserveCommitOnBranch(
 	var observation StoredBranchObservation
 	read := c.readCommitOnBranch(ctx, write, pool, client, answers, carry, repoFull, branch, sha, now, fetched, &observation)
 	if carry == nil && read.asked {
-		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
+		if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, read.askedAt); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		} else {
 			observation = StoredBranchObservation{branch: read.branch, answer: read.answer}
@@ -216,6 +204,7 @@ func (c *Branches) ObserveCommitOnBranch(
 type BranchComparison struct {
 	onBranch bool
 	err      error
+	askedAt  time.Time
 }
 
 func (b BranchCommit) stands(now time.Time) bool {
@@ -236,12 +225,13 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 		return nil
 	}
 	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
-	return &BranchComparison{onBranch: onBranch, err: err}
+	return &BranchComparison{onBranch: onBranch, err: err, askedAt: now}
 }
 
 type branchRead struct {
 	answer   BranchAnswer
 	asked    bool
+	askedAt  time.Time
 	branch   string
 	onBranch bool
 }
@@ -282,8 +272,9 @@ func (c *Branches) readCommitOnBranch(
 		return branchRead{answer: BranchUnknown}
 	}
 	var answer bool
+	askedAt := now
 	if fetched != nil && ctx.Err() == nil {
-		answer, err = fetched.onBranch, fetched.err
+		answer, err, askedAt = fetched.onBranch, fetched.err, fetched.askedAt
 	} else {
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
 	}
@@ -301,7 +292,7 @@ func (c *Branches) readCommitOnBranch(
 		}
 		return branchRead{answer: BranchUnseen}
 	}
-	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer}
+	return branchRead{answer: branchAnswerOf(answer), asked: true, askedAt: askedAt, branch: branch, onBranch: answer}
 }
 
 func branchAnswerOf(onBranch bool) BranchAnswer {
@@ -530,4 +521,12 @@ func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repo
 		return false, err
 	}
 	return client.CommitOnBranch(ctx, token, owner, repo, branch, sha)
+}
+
+func askGitHubBranchComparison(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (string, error) {
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err != nil {
+		return "", err
+	}
+	return client.BranchComparison(ctx, token, owner, repo, branch, sha)
 }

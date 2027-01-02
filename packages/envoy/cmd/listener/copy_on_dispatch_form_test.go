@@ -113,8 +113,7 @@ func keyedPublish(t *testing.T, role, message string) (body string, item contrac
 	if err := json.Unmarshal([]byte(body), &asked); err != nil {
 		t.Fatal(err)
 	}
-	item = listenerCopy(role, crashSender, message)
-	item.DedupeKey = bus.PublishDedupePrefix + asked.Key
+	item = contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: crashSender, Text: message}, contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+asked.Key)
 	return body, item
 }
 
@@ -147,17 +146,29 @@ func TestADrainGoesPastAForwardThatDispatchStoredOnItsForm(t *testing.T) {
 func TestARepeatedSendWhoseFirstCopyLiesOnDispatchsFormIsADuplicate(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
-	const sender, target = "ses_form_repeat_sender", "ses_form_repeat_target"
-	rig.live(t, target, nil)
-	agent, key := contracts.LegacyAgentSubject(target), uuid.NewString()
-	first := contracts.MessageEnvelope(contracts.Message{SourceSession: sender, Text: "the first send"}, agent, contracts.AgentSendDedupeKey(target, key))
-	storeOnForm(t, rig.harness.client, target, first, bus.KeyedMsgID(first, agent))
+	for _, row := range []struct {
+		name  string
+		topic func(target string) string
+	}{
+		{"the copy names the session's agent subject", contracts.LegacyAgentSubject},
+		{"the copy names the project's agent subject, as Dispatch's form does", func(target string) string { return contracts.AgentSubject(formProject, target) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sender, target := "ses_form_repeat_sender", "ses_form_repeat_target_"+id.New()
+			rig.live(t, target, nil)
+			agent, key := contracts.LegacyAgentSubject(target), uuid.NewString()
+			first := contracts.MessageEnvelope(contracts.Message{SourceSession: sender, Text: countedMessage}, row.topic(target), contracts.AgentSendDedupeKey(target, key))
+			storeOnForm(t, rig.harness.client, target, first, bus.KeyedMsgID(first, agent))
 
-	repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key}))
-
-	repeat.requireHeld(t, "the repeated send", first, true)
-	if stored := rig.storedOn(t, agent); stored != 0 {
-		t.Fatalf("the stream holds %d messages on %s after the repeat, want none", stored, agent)
+			repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key}))
+			repeat.requireHeld(t, "the repeated send", first, true)
+			other := held(t, serveLimited(t, rig.mux, rig.harness.logs.String,
+				readingKeyTaken(rig.sendRequestFrom(t, sender, target, map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))))
+			other.requireKeyTaken(t, "the send with other words under the key", http.StatusOK, first, countedMessage)
+			if stored := rig.storedOn(t, agent); stored != 0 {
+				t.Fatalf("the stream holds %d messages on %s after the repeats, want none", stored, agent)
+			}
+		})
 	}
 }
 
@@ -168,8 +179,7 @@ func TestARepeatedRolePublishWhoseForwardLiesOnDispatchsFormIsADuplicate(t *test
 	standIn := rig.relayed(holder, answerDone)
 	rig.claim(rig.mux, holder, role)
 	key := uuid.NewString()
-	first := listenerCopy(role, crashSender, message)
-	first.DedupeKey = bus.PublishDedupePrefix + key
+	first := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: crashSender, Text: message}, contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+key)
 	frame := roleFrameTo(holder, first)
 	storeOnForm(t, rig.harness.client, holder, frame, bus.KeyedMsgID(frame, contracts.LegacyAgentSubject(holder)))
 

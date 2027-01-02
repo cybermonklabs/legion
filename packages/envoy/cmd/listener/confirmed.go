@@ -77,8 +77,12 @@ func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, 
 	key := bus.MsgIDKey(item)
 	d.confirmed.RecordStored(key, sessionID, sequence)
 	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
-	d.delivery.dedupeCache.Record(key, sessionID)
-	recordForwarded(*d.delivery, sessionID, item, held, sequence)
+	attempt, err := d.delivery.ledger.Attempt(key.String(), sessionID)
+	if err != nil {
+		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
+		return
+	}
+	recordForwarded(*d.delivery, sessionID, item, attempt, forwardRecord(sessionID, item, held, sequence))
 }
 
 func forwardRequest(item contracts.Envelope) string {
@@ -187,12 +191,8 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 	}
 	if recipient != s.holder {
 		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
-		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
+		named, namedErr := sessionShown(readCtx, s.d, s.scope, s.private, recipient)
 		cancel()
-		if namedErr == nil && named {
-			hidden, hideErr := s.private.hidesSession(s.d.sessions, s.d.known, recipient)
-			named = hideErr == nil && !hidden
-		}
 		line := "listener read no stored copy of a role forward to an earlier holder the private rule may hide; its answer names no holder"
 		if s.scope != nil {
 			line = "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder"
@@ -211,6 +211,9 @@ func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outc
 		shown = roles.Resolution{}
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
+	if recipient == s.holder && s.sender.readsBack(held, s.item) {
+		s.item.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
+	}
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
 	s.accept(s.duplicate, func() { s.delivered(outcome, shown, recipient) })
 }
@@ -401,12 +404,20 @@ func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold
 }
 
 func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
-	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
-	if err != nil || !named {
+	if scope == nil && !hold.mayHide() {
+		return true, nil
+	}
+	entry, listed, err := d.holderEntry(ctx, id)
+	if err != nil {
 		return false, err
 	}
-	hidden, err := hold.hidesSession(d.sessions, d.known, id)
-	return !hidden, err
+	if hidden, err := hold.hidesHolder(d.sessions, d.known, id, entry); err != nil || hidden {
+		return false, err
+	}
+	if listed {
+		return scope.shows(entry), nil
+	}
+	return scope.showsConfirmed(ctx, d.sessions, id, entry)
 }
 
 func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {

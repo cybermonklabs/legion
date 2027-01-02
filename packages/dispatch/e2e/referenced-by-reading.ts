@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 
-import type { GraphEdge } from "../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import {
   citesFromIssueConversation,
   edgesBySource,

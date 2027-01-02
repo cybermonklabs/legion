@@ -7,14 +7,22 @@ go_library(
     srcs = [
         "accesslog.go",
         "answer.go",
+        "caller.go",
+        "client_closed.go",
         "edit.go",
+        "handler.go",
+        "inbox.go",
         "lines.go",
         "metrics.go",
+        "notes.go",
         "request_start_nohooks.go",
         "request_start_testhooks.go",
+        "response_writer.go",
         "shares.go",
         "shares_nohooks.go",
         "shares_testhooks.go",
+        "stream.go",
+        "timing.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -44,15 +52,10 @@ go_test(
         "metrics_test.go",
         "refusal_code_test.go",
         "request_start_hooks_test.go",
-        "sample_line_test.go",
         "shares_hooks_test.go",
         "shares_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
-    data = [
-        "accesslog.go",  # keep
-        "//docs/site:src/content/docs/dispatch/server/access-log.md",  # keep
-    ],
     embed = [":accesslog"],
     deps = [
         "//packages/envoy/clock",

@@ -296,16 +296,13 @@ test("a trade that got no answer names the failure by its class", async () => {
 });
 
 test("a refusal of the identity stops at once, whatever is in hand", async () => {
+  const refused =
+    "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.";
+  const said = `The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. ${refused}`;
   const broker = stubBroker((_trade, count) =>
     count === 1
       ? { body: accepted("token-1", 600) }
-      : {
-          status: 400,
-          body: {
-            error: "invalid_grant",
-            error_description: "no entry lists the account this token names",
-          },
-        }
+      : { status: 400, body: { error: "invalid_request", error_description: said } }
   );
   const clock = { now: Date.now() };
   const client = await clientAt(broker.url, clock, countingSource());
@@ -317,10 +314,15 @@ test("a refusal of the identity stops at once, whatever is in hand", async () =>
       (error: unknown) => error
     );
     expect(refusal).toBeInstanceOf(BrokerRefusedError);
-    expect((refusal as Error).message).toBe(
-      "the secrets broker refused a scripted identity: HTTP 400 invalid_grant: no entry lists the account this token names"
-    );
-    await expect(client.token()).rejects.toThrow("no entry lists the account this token names");
+    const { status, code, said: shown, permanent } = refusal as BrokerRefusedError;
+    expect({ status, code, shown, permanent }).toEqual({
+      status: 400,
+      code: "invalid_request",
+      shown: said,
+      permanent: true,
+    });
+    expect((refusal as Error).message).toEndWith(`400 invalid_request: ${said}`);
+    await expect(client.token()).rejects.toThrow(refused);
     expect(broker.trades.length).toBe(2);
   } finally {
     client.close();
@@ -585,6 +587,28 @@ test("drop() makes the next token() trade, and leaves a trade under way alone", 
     expect(broker.trades.length).toBe(3);
   } finally {
     release.resolve();
+    client.close();
+    broker.stop();
+  }
+});
+
+test("a client says why it has no token until a trade brings one", async () => {
+  const broker = stubBroker((_trade, count) =>
+    count === 1
+      ? { status: 400, body: { error: "invalid_grant", error_description: "this key was revoked" } }
+      : { body: accepted(`token-${count}`, 600) }
+  );
+  const clock = { now: Date.now() };
+  const client = await clientAt(broker.url, clock, countingSource());
+  try {
+    expect(client.whyNone()).toBeUndefined();
+    const refusal = await told(client.token());
+    expect(refusal).toBeInstanceOf(Error);
+    expect(client.whyNone()).toBe(refusal);
+    clock.now += 600_000;
+    expect((await client.token()).accessToken).toBe("token-2");
+    expect(client.whyNone()).toBeUndefined();
+  } finally {
     client.close();
     broker.stop();
   }

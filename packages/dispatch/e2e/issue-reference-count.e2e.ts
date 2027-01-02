@@ -2,8 +2,8 @@
  *  the links it lists for the press that asks for them */
 
 import { createAsk, createComment, createIssue, createProject } from "./api";
-import { openIssueDetails } from "./issue-details";
-import { openDetails, phase } from "./issue-page";
+import { issueFootReferences } from "./issue-details";
+import { phase } from "./issue-page";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
@@ -68,14 +68,9 @@ async function linkCountsDuring(page: Page, load: () => Promise<void>): Promise<
   return counts;
 }
 
-interface IssuePage {
-  readonly loaded: Locator;
-  readonly openProperties: (page: Page) => Promise<unknown>;
-}
-
 async function expectTheCountOnlyOnThePress(
   page: Page,
-  { loaded, openProperties }: IssuePage,
+  loaded: Locator,
   key: string,
   sources: readonly string[]
 ): Promise<LinkCount[]> {
@@ -92,15 +87,15 @@ async function expectTheCountOnlyOnThePress(
     `${key}'s load counts what links to the issue`
   ).toEqual({ issueCounts: [], readsThatCount: [] });
 
-  await openProperties(page);
-  const control = (name: string) => page.getByRole("button", { exact: true, name });
+  const foot = issueFootReferences(page);
+  const control = (name: string) => foot.getByRole("button", { exact: true, name });
   await expect(control("Referenced by")).toHaveText("Referenced by");
   await control("Referenced by").scrollIntoViewIfNeeded();
   const box = await control("Referenced by").boundingBox();
   if (box === null) throw new Error(`${key}'s page draws no Referenced by`);
   const press = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await press();
-  const list = page.getByRole("region", { exact: true, name: "Referenced by" });
+  const list = foot.getByRole("region", { exact: true, name: "Referenced by" });
   const rows = list.locator(":scope > ul > li > ul > li");
   await expect(rows).toHaveCount(sources.length);
   for (const source of sources) await expect(rows.filter({ hasText: source })).toHaveCount(1);
@@ -117,16 +112,16 @@ async function expectTheCountOnlyOnThePress(
 
 async function expectNoCountOnEitherLoad(
   page: Page,
-  issuePage: IssuePage,
+  loaded: Locator,
   { ask, cited, fresh }: Seeded,
   citedSources: readonly string[]
 ): Promise<void> {
-  const counts = await expectTheCountOnlyOnThePress(page, issuePage, cited, citedSources);
+  const counts = await expectTheCountOnlyOnThePress(page, loaded, cited, citedSources);
   expect(counts, "no answer of the load holds the question's own number").toContainEqual({
     count: 1,
     of: ask,
   });
-  await expectTheCountOnlyOnThePress(page, issuePage, fresh, [SPEC]);
+  await expectTheCountOnlyOnThePress(page, loaded, fresh, [SPEC]);
 }
 
 const SPEC = "spec.md";
@@ -137,12 +132,11 @@ const OWN = "This comment cites its own";
 test("today's issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens", async ({
   page,
 }) => {
-  await expectNoCountOnEitherLoad(
-    page,
-    { loaded: page.getByTestId("issue-header"), openProperties: openIssueDetails },
-    await seedIssues(),
-    [SPEC, CITING, OWN]
-  );
+  await expectNoCountOnEitherLoad(page, page.getByTestId("issue-header"), await seedIssues(), [
+    SPEC,
+    CITING,
+    OWN,
+  ]);
 });
 
 // SLOW(>=2s): it seeds three issues, a question and two comments, then waits for two page loads.
@@ -150,11 +144,6 @@ test("the new issue page loads with no count of what links to the issue, and its
   browser,
 }) => {
   await phase(browser, seedIssues, (page, seeded) =>
-    expectNoCountOnEitherLoad(
-      page,
-      { loaded: page.getByTestId("issue-column"), openProperties: openDetails },
-      seeded,
-      [SPEC, CITING]
-    )
+    expectNoCountOnEitherLoad(page, page.getByTestId("issue-column"), seeded, [SPEC, CITING])
   );
 });

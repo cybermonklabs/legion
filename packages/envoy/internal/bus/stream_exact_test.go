@@ -42,6 +42,7 @@ func TestAnExactReadPreservesStoredBytesAndTime(t *testing.T) {
 	got, err := bus.ReadExactValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", 7)
 	require.NoError(t, err)
 	require.Equal(t, header, got.Value.Header)
+	require.Equal(t, nats.Header{"Envoy-List-Write": {"0123456789abcdef0123456789abcdef"}}, got.Header)
 	require.Equal(t, body, got.Value.Data)
 	require.Equal(t, stored, got.Value.StoredAt)
 	require.Equal(t, uint64(7), got.Value.Seq)
@@ -107,6 +108,7 @@ func TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn(t *testing.T) {
 			require.Equal(t, row.subject, got.Value.Subject)
 			require.Equal(t, "body", string(got.Value.Data))
 			require.Equal(t, row.block, string(got.Value.Header))
+			require.Nil(t, got.Header)
 			require.Equal(t, stored.LastTime, got.Value.StoredAt)
 
 			record, err := bus.LastValue(ctx, api, stream, row.subject, "test")
@@ -139,13 +141,13 @@ func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other}}}), "S_OTHER")
+			require.ErrorContains(t, read(bus.JetStreamAPI{Requests: &streamAnswers{t: t, replies: []string{other, other}}}), "S_OTHER")
 		})
 	}
 }
 
 func TestANewestReadingCannotReturnAnotherSubject(t *testing.T) {
-	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
+	answers := &streamAnswers{t: t, replies: []string{`{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`, `{"message":{"subject":"s.other","seq":7,"data":"eA=="}}`}}
 	got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.a", "test")
 	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 	require.Zero(t, got)
@@ -199,6 +201,8 @@ func TestAChangingSubjectIndexNeverCountsAsWhole(t *testing.T) {
 	for _, second := range []string{
 		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9,"subjects":{"s.b":1}},"total":2,"cluster":{"leader":"n1"}}`,
 		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":10,"subjects":{"s.b":1}},"total":2,"cluster":{"leader":"n1"}}`,
+		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"total":1,"cluster":{"leader":"n1"}}`,
+		`{"config":{"name":"S","metadata":{"envoy_stream_id":"store-a"}},"state":{"last_seq":9},"total":2,"cluster":{"leader":"n1"}}`,
 	} {
 		answers := &streamAnswers{t: t, replies: []string{first, second}}
 		subjects, _, err := bus.ListSubjectsInfo(t.Context(), bus.JetStreamAPI{Requests: answers}, "S", "s.>")

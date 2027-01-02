@@ -85,7 +85,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = withOwnerVerified(ctx)
+	ctx = context.WithValue(withOwnerVerified(ctx), openRoomWaitedKey{}, &openRoomWaited{})
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	listed, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
@@ -165,6 +165,13 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	}
 	ledger.writes.WithoutRunSince(mark)
 	return nil
+}
+
+// AwaitRoomCleared waits until the failed room of a document that PrepareIssueClose could not
+// prepare has left this process's memory. Until then a write that joins the document is refused, so
+// the caller waits here, with no transaction open, before it tries again.
+func (s *Service) AwaitRoomCleared(ctx context.Context, artifactID string) error {
+	return s.awaitRoomRecovery(ctx, artifactID)
 }
 
 func closePreparationFailure(snapshot CloseSnapshot, err error) error {
@@ -323,7 +330,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if len(op.updates) > 0 {
 		var rendering publishedRendering
 		if op.read.warm() {
-			rendering = publishedRendering{forkReadMark: op.read, rendered: made.rendering, forkVector: op.fork.StateVector()}
+			rendering = publishedRendering{forkReadMark: op.read, tree: rendered.Tree, rendered: made.rendering, forkVector: op.fork.StateVector()}
 		}
 		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, made.before != rendered.Markdown, rendering); err != nil {
 			return err

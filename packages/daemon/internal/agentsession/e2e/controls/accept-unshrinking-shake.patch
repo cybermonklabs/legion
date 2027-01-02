@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -543,7 +543,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
+ 			continue
+ 		}
+ 		after := base + size(items)
+-		if min := minimum(method); min > 0 && before-after < min {
++		if min := minimum(method); false && min > 0 && before-after < min {
+ 			c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
+ 				Reason: fmt.Sprintf("left the request at about %d tokens from %d, less than %d smaller", after, before, minimum(method))})
+ 			continue

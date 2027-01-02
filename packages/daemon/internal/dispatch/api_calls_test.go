@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -29,11 +30,11 @@ import (
 type documentedCall struct {
 	send        func(context.Context, *dispatch.HTTPClient, *apiDocument) error
 	answer      map[string]any
+	headers     map[string]string
 	answerOf    string
 	fullPage    bool
 	dropsAnswer bool
 	refusals    []string
-	routes      []string
 }
 
 const (
@@ -76,14 +77,12 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.IssueRow(ctx, callIssue))
 		},
 		refusals: []string{dispatch.IssueNotFound},
-		routes:   []string{"GET /api/v2/issues/{key}"},
 	},
 	"ArtifactChanges": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ArtifactChanges(ctx, callUUID, 1, 2))
 		},
 		refusals: []string{dispatch.ArtifactNotFound},
-		routes:   []string{"GET /api/v2/artifacts/{id}/changes"},
 	},
 	"CheckIssueAdmission": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -93,13 +92,11 @@ var documentedCalls = map[string]documentedCall{
 		answer: map[string]any{"key": callIssue, "status": "in_progress", "last_seq": 2, "admission_checked": true,
 			"labels": []any{dispatch.LegionLabel}},
 		refusals: append([]string{"ISSUE_CHANGED"}, keyedRefusals...),
-		routes:   []string{"PATCH /api/v2/issues/{key}"},
 	},
 	"DeliveryRank": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.DeliveryRank(ctx, callProject, []string{callIssue}, []string{"ACME-2"}, []string{"ACME-3"}, []string{callIssue}))
 		},
-		routes: []string{"POST /api/v2/projects/{key}/delivery-rank"},
 	},
 	"HandOver": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -107,20 +104,30 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{"ISSUE_CHANGED"},
-		routes:      []string{"PATCH /api/v2/issues/{key}"},
+	},
+	"IssueStepEnds": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.IssueStepEnds(ctx, callIssue))
+		},
+		answer: map[string]any{"issue": callIssue},
+	},
+	"PutDesignGates": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PutDesignGates(ctx, callIssue, []dispatch.DesignGateDocument{{Step: "spec", ArtifactID: callUUID, Holds: new(true)}}, new(true))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound},
 	},
 	"PutGatedSteps": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.PutGatedSteps(ctx, callProject, []string{"criteria", "spec"})
 		},
 		dropsAnswer: true,
-		routes:      []string{"PATCH /api/v2/projects/{key}"},
 	},
 	"PutProjectController": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.PutProjectController(ctx, callProject, dispatch.ProjectControllerPublication{Session: new("ses-1"), StatusSession: new("ses-1"), Revision: 1}))
 		},
-		routes: []string{"PUT /api/v2/projects/{key}/controller"},
 	},
 	"ReleaseClaim": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -128,7 +135,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueClaimed, dispatch.ClaimContended},
-		routes:      []string{"DELETE /api/v2/issues/{key}/claim"},
 	},
 	"SetStatusAt": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -137,7 +143,6 @@ var documentedCalls = map[string]documentedCall{
 		answerOf: patchedIssue,
 		answer:   map[string]any{"status": "in_progress"},
 		refusals: []string{"ISSUE_CHANGED", dispatch.ParentContended},
-		routes:   []string{"PATCH /api/v2/issues/{key}"},
 	},
 	"SetStatusAtKeyed": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -146,21 +151,18 @@ var documentedCalls = map[string]documentedCall{
 		answerOf: patchedIssue,
 		answer:   map[string]any{"status": "in_progress"},
 		refusals: append([]string{"ISSUE_CHANGED"}, keyedRefusals...),
-		routes:   []string{"PATCH /api/v2/issues/{key}"},
 	},
 	"UploadArtifact": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.UploadArtifact(ctx, callIssue, "notes.md", "# Notes", "key"))
 		},
 		refusals: keyedRefusals,
-		routes:   []string{"POST /api/v2/issues/{key}/artifacts"},
 	},
 	"Approval": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Approval(ctx, callUUID))
 		},
 		answer: map[string]any{"approval.at": "2026-12-31T00:00:00Z"},
-		routes: []string{"GET /api/v2/artifacts/{id}"},
 	},
 	"ApprovedVersionBefore": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -168,32 +170,27 @@ var documentedCalls = map[string]documentedCall{
 			return err
 		},
 		refusals: []string{dispatch.ArtifactNotFound},
-		routes:   []string{"GET /api/v2/artifacts/{id}/reviews"},
 	},
 	"Artifacts": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Artifacts(ctx, callIssue))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/artifacts"},
 	},
 	"IssuePullRequests": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.IssuePullRequests(ctx, callIssue))
 		},
 		refusals: []string{dispatch.IssueNotFound},
-		routes:   []string{"GET /api/v2/issues/{key}/pull-requests"},
 	},
 	"Ask": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Ask(ctx, callUUID))
 		},
-		routes: []string{"GET /api/v2/asks/{id}"},
 	},
 	"AskThread": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.AskThread(ctx, callUUID))
 		},
-		routes: []string{"GET /api/v2/asks/{id}"},
 	},
 	"CheckProjectRead": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -201,41 +198,35 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"project": callProject},
 		refusals: []string{dispatch.ProjectNotFound},
-		routes:   []string{"GET /api/v2/projects/{key}/legion/daemon"},
 	},
 	"DocumentVersion": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.DocumentVersion(ctx, callUUID, 1))
 		},
-		routes: []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
 	"EachEventBetween": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.EachEventBetween(ctx, callIssue, 0, 0, func(int64, json.RawMessage) (bool, error) { return true, nil })
 		},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
 	"EachEventBetween up to a sequence": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.EachEventBetween(ctx, callIssue, 0, 1<<30, func(int64, json.RawMessage) (bool, error) { return true, nil })
 		},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
 	"EventsAfter": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.EventsAfter(ctx, callIssue, 0))
 		},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
 	"EventsPage": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.EventsPage(ctx, callIssue, 0))
 		},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
 	"IssueEvent": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -244,21 +235,18 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"items.issue_key": callIssue},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
 	"ListChildren": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ListChildren(ctx, callIssue))
 		},
 		refusals: []string{"PAGE_TOKEN_EXPIRED"},
-		routes:   []string{"GET /api/v2/issues"},
 	},
 	"ListIssues": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ListIssues(ctx, callProject, []string{"todo"}))
 		},
 		refusals: []string{"PAGE_TOKEN_EXPIRED"},
-		routes:   []string{"GET /api/v2/issues"},
 	},
 	"NoticeBodiesSince": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -266,7 +254,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"items.type": "comment.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/comments/{id}", "GET /api/v2/issues/{key}/events"},
 	},
 	"NoticeBodiesSince of a message": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -274,7 +261,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"items.type": "message.created", "items.payload": map[string]any{"id": "sample", "body": "s", "body_truncated": true}},
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events", "GET /api/v2/messages/{id}"},
 	},
 	"NoticeBodiesSince of a full page": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -282,14 +268,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		fullPage: true,
 		refusals: eventRefusals,
-		routes:   []string{"GET /api/v2/issues/{key}/events"},
 	},
 	"ParkedLabelled": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ParkedLabelled(ctx, callProject))
 		},
 		refusals: []string{"PAGE_TOKEN_EXPIRED"},
-		routes:   []string{"GET /api/v2/issues"},
 	},
 	"PlanDocument": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -297,14 +281,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
 		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
-		routes:   []string{"GET /api/v2/artifacts/{id}", "GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
 	"ProjectDefaultRepo": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ProjectDefaultRepo(ctx, callProject))
 		},
 		answer: map[string]any{"items.key": callProject},
-		routes: []string{"GET /api/v2/projects"},
 	},
 	"ProjectEvent": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -313,20 +295,17 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"items.project": callProject},
 		refusals: []string{dispatch.PositionInvalid},
-		routes:   []string{"GET /api/v2/events"},
 	},
 	"Reviews": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Reviews(ctx, callUUID))
 		},
 		refusals: []string{dispatch.ArtifactNotFound},
-		routes:   []string{"GET /api/v2/artifacts/{id}/reviews"},
 	},
 	"Thread": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Thread(ctx, callUUID))
 		},
-		routes: []string{"GET /api/v2/comments/{id}"},
 	},
 	"VersionBlocks": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -334,20 +313,17 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
 		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
-		routes:   []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
 	"WebhookAppInstalled": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.WebhookAppInstalled(ctx, "acme/app"))
 		},
-		routes: []string{"GET /api/v2/repositories/{owner}/{repo}/app-installation"},
 	},
 	"RankOrder": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RankOrder(ctx, callProject))
 		},
 		answer: map[string]any{"project": callProject},
-		routes: []string{"GET /api/v2/projects/{key}/rank-order"},
 	},
 	"RequestClose": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -355,20 +331,34 @@ var documentedCalls = map[string]documentedCall{
 		},
 		refusals: []string{dispatch.CloseRevisionStale, "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
 			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN"},
-		routes: []string{"POST /api/v2/issues/{key}/close"},
 	},
 	"ReadCloseState": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.ReadCloseState(ctx, callIssue))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/close"},
+	},
+	"ReadVerificationCloseState": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			state, err := c.ReadVerificationCloseState(ctx, callIssue, callUUID)
+			if err != nil {
+				return err
+			}
+			if state.Verification == nil || len(state.Verification.Deliveries) != 1 {
+				return fmt.Errorf("expected one verification delivery, got %+v", state.Verification)
+			}
+			coverage := state.Verification.Deliveries[0].HasResult
+			if coverage == nil || *coverage {
+				return fmt.Errorf("expected explicit false result coverage, got %+v", state.Verification.Deliveries[0])
+			}
+			return nil
+		},
+		answer: map[string]any{"verification.deliveries.has_result": false},
 	},
 	"FoldCloseSequence": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			_, _, err := c.FoldCloseSequence(ctx, callIssue)
 			return err
 		},
-		routes: []string{"GET /api/v2/issues/{key}/close"},
 	},
 	"PostNoticeComment": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -376,14 +366,18 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    slices.Concat(keyedRefusals, []string{"NOTICE_ARTIFACT_REFUSAL_INVALID"}),
-		routes:      []string{"POST /api/v2/issues/{key}/notice-comments"},
+	},
+	"ReplyToDirectPost": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToDirectPost(ctx, callUUID, "session:planner", 1, "planner", "body")
+		},
+		dropsAnswer: true,
 	},
 	"OutageJoin": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.OutageJoin(ctx, dispatch.OutageJoin{Project: callProject, Item: 1, Effect: 1, Kind: "launch", Subject: "s", Episode: 1, LastError: "e"}))
 		},
 		refusals: slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
-		routes:   []string{"POST /api/v2/projects/{key}/legion-outages"},
 	},
 	"OutageEnd": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -391,7 +385,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.ParentContended}),
-		routes:      []string{"POST /api/v2/projects/{key}/legion-outages"},
 	},
 	"PostRoleFailure": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -399,7 +392,6 @@ var documentedCalls = map[string]documentedCall{
 				Cause: "launch_refused", Detail: "the launch was refused", Launch: 1, At: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)})
 		},
 		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/issues/{key}/role-failures"},
 	},
 	"PutRoleHolders": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -407,7 +399,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound},
-		routes:      []string{"PUT /api/v2/issues/{key}/role-holder-session-set"},
 	},
 	"PutStep": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -415,7 +406,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}"},
 	},
 	"PutStepRating": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -423,7 +413,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/rating"},
 	},
 	"PutStepExperiment": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -431,7 +420,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/experiment"},
 	},
 	"PutStepCommits": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -439,7 +427,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/commit-set"},
 	},
 	"PutPlan": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -447,7 +434,6 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodePlanOtherIssue},
-		routes:      []string{"PUT /api/v2/issues/{key}/plans/{id}"},
 	},
 	"PutAttestation": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -456,53 +442,45 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter},
-		routes:      []string{"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"},
 	},
 	"BindReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.BindReportLaunch(ctx, callIssue, callUUID, 1, sampled[report.Binding](d, "Binding"))
 		},
 		dropsAnswer: true,
-		routes:      []string{"GET /api/v2/openapi", "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"RetireReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RetireReportLaunch(ctx, callIssue, callUUID, 1))
 		},
 		refusals: []string{"RUN_REPORT_NOT_FOUND"},
-		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"SealReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.SealReportLaunch(ctx, callIssue, callUUID, 1))
 		},
-		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"CancelReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.CancelReportLaunch(ctx, callIssue, callUUID, 1)
 		},
 		dropsAnswer: true,
-		routes:      []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"RunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RunReport(ctx, callIssue, callUUID))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/report"},
 	},
 	"RunReportReceipt": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RunReportReceipt(ctx, callIssue, callUUID, callUUID))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"},
 	},
 	"SubmitRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.SubmitRunReport(ctx, callIssue, callUUID, sampled[report.Submission](d, "Submission")))
 		},
 		refusals: keyedRefusals,
-		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"SubmitRunReportBody": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -514,21 +492,18 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, dispatch.IdempotencyAnswerNotKept}),
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ApplyRunReport(ctx, callIssue, callUUID, callUUID)
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}"},
 	},
 	"ReturnRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ReturnRunReport(ctx, callIssue, callUUID, callUUID, "reason")
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}"},
 	},
 	"EndTaskCheckoutMismatch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -536,14 +511,12 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"result": "checkout_mismatch"},
 		refusals: []string{"RUN_REPORT_NOT_FOUND", "RUN_REPORT_CONFLICT"},
-		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"DeclareTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.DeclareTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitDeclaration](d, "TaskWaitDeclaration")))
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
-		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
 	},
 	"DeclareTaskWaitBody": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -554,56 +527,64 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.DeclareTaskWaitBody(ctx, callIssue, "wait", body))
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}"},
 	},
 	"EndTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.EndTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitEnd](d, "TaskWaitEnd")))
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
-		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
 	},
 	"PutTaskPlan": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", sampled[dispatch.TaskPlanWrite](d, "PlanRecordInput")))
 		},
 		answer: map[string]any{"id": "plan"},
-		routes: []string{"PUT /api/v2/issues/{key}/plans/{id}"},
 	},
 	"CheckPreparedPull": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.CheckPreparedPull(ctx, callIssue, sampled[dispatch.PreparedPullCheck](d, "PreparedPullCheckInput")))
 		},
-		routes: []string{"POST /api/v2/issues/{key}/workflow/prepared-pull-check"},
 	},
 	"OutsideTaskGrants": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.OutsideTaskGrants(ctx, callProject))
 		},
 		answer: map[string]any{"grants.issue": "OTHER-1", "grants.team_issue": callIssue},
-		routes: []string{"GET /api/v2/projects/{key}/outside-task-grants"},
 	},
 	"Whoami": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Whoami(ctx))
 		},
-		routes: []string{"GET /api/v2/me"},
 	},
 	"WorkflowSnapshot": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.WorkflowSnapshot(ctx, callIssue))
 		},
-		answer: map[string]any{"issue": callIssue},
-		routes: []string{"GET /api/v2/issues/{key}/workflow"},
+		answer: map[string]any{"issue": callIssue, "attempts.round_state.failed": []string{"build"},
+			"ci_failures.current.cursor": 7, "failure_rounds.superseded": false},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"TakeTask": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			take := sampled[dispatch.TaskTake](d, "TaskTake")
 			take.TeamRun, take.HeldAttempt = callUUID, ""
+			take.Retry = nil
 			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
 		},
-		answer: map[string]any{"task": "build", "team_run": callUUID},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		answer:  map[string]any{"task": "build", "team_run": callUUID},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
+	},
+	"TakeTask returning held work": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			take := sampled[dispatch.TaskTake](d, "TaskTake")
+			take.TeamRun, take.RequestID, take.HeldAttempt = callUUID, callUUID, ""
+			take.Capability = nil
+			take.Retry = &report.TaskRetry{Attempt: callUUID, Receipt: callUUID, Inputs: []report.AttemptInput{}, Findings: []string{}}
+			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
+		},
+		answer:   map[string]any{"task": "build", "team_run": callUUID},
+		refusals: []string{"QUERY_KEY_UNKNOWN"},
+		headers:  map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"PutTaskLaunchExecution": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -613,7 +594,6 @@ var documentedCalls = map[string]documentedCall{
 			return errors.Join(c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, running), c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, ended))
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
 	},
 	"ConfirmTaskLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -621,34 +601,41 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"report_write_route": report.DurableWriteRoute},
 		refusals: []string{"RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"},
-		routes:   []string{"GET /api/v2/openapi", "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"TaskLaunchEligible": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchEligible(ctx, callLaunch, "session", callProof))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"TaskLaunchText": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchText(ctx, callLaunch, "session", callProof))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		answer:   map[string]any{"task_text.text": "Build the change."},
+		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_FORBIDDEN", "RUN_REPORT_NOT_FOUND"},
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.CloseTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseClose](d, "TaskCloseInput")))
 		},
 		answer: map[string]any{"task": "build"},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/release/close"},
 	},
 	"OpenTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput")))
 		},
 		answer:   map[string]any{"task": "build"},
-		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
 		refusals: []string{dispatch.IssueClosedCode},
+	},
+	"HandBackTaskRelease": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			open, act := sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput"), sampled[report.TaskHandback](d, "TaskHandback")
+			return errorOf(c.HandBackTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseHandback{
+				TeamRun: callUUID, Attempt: act.Attempt, Launch: uint64(act.Launch), BindingID: act.BindingID, ReleaseID: open.ReleaseID,
+			}))
+		},
+		answer:   map[string]any{"task": "build"},
+		refusals: []string{"TASK_HANDBACK_MISMATCH", "RUN_REPORT_CONFLICT"},
 	},
 	"ImportTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -658,7 +645,12 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.ImportTaskWorkflow(ctx, callIssue, body))
 		},
-		routes: []string{"PUT /api/v2/issues/{key}/workflow/import"},
+	},
+	"ReadTaskImportSteps": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ReadTaskImportSteps(ctx, callIssue))
+		},
+		refusals: []string{dispatch.IssueNotFound},
 	},
 	"ContinueTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -668,7 +660,6 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.ContinueTaskWorkflow(ctx, callIssue, body))
 		},
-		routes: []string{"PUT /api/v2/issues/{key}/workflow/import/continuation"},
 	},
 	"PostComment": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -676,35 +667,30 @@ var documentedCalls = map[string]documentedCall{
 		},
 		dropsAnswer: true,
 		refusals:    []string{dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
-		routes:      []string{"POST /api/v2/issues/{key}/comments"},
 	},
 	"ReplyInThread": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ReplyInThread(ctx, callIssue, callUUID, "ses_tester", "body")
 		},
 		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/issues/{key}/comments"},
 	},
 	"ReplyOnAsk": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ReplyOnAsk(ctx, callIssue, callUUID, "ses_tester", "body")
 		},
 		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/issues/{key}/comments"},
 	},
 	"ReplyToComment": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ReplyToComment(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
 		},
 		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/comments/{id}/replies"},
 	},
 	"ReplyToMessage": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
-			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+			return c.ReplyToMessage(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
 		},
 		dropsAnswer: true,
-		routes:      []string{"POST /api/v2/messages/{id}/replies"},
 	},
 }
 
@@ -750,7 +736,7 @@ var fieldExceptions = map[exception]map[string][]string{
 		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
-			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
+			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at worker_key_bound",
 		},
 		"one Go type reads the asks and waits of an issue and those of its people": {
 			"WorkflowAskRead wait",
@@ -766,17 +752,18 @@ var fieldExceptions = map[exception]map[string][]string{
 			"Actor owner proven",
 			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
 			"ArtifactBlock attributes block_id",
-			"ArtifactV2 approval role",
+			"ArtifactReadV2 approval role",
+			"ArtifactV2 role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
-			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
+			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session worker_key_bound",
 			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue lifecycle open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
@@ -790,9 +777,9 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskNeed task_key",
 			"TaskPull base_commit github_readiness merge pull_id repository_id",
 			"TaskRelease closed_at retired_without_end scope_end_census",
-			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
+			"TaskSlot attempt authored cancellation child_closed_seq closed_at completed_without_commit delivery_ready dependency_inputs last_moved_at release_id release_required state take_repository team_run",
 			"WorkflowAskRead waiting_on",
-			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
+			"WorkflowAttemptRead bound_pull check_serial checks_not_passed custody_previous decision failure_round fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type round_state started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -801,6 +788,14 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
 		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+		"only a close read that asks for verification returns the projection":       {"IssueCloseState verification"},
+		"only delivery-specific blockers name checks":                               {"IssueCloseBlocker checks"},
+		"Dispatch may know the merge without its pull request": {
+			"IssueCloseCheckDelivery pull_request", "IssueCloseVerificationDelivery pull_request",
+		},
+		"an outstanding check may have no result for the delivery": {
+			"IssueCloseCheckDelivery result_id", "IssueOutstandingCheck result_id",
+		},
 		"one of the two answers of the route has it": {
 			"DeliveryRankDecision|DeliveryRankUnread bands first hidden_inputs holders rank_order rank_revisions read_set unread",
 			"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread",
@@ -816,8 +811,10 @@ var fieldExceptions = map[exception]map[string][]string{
 		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
-		"the daemon makes the list before it fills it":         {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
-		"a retained task without inputs is refused beforehand": {"PreparedPullCheckInput inputs"},
+		"the daemon makes the list before it fills it":              {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
+		"a retained task without inputs is refused beforehand":      {"PreparedPullCheckInput inputs"},
+		"the return uses a failure round read from Dispatch":        {"TaskFailureRound failed inputs members released reports"},
+		"the daemon initializes both lists before sending a return": {"TaskRetry findings inputs"},
 	},
 	notSent: {
 		"Dispatch reads a task of an imported plan without it": {"PlanTask attesters guidance role_prompt"},
@@ -839,13 +836,11 @@ var documentedCommandReads = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(dispatch.ReadPath[dispatch.TreeIssue](ctx, c, dispatch.TreeIssuePath(callIssue)))
 		},
-		routes: []string{"GET /api/v2/issues/{key}"},
 	},
 	"tree-waits comment": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(dispatch.ReadPath[dispatch.TreeNote](ctx, c, dispatch.TreeNotePath(callUUID)))
 		},
-		routes: []string{"GET /api/v2/comments/{id}"},
 	},
 }
 
@@ -870,6 +865,7 @@ var ownStructs = map[string][]string{
 		"dispatch.artifactResponse",
 		"dispatch.askReadResponse",
 		"dispatch.claimResponse",
+		"dispatch.designGatesWrite",
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
@@ -879,6 +875,7 @@ var ownStructs = map[string][]string{
 		"dispatch.versionBlocksResponse",
 		"unnamed ActorInput",
 		"unnamed ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
+		"unnamed ArtifactReadV2",
 		"unnamed ArtifactV2",
 		"unnamed ArtifactVersionText",
 		"unnamed AskResolutionWithTrees",
@@ -888,7 +885,9 @@ var ownStructs = map[string][]string{
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
+		"unnamed DirectReplyInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
+		"unnamed IssueRuns",
 		"unnamed JsonArtifactUpload",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
@@ -907,6 +906,7 @@ var ownStructs = map[string][]string{
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
+		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
 		"dispatch.RoleFailure",
@@ -931,14 +931,11 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskReleaseOpen",
 		"dispatch.TaskTake",
 		"dispatch.WorkflowAdmission",
-		"dispatch.WorkflowCIFailure",
 		"dispatch.WorkflowCheck",
 		"dispatch.WorkflowCheckSet",
 		"dispatch.WorkflowChild",
 		"dispatch.WorkflowDefect",
 		"dispatch.WorkflowDependencyInput",
-		"dispatch.WorkflowFailureRound",
-		"dispatch.WorkflowInput",
 		"dispatch.WorkflowIssueState",
 		"dispatch.WorkflowLaunch",
 		"dispatch.WorkflowOpeningGitHubReference",
@@ -946,15 +943,21 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowPull",
 		"dispatch.WorkflowQualifiedNeed",
 		"dispatch.WorkflowTask",
+		"dispatch.WorkflowTaskCancellation",
 		"dispatch.WorkflowTaskGuidance",
 		"dispatch.WorkflowTaskReference",
 		"dispatch.WorkflowTaskSlot",
 	},
 	untilExported: {
 		"dispatch.Caller",
+		"dispatch.CloseBlocker",
+		"dispatch.CloseCheck",
+		"dispatch.CloseOutstandingCheck",
 		"dispatch.CloseRecord",
 		"dispatch.CloseRequest",
 		"dispatch.CloseState",
+		"dispatch.CloseVerification",
+		"dispatch.CloseVerificationDelivery",
 		"dispatch.IssuePullRequest",
 		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",
@@ -1093,10 +1096,22 @@ func (n *namedExceptions) check(t *testing.T) {
 func TestEachCallMatchesDispatchsDocument(t *testing.T) {
 	document, named := readAPIDocument(t), nameExceptions(t)
 	document.named = named
+	raw, err := os.ReadFile("testdata/call-routes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes map[string][]string
+	if err := json.Unmarshal(raw, &routes); err != nil {
+		t.Fatal(err)
+	}
 	for _, calls := range []map[string]documentedCall{documentedCalls, documentedCommandReads} {
 		for _, name := range slices.Sorted(maps.Keys(calls)) {
-			t.Run(name, func(t *testing.T) { checkCall(t, document, named, calls[name]) })
+			t.Run(name, func(t *testing.T) { checkCall(t, document, named, calls[name], routes[name]) })
+			delete(routes, name)
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		t.Errorf("testdata/call-routes.json names %s, which is no call here: delete it", name)
 	}
 	named.check(t)
 }
@@ -1230,6 +1245,11 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 				s.fault("the request lacks the header %s", parameter.Name)
 			}
 		}
+		for name, want := range s.call.headers {
+			if got := r.Header.Get(name); got != want {
+				s.fault("the request header %s is %q, want %q", name, got, want)
+			}
+		}
 		for _, code := range s.call.refusals {
 			if operation.refuses(code) {
 				s.declared[code] = true
@@ -1290,7 +1310,7 @@ func fill(t *testing.T, answer any, limit string) {
 	page["items"] = slices.Repeat(items, count)
 }
 
-func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call documentedCall) {
+func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call documentedCall, routes []string) {
 	mux := http.NewServeMux()
 	server := &documentedServer{
 		t: t, document: document, named: named, call: call, routes: mux,
@@ -1330,8 +1350,8 @@ func checkCall(t *testing.T, document *apiDocument, named *namedExceptions, call
 			t.Errorf("no route of this call refuses with %s", code)
 		}
 	}
-	if sent := slices.Sorted(maps.Keys(server.sent)); !slices.Equal(sent, slices.Sorted(slices.Values(call.routes))) {
-		t.Errorf("the call sends its requests to %q, and its routes are %q", sent, call.routes)
+	if sent := slices.Sorted(maps.Keys(server.sent)); !slices.Equal(sent, slices.Sorted(slices.Values(routes))) {
+		t.Errorf("the call sends its requests to %q, and testdata/call-routes.json gives it %q", sent, routes)
 	}
 	if call.dropsAnswer && !server.dropped {
 		t.Error("the call reads each answer: delete its dropsAnswer")

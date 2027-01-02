@@ -246,8 +246,8 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 // runSearchStages). Where the project is given to the reader after that read, the search still
 // finds nothing, calls no reranker, records no rerank step and keeps no meaning slot. The next
 // search reads the project: its words are reranked once, to the reverse of the same search without
-// the reranker, and a key alone keeps the order of that search without the reranker, though the two
-// issues that name the key give the reranker two hits to order below the named issue.
+// the reranker, and a key written twice, words that are keys alone, keeps the order of that search
+// without the reranker, though the issue and the two that name it give the reranker hits to order.
 func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *testing.T) {
 	t.Parallel()
 	const word = "Lanternwort"
@@ -259,7 +259,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 		reversed bool
 	}{
 		{"a word", func(string) string { return word }, 1, []string{"reranked"}, true},
-		{"a key alone", func(key string) string { return key }, 0, nil, false},
+		{"keys alone", func(key string) string { return key + " " + key }, 0, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -366,7 +366,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 		calls.Add(1)
 		return reverseRerank(ctx, q, inputs)
 	})}
-	path := "/api/v1/search?" + url.Values{"q": {key}}.Encode()
+	path := "/api/v1/search?" + url.Values{"q": {key + " " + key}}.Encode()
 	search := func(what string) []string {
 		t.Helper()
 		calls.Store(0)
@@ -420,7 +420,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 func TestTheRerankerReordersASearchOnEitherKeywordList(t *testing.T) {
 	t.Parallel()
 	const word = "Sanderling"
-	for name, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "the one list": oneList} {
+	for name, lists := range map[string]searchkit.SearchKeywordLists{"a list for each kind": kindLists, "the one list": oneList} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
@@ -552,8 +552,8 @@ func TestSearchPastItsDeadlineKeepsItsPageWithoutTheReranker(t *testing.T) {
 	if page.ahead.Load() == 0 {
 		t.Fatal("no page's statement ended, so the search's deadline never passed")
 	}
-	if got, want := searchRowsOf(answer), searchRowsOf(fused)[:2]; answer.RerankFallback != core.SearchOutcomeTimedOutForTest || !slices.Equal(got, want) {
-		t.Errorf("a search with no time left answered %v (fallback %q); want its own order cut to its limit, %v, marked %q", got, answer.RerankFallback, want, core.SearchOutcomeTimedOutForTest)
+	if got, want := searchRowsOf(answer), searchRowsOf(fused)[:2]; answer.RerankFallback != core.SearchOutcomeTimedOut || !slices.Equal(got, want) {
+		t.Errorf("a search with no time left answered %v (fallback %q); want its own order cut to its limit, %v, marked %q", got, answer.RerankFallback, want, core.SearchOutcomeTimedOut)
 	}
 }
 
@@ -565,18 +565,14 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		hedge    time.Duration
 		reranker bool
 	}{
-		{"the fallback after the meaning statement, reranked", 0, true},
-		{"the words read beside a hedged meaning statement, reranked", 10 * time.Millisecond, true},
-		{"the fallback after the meaning statement, with no reranker", 0, false},
-		{"the words read beside a hedged meaning statement, with no reranker", 10 * time.Millisecond, false},
+		{"the fallback after the meaning statement, reranked", true},
+		{"the fallback after the meaning statement, with no reranker", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: tc.hedge}},
-				"SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
+			w := newSearchAtCutWorld(t, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 			for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 				w.Comment(t, body)
 			}
@@ -612,7 +608,6 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 		key := rig.Issue(t, project, "Kestrel census "+place, map[string]any{"spec": "Count each kestrel " + place + "."})
 		for part, body := range map[string]map[string]any{
 			"comments": {"body": "A kestrel comment " + place + "."},
-			"messages": {"body": "A kestrel message " + place + "."},
 			"asks":     {"question": "Which kestrel " + place + "?", "options": []map[string]string{{"label": "Male"}, {"label": "Female"}}},
 		} {
 			apitest.RequireTaken(t, "add "+part+" to "+key, rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/"+part, body), http.StatusCreated)
@@ -637,7 +632,7 @@ func TestSearchRerankerReceivesNothingOfAProjectItsCallerMayNotRead(t *testing.T
 		slices.Sort(kinds)
 		return kinds
 	}
-	every := []string{"ask", "comment", "document", "issue", "message"}
+	every := []string{"ask", "comment", "document", "issue"}
 	apitest.RequireTaken(t, "a search by the project's owner", rig.AsPerson(t, http.MethodGet, path, nil), http.StatusOK)
 	if got := kindsOf(hidden, "behind the wall"); !slices.Equal(got, every) {
 		t.Fatalf("control: the reranker got %v of the private project for its owner, want %v: %+v", got, every, sent)
@@ -720,7 +715,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	find := api.ServerGoingSearchForTest(world.served, searchorigin.ForAnswerRun(asking), "WING", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
 	found, err := find(t.Context(), words)
-	if err != nil || len(found.Hits) != searchkit.SearchDefaultLimitForTest || calls != 7 {
+	if err != nil || len(found.Hits) != searchkit.SearchDefaultLimit || calls != 7 {
 		t.Fatalf("answerer returned %d hits (%v), calls %d", len(found.Hits), err, calls)
 	}
 	for i, hit := range found.Hits {
@@ -1004,15 +999,11 @@ func TestTheRerankerGetsNoPlanTaskAttributes(t *testing.T) {
 	var mu sync.Mutex
 	var inputs []rerank.Input
 	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute,
-		Client: rerankForTest(func(_ context.Context, _ string, given []rerank.Input) ([]int, error) {
+		Client: rerankForTest(func(ctx context.Context, q string, given []rerank.Input) ([]int, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			inputs = append(inputs, given...)
-			positions := make([]int, len(given))
-			for i := range positions {
-				positions[i] = i
-			}
-			return positions, nil
+			return rerank.KeptOrder{}.Rerank(ctx, q, given)
 		})}
 	response := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/search/results?q=orrery+ledger&limit=20", nil)
 	api.ServerDetachedForTest(rig.Served).Wait()

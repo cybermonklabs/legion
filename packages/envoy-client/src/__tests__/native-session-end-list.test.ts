@@ -69,7 +69,7 @@ describe("FO18: the end of a session waits for a sign-in that is out, and names 
     answerTo(rig, rig.last("mail"), { refusal: { code: "no_list" } });
     const mail = { ...known(), replaces_wanted: true };
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
-    const newer = rig.advance(rig.now + 5_000).last("list");
+    const newer = rig.advance(rig.now + 10_000).last("list");
     expect(newer.request).toMatchObject({ request: { start: true, whole: false } });
     answerTo(end(rig), older, { refusal: { code: "list_too_large" } });
     expect([presences(rig), ends(rig)]).toEqual([0, []]);

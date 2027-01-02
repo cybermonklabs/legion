@@ -40,7 +40,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
 		var pending bool
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select published_at is null and next_attempt_at is not null from events where id = $1
+			select published_at is null and next_attempt_at is not null from event_delivery where id = $1
 		`, event.ID).Scan(&pending); err != nil {
 			t.Fatalf("read the pending controller feed: %v", err)
 		}
@@ -160,13 +160,13 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	testwait.Eventually(t, "both feeds to wait for their project's controller", func() bool {
 		var pending int
 		if err := rig.database.Pool.QueryRow(t.Context(), `
-			select count(*) from events where id in ($1, $2) and published_at is null and next_attempt_at is not null
+			select count(*) from event_delivery where id in ($1, $2) and published_at is null and next_attempt_at is not null
 		`, event.ID, other.ID).Scan(&pending); err != nil {
 			t.Fatalf("read pending feeds: %v", err)
 		}
 		return pending == 2
 	})
-	if _, err := rig.database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '1 hour'
+	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() + interval '1 hour'
 		where id in ($1, $2)`, event.ID, other.ID); err != nil {
 		t.Fatalf("keep both retries outside the test's observation window: %v", err)
 	}
@@ -185,7 +185,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	})
 	var unrelatedStillWaiting bool
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select published_at is null and next_attempt_at > now() + interval '30 minutes' from events where id = $1
+		select published_at is null and next_attempt_at > now() + interval '30 minutes' from event_delivery where id = $1
 	`, other.ID).Scan(&unrelatedStillWaiting); err != nil || !unrelatedStillWaiting {
 		t.Fatalf("other project's retry moved on this claim: waiting=%v, error=%v", unrelatedStillWaiting, err)
 	}

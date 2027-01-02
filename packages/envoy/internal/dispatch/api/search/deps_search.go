@@ -14,11 +14,12 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		EmbedKeepWarmIdentity:   input.EmbedKeepWarmIdentity,
 		MeaningVectorArms:       input.MeaningVectorArms,
 		MeaningSlots:            input.MeaningSlots,
-		SearchHedgeAfter:        input.SearchHedgeAfter,
 		SearchAddedIssues:       input.SearchAddedIssues,
 		SearchReranking:         input.SearchReranking,
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
+		SearchLiveMean:          input.SearchLiveMean,
+		SearchConditionStops:    input.SearchConditionStops,
 		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
@@ -34,17 +35,17 @@ type SearchDepsInput struct {
 	// where it does not run. See Deps.EmbedKeepWarmInterval.
 	EmbedKeepWarmInterval time.Duration
 	EmbedKeepWarmIdentity string
-	MeaningVectorArms     bool
+	MeaningVectorArms     core.MeaningVectorArms
 	MeaningSlots          int
-	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter  time.Duration
-	SearchAddedIssues bool
-	SearchReranking   core.SearchReranking
+	SearchAddedIssues     bool
+	SearchReranking       core.SearchReranking
 	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one. See Deps.SearchOneKeywordList.
 	SearchOneKeywordList bool
 	// SearchOneListRestricted is DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one. See
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
+	SearchLiveMean          bool
+	SearchConditionStops    bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

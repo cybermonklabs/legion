@@ -2,6 +2,7 @@ package projection
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,6 +25,9 @@ type stateRows struct {
 	phases        map[string][]record.PhaseRow
 	runs          []record.Run
 	entryRuns     []record.ProjectedRun
+	plans         map[string]record.PlanVersion
+	movements     map[string]map[string]time.Time
+	imported      map[string]bool
 	gates         map[string]map[record.DesignStep]record.DesignGate
 	judged        blockers.AdmissionJudgement
 	claims        []supervise.Claim
@@ -151,6 +155,15 @@ func (r *stateRows) readRuns(ctx context.Context, in Inputs, keys []string) (err
 	if r.entryRuns, err = in.Store.ProjectionEntryRuns(ctx, in.Tx, keys); err != nil {
 		return err
 	}
+	if r.plans, err = in.Store.PlanVersionsInUse(ctx, in.Tx, keys); err != nil {
+		return err
+	}
+	if r.movements, err = in.Store.TaskRunMovements(ctx, in.Tx, keys); err != nil {
+		return err
+	}
+	if r.imported, err = in.Store.ImportedTaskWorkflows(ctx, in.Tx, keys); err != nil {
+		return err
+	}
 	r.gates, err = in.Store.Gates(ctx, in.Tx, keys)
 	return err
 }
@@ -159,7 +172,7 @@ func (r *stateRows) judge(ctx context.Context, in Inputs) (err error) {
 	if r.slots, err = in.Store.Slots(ctx, in.Tx); err != nil {
 		return err
 	}
-	r.judged, err = blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, r.slots, in.Cap, in.Now)
+	r.judged, err = blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, r.slots, in.Cap, in.Now, in.ChildWaits)
 	return err
 }
 

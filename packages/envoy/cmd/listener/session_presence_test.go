@@ -105,6 +105,11 @@ func (h *presenceHub) rig(t *testing.T, client *bus.Client, options []bus.Connec
 	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), h.AdminURL, h.URL(), nil, options)
 }
 
+func (h *presenceHub) edgeRig(t *testing.T, client *bus.Client, options []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
+	return newSessionConsumerRigOnHarness(t, newEdgeListenerDeliveryHarnessOn(t, client, sessionOptions...), h.AdminURL, h.URL(), nil, options)
+}
+
 type presenceCase struct {
 	*causeCase
 	*presenceRecords
@@ -394,7 +399,7 @@ func presenceRowOutage(t *testing.T) {
 		t.Fatalf("make the stream as the admin: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	if _, err := legionagents.Open(t.Context(), owner.Conn, legionagents.WithReplicas(1)); err != nil {
+	if _, err := legionagents.Open(t.Context(), owner.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))); err != nil {
 		t.Fatalf("make the agent bucket, which an edge listener finds, as the admin: %v", err)
 	}
 	options := append(edge.connectOptions(), hub.asListener())
@@ -404,7 +409,7 @@ func presenceRowOutage(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	entries := &bucketWriteProbe{}
-	relay := relayRigOver(t, hub.rig(t, client, options, session.WithSessionBucketWrap(entries.wrap)), hub.AdminURL, relayPauseFirst, relayPauseMax, edge)
+	relay := relayRigOver(t, hub.edgeRig(t, client, options, session.WithSessionBucketWrap(entries.wrap)), hub.AdminURL, relayPauseFirst, relayPauseMax, edge)
 	rig := newEdgeRigServingOn(t, projects, relay)
 	records := presenceWithoutBucket(rig.sessionConsumerRig, hub.js)
 	records.makeBucket(t)

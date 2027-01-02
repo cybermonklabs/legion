@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -13,11 +14,14 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
+
+const unrecordedReadsAtOnce = 8
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
 // error means.
@@ -25,36 +29,55 @@ type SessionsClient interface {
 	Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error)
 	Unfollow(ctx context.Context, sessionID string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error)
 	Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error)
+	Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error)
 	Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error)
 	Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error)
 	Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error)
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
-// Direct is the Directory that reads sessions and ends follows over Envoy's public interfaces: the
-// presence records and the endpoints for Dispatch. What it does not name is its Client's.
-//
-// Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
-// ErrUnavailable both, so that a delivery tries again, and an endpoint that refuses a request is
-// ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
-type Direct struct {
-	*Client
-	sessions SessionsClient
+type roleRoutes interface {
+	Send(ctx context.Context, input SendInput) (SendResult, error)
+	Role(ctx context.Context, role string) (Session, error)
+	PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error)
 }
 
-func NewDirect(client *Client, sessions SessionsClient) *Direct {
-	return &Direct{Client: client, sessions: sessions}
+// Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
+// interfaces: the presence records, the endpoints for Dispatch and the stream. Who holds a role, and what
+// goes to one, stay its Client's.
+//
+// Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
+// ErrUnavailable both, so that a delivery tries again, also where a missing right or an answer past the
+// largest NATS message keeps it away. An ERROR line says so, but for the two rights that the client keeps
+// a state of (PresenceState and ReplyState), since the process names those. An endpoint that refuses a
+// request is ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
+type Direct struct {
+	roleRoutes
+	sessions  SessionsClient
+	publisher PublisherClient
+	clock     clock.Clock
+	logger    *slog.Logger
+}
+
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient) *Direct {
+	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, clock: client.clock, logger: client.logger}
 }
 
 var _ Directory = (*Direct)(nil)
 
 func (d *Direct) failure(asked string, err error) error {
 	var unavailable *envoybus.ErrUnavailable
-	if errors.As(err, &unavailable) {
-		return unreachable(keepCanceled(fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err), err))
+	outage := errors.As(err, &unavailable)
+	_, denied := envoybus.ServerRefusal(err)
+	denied = denied && !errors.Is(err, envoybus.ErrRepliesRefused)
+	if !outage || denied || unavailable.Reason == listenerwire.DispatchUnavailableTooLarge {
+		d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
 	}
-	d.logger.Error("dispatch: Envoy gave a request of Dispatch's no answer that Dispatch can use, and its repeat would get none either", "asked", asked, "error", err)
-	return fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
+	failure := fmt.Errorf("%w: %s: %v", ErrUnavailable, asked, err)
+	if outage {
+		return unreachable(keepCanceled(failure, err))
+	}
+	return failure
 }
 
 // listFailure is failure for a read whose caller waits for a refill. Every other caller takes
@@ -73,21 +96,21 @@ func (d *Direct) listFailure(asked string, err error) error {
 func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 	var listed []presence.SessionPresence
 	var held listenerwire.SessionsRolesAnswer
-	reads, readCtx := errgroup.WithContext(ctx)
+	var reads errgroup.Group
 	reads.Go(func() (err error) {
-		if listed, err = d.sessions.EverySession(readCtx); err != nil {
-			return d.listFailure("the presence of every session", err)
+		if listed, err = d.sessions.EverySession(ctx); err != nil {
+			return fmt.Errorf("the presence of every session: %w", err)
 		}
 		return nil
 	})
 	reads.Go(func() (err error) {
-		if held, err = d.sessions.Roles(readCtx); err != nil {
-			return d.listFailure("the roles of every session", err)
+		if held, err = d.sessions.Roles(ctx); err != nil {
+			return fmt.Errorf("the roles of every session: %w", err)
 		}
 		return nil
 	})
 	if err := reads.Wait(); err != nil {
-		return nil, err
+		return nil, d.listFailure("the list of sessions", err)
 	}
 	now, sessions := d.clock.Now(), make(map[string]Session, len(listed))
 	for _, row := range listed {
@@ -96,20 +119,54 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		}
 	}
 	for _, row := range held.Unregistered {
-		if _, present := sessions[row.SessionID]; !present {
-			sessions[row.SessionID] = Session{
+		found, present := sessions[row.SessionID]
+		if !present {
+			found = Session{
 				SessionID: row.SessionID, Title: row.Title, Capabilities: row.Capabilities, LastSeen: row.LastSeen,
-				State: StateUnresponsive, Roles: []string{}, FromRecord: true,
+				State: StateUnresponsive, FromRecord: true,
 			}
 		}
+		found.Roles = row.Roles
+		sessions[row.SessionID] = found
 	}
-	for _, row := range held.Sessions {
+	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
+		return nil, d.listFailure("the list of sessions", err)
+	}
+	for _, row := range held.Registered {
 		if found, present := sessions[row.SessionID]; present {
 			found.Roles = row.Roles
 			sessions[row.SessionID] = found
 		}
 	}
 	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), nil
+}
+
+func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) error {
+	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
+	defer cancel()
+	found := make([]Session, len(registered))
+	reads, readCtx := errgroup.WithContext(ctx)
+	reads.SetLimit(unrecordedReadsAtOnce)
+	for index, row := range registered {
+		if _, present := sessions[row.SessionID]; present {
+			continue
+		}
+		reads.Go(func() (err error) {
+			if found[index], _, err = d.running(readCtx, row.SessionID); errors.Is(err, ErrNotFound) {
+				return nil
+			}
+			return err
+		})
+	}
+	if err := reads.Wait(); err != nil {
+		return err
+	}
+	for _, session := range found {
+		if session.SessionID != "" {
+			sessions[session.SessionID] = session
+		}
+	}
+	return nil
 }
 
 // SessionsByID leaves out a session that runs with no presence record, which Session and Sessions
@@ -130,12 +187,19 @@ func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 
 func (d *Direct) Session(ctx context.Context, sessionID string) (Session, error) {
 	found, _, err := d.running(ctx, sessionID)
-	return found, err
+	return found, d.sessionFailure(sessionID, err)
 }
 
 func (d *Direct) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	_, record, err := d.running(ctx, sessionID)
-	return record.Plugin, record.PluginVersion, err
+	return record.Plugin, record.PluginVersion, d.sessionFailure(sessionID, err)
+}
+
+func (d *Direct) sessionFailure(sessionID string, err error) error {
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return d.failure("the session "+sessionID, err)
 }
 
 // running asks the endpoint, which probes the session, about each one whose presence does not say that
@@ -146,7 +210,7 @@ func (d *Direct) running(ctx context.Context, sessionID string) (Session, native
 	defer cancel()
 	held, err := d.sessions.Present(ctx, []string{sessionID})
 	if err != nil {
-		return Session{}, native.Presence{}, d.failure("the presence of session "+sessionID, err)
+		return Session{}, native.Presence{}, fmt.Errorf("the presence of session %s: %w", sessionID, err)
 	}
 	found, record, present := presentSession(held[sessionID], d.clock.Now())
 	if present && found.State == StateLive {
@@ -200,7 +264,7 @@ func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	read, err := d.readSend(ctx, sessionID)
 	switch {
 	case err != nil:
-		return Session{}, err
+		return Session{}, d.sessionFailure(sessionID, err)
 	case read.State == listenerwire.ResolvedGone, read.State == listenerwire.ResolvedUnknown:
 		return Session{}, lookupNotFoundError{handoff: read.Handoff}
 	}
@@ -208,15 +272,33 @@ func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) 
 }
 
 func (d *Direct) readSend(ctx context.Context, sessionID string) (listenerwire.ResolvedSession, error) {
-	asked := "the session " + sessionID
 	answer, err := d.sessions.Read(ctx, listenerwire.SendsResolveReadRequest{ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID})
 	switch {
 	case err != nil:
-		return listenerwire.ResolvedSession{}, d.failure(asked, err)
+		return listenerwire.ResolvedSession{}, err
 	case answer.Session == nil || answer.Session.SessionID != sessionID:
-		return listenerwire.ResolvedSession{}, d.failure(asked, fmt.Errorf("the endpoint answered %q, and not of this session", answer.Outcome))
+		return listenerwire.ResolvedSession{}, fmt.Errorf("the endpoint answered %q, and not of session %s", answer.Outcome, sessionID)
 	}
 	return *answer.Session, nil
+}
+
+// PrivateCopyRefusal is why a copy of something of the private project may not go to the session, in the
+// endpoint's word, or "" where it may.
+func PrivateCopyRefusal(ctx context.Context, sessions SessionsClient, sessionID, project string) (string, error) {
+	answer, err := sessions.Read(ctx, listenerwire.SendsResolveReadRequest{
+		ReadOnly: listenerwire.ResolveReadSend, SessionID: sessionID, Project: &project,
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case answer.Outcome == listenerwire.DispatchOutcomeOutsideProjects:
+		return answer.Outcome, nil
+	case answer.Session == nil || answer.Session.SessionID != sessionID:
+		return "", fmt.Errorf("the endpoint answered %q, and not of this session", answer.Outcome)
+	case answer.Session.State == listenerwire.ResolvedGone, answer.Session.State == listenerwire.ResolvedUnknown:
+		return answer.Session.State, nil
+	}
+	return "", nil
 }
 
 func resolvedSession(read listenerwire.ResolvedSession) Session {

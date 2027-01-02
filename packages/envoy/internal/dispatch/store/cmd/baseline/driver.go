@@ -187,29 +187,28 @@ func writeEntry(target string, r io.Reader) error {
 }
 
 func resolveCommit(ctx context.Context, repo, flag, commit string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", "--quiet", commit+"^{commit}").Output()
+	out, err := gitText(ctx, repo, "rev-parse", "--verify", "--quiet", commit+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("%s %s is no commit of the checkout %s; fetch main (%s) and run again", flag, commit, repo, fetchOfMain)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out), nil
 }
 
-func onMain(ctx context.Context, repo, commit string) error {
+const fetchAgain = "fetch main (" + fetchOfMain + ") and run again, or name a commit of main"
+
+func onMain(ctx context.Context, repo, commit, remedy string) error {
 	ancestor, err := isAncestor(ctx, repo, commit, mainRef)
 	if err != nil {
-		return fmt.Errorf("read whether main holds %s: %w; fetch main (%s) and run again", commit, err, fetchOfMain)
+		return fmt.Errorf("read whether main holds %s: %w; %s", commit, err, remedy)
 	}
 	if !ancestor {
-		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (%s) and run again, or name a commit of main", commit, mainRef, fetchOfMain)
+		return fmt.Errorf("%s is not a commit of main: %s does not hold it; %s", commit, mainRef, remedy)
 	}
 	return nil
 }
 
 func isAncestor(ctx context.Context, repo, commit, descendant string) (bool, error) {
-	var stderr bytes.Buffer
-	check := exec.CommandContext(ctx, "git", "-C", repo, "merge-base", "--is-ancestor", commit, descendant)
-	check.Stderr = &stderr
-	err := check.Run()
+	_, err := gitOutput(ctx, repo, "merge-base", "--is-ancestor", commit, descendant)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -217,6 +216,6 @@ func isAncestor(ctx context.Context, repo, commit, descendant string) (bool, err
 	case errors.As(err, &exit) && exit.ExitCode() == 1:
 		return false, nil
 	default:
-		return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w: %s", commit, descendant, err, strings.TrimSpace(stderr.String()))
+		return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w", commit, descendant, err)
 	}
 }

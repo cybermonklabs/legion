@@ -12,9 +12,11 @@ func Refuses(status int) bool { return oauthrefusal.Refuses(status) }
 func IsAccountSubject(subject string) bool { return oauthwire.AccountSubject.MatchString(subject) }
 
 type (
-	Actor = oauthwire.Actor
-	Run   = oauthwire.Run
-	CIRun = oauthwire.CIRun
+	Actor             = oauthwire.Actor
+	Run               = oauthwire.Run
+	CIRun             = oauthwire.CIRun
+	PriorRegistration = oauthwire.PriorRegistration
+	IssuedLogin       = oauthwire.IssuedLogin
 )
 
 const (
@@ -31,10 +33,12 @@ const (
 	ClientID                   = oauthwire.ClientID
 	ExchangeClientID           = oauthwire.ExchangeClientID
 	SubjectTokenTypeKubernetes = oauthwire.SubjectTokenTypeKubernetes
+	SubjectTokenTypeGoogle     = oauthwire.SubjectTokenTypeGoogle
 	ProjectScopeNamed          = oauthwire.ProjectScopeNamed
 	ProjectScopePerson         = oauthwire.ProjectScopePerson
 	ProjectScopeReadPerson     = oauthwire.ProjectScopeReadPerson
 	ProjectScopeNone           = oauthwire.ProjectScopeNone
+	ProjectScopeReadNamed      = oauthwire.ProjectScopeReadNamed
 	ProjectScopeResults        = oauthwire.ProjectScopeResults
 	ProjectScopePublic         = oauthwire.ProjectScopePublic
 	ProjectScopeDeploys        = oauthwire.ProjectScopeDeploys
@@ -42,10 +46,13 @@ const (
 	ProjectScopeConsented      = oauthwire.ProjectScopeConsented
 	DispatchJudge              = oauthwire.DispatchJudge
 	MaxValidFor                = oauthwire.MaxValidFor
+	IssuedLoginPath            = oauthwire.IssuedLoginPath
 	NotHeldUntilPassed         = oauthwire.NotHeldUntilPassed
 )
 
 func ParseCIRun(run CIRun) (Run, error) { return oauthwire.ParseCIRun(run) }
+
+func BaseProjectScope(word string) string { return oauthwire.BaseProjectScope(word) }
 
 func ResultPrincipal(repository, workflow string) string {
 	return oauthwire.ResultPrincipal(repository, workflow)

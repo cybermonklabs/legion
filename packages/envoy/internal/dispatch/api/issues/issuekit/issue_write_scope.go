@@ -3,12 +3,14 @@ package issuekit
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -22,8 +24,8 @@ type issueWriteScope interface {
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller core.ProjectTie) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
-	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error)
-	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error)
+	movedRankOrders(ctx context.Context, tx pgx.Tx, locked []string, seeds []deliveryrank.Seed) ([]string, error)
+	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
 	explain(payload *model.IssueEventPayload)
@@ -95,12 +97,21 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
-func (lone *loneIssueWrite) lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
-	return Of(lone.server).LockRankOrders(ctx, tx, seeds, actor)
+func (*loneIssueWrite) movedRankOrders(ctx context.Context, tx pgx.Tx, locked []string, seeds []deliveryrank.Seed) ([]string, error) {
+	moved, err := movedRankOrders(ctx, tx, seeds)
+	if err != nil {
+		return nil, err
+	}
+	for _, project := range moved {
+		if !slices.Contains(locked, project) {
+			slog.WarnContext(ctx, "dispatch: an issue write moves the delivery order of a project that it did not lock", "project", project)
+		}
+	}
+	return moved, nil
 }
 
-func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error) {
-	return events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor)
+func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error) {
+	return events.IssueEligibilityNotices(ctx, tx, blockers, IssueEligibilityActor.After(writer))
 }
 
 func (lone *loneIssueWrite) lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error {
@@ -127,7 +138,8 @@ type IssueWriteTransaction struct {
 	Trees          *treelocks.Trees    `json:"-" dispatch:"private"`
 	ProvenSessions map[string]bool     `json:"-" dispatch:"private"`
 	Owners         []string            `json:"-" dispatch:"private"`
-	RankSeeds      []string            `json:"-" dispatch:"private"`
+	RankSeeds      []deliveryrank.Seed `json:"-" dispatch:"private"`
+	RankProjects   []string            `json:"-" dispatch:"private"`
 	Unblocked      []string            `json:"-" dispatch:"private"`
 }
 
@@ -167,12 +179,12 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 	return Of(joined.Server).prepareReopenAboveComments(ctx, tx, above)
 }
 
-func (joined *IssueWriteTransaction) lockRankOrders(_ context.Context, _ pgx.Tx, seeds []string, _ model.Actor) (rankOrders, error) {
+func (joined *IssueWriteTransaction) movedRankOrders(_ context.Context, _ pgx.Tx, _ []string, seeds []deliveryrank.Seed) ([]string, error) {
 	joined.RankSeeds = append(joined.RankSeeds, seeds...)
-	return rankOrders{}, nil
+	return nil, nil
 }
 
-func (joined *IssueWriteTransaction) eligibilityNotices(_ context.Context, _ pgx.Tx, blockers []string) ([]model.Event, error) {
+func (joined *IssueWriteTransaction) eligibilityNotices(_ context.Context, _ pgx.Tx, blockers []string, _ model.Actor) ([]model.Event, error) {
 	joined.Unblocked = append(joined.Unblocked, blockers...)
 	return nil, nil
 }

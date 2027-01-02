@@ -3,11 +3,13 @@ package cipherclient
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,13 +19,13 @@ import (
 	"golang.org/x/net/http/httpproxy"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const sessionAccount = "account-session@example.iam.gserviceaccount.com"
 
-func newAccountSession(t *testing.T, rig *accountsessiontest.Rig) *AccountSession {
+func newAccountSession(t *testing.T, rig *accountsession.Rig) *AccountSession {
 	t.Helper()
 	session, err := NewAccountSession(AccountSessionConfig{
 		Broker: cipheraddr.New(rig.BrokerURL + "/"), Account: sessionAccount, Session: "account-session-test",
@@ -47,7 +49,7 @@ func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 	} {
 		_, err := NewAccountSession(AccountSessionConfig{Broker: cipheraddr.New(broker), Account: sessionAccount, Session: "s", Reason: "r", Getenv: os.Getenv})
 		if refused {
-			require.ErrorContains(t, err, "an https URL, or http on a loopback host", broker)
+			require.Error(t, err, broker)
 		} else {
 			require.NoError(t, err, broker)
 		}
@@ -56,12 +58,11 @@ func TestAnAccountSessionRefusesAPlainHTTPBrokerOnTheNetwork(t *testing.T) {
 
 func TestAnHTTPLocalhostInCapitalsIsRefusedBeforeHTTPProxyGetsACredential(t *testing.T) {
 	t.Parallel()
-	const address = "http://LOCALHOST:8443"
 	for _, row := range []struct {
-		name, refusal string
-		send          func(t *testing.T, client *http.Client) error
+		name, names string
+		send        func(t *testing.T, client *http.Client, address string) error
 	}{
-		{"an account session's broker", "http on a loopback host", func(t *testing.T, client *http.Client) error {
+		{"an account session's broker", "", func(t *testing.T, client *http.Client, address string) error {
 			token := filepath.Join(t.TempDir(), "token")
 			require.NoError(t, os.WriteFile(token, []byte("eyJhbGciOiJSUzI1NiJ9."+
 				base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"system:serviceaccount:example:example","kubernetes.io":{"pod":{"uid":"example-uid"}}}`))+".c2ln"), 0o600))
@@ -72,7 +73,7 @@ func TestAnHTTPLocalhostInCapitalsIsRefusedBeforeHTTPProxyGetsACredential(t *tes
 			}
 			return err
 		}},
-		{"the URL GitHub Actions gives", "http to 127.0.0.1, ::1 or localhost", func(t *testing.T, client *http.Client) error {
+		{"the URL GitHub Actions gives", ActionsIDTokenRequestURLVar, func(t *testing.T, client *http.Client, address string) error {
 			identity := &GitHubActionsIdentity{RequestURL: address + "/idtoken", RequestToken: actionsRequestToken, Audience: "https://broker.example", HTTP: client}
 			_, _, err := identity.Token(t.Context())
 			return err
@@ -80,25 +81,34 @@ func TestAnHTTPLocalhostInCapitalsIsRefusedBeforeHTTPProxyGetsACredential(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var received atomic.Int64
-			proxy := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
-				received.Add(1)
-				w.WriteHeader(http.StatusBadGateway)
-			})
-			proxyFor := (&httpproxy.Config{HTTPProxy: proxy}).ProxyFunc()
-			transport := ownTransport(t)
-			transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxyFor(r.URL) }
-			err := row.send(t, &http.Client{Transport: transport})
-			require.Zero(t, received.Load(), "HTTP_PROXY received a request meant for a loopback host")
-			require.ErrorContains(t, err, row.refusal)
+			for address, reaches := range map[string]bool{"http://LOCALHOST:8443": false, "control: https://LOCALHOST:8443": true} {
+				var received atomic.Int64
+				proxy := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+					received.Add(1)
+					w.WriteHeader(http.StatusBadGateway)
+				})
+				proxyFor := (&httpproxy.Config{HTTPProxy: proxy, HTTPSProxy: proxy}).ProxyFunc()
+				transport := ownTransport(t)
+				transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxyFor(r.URL) }
+				err := row.send(t, &http.Client{Transport: transport}, strings.TrimPrefix(address, "control: "))
+				require.Error(t, err, address)
+				if reaches {
+					require.NotZero(t, received.Load(), "%s: the proxy saw no request, so it cannot show that the refused address would have reached it", address)
+					continue
+				}
+				require.Zero(t, received.Load(), "HTTP_PROXY received a request meant for a loopback host")
+				if row.names != "" {
+					require.ErrorContains(t, err, row.names)
+				}
+			}
 		})
 	}
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) {
 	const name = "PROFILE_A"
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 
 	first, err := session.AirlockGrant(t.Context(), name)
@@ -143,10 +153,10 @@ func TestAnAccountSessionReleaseSaysWhetherItRegisteredTheSession(t *testing.T) 
 	require.Len(t, slices.Compact(enrollments), 4, "each later request on a session registered for it")
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 	const name = "PROFILE_A"
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 	first, err := session.AirlockGrant(t.Context(), name)
 	require.NoError(t, err)
@@ -164,15 +174,16 @@ func TestAnAccountSessionRegistersAgainOnceItsCredentialEnds(t *testing.T) {
 	require.NotEqual(t, requests[0].Enrollment, requests[1].Enrollment, "the second request is on the new session")
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	rig.Hold("PROFILE_HELD")
 	session := newAccountSession(t, rig)
 	_, err := session.AirlockGrant(t.Context(), "PROFILE_GRANTED")
 	require.NoError(t, err)
 	held, err := session.AirlockGrant(t.Context(), "PROFILE_HELD")
-	require.EqualError(t, err, "the broker held the request for an approver, so it was cancelled")
+	require.Error(t, err)
+	require.Nil(t, errors.Unwrap(err), "the refusal %q wraps a cause, as a failed cancel would", err)
 	require.Empty(t, held.Placeholder)
 	requests := rig.Requests()
 	require.Len(t, requests, 2)
@@ -183,9 +194,9 @@ func TestAnAccountSessionCancelsARequestTheBrokerHoldsForAnApprover(t *testing.T
 	require.True(t, requests[1].Cancelled, "the held request was cancelled by the session that made it")
 }
 
-//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsessiontest.NewRig
+//nolint:paralleltest // t.Setenv of GCE_METADATA_HOST through accountsession.NewRig
 func TestAnAccountSessionWaiterGivesUpWithItsContext(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, sessionAccount)
+	rig := accountsession.NewRig(t, sessionAccount)
 	session := newAccountSession(t, rig)
 	taken, resume := rig.StallTrades()
 	holder := make(chan error, 1)

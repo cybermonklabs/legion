@@ -1,5 +1,6 @@
 import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
 
 export type LegionSessionKind =
@@ -11,6 +12,7 @@ export type LegionSessionKind =
       tree: string;
       issue: string;
       type?: string;
+      generatedRetro?: true;
     }
   | { kind: "not-legion" };
 
@@ -32,13 +34,26 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
     return { kind: "root-architect", tree };
   }
   const type = env.LEGION_ROLE_TYPE;
-  return { kind: "phase-worker", role: env.LEGION_ROLE, tree, issue, ...(type ? { type } : {}) };
+  return {
+    kind: "phase-worker",
+    role: env.LEGION_ROLE,
+    tree,
+    issue,
+    ...(type ? { type } : {}),
+    ...(env.LEGION_ROLE === "retro" && type === "review" && env.LEGION_GENERATED_RETRO === "1"
+      ? { generatedRetro: true }
+      : {}),
+  };
 }
 
 export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string {
   const value = env[key];
   if (!value) throw new Error(`${key} is required for Legion`);
   return value;
+}
+
+export function launcherRunsProcess(env: NodeJS.ProcessEnv): boolean {
+  return (env[LAUNCHER_SOCKET_VARIABLE]?.trim() ?? "") !== "";
 }
 
 export async function requiredSecret(env: NodeJS.ProcessEnv, key: string): Promise<string> {

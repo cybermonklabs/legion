@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -19,20 +20,25 @@ import (
 
 func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing.T) {
 	t.Parallel()
-	const machine = "example-host-a"
+	const (
+		machine = "example-host-a"
+		keys    = "$JS.API.STREAM.INFO.KV_" + native.PresenceBucket
+		records = "$JS.API.DIRECT.GET.KV_" + native.PresenceBucket
+	)
 	users := []struct {
-		name, prefix string
-		grant        natsgrant.Permissions
-		writes       bool
+		name, prefix  string
+		grant         natsgrant.Permissions
+		reads, writes bool
+		unlisted      string
 	}{
-		{"Listener", "_INBOX", natsgrant.Listener(machine, storeWords), true},
-		{"ListenerHost", "_INBOX", natsgrant.ListenerHost(machine, storeWords), true},
-		{"WebhookListener", "_INBOX", natsgrant.WebhookListener(machine, storeWords), true},
-		{"WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost(machine, storeWords), true},
-		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true},
-		{"Host", "_INBOX", natsgrant.Host(machine), false},
-		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), false},
-		{"DispatchListener", "_INBOX", natsgrant.DispatchListener(machine, storeWords), false},
+		{"Listener", "_INBOX", natsgrant.Listener(machine, storeWords), true, true, ""},
+		{"ListenerHost", "_INBOX", natsgrant.ListenerHost(machine, storeWords), true, true, ""},
+		{"WebhookListener", "_INBOX", natsgrant.WebhookListener(machine, storeWords), true, true, ""},
+		{"WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost(machine, storeWords), true, true, ""},
+		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true, true, records},
+		{"Host", "_INBOX", natsgrant.Host(machine), false, false, keys},
+		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), true, false, ""},
+		{"DispatchListener", "_INBOX", natsgrant.DispatchListener(machine, storeWords), true, false, records},
 	}
 	seeds := make([]string, len(users))
 	granted := make([]testnats.GrantedUser, len(users))
@@ -45,6 +51,9 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
 	testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	const running = "ses_running"
+	_, err := presence.Write(testnats.Context(t), admin, running, native.Presence{SessionID: running, ClientInstanceID: "process-1"})
+	require.NoError(t, err)
 
 	for i, user := range users {
 		t.Run(user.name, func(t *testing.T) {
@@ -85,11 +94,38 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 			}
 
 			err, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
+				listed, err := presence.ListSessions(ctx, js, time.Now())
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(listed, func(held presence.SessionPresence) bool { return held.SessionID == running }) {
+					return fmt.Errorf("the list lacks %s: %+v", running, listed)
+				}
+				return nil
+			})
+			if user.unlisted != "" {
+				requirePublishRefused(t, refusal, user.unlisted)
+			} else {
+				require.NoError(t, refusal, "the server refused the list")
+				require.NoError(t, err, "the list")
+			}
+
+			err, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
 				_, err := presence.Write(ctx, conn, record.SessionID, record)
 				return err
 			})
 			if !user.writes {
 				requirePublishRefused(t, refusal, key)
+				err, refusal = answerOrRefusal(t, errs, func(ctx context.Context) error {
+					_, err := presence.ReadSession(ctx, js, record.SessionID)
+					return err
+				})
+				if !user.reads {
+					require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation, "the server did not refuse the read")
+					return
+				}
+				require.NoError(t, refusal, "the server refused the read")
+				require.NoError(t, err, "the read")
 				return
 			}
 			require.NoError(t, refusal, "the server refused the put")

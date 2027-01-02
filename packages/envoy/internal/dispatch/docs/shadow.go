@@ -39,13 +39,13 @@ func (w *liveWrite) newShadow() *roomShadow {
 	return w.shadow
 }
 
-func (w *liveWrite) unsharedFork() bool {
-	if w.shadow == nil {
+func (sh *roomShadow) unsharedFork() bool {
+	if sh == nil {
 		return true
 	}
-	w.shadow.mu.Lock()
-	defer w.shadow.mu.Unlock()
-	return !w.shadow.installed
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return !sh.installed || (sh.released && !sh.rendered)
 }
 
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
@@ -109,6 +109,13 @@ func (state *roomState) shadowWindowLocked() shadowWindow {
 
 func (w shadowWindow) provisional(cursor *roomCursor, seq uint64) bool {
 	return w.cursor != nil && cursor == w.cursor && seq > w.from && (w.until == 0 || seq < w.until)
+}
+
+func (w shadowWindow) measured(room string, class *queuedClass) (changed bool, othersMeasured int64) {
+	if !w.provisional(class.cursor, class.seq) {
+		return class.contentChanged, class.othersMeasured
+	}
+	return w.shadow.measure(room, class, w.repairs), min(class.othersMeasured, w.shadow.othersMeasured)
 }
 
 func (state *roomState) recordRepairLocked(class documentUpdateClass) {
@@ -184,17 +191,15 @@ type storedClass struct {
 func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
 	stored := make([]storedClass, len(classes))
 	for index, class := range classes {
-		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit, othersMeasured: class.othersMeasured}
-		if window.shadow == nil || !window.provisional(class.cursor, class.seq) {
-			continue
-		}
-		changed := window.shadow.measure(room, class, window.repairs)
-		stored[index].othersMeasured = min(class.othersMeasured, window.shadow.othersMeasured)
+		changed, othersMeasured := window.measured(room, class)
+		stored[index] = storedClass{changed: changed, othersMeasured: othersMeasured}
 		switch {
-		case !changed:
-			stored[index].changed, stored[index].credit = false, nil
-		case !class.contentChanged:
-			stored[index].changed, stored[index].credit = true, class.roomCredit
+		case changed && class.contentChanged:
+			stored[index].credit = class.credit
+		case changed:
+			stored[index].credit = class.roomCredit
+		case class.cursor.tookOthersAfter(othersMeasured):
+			stored[index].changed, stored[index].credit = true, class.unmeasuredCredit
 		}
 	}
 	return stored

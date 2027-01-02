@@ -20,6 +20,18 @@ type versionRows struct {
 	versions []string
 }
 
+func (v versionRows) recorded() (map[int]bool, error) {
+	recorded := map[int]bool{}
+	for _, text := range v.versions {
+		version, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, fmt.Errorf("C0 records the version %q, which is no number", text)
+		}
+		recorded[version] = true
+	}
+	return recorded, nil
+}
+
 func (v versionRows) cell(version, column string) (*string, bool) {
 	i := slices.Index(v.columns, column)
 	row, ok := v.rows[version]
@@ -226,6 +238,9 @@ func checkNothingOwed(ctx context.Context, label, databaseURL string, head []pgm
 	var findings []finding
 	if len(check.Pending) > 0 {
 		findings = append(findings, finding{"pending", fmt.Sprintf("%s owes %s", label, strings.Join(check.Pending, ", "))})
+	}
+	if len(check.Missing) > 0 {
+		findings = append(findings, finding{"pending", fmt.Sprintf("%s lacks versions that the newest baseline covers and of which the set holds no file (%d, the first %d)", label, len(check.Missing), check.Missing[0])})
 	}
 	for _, refusal := range check.Refusals {
 		findings = append(findings, finding{"pending", fmt.Sprintf("%s: the runner refuses %v", label, refusal)})

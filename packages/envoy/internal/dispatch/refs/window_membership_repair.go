@@ -13,7 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// WindowMembershipRepairKinds is the seed order of the release-specific membership repair.
+// WindowMembershipRepairKinds is the seed order of the release-specific membership repair. A message
+// has no windows of its own: they are its comment's, written for the first time once the copy of the
+// moved posts is done, with their current block IDs. A direct post has none at all. So the seed
+// lists neither a message nor a comment made from one nor a direct post, and a message that the older
+// build listed is settled as it stands.
 //
 // kept for one release: window-membership-repair
 var WindowMembershipRepairKinds = [...]string{"document", "comment", "message", "ask"}
@@ -121,20 +125,22 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 		if !drained {
 			return batch, errors.New("window membership writers have not drained")
 		}
-		table := [...]string{"artifacts", "comments", "messages", "asks"}[kind]
+		owners := [...]string{"artifacts where true", "comments where not moved and (issue_key is not null or artifact_id is not null)", "", "asks where true"}[kind]
 		var last *string
-		if err := tx.QueryRow(ctx, `with page as materialized (
-			select id from `+table+` where ($1::uuid is null or id > $1::uuid)
-			order by id limit $2
-		), owed as (
-			insert into embedding_window_membership_owed (kind, id)
-			select $3, page.id from page where $3 <> 'document'
-				or exists (select from artifact_versions v where v.artifact_id = page.id and `+versions.IsDocument("v")+`)
-			on conflict do nothing
-		)
-		select count(*), (array_agg(id order by id desc))[1]::text from page`, after, limit,
-			WindowMembershipRepairKinds[kind]).Scan(&batch.Read, &last); err != nil {
-			return batch, err
+		if owners != "" {
+			if err := tx.QueryRow(ctx, `with page as materialized (
+				select id from `+owners+` and ($1::uuid is null or id > $1::uuid)
+				order by id limit $2
+			), owed as (
+				insert into embedding_window_membership_owed (kind, id)
+				select $3, page.id from page where $3 <> 'document'
+					or exists (select from artifact_versions v where v.artifact_id = page.id and `+versions.IsDocument("v")+`)
+				on conflict do nothing
+			)
+			select count(*), (array_agg(id order by id desc))[1]::text from page`, after, limit,
+				WindowMembershipRepairKinds[kind]).Scan(&batch.Read, &last); err != nil {
+				return batch, err
+			}
 		}
 		batch.NewKind = batch.Read < limit
 		if batch.NewKind {
@@ -205,6 +211,9 @@ func RefuseWindowMembership(ctx context.Context, exec Execer, kind, id, reason s
 //
 // kept for one release: window-membership-repair
 func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (bool, error) {
+	if kind == ItemMessage {
+		return true, SettleWindowMembership(ctx, tx, string(kind), id)
+	}
 	tables, err := kind.tables()
 	if err != nil {
 		return false, err

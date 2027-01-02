@@ -1,0 +1,65 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "cipherfake",
+    srcs = [
+        "approver.go",
+        "broker.go",
+        "outage.go",
+        "profilenames.go",
+        "rows.go",
+        "tokens.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cipherfake",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/cipherwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "cipherfake_test",
+    size = "small",
+    srcs = [
+        "broker_test.go",
+        "closure_test.go",
+        "conformance_test.go",
+        "halves_test.go",
+        "profilenames_test.go",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        ":listed_go_srcs",  # keep
+    ],
+    services = ["postgres"],
+    tools = ["source_tree"],  # keep
+    deps = [
+        ":cipherfake",
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/cipherwire",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/testcheckout",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [
+        "//packages/envoy/cipherfake/accountsession",
+        "//packages/envoy/cmd/cipher-fake",
+    ],
+)

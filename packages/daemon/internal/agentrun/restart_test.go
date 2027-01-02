@@ -72,26 +72,65 @@ func TestSecondCrashStillOwesTheTurn(t *testing.T) {
 	})
 }
 
-func TestInterruptedTurnThatSavedAWaitIsNotOwed(t *testing.T) {
+func TestInterruptedTurnThatSavedAReportOrWaitIsNotOwed(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			r.save(wait())
-			return turn.Hold()
-		}
-		r.launch()
-		r.mayStart(firstLaunch)
-		r.turn("m1", "Do it.").next()
-		r.crash()
-		r.launch()
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.")
-		if len(r.daemon.waits) != 1 {
-			t.Fatalf("Dispatch got the wait %d times, want once from its own run and never from the next", len(r.daemon.waits))
-		}
-	})
+	for name, save := range map[string]func() launcherwire.SavedRequest{
+		"report": func() launcherwire.SavedRequest { return report() },
+		"wait":   func() launcherwire.SavedRequest { return waitFor(12 * time.Hour) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.keepsLogin = true
+				var key string
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					key = r.save(save())
+					return turn.Hold()
+				}
+				r.launch()
+				r.startTask(firstLaunch)
+				started := r.turn("m1", "Do it.").next().(launcherwire.TurnStarted)
+				r.crash()
+
+				data, err := os.ReadFile(r.savedPath(key))
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved, err := launcherwire.DecodeSavedRequest(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var launch journal.Launch
+				switch request := saved.(type) {
+				case launcherwire.SavedReport:
+					launch = journal.Launch{Issue: request.Issue, Attempt: request.Attempt, Number: request.Launch, BindingID: request.BindingID}
+				case launcherwire.SavedWait:
+					launch = journal.Launch{Issue: request.Issue, Attempt: request.Attempt, Number: request.Launch, BindingID: request.BindingID}
+				}
+				if want := (journal.Launch{Issue: firstLaunch.Issue, Attempt: firstLaunch.Attempt, Number: firstLaunch.Number, BindingID: firstLaunch.BindingID}); launch != want {
+					t.Fatalf("saved request %s names launch %+v, want %+v", key, launch, want)
+				}
+
+				r.launch()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.")
+				ends := r.daemon.ends()
+				if len(ends) != 1 || ends[0].Turn != started.Turn || ends[0].Reason != launcherwire.EndReasonInterrupted ||
+					!slices.Equal(ends[0].Saved, []string{key}) {
+					t.Fatalf("daemon got %+v, want the interrupted turn %s with saved request %s once", ends, started.Turn, key)
+				}
+				if wait, isWait := saved.(launcherwire.SavedWait); isWait {
+					if !slices.Equal(r.daemon.waits, []launcherwire.SavedWait{wait}) {
+						t.Fatalf("Dispatch got waits %+v, want the saved wait %+v once", r.daemon.waits, wait)
+					}
+				} else if got := r.daemon.sent(); got != 1 {
+					t.Fatalf("Dispatch got %d reports, want the saved report once", got)
+				}
+			})
+		})
+	}
 }
 
 func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
@@ -100,7 +139,7 @@ func diedWithAnOpenTurn(t *testing.T, r *rig, message string) (turn string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	begun, err := kept.BeginTurn(journal.KindWork, message, "", 0, false)
+	begun, err := kept.BeginTurn(journal.KindWork, message, "", 0, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,33 +956,14 @@ func TestStoppedTurnIsNotOwed(t *testing.T) {
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeNotKnown)
+		if state := r.daemon.last(); !state.Stopped || state.Turn == "" {
+			t.Errorf("the daemon heard %+v, want the open turn as stopped", state)
+		}
 		r.crash()
 		wantReasons(t, r, launcherwire.EndReasonStopped)
 		r.launch()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.")
-	})
-}
-
-func TestEachStartForgetsTheLaunch(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
-		if _, may := r.startTask().(launcherwire.MayStart); !may {
-			t.Fatal("the agent may not start")
-		}
-		if identity := r.identity(); identity.Attempt != "a1" || identity.TaskIssue != "LEG-7" || identity.Launch != 1 || identity.BindingID != "b1" {
-			t.Fatalf("got the identity %+v, want it with the launch", identity)
-		}
-		r.turn("m1", "Do it.").next()
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		if identity := r.identity(); identity.Attempt != "" {
-			t.Fatalf("got the identity %+v, want it without the launch of the earlier start", identity)
-		}
 	})
 }
 
@@ -1066,6 +1086,58 @@ func TestPromptAfterTheLauncherDiedSaysThatACallCanBeMissing(t *testing.T) {
 			t.Fatalf("the prompt after the launcher died is %q, want it to say that a call from right before the end can be missing", prompt)
 		}
 	})
+}
+
+type leavesOut struct {
+	agentrun.Program
+	unanswered func() ([]journal.Call, error)
+}
+
+func (l leavesOut) Unanswered(string) ([]journal.Call, error) { return l.unanswered() }
+
+func TestACallThatTheProgramLeavesOutOfTheConversationIsNamedOnce(t *testing.T) {
+	t.Parallel()
+	ends := func(r *rig) {
+		r.crash()
+		r.launch()
+	}
+	for name, tc := range map[string]struct {
+		end        func(*rig)
+		unreadable error
+	}{
+		"the launcher died": {end: (*rig).dies},
+		"the program ended": {end: ends},
+		"the program ended, and nobody can read its conversation": {end: ends, unreadable: errors.New("the disk is full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var open []journal.Call
+				r.wrap = func(program agentrun.Program) agentrun.Program {
+					return leavesOut{program, func() ([]journal.Call, error) { return open, tc.unreadable }}
+				}
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if runs++; runs == 1 {
+						open = []journal.Call{{ID: turn.Announce("send the report"), Title: "send the report"}}
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				tc.end(r)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "was interrupted")
+				if prompt := r.prompts()[1]; strings.Count(prompt, "- `send the report`") != 1 {
+					t.Fatalf("the prompt after the end is %q, want it to name the call without an answer once", prompt)
+				}
+			})
+		})
+	}
 }
 
 func TestInterruptedWorkIsStillOwedWhenTheLauncherDiesAfterATurnOfTheProgram(t *testing.T) {

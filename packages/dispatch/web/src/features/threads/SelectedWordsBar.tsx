@@ -13,11 +13,13 @@ import {
   selectionBarText,
 } from "../../theme/classes";
 import {
+  onTextQuotable,
   type QuotableSelection,
   quotableSelection,
   quoteSelection,
   useQuoteTarget,
 } from "./quote-reply";
+import { useSelectionKeysInModals } from "./selection-keys-in-modals";
 
 const MARGIN = 12;
 const GAP = 4;
@@ -110,6 +112,7 @@ function BarButton({
 }
 
 export function SelectedWordsBar(): ReactNode {
+  useSelectionKeysInModals();
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -142,6 +145,9 @@ export function SelectedWordsBar(): ReactNode {
       schedule();
     };
     redraws.add(read);
+    const stopWatching = onTextQuotable(() => {
+      if (quotableSelection() !== null) schedule();
+    });
     document.addEventListener("selectionchange", schedule);
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
@@ -152,6 +158,7 @@ export function SelectedWordsBar(): ReactNode {
     return () => {
       window.clearTimeout(timer);
       redraws.delete(read);
+      stopWatching();
       document.removeEventListener("selectionchange", schedule);
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);

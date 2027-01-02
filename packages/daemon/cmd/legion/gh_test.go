@@ -73,7 +73,7 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 	cmd := exec.CommandContext(testwait.Context(t), legionCopy(t), args...)
 	cmd.WaitDelay = commandWaitDelay
 	cmd.Dir = dir
-	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
+	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), testPrivateCopyEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -84,8 +84,10 @@ const commandWaitDelay = 10 * time.Second
 
 func testGhChildEnviron(environ []string) []string {
 	out := append([]string{testMainEnv + "=1"}, legionCopyEnviron()...)
-	if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
-		out = append(out, testRoleStateEnv+"="+roleState)
+	for _, name := range []string{testRoleStateEnv, testPrivateCopyEnv} {
+		if value := os.Getenv(name); value != "" {
+			out = append(out, name+"="+value)
+		}
 	}
 	for _, pair := range environ {
 		if name, _, _ := strings.Cut(pair, "="); strings.HasPrefix(name, "GH_STANDIN_") {

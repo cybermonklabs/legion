@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -38,12 +39,17 @@ const (
 	searchAuthorMax = 320
 )
 
+const SearchMessageKindName = "message"
+
 func parseSearchKinds(values []string) (searchkit.SearchKinds, bool) {
 	if len(values) == 0 {
 		return 0, true
 	}
 	var asked searchkit.SearchKinds
 	for _, value := range values {
+		if value == SearchMessageKindName {
+			value = searchkit.SearchIndexedKinds[searchkit.SearchCommentKind]
+		}
 		index := slices.Index(searchkit.SearchIndexedKinds[:], value)
 		if index < 0 {
 			return 0, false
@@ -161,7 +167,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds, known := parseSearchKinds(query["kind"])
 	if !known {
-		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", "))
+		core.WriteError(w, r, apicode.InvalidQuery, "kind must be one of "+strings.Join(searchkit.SearchIndexedKinds[:], ", ")+", "+SearchMessageKindName)
 		return
 	}
 
@@ -194,7 +200,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Filters = searchAppliedFilters(parameters)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func searchTextProblem(searchText string) *apicode.Refused {
@@ -216,7 +222,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(r.Header)
 	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)

@@ -34,9 +34,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"verdict is held, free or unread, and empty where the event names no pull request that pass judged (a closed or draft pull request, or number 0). " +
 			"changed says the verdict differs from that pull request's previous decided verdict, where no previous decision, or an empty verdict, counts as free. " +
 			"mergeable is the window's mergeable reading at that pass, and holders each pull request a held verdict names, with its head, an empty list for none. " +
+			"repository_reads gives three times of the window's reads of repo, whatever day is asked: " +
+			"read_at, up to when its facts of the repository are current, by a read from GitHub or by the events that GitHub sent; " +
+			"complete_read_at, when its newest whole read of the repository began; " +
+			"and github_readiness_complete_at, when the newest sweep of the open pull requests' readiness that ended its full read began. " +
+			"Either read can have left single pull requests or checks unread. " +
+			"Each is null where none is recorded, and a repository that the window no longer serves keeps its last times. " +
 			"A day with no event returns an empty list. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
-			"This route reads stored events and makes no GitHub request.",
+			"This route reads what the window stored and makes no GitHub request.",
 		Handler:  (&Server{Server: s}).getMergeWindowDecisions,
 		Query:    mergeBotDayQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeWindowDecisionsV2{}},

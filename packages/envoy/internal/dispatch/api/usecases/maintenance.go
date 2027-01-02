@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -53,7 +53,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := core.RunSweep(ctx, "DPoP proofs", func() error { return sweepDPoPProofs(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
-	if err := core.RunSweep(ctx, "issue continuations", func() error { return apiissues.SweepIssueContinuations(ctx, pool) }); err != nil {
+	if err := core.RunSweep(ctx, "issue continuations", func() error { return lists.SweepIssueContinuations(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: issue continuation sweep failed", "error", err)
 	}
 	if err := core.RunSweep(ctx, "going requests", func() error { return apigoing.SweepGoingRequests(ctx, pool, nil) }); err != nil {

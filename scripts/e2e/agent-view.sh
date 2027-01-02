@@ -4,7 +4,7 @@
 # This is the part without Dispatch: no daemon and no Dispatch take part.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-cases='own-turns message-ids'
+cases='own-turns message-ids background-jobs'
 
 usage() {
   echo "usage: scripts/e2e/agent-view.sh --program <claude|codex|omp> --case <case>" >&2
@@ -43,13 +43,21 @@ esac
 case $proof in
 own-turns)
   case $program in
+  claude)
+    test=TestOwnTurnsOnClaudeCode
+    needs=(LEGION_TEST_CLAUDE_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    ;;
   codex)
     test=TestOwnTurnsOnCodex
     needs=(LEGION_TEST_CODEX_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
     ;;
-  *)
-    echo "agent-view.sh: the case own-turns has no test for $program" >&2
-    exit 2
+  omp)
+    test=TestOwnTurnsOnOhMyPi
+    needs=(LEGION_TEST_OMP_ACP LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    [[ -n ${LEGION_TEST_PG_DSN:-} ]] || {
+      echo "agent-view.sh: set LEGION_TEST_PG_DSN, a PostgreSQL database for the conversations" >&2
+      exit 2
+    }
     ;;
   esac
   ;;
@@ -65,6 +73,18 @@ message-ids)
     ;;
   *)
     echo "agent-view.sh: the case message-ids has no test for $program" >&2
+    exit 2
+    ;;
+  esac
+  ;;
+background-jobs)
+  case $program in
+  claude)
+    test=TestBackgroundJobsOnClaudeCode
+    needs=(LEGION_TEST_CLAUDE_ACP LEGION_TEST_CLAUDE LEGION_TEST_MODEL_URL LEGION_TEST_MODEL_TOKEN_FILE)
+    ;;
+  *)
+    echo "agent-view.sh: the case background-jobs has no test for $program" >&2
     exit 2
     ;;
   esac

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,6 +80,38 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 	h.wantCalls("Resume", 5)
 	wantWaitLines(2, "after that new wait's retry,")
 	h.wantBudgets(Budgets{LaunchFailures: 2})
+}
+
+func TestATaskStartThatWaitsIsNotChargedToTheClaim(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range map[string]error{
+		"another tree holds the issue's Sandbox":     runtime.ErrPreviousTreeInUse,
+		"the launch names a tree its issue has left": runtime.ErrLaunchOfLeftTree,
+		"the pod waits for its update round":         &runtime.AwaitingPodRound{Reason: "pod legion-legion-legion-208 carries no exchange identity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			h.store.PutClaim(h.ctx, queuedClaim())
+			h.start(queuedClaim())
+			var began time.Time
+			for try := range 2 {
+				h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+				if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, refusal) {
+					t.Fatalf("the task's start answered %v, want %v", err, refusal)
+				}
+				h.wantState(StateQueued)
+				h.wantBudgets(Budgets{})
+				_, since := h.m.AwaitsPod()
+				if try == 0 {
+					began = since
+				} else if !since.Equal(began) {
+					t.Fatalf("the next try of the task's start gives the wait the beginning %s, want %s", since, began)
+				}
+				h.advance(time.Minute)
+			}
+		})
+	}
 }
 
 func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
@@ -266,7 +299,7 @@ func watchPodRoundAsks(h *harness) *podRoundAsks {
 			asks.then()
 		}
 	}
-	h.deps.TaskStartDue = func(Claim) {
+	h.deps.TaskStartDue = func(Claim, func()) {
 		asks.mu.Lock()
 		defer asks.mu.Unlock()
 		asks.due++
@@ -323,7 +356,7 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	h.rt.ScriptSpawn(fake.SpawnResult{Err: roundRefusal(testRoundPod)}, fake.SpawnResult{Err: roundRefusal(testRoundPod)})
 
 	for n := 1; n <= 2; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("start %d answered %v, want the runtime's wait for the pod's round", n, err)
 		}
 		h.wantState(StateQueued)
@@ -341,7 +374,7 @@ func TestATaskStartThatWaitsForItsPodsRoundAsksForItOnceChargesNothingAndIsDueAt
 	if awaited, _ := h.m.AwaitsPod(); awaited != nil {
 		t.Fatalf("after the round the claim still waits for %+v", awaited)
 	}
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
 		t.Fatalf("the start after the round answered %v", err)
 	}
 	h.wantCalls("Spawn", 3)
@@ -396,4 +429,112 @@ func TestARoundOpenedOnAClaimAndItsWorkersAnswerEachAskForTheRound(t *testing.T)
 	h.signalUpdate("c0ffee")
 
 	asks.want(t, 2, 0, "at the worker's answer,")
+}
+
+func endedArchitectWithATask(t *testing.T, stands func() (bool, error)) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	c := rootClaim()
+	h.token = c.Token
+	var exact atomic.Bool
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return exact.Load(), nil }
+	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands() }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateIdle)
+	exact.Store(true)
+	h.observe(runtime.Gone)
+	h.wantState(StateQueued)
+	h.wantCalls("Resume", 0)
+	return h
+}
+
+func TestAnAskedStartOfAnArchitectWithATaskIsMadeAfterEachWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		retry   time.Duration
+	}{
+		{"its pod's update round", roundRefusal(testRoundPod), podRoundRetry},
+		{"what its launch reads", ErrLaunchWaits, testProbe},
+		{"the session store", runtime.ErrSessionStore, sessionStoreRetry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := endedArchitectWithATask(t, func() (bool, error) { return true, nil })
+
+			h.rt.OnResume = func(context.Context) error { return tc.refusal }
+			if err := h.handle(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1}); !errors.Is(err, tc.refusal) {
+				t.Fatalf("the asked start answered %v, want its wait %v", err, tc.refusal)
+			}
+			h.advance(tc.retry)
+			h.wantCalls("Resume", 2)
+			h.wantState(StateLaunching)
+
+			h.rt.OnResume = nil
+			h.advance(tc.retry)
+			h.wantCalls("Resume", 3)
+			if h.claim().Locator == nil {
+				t.Fatal("the start after its waits records no process")
+			}
+			h.advance(tc.retry)
+			h.wantCalls("Resume", 3)
+		})
+	}
+}
+
+func TestAnAskedStartOfAnArchitectWithATaskReadsItsWorkAfterAWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stands bool
+		read   error
+		state  ClaimState
+		starts int
+	}{
+		{"its issue left the work", false, nil, StateQueued, 1},
+		{"one read of the work failed", true, errBoom, StateLaunching, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stands, read := true, error(nil)
+			h := endedArchitectWithATask(t, func() (bool, error) { return stands, read })
+
+			h.rt.OnResume = func(context.Context) error { return ErrLaunchWaits }
+			if err := h.handle(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1}); !errors.Is(err, ErrLaunchWaits) {
+				t.Fatalf("the asked start answered %v, want its wait", err)
+			}
+			h.wantCalls("Resume", 1)
+
+			h.rt.OnResume = nil
+			stands, read = tc.stands, tc.read
+			h.advance(testProbe)
+			h.wantCalls("Resume", 1)
+			h.wantState(tc.state)
+
+			read = nil
+			h.advance(testProbe)
+			h.wantCalls("Resume", tc.starts)
+		})
+	}
+}
+
+func TestAMessageStartsNoArchitectWhoseTaskHasNotLaunchedIt(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := rootClaim()
+	h.token = c.Token
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) { return true, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+
+	h.must(RequestRetry{Claim: h.token, Start: startOfPhase, Row: 1})
+	h.advance(podRoundRetry)
+	h.wantCalls("Spawn", 0)
+	h.wantCalls("Resume", 0)
 }

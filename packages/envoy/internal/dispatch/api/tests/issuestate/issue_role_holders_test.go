@@ -16,13 +16,14 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -357,7 +358,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	const daemonToken, roleToken, unscopedDaemonToken = "a-daemon-token", "a-role-token-holding-legion-status", "a-daemon-token-holding-no-legion-status"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	role := apitest.LiveNamedToken(caller.Jkt)
-	role.Scope = ciphertoken.ScopeLegionStatus
+	role.Scope = cipheroauth.ScopeLegionStatus
 	rig.Broker.Says(roleToken, role)
 	unscoped := testserver.LiveDaemonToken(caller.Jkt)
 	unscoped.Scope = "dispatch.write"
@@ -513,7 +514,7 @@ func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	})
 	want := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-t"}, {Role: longest, Session: "ses-32"},
 		{Role: "checker", Session: "ses-c"}, {Role: "linter", Session: "ses-l"}}
-	pairs := func(answer issues.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
+	pairs := func(answer plans.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
 		got := []issues.IssueRoleHolderForTest{}
 		for _, holder := range answer.Holders {
 			got = append(got, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
@@ -562,7 +563,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	published := testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: "ses-r"}, {Role: "implementer", Session: "ses-i"},
 		{Role: "tester", Session: "ses-t"}})
 	want := []issues.IssueRoleHolderForTest{{Role: "implementer", Session: "ses-i"}, {Role: "tester", Session: "ses-t"}, {Role: "reviewer", Session: "ses-r"}}
-	pairs := func(answer issues.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
+	pairs := func(answer plans.IssueRoleHoldersForTest) []issues.IssueRoleHolderForTest {
 		got := []issues.IssueRoleHolderForTest{}
 		for _, holder := range answer.Holders {
 			got = append(got, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})
@@ -579,7 +580,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	if bearer.Code != http.StatusOK {
 		t.Fatalf("the bearer's read: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
-	if got := pairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, bearer)); !slices.Equal(got, want) {
+	if got := pairs(apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, bearer)); !slices.Equal(got, want) {
 		t.Fatalf("the bearer's read answered %#v, want %#v", got, want)
 	}
 
@@ -636,7 +637,7 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 				response := apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{"holders": set, "actor": apitest.DaemonSessionOf("ACME")})
 				codes[index] = response.Code
 				if response.Code == http.StatusOK {
-					answers[index] = sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response).Holders)
+					answers[index] = sortedPairs(apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, response).Holders)
 				}
 			}()
 		}
@@ -687,7 +688,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 		}
 	}
 
-	atBound := string(long[:issues.MaxRoleHolderSessionBytesForTest])
+	atBound := string(long[:plans.MaxRoleHolderSessionBytesForTest])
 	testserver.PublishRoleHolders(t, handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: atBound}})
 	if stored := sortedPairs(testserver.ReadRoleHolders(t, handler, issue).Holders); len(stored) != 1 || stored[0].Session != atBound {
 		t.Fatalf("a session of %d bytes: the issue stores %v, want it stored", len(atBound), stored)

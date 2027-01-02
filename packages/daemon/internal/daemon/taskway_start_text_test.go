@@ -161,7 +161,8 @@ func (w *heldWords) runAgain() {
 	putOutboxIssue(w.t, w.pool, w.records, again)
 }
 
-func (w *heldWords) boot() int64 {
+// restores starts the supervisor again over the stored claims.
+func (w *heldWords) restores() {
 	w.t.Helper()
 	stored, err := testpg.ClaimSnapshot(w.ctx, w.st, "legion")
 	if err != nil {
@@ -178,6 +179,11 @@ func (w *heldWords) boot() int64 {
 		w.t.Fatalf("the restarted daemon holds no claim %s", w.token)
 	}
 	w.sup, w.runner.supervisor, w.machine = restarted, restarted, again
+}
+
+func (w *heldWords) boot() int64 {
+	w.t.Helper()
+	w.restores()
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(w.ctx, w.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil {
@@ -697,7 +703,7 @@ func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
 	}
 }
 
-func TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore(t *testing.T) {
+func TestAStoppedArchitectOfTypedWordsIsNotStartedByNews(t *testing.T) {
 	t.Parallel()
 	r := newCommandArchitect(t)
 	r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return false }
@@ -710,6 +716,10 @@ func TestAStoppedArchitectOfTypedWordsIsStartedByNewsAsBefore(t *testing.T) {
 	r.runAll(record.OutboxKindDesignChanges)
 	if starts, messages := r.rowsOf(record.OutboxKindSupervise), r.rowsOf(record.OutboxKindAgentMessage); len(starts) != 1 || len(messages) != 0 {
 		t.Fatalf("the news of an architect of typed words left the starts %v and the messages %v, want one start", starts, messages)
+	}
+	r.runAll(record.OutboxKindSupervise)
+	if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
+		t.Fatalf("after that start ran the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
 	}
 }
 
@@ -1021,6 +1031,18 @@ func TestNewsStartsAnAgentAtRestThatAMessageWaitsFor(t *testing.T) {
 	}
 }
 
+const acceptanceByCommand = "report the acceptance of LEGION-310 as the end of its task's text says: " +
+	"`pass`, or `fail` with the input tasks that need repair in `failed_tasks`, with a reason"
+
+func toolWordIn(text string) string {
+	for _, word := range []string{"sign_off", "request_backward_move", "to move it back to"} {
+		if strings.Contains(text, word) {
+			return word
+		}
+	}
+	return ""
+}
+
 func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(16) {
@@ -1033,7 +1055,7 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 			r.changeTheDesign()
 			r.signsOffTwoTasks()
 			r.toldBefore(r.child.Key, 3)
-			dice, version, current, back := rand.New(rand.NewPCG(seed, 8609)), 5, 5, "implementing or reviewing"
+			dice, version, current, left := rand.New(rand.NewPCG(seed, 8609)), 5, 5, false
 			opened, openings, readBefore := "The design gate of "+r.root.Key+" opened", 0, 0
 			var events, read []string
 			opens := func(ways ...bool) { r.gateMoves(ways...); openings, readBefore = openings+1, len(read) }
@@ -1049,10 +1071,17 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 				texts[sent.IdempotencyKey], read = sent.Text, append(read, sent.Text)
 				reads[sent.Text]++
 				events = append(events, "the agent reads, and the answer is lost: "+sent.Text)
-				for _, word := range []string{fmt.Sprintf("version %d", version), "to move it back to " + back + ", with"} {
+				for _, word := range []string{fmt.Sprintf("version %d", version), acceptanceByCommand} {
 					if strings.Contains(sent.Text, "which you hold in accepting") && !strings.Contains(sent.Text, word) {
 						t.Errorf("the words that count as told do not say %q: %q", word, sent.Text)
 					}
+				}
+				if word := toolWordIn(sent.Text); word != "" {
+					t.Errorf("an agent by command reads %q, a word of the legion tool: %q", word, sent.Text)
+				}
+				atTester := strings.Contains(sent.Text, "- "+r.root.Key+", in testing: owed ")
+				if (atTester || strings.Contains(sent.Text, "- "+r.root.Key+", in accepting: owed ")) && atTester != left {
+					t.Errorf("a task left acceptance=%t, and the words that count as told say otherwise: %q", left, sent.Text)
 				}
 				if current > version && strings.Contains(sent.Text, opened) &&
 					!strings.Contains(sent.Text, fmt.Sprintf("reports current for version %d", current)) {
@@ -1084,7 +1113,7 @@ func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
 					})
 				}},
 				{"the gate closes and opens again", func() { opens(false, true) }},
-				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); back = "implementing" }},
+				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); left = true }},
 				{"another issue takes its news", func() { r.toldBefore(r.child.Key, version) }},
 				{"the daemon looks", func() { r.gateMoves(); r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise) }},
 			}
@@ -1355,7 +1384,7 @@ func TestOneOtherWordInTheTreeLeavesAWrittenTextAlone(t *testing.T) {
 		says    string
 	}{
 		{"a task of its issue left acceptance", (*commandArchitect).signsOffTwoTasks, (*commandArchitect).taskLeavesAcceptance,
-			"to move it back to implementing or reviewing, with a reason"},
+			acceptanceByCommand},
 		{"the approval counts for a newer version", func(r *commandArchitect) { r.gateMoves(true) }, func(r *commandArchitect) { r.approvalCountsFor(6) },
 			"a person approved version 5 of its spec document (artifact-spec), and"},
 		{"another issue of the tree took its news", func(r *commandArchitect) { r.toldBefore(r.child.Key, 3) },
@@ -1391,6 +1420,9 @@ func TestOneOtherWordInTheTreeLeavesAWrittenTextAlone(t *testing.T) {
 			}
 			if len(r.sent) != 3 || !strings.Contains(r.sent[0].Text, tc.says) {
 				t.Fatalf("Envoy got %+v, want a text that says %q three times", r.sent, tc.says)
+			}
+			if word := toolWordIn(r.sent[0].Text); word != "" {
+				t.Fatalf("an agent by command reads %q, a word of the legion tool: %q", word, r.sent[0].Text)
 			}
 			for _, again := range r.sent[1:] {
 				if again.Text != r.sent[0].Text || again.IdempotencyKey != r.sent[0].IdempotencyKey {

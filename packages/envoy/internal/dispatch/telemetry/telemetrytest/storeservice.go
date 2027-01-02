@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,7 +64,7 @@ const (
 // own wait. Before the first statement it checks that each other replica holds an events database
 // at the first replica's path in Keeper, so that each one is a replica of the database the
 // statements go to.
-func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
+func (s *Store) replicatedDDL(t testing.TB) *eventstoreaccess.Client {
 	t.Helper()
 	var initiator Server
 	var others []Server
@@ -79,7 +79,7 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 		t.Fatalf("apply the migrations on the store's replicas %v: no running server to send them to, or no other replica to wait for", s.Servers())
 	}
 	ctx := testwait.Context(t)
-	schema := telemetry.NewClient(initiator.URL, Schema)
+	schema := eventstoreaccess.NewClient(initiator.URL, Schema)
 	setting, err := schema.Query(ctx, "SELECT getSetting('distributed_ddl_task_timeout') FORMAT TSVRaw")
 	if err != nil {
 		t.Fatalf("read the schema login's distributed_ddl_task_timeout: %v", err)
@@ -89,14 +89,14 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 		t.Fatalf("the schema login's distributed_ddl_task_timeout is %q, and a two-replica store waits for the other replica only for a positive number of seconds (%v)", setting, err)
 	}
 	wait := time.Duration(seconds) * time.Second
-	admin := telemetry.NewClient(initiator.URL, Admin)
+	admin := eventstoreaccess.NewClient(initiator.URL, Admin)
 	path, err := eventsPath(ctx, admin)
 	if err != nil {
 		t.Fatalf("read where the events database of %s is in Keeper: %v", initiator.Name, err)
 	}
-	replicas := make([]*telemetry.Client, len(others))
+	replicas := make([]*eventstoreaccess.Client, len(others))
 	for i, other := range others {
-		replicas[i] = telemetry.NewClient(other.URL, Admin)
+		replicas[i] = eventstoreaccess.NewClient(other.URL, Admin)
 		got, err := eventsPath(ctx, replicas[i])
 		if err != nil {
 			t.Fatalf("read where the events database of %s is in Keeper: %v", other.Name, err)
@@ -137,13 +137,13 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 		t.Fatalf("serve the proxy to %s: %v", initiator.Name, err)
 	}
 	t.Cleanup(stop)
-	return telemetry.NewClient(front, Schema)
+	return eventstoreaccess.NewClient(front, Schema)
 }
 
 // routeOf finds the way statement takes. A statement in which the word CLUSTER does not appear,
 // in any case, holds no ON CLUSTER clause, so it is awaited in the database without a parse.
 // Otherwise ClickHouse's own parser, through formatQuerySingleLine, decides whether it holds one.
-func routeOf(ctx context.Context, schema *telemetry.Client, statement string) route {
+func routeOf(ctx context.Context, schema *eventstoreaccess.Client, statement string) route {
 	if !strings.Contains(strings.ToLower(statement), "cluster") {
 		return awaitedInDatabase
 	}
@@ -164,7 +164,7 @@ func routeOf(ctx context.Context, schema *telemetry.Client, statement string) ro
 
 // eventsPath reads the path in Keeper of the server's events database, which it reports only when
 // the database is attached and Replicated.
-func eventsPath(ctx context.Context, admin *telemetry.Client) (string, error) {
+func eventsPath(ctx context.Context, admin *eventstoreaccess.Client) (string, error) {
 	answer, err := admin.Query(ctx, "SELECT zookeeper_path FROM system.database_replicas WHERE database = 'events' FORMAT TSVRaw")
 	if err != nil {
 		return "", err
@@ -182,7 +182,7 @@ func eventsPath(ctx context.Context, admin *telemetry.Client) (string, error) {
 // SYNC DATABASE REPLICA returns once the replica's log pointer reaches it. A replica that fails an
 // entry does not move its pointer past it: a Replicated database records no failed status for the
 // entry and tries the entry again. So SYNC does not return, and the statement fails when wait ends.
-func syncReplica(ctx context.Context, replica *telemetry.Client, wait time.Duration) error {
+func syncReplica(ctx context.Context, replica *eventstoreaccess.Client, wait time.Duration) error {
 	bounded, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	if err := replica.Exec(bounded, "SYSTEM SYNC DATABASE REPLICA events"); err != nil {
@@ -215,7 +215,7 @@ type hostsRecord struct {
 // one, newer than the last seen, whose initial_query_id is queryID; ClickHouse makes it before it
 // answers, so a statement it answered with no entry fails. A host that wrote a status other than
 // 0 failed the statement.
-func (entries *ddlEntries) await(ctx context.Context, admin *telemetry.Client, queryID string, wait time.Duration) error {
+func (entries *ddlEntries) await(ctx context.Context, admin *eventstoreaccess.Client, queryID string, wait time.Duration) error {
 	if queryID == "" {
 		return errors.New("its answer names no query id, so its entry in the distributed DDL queue is unknown")
 	}
@@ -252,7 +252,7 @@ func (entries *ddlEntries) await(ctx context.Context, admin *telemetry.Client, q
 		for i, host := range got.Done {
 			if got.Status[i] != "0" {
 				code, _ := strconv.Atoi(got.Status[i])
-				return fmt.Errorf("%s recorded the statement as failed, with the status %s it wrote in %s/%s/finished/%s: %w", host, got.Status[i], ddlQueue, entry, host, &telemetry.Error{Status: http.StatusInternalServerError, Code: code, Detail: got.Text[i]})
+				return fmt.Errorf("%s recorded the statement as failed, with the status %s it wrote in %s/%s/finished/%s: %w", host, got.Status[i], ddlQueue, entry, host, &eventstoreaccess.Error{Status: http.StatusInternalServerError, Code: code, Detail: got.Text[i]})
 			}
 		}
 		var left []string

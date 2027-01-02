@@ -54,6 +54,39 @@ export function issueBody(key = ISSUE) {
   };
 }
 
+export function issueReadBody(key = ISSUE, parts: readonly string[] = []) {
+  const {
+    artifacts,
+    route_status,
+    route_holder,
+    progress,
+    open_asks,
+    children,
+    referenced_by_count: _count,
+    ...issue
+  } = issueBody(key);
+  return {
+    ...issue,
+    ...(parts.includes("artifacts") ? { artifacts } : {}),
+    ...(parts.includes("progress") ? { progress } : {}),
+    ...(parts.includes("open_asks") ? { open_asks } : {}),
+    ...(parts.includes("children") ? { children } : {}),
+    ...(parts.includes("check_in") ? { check_in: null } : {}),
+    ...(parts.includes("reach")
+      ? {
+          reach: {
+            route_status,
+            route_holder,
+            route_status_reason: null,
+            holder_state: null,
+            last_seen: null,
+            takeable_at: null,
+          },
+        }
+      : {}),
+  };
+}
+
 export function needsChangeBody(
   key: string,
   sent: { readonly needs_add?: readonly string[]; readonly needs_remove?: readonly string[] }
@@ -122,7 +155,7 @@ export function commentBody() {
     author: actor,
     body: "Looks good.",
     anchor: null,
-    state: "open",
+    resolved: false,
     reply_to: null,
     created_at: AT,
     updated_at: AT,
@@ -272,6 +305,14 @@ export function issueResultsBody() {
       },
     ],
   };
+}
+
+export type ChecksBody = Readonly<Record<string, unknown>> & {
+  readonly checks: readonly unknown[];
+};
+
+export function checksPageBody({ checks, ...around }: ChecksBody) {
+  return { ...around, items: checks, total: checks.length, limit: 200, offset: 0 };
 }
 
 export function checkResultRecordedBody() {
