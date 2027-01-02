@@ -40,6 +40,17 @@ func Mint(prefix string) (string, error) {
 
 func Whole(text, prefix string) bool { return cipheraddr.WholePlaceholder(text, prefix) }
 
+func ProxyPasswordForMintedPlaceholder(held string) string {
+	switch {
+	case Whole(held, Prefix+"approve-"):
+		return ProxyPasswordPrefix + held[len(held)-Length:] + "-a-"
+	case Whole(held, Prefix+"result-"):
+		return ProxyPasswordPrefix + held[len(held)-Length:] + "-r-"
+	default:
+		return ""
+	}
+}
+
 func MintedFromProxyPassword(password string) (word, random string) {
 	const bodyEnd = len(ProxyPasswordPrefix) + Length
 	if len(password) != bodyEnd+len("-a-") || !Whole(password[:bodyEnd], ProxyPasswordPrefix) {

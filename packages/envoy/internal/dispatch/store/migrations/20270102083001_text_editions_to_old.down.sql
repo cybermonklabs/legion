@@ -6,6 +6,8 @@
 set local lock_timeout = '500ms';
 drop function if exists public.text_editions_follow(text, uuid, boolean);
 alter function public.text_editions_follow_rows(text, uuid, boolean) rename to text_editions_follow;
+drop trigger if exists text_editions_keys_to_old on public.text_editions;
+drop function if exists public.text_editions_keys_to_old();
 drop trigger if exists text_editions_to_old on public.text_editions;
 drop function if exists public.text_editions_to_old();
 drop function if exists public.text_editions_to_ask_blocks(public.text_editions);

@@ -34,6 +34,10 @@
 -- where only a superuser may put a setting of our own. text_editions_follow keeps its name and what it
 -- returns, and calls text_editions_follow_rows for what it did before.
 --
+-- text_editions_keys_to_old gives the old rows their keys again where those of the present edition change. No other
+-- table passes its keys on to the old ones any more, and the policies of the release before read them there, so a
+-- comment that goes to a private project would still show its parts to each reader of the project before.
+--
 -- The release before writes no row of text_editions itself, except in the job that copies and in the
 -- functions that follow the old tables. So a rollback is an image rollback.
 set local lock_timeout = '500ms';
@@ -203,6 +207,31 @@ create trigger text_editions_to_old
   execute function public.text_editions_to_old();
 alter table public.text_editions enable always trigger text_editions_to_old;
 
+create function public.text_editions_keys_to_old() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+  if new.comment_id is not null then
+    update public.comment_block_state s set project_key = s.project_key where s.comment_id = new.comment_id;
+    update public.comment_blocks b set project_key = b.project_key where b.comment_id = new.comment_id;
+    update public.comment_block_texts t set project_key = t.project_key where t.comment_id = new.comment_id;
+    update public.post_body_history h set project_key = h.project_key where h.comment_id = new.comment_id;
+  else
+    update public.ask_block_state s set project_key = s.project_key where s.ask_id = new.ask_id;
+    update public.ask_blocks b set project_key = b.project_key where b.ask_id = new.ask_id;
+    update public.ask_block_texts t set project_key = t.project_key where t.ask_id = new.ask_id;
+  end if;
+  return null;
+end;
+$$;
+
+create trigger text_editions_keys_to_old
+  after update of project_key on public.text_editions
+  for each row when (new.words_in = 'item' and coalesce(current_setting('dispatch.key_fill', true), '') = ''
+    and (old.project_key, old.owner, old.parties, old.target_project_keys, old.target_owner_required, old.target_parties)
+      is distinct from (new.project_key, new.owner, new.parties, new.target_project_keys, new.target_owner_required, new.target_parties))
+  execute function public.text_editions_keys_to_old();
+
 alter function public.text_editions_follow(text, uuid, boolean) rename to text_editions_follow_rows;
 create function public.text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
@@ -219,5 +248,5 @@ end;
 $$;
 
 revoke execute on function public.text_editions_next_correction(), public.text_editions_open(text, uuid), public.text_editions_close_ask(uuid, text[], text), public.text_editions_to_comment_blocks(public.text_editions),
-  public.text_editions_to_ask_blocks(public.text_editions), public.text_editions_to_old(), public.text_editions_follow(text, uuid, boolean) from public;
+  public.text_editions_to_ask_blocks(public.text_editions), public.text_editions_to_old(), public.text_editions_keys_to_old(), public.text_editions_follow(text, uuid, boolean) from public;
 grant execute on function public.text_editions_next_correction(), public.text_editions_open(text, uuid), public.text_editions_close_ask(uuid, text[], text) to dispatch_app;

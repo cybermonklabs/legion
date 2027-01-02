@@ -170,6 +170,9 @@ func TestACommentOnAFileFromBeforeTheKeyFillGetsTheKeysOfTheFile(t *testing.T) {
 		t.Errorf("after the key fill the check refuses the comment: %v", err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(belowAComment)) {
+		if RowSecurityClasses[name].Leaving != "" {
+			continue
+		}
 		if waiting := countRowSecurityRows(t, database, name, RowSecurityClasses.unfilledRow(name, "t")); waiting != 0 {
 			t.Errorf("after the key fill %d rows of %s below the comment have no keys", waiting, name)
 		}

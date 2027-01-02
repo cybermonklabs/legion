@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -82,6 +83,83 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 		t.Errorf("the next sweep recorded in a round %v and waiting on the open-round limit %v, want %s in its round and %s waiting for its own over the pod in its place",
 			rounds.InRound, rounds.WaitingOnMaxOpenRounds, waiting, podUpdateIssue)
 	}
+}
+
+// waitsForThePod ends the role's process and refuses its next start with a wait for the round of the pod, until let is called.
+func (r *podUpdateRig) waitsForThePod(role claim.Role) (let func()) {
+	r.t.Helper()
+	token := r.tokens[role]
+	var goes atomic.Bool
+	r.rt.OnResume = func(context.Context) error {
+		resumes := r.rt.CallsOf("Resume")
+		if spec := resumes[len(resumes)-1].Spec; spec.Claim == token && !goes.Load() {
+			return awaitingRound(token, podUpdatePod, spec.Generation)
+		}
+		return nil
+	}
+	r.diesRefused(role)
+	return func() { goes.Store(true) }
+}
+
+// TestTheEndOfARoundWhosePodWasReplacedFromOutsideNamesTheMemberThatWaitsForIt has one member of the round wait for the pod
+// that went, while the other is back in the new pod. Both ran in the pod that went and can have lost work there.
+func TestTheEndOfARoundWhosePodWasReplacedFromOutsideNamesTheMemberThatWaitsForIt(t *testing.T) {
+	t.Parallel()
+	const waiting, back = claim.RoleImplementer, claim.RoleTester
+	rig := newPodUpdateRig(t, readyWorker(waiting), readyWorker(back))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(waiting, podUpdateRound)
+	rig.awaitRound(back, podUpdateRound)
+	let := rig.waitsForThePod(waiting)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdateReplacementPod)
+	rig.displacedInto(back, podUpdateReplacementPod)
+	rig.drifts()
+	if w, b := rig.claimOf(waiting).UpdateRound, rig.claimOf(back).UpdateRound; w != podUpdateRound || b != podUpdateRound {
+		t.Fatalf("premise: the waiting member is in round %q and the one in the new pod in %q, want both in %s", w, b, podUpdateRound)
+	}
+	rig.intoPod(waiting, podUpdateReplacementPod)
+	let()
+
+	for _, role := range []claim.Role{waiting, back} {
+		rig.awaitSwept(role, "its round over the pod that went to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	}
+	rig.awaitClaim(waiting, "its start in the new pod", func(c supervise.Claim) bool { return podOf(c.Locator) == podUpdateReplacementPod })
+	rig.settleAll()
+	messages := rig.messages()
+	if len(messages) != 1 || !strings.Contains(messages[0], string(rig.tokens[waiting])) || !strings.Contains(messages[0], string(rig.tokens[back])) {
+		t.Fatalf("the issue was written %q, want one message that names both members of the round, %s and %s", messages, rig.tokens[waiting], rig.tokens[back])
+	}
+}
+
+// TestALaunchThatReplacedThePodOfAWaitingMembersRoundFinishesItsRecord has the launch of a worker outside the round replace
+// the pod that the round's only member waits for. The record of that replacement is finished with the round.
+func TestALaunchThatReplacedThePodOfAWaitingMembersRoundFinishesItsRecord(t *testing.T) {
+	t.Parallel()
+	const waiting, launching = claim.RoleImplementer, claim.RoleTester
+	member := readyWorker(waiting)
+	member.round, member.reasons, member.signalled = podUpdateRound, podUpdateDrift, true
+	rig := newPodUpdateRig(t, member, queuedRole(launching))
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	let := rig.waitsForThePod(waiting)
+	rig.intoRoundPod(launching)
+	rig.handle(launching, rig.lookStart(launching))
+	pod := podOf(rig.claimOf(launching).Locator)
+	if records, round := rig.replacementRecords(), rig.claimOf(launching).UpdateRound; pod == "" || pod == podUpdatePod || records != 1 || round != "" {
+		t.Fatalf("premise: the launch came up in pod %q in round %q and left %d records of a replacement, want a new pod, no round and one record", pod, round, records)
+	}
+	rig.registerInto(launching, pod)
+	rig.intoPod(waiting, pod)
+	let()
+
+	rig.awaitSwept(waiting, "its round over the replaced pod to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	rig.tick()
+	rig.tick()
+	rig.settleAll()
+	if records := rig.replacementRecords(); records != 0 {
+		t.Fatalf("%d records of the launch's replacement stand after its round ended, want none", records)
+	}
+	wantRoundPodEnd(t, rig, "atLaunch")
 }
 
 func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {

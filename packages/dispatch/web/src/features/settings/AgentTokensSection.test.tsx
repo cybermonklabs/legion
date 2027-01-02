@@ -15,7 +15,7 @@ import {
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts";
 import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -462,6 +462,35 @@ async function shownPanel(value: string): Promise<HTMLElement> {
   if (panel === null) throw new Error(`${value} stands in no status panel`);
   return panel;
 }
+
+test("a new token's value is in no query cache entry and no browser storage", async () => {
+  const user = userEvent.setup();
+  const plaintext = "dsp_abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFG";
+  const reads = [
+    spyOn(api, "listAgentTokens").mockResolvedValue([token]),
+    spyOn(api, "createAgentToken").mockResolvedValue({ ...token, token: plaintext }),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AgentTokensSection />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
+    await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await screen.findByText(plaintext);
+    const cached = JSON.stringify(dehydrate(queryClient, { shouldDehydrateQuery: () => true }));
+    expect(cached).toContain(token.id);
+    expect(cached).not.toContain(plaintext);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(plaintext);
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});
 
 test("a new token's value stands under New token and above the token list, as a table and as cards", async () => {
   const user = userEvent.setup();

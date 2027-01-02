@@ -386,12 +386,13 @@ func TestTextEditionsReadsTheWordsOfACommentInPieces(t *testing.T) {
 }
 
 // TestAChangeOfKeysAloneWritesNoEdition changes the columns that say who may read a text, and the marks
-// of owed work.
+// of owed work. The keys of a text reach its rows in the old tables too, where the release before reads them.
 func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
 	w.owner = store.ArtifactOwner(w.document)
-	w.save(func(s *editionsSave) { s.index(s.post("A")); s.open("Q", "a") })
+	var id string
+	w.save(func(s *editionsSave) { id = s.post("A"); s.index(id); s.open("Q", "a") })
 	rows := `select e.xmin::text from text_editions e order by e.ctid`
 	before := w.read(rows)
 	w.exec(`update comment_block_state set owed_at = now(), windows_owed_at = now(), project_key = null`)
@@ -400,9 +401,12 @@ func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
 	if after := w.read(rows); len(before) != 2 || !slices.Equal(before, after) {
 		t.Errorf("a change of keys and marks wrote the rows %q, which were %q", after, before)
 	}
+	w.save(func(s *editionsSave) { s.reword(id, "B"); s.index(id) })
 	w.exec(`update artifacts set project_key = 'EDP' where id = $1`, w.document)
-	if keys := w.read(`select project_key from text_editions`); !slices.Equal(keys, []string{"EDP", "EDP"}) {
-		t.Errorf("after the document moved to EDP the rows have the projects %q", keys)
+	for _, table := range []string{"text_editions", "comment_block_state", "comment_blocks", "comment_block_texts", "ask_block_state", "ask_blocks", "ask_block_texts", "post_body_history"} {
+		if keys := w.read(`select distinct coalesce(project_key, 'none') from ` + table); !slices.Equal(keys, []string{"EDP"}) {
+			t.Errorf("after the document moved to EDP the rows of %s have the projects %q", table, keys)
+		}
 	}
 }
 

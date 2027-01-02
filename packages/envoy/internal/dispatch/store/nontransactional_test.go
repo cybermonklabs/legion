@@ -486,17 +486,18 @@ func migrationKeyLockPids(t *testing.T, store *Store) []int32 {
 	return pids
 }
 
-// unlockSessionKey's other branch, the ERROR one: duty.FreeSessionLock met a live connection and
-// its unlock did not answer true, so what that session holds is unknown and the connection must
-// not serve anyone else. The migration here gives the key back itself, which is what drives the
-// real runner into that branch: pg_advisory_unlock is the session's, not the transaction's, so
-// the key is gone the moment the migration's own statement runs, and the deferred unlock then
-// meets pg_advisory_unlock answering false - the same false FreeSessionLock gets from a session
-// whose unlock did not land, which is the case this branch exists for and cannot tell apart.
+// unlockSessionKey's other branch, the ERROR one: duty.FreeSessionUnlockThenReset met a live
+// connection and its unlock did not answer true, so what that session holds is unknown and the
+// connection must not serve anyone else. The migration here gives the key back itself, which is
+// what drives the real runner into that branch: pg_advisory_unlock is the session's, not the
+// transaction's, so the key is gone the moment the migration's own statement runs, and the
+// deferred unlock then meets pg_advisory_unlock answering false - the same false
+// FreeSessionUnlockThenReset gets from a session whose unlock did not land, which is the case this
+// branch exists for and cannot tell apart.
 //
 // The migration records the pid it ran on, so this can say what happened to that connection: its
-// session ends (FreeSessionLock hijacks and closes it), rather than going back to the pool where
-// the next caller would take and release a key this session may still hold.
+// session ends (FreeSessionUnlockThenReset hijacks and closes it), rather than going back to the
+// pool where the next caller would take and release a key this session may still hold.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
 func TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection(t *testing.T) {

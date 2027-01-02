@@ -179,7 +179,7 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			insert into document_block_texts (artifact_id, block_id, version, text)
 				select id::uuid, 'b' || n, 1, 'The text.' from source;
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select 'block', '%[3]s#b' || n, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+				select 'block', '%[3]s#b' || n, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
 				from generate_series(1, 2 * %[2]d) n;
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions', 1 from source;

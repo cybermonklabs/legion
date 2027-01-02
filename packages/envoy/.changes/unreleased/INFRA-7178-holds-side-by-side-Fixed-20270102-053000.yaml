@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `dispatch results` now asks GitHub side by side, up to eight at a time, whether the commits that are
+  on the branch hold the issue's newest merge, and both questions about the builds that production
+  runs. Before, it asked them one after another, and again after each new merge. The answers are the
+  same, and the read makes as many GitHub calls as before. One thing changes for a token that may only
+  read: when GitHub says that one merge of the issue holds another, the read now uses that for the
+  checks after it, as every other read does.
+time: 2027-01-02T05:30:00Z
+custom:
+    Issue: INFRA-7178
