@@ -51,7 +51,7 @@ type resolvedNode struct {
 // (findingExcerpt).
 func (n resolvedNode) name(origins text.Origins) string {
 	switch {
-	case n.Kind == graphstore.KindLensBlock:
+	case isFinding(n.GraphNode):
 		return findingExcerpt(n.text, origins)
 	case n.uncutBlock:
 		return BlockExcerpt(n.text, origins)
@@ -59,6 +59,11 @@ func (n resolvedNode) name(origins text.Origins) string {
 		return n.text
 	}
 	return ItemExcerpt(n.text, origins)
+}
+
+// isFinding is whether node is a finding of a lens, which every answer calls a block and whose id names its lens.
+func isFinding(node model.GraphNode) bool {
+	return graphstore.AddressKind(node.Kind, node.ID) == graphstore.KindLensBlock
 }
 
 func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The API names a part of a question, a part of a comment and a finding of a lens with the kind `block`, as it does a block of a document. Before, it answered `ask_block`, `comment_block` or `lens_block` in some lists of links. The address of the node is the same, so a request that names one takes the same addresses, and the filter `node_kind=lens_block` of a "Referenced by" list still finds the findings. "Referenced by" on the web page shows a finding as "Finding".
+time: 2027-01-02T06:11:00Z
+custom:
+  Issue: INFRA-10504

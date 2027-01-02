@@ -17,11 +17,23 @@
 -- A link that went away and came back has no position until the event of its save is known. Its newest fact is still
 -- the one that took it back, so the row speaks for itself until then.
 --
+-- text_links calls each part of a text and each finding a block, and the old tables have three more names for them.
+-- The address says which one it was, so a row is found in either place.
+--
 -- The setting dispatch.copy_mirrors says that a copy writes, and not a save. The triggers from text_links to the
 -- old tables do nothing under it. An error of the function takes its value back with everything else.
 --
 -- text_links_follow keeps its name and its parameters, so a rollback is an image rollback.
 set local lock_timeout = '500ms';
+
+-- text_link_kind is the name of a target in text_links: each part of a text and each finding is a block there.
+create function public.text_link_kind(old_kind text) returns text language sql immutable parallel safe
+return case when old_kind in ('ask_block', 'comment_block', 'lens_block') then 'block' else old_kind end;
+
+-- text_link_old_kind is the name of the same target in the five old tables and in the facts.
+create function public.text_link_old_kind(kind text, id text) returns text language sql immutable parallel safe
+return case when kind <> 'block' then kind when id like 'ask/%' then 'ask_block' when id like 'comment/%' then 'comment_block'
+  when id like 'lens/%' then 'lens_block' else kind end;
 
 create function public.text_links_walk(of_kind text, of_id uuid, of_place jsonb) returns jsonb
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
@@ -61,7 +73,7 @@ begin
           select g.seq, g.at, g.legacy_source_seq, g.source_event, g.asserted
           from public.graph_tuples g
           where g.from_kind = p.node_kind and g.from_id = p.node_address and g.kind = p.kind
-            and g.to_kind = p.to_kind and g.to_id = p.to_id and g.to_kind <> ''value'' and g.kind <> ''delivered_to''
+            and g.to_kind = p.old_kind and g.to_id = p.to_id and g.to_kind <> ''value'' and g.kind <> ''delivered_to''
           order by g.seq desc limit 1
         ) fact on p.node_kind is not null and (fact.asserted or p.source_seq is not null)
         where p.block_id <> '''' or not exists (%s)
@@ -88,9 +100,9 @@ begin
           created_at = excluded.created_at, created_version = excluded.created_version,
           source_seq = excluded.source_seq, source_event = excluded.source_event
       )
-      select array[p.block_id, p.to_kind, p.to_id, p.kind] from part p where p.place = $4',
+      select array[p.block_id, p.old_kind, p.to_id, p.kind] from part p where p.place = $4',
       case when step = 'blocks' then format('
-        select r.block_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, %s,
+        select r.block_id, r.kind, public.text_link_kind(r.to_kind) as to_kind, r.to_kind as old_kind, r.to_id, r.created_at, r.source_seq, %s,
           row_number() over (order by r.block_id, r.to_kind, r.to_id, r.kind) as place
         from public.%I r
         where r.%I = $2 and r.kind <> ''decided_by'' and (r.block_id, r.to_kind, r.to_id, r.kind) > ($3[1], $3[2], $3[3], $3[4])
@@ -98,7 +110,7 @@ begin
         case of_kind when 'artifact' then 'r.created_version, r.node_kind, r.node_address'
           else 'null::integer as created_version, null::text as node_kind, null::text as node_address' end, links, item)
       else '
-        select '''' as block_id, ''mentions'' as kind, f.to_kind, f.to_id, f.created_at, f.source_seq,
+        select '''' as block_id, ''mentions'' as kind, public.text_link_kind(f.to_kind) as to_kind, f.to_kind as old_kind, f.to_id, f.created_at, f.source_seq,
           null::integer as created_version, null::text as node_kind, null::text as node_address,
           row_number() over (order by f.to_kind, f.to_id) as place
         from public.refs f where f.from_kind = $1 and f.from_id = $2::text and (f.to_kind, f.to_id) > ($3[2], $3[3])
@@ -107,21 +119,21 @@ begin
   else
     execute format('
       with part as materialized (
-        select h.block_id, h.kind, h.to_kind, h.to_id, row_number() over (order by h.block_id, h.kind, h.to_kind, h.to_id) as place
+        select h.block_id, h.kind, h.to_kind, public.text_link_old_kind(h.to_kind, h.to_id) as old_kind, h.to_id, row_number() over (order by h.block_id, h.kind, h.to_kind, h.to_id) as place
         from public.text_links h
         where h.from_kind = $1 and h.from_id = $2 and h.block_id %s and (h.block_id, h.kind, h.to_kind, h.to_id) > ($3[1], $3[4], $3[2], $3[3])
         order by h.block_id, h.kind, h.to_kind, h.to_id limit $4),
-      gone as materialized (select p.* from part p where %s),
+      gone as materialized (select p.* from part p where p.to_kind <> public.text_link_kind(p.to_kind) or %s),
       deleted as (delete from public.text_links r using gone p where %s)
       select array[p.block_id, p.to_kind, p.to_id, p.kind] from part p where p.place = $4',
       case when step = 'blocks left over' then '> ''''' else '= ''''' end,
       case when step = 'blocks left over' then format('not exists (select from public.%I o
-          where (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) >= ($2, p.block_id, p.to_kind, p.to_id, p.kind)
-            and (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) <= ($2, p.block_id, p.to_kind, p.to_id, p.kind)
+          where (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) >= ($2, p.block_id, p.old_kind, p.to_id, p.kind)
+            and (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) <= ($2, p.block_id, p.old_kind, p.to_id, p.kind)
             and o.kind <> ''decided_by'' offset 0)', links, item, item)
       else format('not exists (select from public.refs o
-          where (o.from_kind, o.from_id, o.to_kind, o.to_id) >= ($1, $2::text, p.to_kind, p.to_id)
-            and (o.from_kind, o.from_id, o.to_kind, o.to_id) <= ($1, $2::text, p.to_kind, p.to_id) offset 0)
+          where (o.from_kind, o.from_id, o.to_kind, o.to_id) >= ($1, $2::text, p.old_kind, p.to_id)
+            and (o.from_kind, o.from_id, o.to_kind, o.to_id) <= ($1, $2::text, p.old_kind, p.to_id) offset 0)
         or exists (%s)', in_a_block) end, named)
       into last using of_kind, of_id, after, most;
   end if;
@@ -160,7 +172,7 @@ begin
     end if;
   else
     with block_link as materialized (
-      select r.block_id, r.kind, r.to_kind, r.to_id, r.created_at, r.created_version, r.source_seq, r.node_kind, r.node_address
+      select r.block_id, r.kind, r.to_kind as old_kind, r.to_id, r.created_at, r.created_version, r.source_seq, r.node_kind, r.node_address
       from public.block_refs r
       where of_kind = 'artifact' and r.artifact_id = of_id and r.kind <> 'decided_by'
       union all
@@ -177,13 +189,13 @@ begin
       where of_kind = 'message' and r.message_id = of_id and r.kind <> 'decided_by'
     ),
     link as (
-      select b.block_id, b.kind, b.to_kind, b.to_id, b.created_at, b.created_version, b.source_seq, b.node_kind, b.node_address
+      select b.block_id, b.kind, public.text_link_kind(b.old_kind) as to_kind, b.old_kind, b.to_id, b.created_at, b.created_version, b.source_seq, b.node_kind, b.node_address
       from block_link b
       union all
-      select '', 'mentions', f.to_kind, f.to_id, f.created_at, null, f.source_seq, null, null
+      select '', 'mentions', public.text_link_kind(f.to_kind), f.to_kind, f.to_id, f.created_at, null, f.source_seq, null, null
       from public.refs f
       where f.from_kind = of_kind and f.from_id = of_id::text
-        and not exists (select from block_link b where b.to_kind = f.to_kind and b.to_id = f.to_id)
+        and not exists (select from block_link b where b.old_kind = f.to_kind and b.to_id = f.to_id)
     ),
     want as materialized (
       select l.block_id, l.kind, l.to_kind, l.to_id, l.created_version,
@@ -199,7 +211,7 @@ begin
         select g.seq, g.at, g.legacy_source_seq, g.source_event, g.asserted
         from public.graph_tuples g
         where g.from_kind = l.node_kind and g.from_id = l.node_address and g.kind = l.kind
-          and g.to_kind = l.to_kind and g.to_id = l.to_id and g.to_kind <> 'value' and g.kind <> 'delivered_to'
+          and g.to_kind = l.old_kind and g.to_id = l.to_id and g.to_kind <> 'value' and g.kind <> 'delivered_to'
         order by g.seq desc limit 1
       ) fact on l.node_kind is not null and (fact.asserted or l.source_seq is not null)
     ),

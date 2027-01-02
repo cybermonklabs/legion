@@ -268,7 +268,7 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string, held m
 		) f
 		where f.asserted
 		union all
-		select w.n, l.kind, l.to_kind, l.to_id,
+		select w.n, l.kind, `+graphstore.FactKindSQL("l.to_kind", "l.to_id")+`, l.to_id,
 		       row_number() over (partition by w.n order by l.source_event, l.created_at, l.to_id)
 		from unnest($4::int[], $5::uuid[], $6::text[]) as w (n, artifact_id, block_id)
 		join text_links l on l.from_kind = 'artifact' and l.from_id = w.artifact_id and l.block_id = w.block_id

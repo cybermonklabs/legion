@@ -352,7 +352,7 @@ func sorted(ids []string) []string {
 
 func commitIndex(t *testing.T, pool interface {
 	Begin(context.Context) (pgx.Tx, error)
-}, pass func(pgx.Tx) (graphstore.Uncaused, error), event int64) {
+}, pass func(pgx.Tx) (graphstore.Uncaused, error), event int64, artifacts ...string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := pool.Begin(ctx)
@@ -366,6 +366,11 @@ func commitIndex(t *testing.T, pool interface {
 	}
 	if err := graphstore.Caused(ctx, tx, write, event); err != nil {
 		t.Fatalf("append what the index pass stated: %v", err)
+	}
+	for _, artifact := range artifacts {
+		if err := Stamp(ctx, tx, graphstore.KindArtifact, artifact, event); err != nil {
+			t.Fatalf("give the links their event: %v", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the index pass: %v", err)
@@ -385,7 +390,7 @@ func indexWhole(t *testing.T, database *store.Store, document parentDocument, nu
 			err = fmt.Errorf("version %d lost the revision fence", number)
 		}
 		return write, err
-	}, record.event)
+	}, record.event, document.artifact)
 }
 
 func typedRowsOf(t *testing.T, q store.Queryer, artifactID string) []string {

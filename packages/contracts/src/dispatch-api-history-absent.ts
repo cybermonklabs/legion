@@ -405,11 +405,15 @@ type HistoricalTreePlace = {
   readonly half?: true;
 };
 
-const POST_KINDS: readonly unknown[] = ["comment", "message", "comment_block", "message_block"];
+const POST_KINDS: readonly unknown[] = ["comment", "message", "message_block"];
 
 const POST_MARKS: readonly string[] = ["edited_at", "deleted_at", "deleted_by"];
 
 const BLOCK_MEMBERS: readonly string[] = ["block_id", "document", "changed_version"];
+
+function isFinding(node: Readonly<Record<string, unknown>>): boolean {
+  return typeof node["id"] === "string" && node["id"].startsWith("lens/");
+}
 
 function classIn(
   shape: HistoricalTreeShapeName,
@@ -432,8 +436,8 @@ function classIn(
       break;
     case "GraphNodeWithTree":
       if (BLOCK_MEMBERS.includes(member)) {
-        if (object["kind"] === "block") return "unknown";
-        if (member === "block_id" && object["kind"] === "lens_block") return "unknown";
+        if (object["kind"] === "block" && !isFinding(object)) return "unknown";
+        if (member === "block_id" && isFinding(object)) return "unknown";
         return "inapplicable";
       }
       if (POST_MARKS.includes(member) && !POST_KINDS.includes(object["kind"])) {

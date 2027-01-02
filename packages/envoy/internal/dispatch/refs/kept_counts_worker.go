@@ -569,7 +569,7 @@ func keptPendingReach(taken string) string {
 		`select g.to_kind, g.to_id from pending_taken t join graph_tuples g on t.kind = 'document_block'
 			and g.to_kind in ('ask', 'ask_block') and g.to_id = t.key`,
 		`select l.to_kind, l.to_id from pending_taken t join text_links l on t.kind = 'document_block'
-			and l.to_kind in ('ask', 'ask_block') and l.to_id collate "C" = t.key and l.kind <> 'mentions'`,
+			and l.to_kind in ('ask', 'block') and l.to_id collate "C" = t.key and l.kind <> 'mentions'`,
 		`select l.to_kind, l.to_id from pending_taken t join text_links l on t.kind = 'artifact' and l.from_kind = 'artifact' and l.from_id = t.key::uuid`,
 	}
 	for _, kind := range itemKinds {
@@ -596,9 +596,10 @@ func keptPendingReach(taken string) string {
 		), pending_reached (ask) as materialized (
 			select distinct named.ask from (
 				select case when l.to_kind = 'ask' then l.to_id else backlink_ask_of_part(l.to_id) end as ask
-				from pending_linked l where l.to_kind in ('ask', 'ask_block')
+				from pending_linked l where l.to_kind = 'ask' or l.to_kind in ('ask_block', 'block') and l.to_id like 'ask/%'
 				union all
-				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id where l.to_kind = 'ask_block'
+				select p.ask_id::text from pending_linked l join ask_blocks p on p.node_id = l.to_id
+				where l.to_kind in ('ask_block', 'block') and l.to_id like 'ask/%'
 			) named
 			where named.ask is not null and exists (select 1 from pending_taken)
 		)`
