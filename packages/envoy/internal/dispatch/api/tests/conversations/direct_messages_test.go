@@ -301,10 +301,26 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 		t.Fatalf("after a stale mark: %#v, want it still read through %s", got, second.CreatedAt)
 	}
 
+	unreadConversations := func(when string, want int) {
+		t.Helper()
+		for _, path := range []string{"/api/v2/agents/s1/comments?unread=true", "/api/v2/me/threads?kind=agent&state=unread"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if answer.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", path, answer.Code, answer.Body.String())
+			}
+			if got := len(apitest.DecodeBody[struct {
+				Items []any `json:"items"`
+			}](t, answer).Items); got != want {
+				t.Errorf("%s, GET %s lists %d conversations, want %d", when, path, got, want)
+			}
+		}
+	}
+
 	third := apitest.DecodeBody[model.Message](t, reply("Also: the old URL redirects."))
 	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
 		t.Fatalf("after a third reply: %#v, want one unread reply", got)
 	}
+	unreadConversations("after a third reply", 1)
 	if cleared := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"cleared_before": third.CreatedAt,
 	}, "alice"); cleared.Code != http.StatusOK {
@@ -315,6 +331,7 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 		!apitest.ParseTimestamp(t, *got.ReadThrough).Equal(second.CreatedAt) {
 		t.Fatalf("after a Clear: %#v, want nothing unread, cleared before %s, still read through %s", got, third.CreatedAt, second.CreatedAt)
 	}
+	unreadConversations("after a Clear", 0)
 }
 
 // It exercises GET /me/agents/state and the read-mark write; it never reads the conversation
