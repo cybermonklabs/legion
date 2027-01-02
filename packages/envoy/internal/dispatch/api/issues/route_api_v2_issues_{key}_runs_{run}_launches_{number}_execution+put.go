@@ -35,8 +35,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
-		input := core.V2Body[report.LaunchExecution](r)
+	s.mutateRunReport(w, r, false, s.recordTaskLaunchExecution(core.V2Body[report.LaunchExecution](r)))
+}
+
+func (s *Server) recordTaskLaunchExecution(input report.LaunchExecution) func(*runReportWrite) (any, error) {
+	return func(write *runReportWrite) (any, error) {
+		r := write.request
 		number, err := runReportLaunchNumber(r)
 		if err != nil {
 			return nil, err
@@ -100,5 +104,5 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		}
 		write.events = append(write.events, event)
 		return receipt, nil
-	})
+	}
 }

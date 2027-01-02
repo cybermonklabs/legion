@@ -37,7 +37,7 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 
 func CheckSignedTaskRead(t *testing.T, name string, answer *httptest.ResponseRecorder, receipt report.Receipt) {
 	t.Helper()
-	if name == TaskLaunchReadRow {
+	if name == TaskLaunchReadRow || name == InternalLaunchReadRow {
 		var got report.TaskLaunchEligibility
 		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !got.Eligible {
 			t.Errorf("%s answered %s, want the seeded launch to be eligible", name, FirstLine(answer.Body.String()))

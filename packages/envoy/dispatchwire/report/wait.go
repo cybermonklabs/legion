@@ -3,12 +3,12 @@ package report
 import "time"
 
 type TaskWaitProof struct {
-	Task      string `json:"task_key" required:"true"`
-	Attempt   string `json:"attempt" required:"true" format:"uuid"`
-	Launch    uint64 `json:"launch" required:"true" minimum:"1"`
-	Session   string `json:"session" required:"true"`
-	TeamRun   string `json:"team_run" required:"true" format:"uuid"`
-	BindingID string `json:"binding_id" required:"true" format:"uuid"`
+	Task      string `json:"task_key"`
+	Attempt   string `json:"attempt"`
+	Launch    uint64 `json:"launch"`
+	Session   string `json:"session"`
+	TeamRun   string `json:"team_run"`
+	BindingID string `json:"binding_id"`
 }
 
 type TaskWaitDeclaration struct {
@@ -41,7 +41,16 @@ func (r WaitEndReason) Known() bool {
 // TaskWaitEnd ends a task wait under the proof of its launch.
 type TaskWaitEnd struct {
 	TaskWaitProof
-	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" description:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known."`
+	EndReason WaitEndReason `json:"end_reason,omitempty" enum:"deadline,matched,interrupted,agent_ended" description:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known." doc:"How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known."`
+}
+
+// WaitEnd ends a wait. A wait for an ask's answer ends by the event of that answer, or by the event of
+// the declaration whose deadline is over, each with a disposition. A wait of a task ends by TaskWait alone.
+type WaitEnd struct {
+	AnswerEvent   int64        `json:"answer_event_id,omitempty"`
+	DeadlineEvent int64        `json:"deadline_event_id,omitempty"`
+	Disposition   string       `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait      *TaskWaitEnd `json:"task_wait,omitempty"`
 }
 
 type TaskWait struct {

@@ -99,6 +99,12 @@ type PlanWrite struct {
 	ArchitectSession  string                 `json:"architect_session,omitempty"`
 }
 
+// PlanSelection is PlanWrite with the id of the plan, for the address that holds the issue alone.
+type PlanSelection struct {
+	ID string `json:"id,omitempty" doc:"The plan's UUID. A repeat names it again."`
+	PlanWrite
+}
+
 // PlanTaskInput is a task of a plan that a write selects. A nil Needs or Attesters means that the
 // plan did not state that list.
 type PlanTaskInput struct {
