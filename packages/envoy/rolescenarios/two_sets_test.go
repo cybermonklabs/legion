@@ -387,7 +387,7 @@ func theNewServersStop(t *testing.T, login time.Duration) {
 		if got := s.onLog.triesToSend(s.onLog.daemon, s.onLog.request(s.onLog.daemon, reviewer, id, id)); got.Outcome != rolelease.SendUnavailable {
 			t.Errorf("a send for a role of the service hears %+v, want unavailable", got)
 		}
-		if got := s.onLog.triesToAskForChain(c.holder.by.identity); got.Outcome != native.RoleChainOutcomeUnavailable {
+		if got := s.onLog.triesToAskForChain(native.RoleChainKindChain, c.holder.by.identity); got.Outcome != native.RoleChainOutcomeUnavailable {
 			t.Errorf("the question for a chain hears %+v, want unavailable", got)
 		}
 		if got := s.onLog.asksForHolders(); got.Result != native.RoleHoldersResultUnavailable {
