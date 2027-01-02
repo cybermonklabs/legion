@@ -87,8 +87,6 @@ create function public.github_repository_files_clear() returns trigger
 as $$
 begin
   perform pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
-  delete from github_snippet_refs where repository = new.repository;
-  delete from github_snippet_files where repository = new.repository;
   return null;
 end
 $$;
