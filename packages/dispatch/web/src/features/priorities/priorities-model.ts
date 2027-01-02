@@ -1,8 +1,9 @@
 import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { useMemo } from "react";
+import { PAGE_SIZES_AND_ALL } from "../../components/page-sizes";
+import type { ColumnsAddress, TableColumn } from "../../components/table-columns";
 import type { IssueStatus } from "../../lib/issue-status";
 import { ageOf, AGES as ISSUE_AGES, runningIssueStatuses } from "../project/issues-table-model";
-import { columnsById, phoneHidden, type TableColumn, tableLayout } from "./priority-table-model";
 
 const WAITING_STATUSES: readonly IssueStatus[] = ["todo", "triage"];
 export const BACKLOG_STATUSES: readonly IssueStatus[] = ["backlog", "icebox"];
@@ -79,7 +80,19 @@ export const ownerOf = (item: PriorityItem): string =>
 
 const COUNT = { size: 76, min: 76, numeric: true } as const;
 
-export const PRIORITY_COLUMNS: readonly TableColumn<PriorityItem>[] = [
+export type PriorityColumnId =
+  | "order"
+  | "title"
+  | "owner"
+  | "in-flight"
+  | "waiting"
+  | "backlog"
+  | "closed"
+  | "newest";
+
+export const PRIORITY_COLUMNS: readonly (TableColumn<PriorityItem> & {
+  readonly id: PriorityColumnId;
+})[] = [
   { id: "order", header: "#", size: 76, min: 76, pinned: true, text: (item) => item.order },
   {
     id: "title",
@@ -114,15 +127,8 @@ export const PRIORITY_COLUMNS: readonly TableColumn<PriorityItem>[] = [
   },
 ];
 
-export const PRIORITY_COLUMNS_BY_ID = columnsById(PRIORITY_COLUMNS);
-
-export const PRIORITY_ROW_ATTRIBUTE = "data-priority-row";
-export const PRIORITY_GROUP_ATTRIBUTE = "data-priority-group";
-export const PRIORITY_LINK_ATTRIBUTE = "data-priority-link";
-
-export const PRIORITY_LAYOUT = {
-  ...tableLayout(PRIORITY_COLUMNS, "title", PRIORITY_ROW_ATTRIBUTE),
-  fills: "title",
+export const PRIORITY_ADDRESS: ColumnsAddress = {
+  pageSizes: PAGE_SIZES_AND_ALL,
+  prefix: "p",
+  sorting: [{ id: "order", desc: false }],
 };
-export const PRIORITY_PHONE_HIDDEN = phoneHidden(PRIORITY_COLUMNS);
-export const PRIORITY_SORTING = [{ id: "order", desc: false }];
