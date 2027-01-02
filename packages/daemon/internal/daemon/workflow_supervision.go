@@ -56,8 +56,9 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	if w.taskIssues != nil && state == supervise.StateIdle && c.ServedEntry > 0 &&
-		claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+	_, planWaits := w.defaultPlanWaits.Load(c.Issue)
+	if w.taskIssues != nil && (state == supervise.StateIdle && c.ServedEntry > 0 && claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) ||
+		planWaits && c.Role == claim.RoleArchitect && state != supervise.StateWorking) {
 		w.readAdmittedTask(c.Issue)
 	}
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||

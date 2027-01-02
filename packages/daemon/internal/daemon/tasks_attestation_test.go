@@ -1451,6 +1451,11 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 	requireHeld(selected, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, "acceptance", claim.RoleMerger, claim.RoleRetro)
 	planned.submit(t, client, report.Facts{Summary: "Planned the change.", Body: "{}"})
 	planned.worker.endTurn()
+	r.architectLeavesTheDefaultPlan(func() {
+		if waiting := taskAttempts(view(), "implementer"); len(waiting) != 0 {
+			t.Fatalf("the default implementer started before the architect decided on the plan: %+v", waiting)
+		}
+	})
 
 	work := takeAttestationTask(r, client, "implementer", claim.RoleImplementer, "", 0)
 	requireHeld(view(), claim.RoleTester, claim.RoleReviewer, "acceptance", claim.RoleMerger, claim.RoleRetro)
@@ -1517,6 +1522,35 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 			accepted == nil || accepted.ReceivedAt == nil || started[0].StartedAt == nil || started[0].StartedAt.Before(*accepted.ReceivedAt) {
 			t.Fatalf("%s must start once after acceptance: attempts %+v, acceptance %+v", role, started, accepted)
 		}
+	}
+}
+
+func (r *tasksRig) architectLeavesTheDefaultPlan(before func()) {
+	r.t.Helper()
+	var architect *stepClaimant
+	for _, worker := range r.claims {
+		if worker.issue == r.key && worker.role == claim.RoleArchitect {
+			architect = worker
+		}
+	}
+	if architect == nil {
+		r.t.Fatalf("%s has no architect to decide on its default plan", r.key)
+	}
+	asked := func() int {
+		count := 0
+		for _, message := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect.token)) {
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(message.Payload), &notice); err == nil && isDefaultPlanOffer(notice) {
+				count++
+			}
+		}
+		return count
+	}
+	testwait.Eventually(r.t, "the question about the default plan of "+r.key+" to reach its architect", func() bool { return asked() > 0 })
+	before()
+	architect.ownTurn()
+	if got := asked(); got != 1 {
+		r.t.Fatalf("the architect of %s was asked about its default plan %d times, want once", r.key, got)
 	}
 }
 
