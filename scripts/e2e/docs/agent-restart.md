@@ -71,11 +71,10 @@ The case does not show the other groups of the check `c-daemon-restart`; [`agent
 Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
 On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-omp.json` has the steps of each role in that run.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
-The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
-On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these three cases, one run a line, and `alone` in front of those six.
-`kind` stands in front of the seven runs that exist only on a copy in a kind cluster, and those run alone too.
-When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
+The runs `daemon-down`, `daemon-stops` and `daemon-rollout` end the daemon of the whole project, so run them alone.
+On a copy whose model is [`lib/scripted-model.ts`](lib/scripted-model.md), `agent-restart-steps/RUN-PROGRAM.json` has the steps of each role in that run.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run of these two cases, one run a line, and `alone` in front of those three.
+When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, ends the fault and moves an issue that is not done to `backlog`.
 
 For `save-failure`, `AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
 It starts and ends the fault for one issue, and it reads what happened and who was told; the head of the script has its calls.

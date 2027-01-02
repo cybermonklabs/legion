@@ -67,17 +67,8 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
-- `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
-  It looks again until no process runs, and fails when one still runs after 5 seconds.
-  The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
-  Nothing lets the processes go on.
-
-- `do ISSUE controller ORDER` acts on the controller of the project, so a run that uses it must be the only one in the project.
-  `delete-pod` and `retry` run `legion controller delete-pod` and `legion controller retry` for the issue, and `exec WORD...` runs the words in the issue's pod with `legion controller exec`.
-  They run in the controller's pod with the login of the controller's agent, and print what `legion` prints.
-  `hold` stops the agent program of the controller with SIGSTOP, so that it does nothing by itself, and `go-on` lets it go on.
-  A held program goes on by itself after 30 minutes.
-  `pause-pod` stops each process of the controller's pod, and `end-pod` deletes that pod.
+- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
+  It fails when there is none.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
@@ -177,6 +168,8 @@ Times are in Unix seconds.
   `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
+  Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.
+  A script with a fault at `store` thus reads `met` before `starts`.
   The reading fails while the daemon and the pod disagree: a claim runs and has no program, or a program lives that the daemon does not have.
 
 - `reports`: each report that is saved on the disk of the pod, as `attempt`, `launch` and `answer`, or null without a pod.
@@ -205,6 +198,7 @@ Dispatch must accept requests that the daemon signed for that address (`DISPATCH
 
 While a fault stands at a door, the pass-through reads which pod has which address.
 When it cannot, it refuses what comes through that door, and the senders try again.
+Where only a `count` stands, or a fault that has used up its `--times`, it hands everything on and counts by its last reading.
 It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
 It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
@@ -220,10 +214,12 @@ Without the file it writes nothing.
 
 With `STAGING_RUN_TARGET=scratch` the program works on a copy that one script made for itself.
 It then asks Dispatch with the token `STAGING_RUN_SCRATCH_TOKEN`, as `staging-run.ts` does there, and needs no `STAGING_RUN_BROKER_URL`.
+It takes only a context whose name starts with `kind-`, and only the Dispatch that the run's manifest names.
+It knows no target but `staging`, the default, and `scratch`.
 
 [`kind-case/agent-staging.yaml`](../kind-case/agent-staging.yaml) has the pass-through for a copy in a kind cluster, with its Service and its account.
 It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, the model and the database on the machine that runs the cluster.
-`PODS_REACH` is the address of that machine for a pod, and `LEGION_E2E_IMAGE` is the worker image:
+`PODS_REACH` is the address of that machine for a pod, which is also the `AGENT_STAGING_DISPATCH_HOST` of the other calls, and `LEGION_E2E_IMAGE` is the worker image:
 
 ```sh
 kubectl -n legion create configmap agent-staging --from-file=scripts/e2e/agent-staging.ts
