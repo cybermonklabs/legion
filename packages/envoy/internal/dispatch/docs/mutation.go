@@ -329,11 +329,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
 	tree, err := s.treeAfterWrite(op, opts.refuse, len(op.updates) == placed+1)
-	var markdown string
-	var offsets []pmdoc.BlockOffset
-	var layout *pmdoc.Layout
+	var written renderedTree
 	if err == nil {
-		markdown, offsets, layout, err = writtenRendering(opts.rendered, tree)
+		written, err = writtenRendering(opts.rendered, tree)
 	}
 	if err != nil {
 		return writtenOperation{}, joinedSchemaError(err, start)
@@ -352,11 +350,11 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		beforeMarkdown = was.Markdown
 	}
-	unchanged := beforeMarkdown == markdown
+	unchanged := beforeMarkdown == written.markdown
 	if unchanged {
-		markdown = beforeMarkdown
+		written.markdown = beforeMarkdown
 		if err == nil && opts.marksAlone != nil && *opts.marksAlone {
-			layout = layout.WithReading(was.Layout.Reading())
+			written.layout = written.layout.WithReading(was.Layout.Reading())
 		}
 	}
 	if err == nil {
@@ -379,10 +377,6 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}}, was, written, opts.refuse)
 	}
 	previous := renderedTree{tree: weighedFrom, markdown: beforeMarkdown}
-	written := renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, layout: layout}
-	if opts.rendered != nil && layout != nil && layout == opts.rendered.layout {
-		written.runs, written.token = opts.rendered.runs, opts.rendered.token
-	}
 	if opts.rendered != nil {
 		written.droppedLinks = opts.rendered.droppedLinks
 	}
@@ -641,15 +635,23 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 	}
 }
 
-func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	if written != nil && written.tree != nil && written.tree.EqualWithBlockIDs(tree.Node()) {
-		return written.markdown, written.offsets, written.layout, nil
+func writtenRendering(written *renderedTree, tree pmdoc.ValidDocument) (now renderedTree, err error) {
+	now.tree = tree.Node()
+	if written != nil && written.tree != nil {
+		same := written.tree.EqualWithBlockIDs(now.tree)
+		if same {
+			now.runs, now.token = written.runs, written.token
+		}
+		if same || written.tree.RendersAs(now.tree) {
+			now.markdown, now.offsets, now.layout = written.markdown, written.offsets, written.layout
+			return now, nil
+		}
 	}
-	markdown, offsets, layout, err := documentRenderingValidWithLayout(tree)
-	if written != nil && markdown == written.markdown {
-		layout = layout.WithReading(written.layout.Reading())
+	now.markdown, now.offsets, now.layout, err = documentRenderingValidWithLayout(tree)
+	if written != nil && now.markdown == written.markdown {
+		now.layout = now.layout.WithReading(written.layout.Reading())
 	}
-	return markdown, offsets, layout, err
+	return now, err
 }
 
 func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record MarkRecord) error {
