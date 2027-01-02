@@ -22,11 +22,11 @@ go_test(
     name = "doctext_test",
     size = "small",
     timeout = "short",
+    srcs = [
         "gocopy_test.go",
         "places_test.go",
         "server_fixtures_test.go",
     ],
-    srcs = [
     data = [
         "testdata/server-text.json",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
