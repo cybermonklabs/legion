@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -194,17 +195,26 @@ type stagingBuilder struct {
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
+	memberCommits bool             // each member gets a commit member-commit-<n>, the last the staging's; else the last is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	changeTree    string
+	changeOn      func(base string) string
+	changeFails   int
+	landConflict  *conflicts.StageConflict
+	last          conflicts.StageRequest
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls++
+	g.last = req
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
+		if i < len(commits)-1 {
+			commits[i] = fmt.Sprintf("sha-%d", req.Members[i].Number)
+		}
 		if g.memberCommits {
 			commits[i] = fmt.Sprintf("member-commit-%d", i+1)
 		}
@@ -212,6 +222,17 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
+	}
+	if c := g.landConflict; c != nil && !req.Push && slices.ContainsFunc(req.Members, func(m conflicts.StageMember) bool { return m.Number == c.Number }) {
+		return conflicts.StageAnswer{Conflict: c}, nil
+	}
+	if !req.Push && len(req.Members) == 1 && req.Members[0].Number == g.changeFails {
+		return conflicts.StageAnswer{}, fmt.Errorf("git cannot build #%d", g.changeFails)
+	}
+	if !req.Push && g.changeOn != nil {
+		if tree := cmp.Or(g.changeTree, g.changeOn(req.Base)); tree != "" {
+			out.Tree = tree
+		}
 	}
 	if req.Push {
 		g.sent = append(g.sent, req)
@@ -252,14 +273,26 @@ func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.S
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
-type stagingTeller struct{ pool *store.Pool }
+type stagingTeller struct {
+	pool *store.Pool
+	told *[]mergebot.MergeNotice
+}
 
 func (g stagingTeller) Tell(ctx context.Context, l mergebot.StagingLeft) (bool, error) {
 	tag, err := g.pool.Exec(ctx, `insert into merge_bot_tells(repo,number,head,staging,comment_id) values($1,$2,$3,$4,'comment') on conflict do nothing`, l.Repo, l.Number, l.Head, l.Staging)
 	return tag.RowsAffected() == 1, err
 }
 
+func (g stagingTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
+	tag, err := g.pool.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint) where id=$1`, n.Merge, n.Number)
+	if err == nil && g.told != nil {
+		*g.told = append(*g.told, n)
+	}
+	return tag.RowsAffected() == 1, err
+}
+
 type stagingRig struct {
+	told      []mergebot.MergeNotice
 	b         *mergebot.Bot
 	s         *mergebotstore.Store
 	p         *store.Pool
@@ -285,9 +318,10 @@ func newStagingRig(t *testing.T) *stagingRig {
 	d := &stagingPushRuns{}
 	builder.runs = d
 	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p},
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p, &r.told},
 		Rules: judgedRules{r}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
+	mergebot.SweptForTest(r.b, stagingRepo)
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	stamp := time.Now().UTC()
 	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules(), GitHubReadinessCompleteAt: &stamp}
@@ -384,6 +418,10 @@ func (r *stagingRig) step(t *testing.T) {
 	}
 	r.evaluate(t, r.b)
 	mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
+}
+
+func (r *stagingRig) later(d time.Duration) {
+	r.b.Now = func() time.Time { return time.Now().UTC().Add(d) }
 }
 
 func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
@@ -519,7 +557,7 @@ func TestMergeBotWaitsForAStagedMembersUnreadDraftState(t *testing.T) {
 				h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
 				h.RequireChecks("ci-ok", checknames.MergeBotCheck)
 				h.Reconcile()
-				g = wireLandingGitHub(&stagingRig{b: bot, p: h.Store.Pool, g: reads, group: mergebot.Group{Members: members}})
+				g = wireLandingGitHub(&stagingRig{b: bot, p: h.Store.Pool, g: reads, builder: builder, group: mergebot.Group{Members: members}})
 				g.commits[base] = g.commits[g.main]
 				g.main = base
 				bot.BuildTester, finish = mergebot.NewBuildLandingRigForTest(t, w.store, nil, "//pkg:core_test")
@@ -974,5 +1012,70 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				t.Fatalf("unattributed failures left members: %+v", left)
 			}
 		})
+	}
+}
+
+// TestMergeBotStagesAGroupOnAMainSetBackToTheBaseOfALandingMerge: a main set back to the base of a
+// landing merge, as after a reset, is the main there is. The bot stages a group that the merge
+// window judged on it: spec R6 holds back only a group that a landing merge moved main past.
+func TestMergeBotStagesAGroupOnAMainSetBackToTheBaseOfALandingMerge(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t)
+	landUntilLanded(t, r, g, 8)
+	requireLanded(t, r, g, "merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4")
+	actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(actions) != 4 || actions[3].Main == "" || actions[3].Main == g.main {
+		t.Fatalf("journal = %+v, %v; want #4's merge on the main its last judgment saw", actions, err)
+	}
+	reset := actions[3].Main
+	g.mu.Lock()
+	g.main = reset
+	g.mu.Unlock()
+	r.group.Members, r.group.BaseSHA = []mergebot.Member{{Number: 5, Head: "head-5"}}, reset
+	r.recordGroup(t)
+	r.step(t)
+	all := r.all(t)
+	if len(all) != 2 || !slices.ContainsFunc(all, func(s mergebot.Staging) bool { return s.BaseSHA == reset }) {
+		t.Fatalf("main set back to %s, the base of #4's merge, and judged there: the bot started %d stagings, want 1 on it: %+v",
+			reset, len(all)-1, all)
+	}
+}
+
+// TestMergeBotStagesNothingFromAGroupJudgedBeforeAStackMergedInPart: where GitHub merged a stack's
+// lower layer and failed the stack, the lower layer's squash is on the row of the stack's failure,
+// with no confirmation, and it moved main past the base of a group judged before it. Before the merge
+// window judged the main it moved to, the bot stages nothing from that group (spec R6), and it
+// stages a group judged on the main it finds.
+func TestMergeBotStagesNothingFromAGroupJudgedBeforeAStackMergedInPart(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t, 2, 3)
+	g.autoMerge[2] = true
+	r.b.Writes = refusedStackAnswer{g}
+	for range 6 {
+		if !r.first(t).EndedAt.IsZero() {
+			break
+		}
+		r.landSteps(t, g, 1)
+	}
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || rows[1].Action != mergebot.MergeFailurePosted || !rows[1].ConfirmedAt.IsZero() ||
+		rows[1].Layers[0].Commit == "" || rows[1].Main == "" || rows[1].Main == g.main || r.first(t).EndedAt.IsZero() {
+		t.Fatalf("journal = %+v, %v; staging = %+v; want an ended landing whose stack merged #2 alone, on the row of its failure",
+			rows, err, r.first(t))
+	}
+	stale := rows[1].Main
+	r.group.Members, r.group.BaseSHA = []mergebot.Member{{Number: 5, Head: "head-5"}}, stale
+	r.recordGroup(t)
+	r.step(t)
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("from a group judged on %s, under the merge of the stack's lower layer, the bot started %d stagings; want none",
+			stale, len(all)-1)
+	}
+	r.group.BaseSHA = g.main
+	r.recordGroup(t)
+	r.step(t)
+	if all := r.all(t); len(all) != 2 {
+		t.Fatalf("control: from a group judged on %s, the main it finds, the bot started %d stagings, want 1", g.main, len(all)-1)
 	}
 }

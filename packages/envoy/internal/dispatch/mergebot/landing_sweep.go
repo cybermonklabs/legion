@@ -16,7 +16,7 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 	if err != nil {
 		return
 	}
-	if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+	ran, err := b.WindowLease(ctx, func(ctx context.Context) error {
 		merges, err := store.UnsettledMerges(ctx, repo)
 		if err != nil {
 			return err
@@ -40,9 +40,22 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 			return b.drain(ctx, store, reads, writes, repo)
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		b.log().Warn("dispatch: merge bot: reset merge-bot on unmerged heads", "repo", repo, "error", err)
 	}
+	b.noteSweepLease(repo, ran)
+}
+
+func (b *Bot) noteSweepLease(repo string, ran bool) {
+	if ran || b.swept[repo] {
+		delete(b.sweepMissed, repo)
+		return
+	}
+	if b.sweepMissed == nil {
+		b.sweepMissed = map[string]bool{}
+	}
+	b.sweepMissed[repo] = true
 }
 
 func (b *Bot) sweepAtStart(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, landing []MergeAction) (bool, error) {

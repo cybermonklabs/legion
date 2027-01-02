@@ -19,9 +19,21 @@ import (
 
 type settlement struct {
 	waiting bool
+	pending int
 	doubt   bool
-	failed  string
 	merged  map[string]bool
+	refused []MergeAction
+}
+
+func (s settlement) wait() *landWait {
+	if s.pending != 0 {
+		return &landWait{reason: stackMergeRuns(s.pending), atGitHub: true}
+	}
+	return &landWait{reason: "GitHub does not show a failure check that the merge bot sent"}
+}
+
+func stackMergeRuns(top int) string {
+	return fmt.Sprintf("GitHub has not ended the stack merge of #%d; the landing goes on once GitHub merges or fails it", top)
 }
 
 func (l *landing) settle(ctx context.Context) (settlement, error) {
@@ -45,8 +57,8 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 	var trailerErr error
 	for _, a := range merges {
 		if a.settled() {
-			if a.Action == MergeFailurePosted {
-				found.failed = cmp.Or(found.failed, a.landingStop())
+			if a.Action == MergeFailurePosted && a.RefusedKind == RefusedStackMergeFailed {
+				found.refused = append(found.refused, a)
 			}
 			continue
 		}
@@ -55,11 +67,10 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if err != nil {
 				return settlement{}, err
 			}
-			if !done {
-				found.waiting = true
-				continue
+			found.waiting = found.waiting || !done
+			if done && a.RefusedKind == RefusedStackMergeFailed {
+				found.refused = append(found.refused, a)
 			}
-			found.failed = cmp.Or(found.failed, a.landingStop())
 			continue
 		}
 		failed := ""
@@ -74,7 +85,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			}
 			switch state.Status {
 			case StackMergePending:
-				found.waiting = true
+				found.waiting, found.pending = true, a.top().Number
 				continue
 			case StackMergeFailed:
 				failed = fmt.Sprintf("GitHub failed the stack merge of #%d: %s", a.top().Number, state.Message)
@@ -120,7 +131,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				}
 				continue
 			}
-			commits, reason, err := readChain(ctx, reads, repo, a.Main, layers)
+			commits, reason, err := readChain(ctx, reads, repo, layers)
 			if err != nil {
 				return settlement{}, err
 			}
@@ -147,6 +158,13 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 						continue
 					}
 				}
+				if reason == "" {
+					branch := cmp.Or(b.latest[repo].snapshot.DefaultBranch, staging.HeldRulesRef)
+					reason, err = recoveredOnBranch(ctx, reads, repo, branch, layers[len(layers)-1])
+					if err != nil {
+						return settlement{}, err
+					}
+				}
 			}
 			if reason == "" {
 				if err := store.ConfirmMerge(ctx, a.ID, layers, a.directReply() == "" && !found.merged[a.Request]); err != nil {
@@ -154,7 +172,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				}
 				continue
 			}
-			if a.Refused == "" {
+			if a.Refused == "" || a.refusedByGitHub() {
 				if err := store.RefuseMerge(ctx, a.ID, RefusedMergedOutside, "unconfirmed merge: "+reason); err != nil {
 					return settlement{}, err
 				}
@@ -165,19 +183,25 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			continue
 		}
 		reason := "the merge bot stopped before the merge"
-		if failed == "" {
-			failed = a.landingStop()
-		} else if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
-			return settlement{}, err
-		}
-		if failed != "" {
-			found.failed, reason = failed, failed
+		switch {
+		case failed != "":
+			if err := store.RefuseMerge(ctx, a.ID, RefusedStackMergeFailed, failed); err != nil {
+				return settlement{}, err
+			}
+			a.RefusedKind, a.Refused = RefusedStackMergeFailed, failed
+			reason = failed
+		case a.refusedByGitHub():
+			reason = a.refusal()
 		}
 		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
 		if err != nil {
 			return settlement{}, err
 		}
 		found.waiting = found.waiting || !done
+		if a.RefusedKind == RefusedStackMergeFailed {
+			a.Layers = layers
+			found.refused = append(found.refused, a)
+		}
 	}
 	return found, trailerErr
 }
@@ -226,14 +250,21 @@ func topMoved(ctx context.Context, store LandStore, reads LandReads, repo string
 
 func layerMerges(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []*MergeLayer, error) {
 	layers := slices.Clone(a.Layers)
+	if reply := a.directReply(); reply != "" {
+		layers[0].Commit = cmp.Or(layers[0].Commit, reply)
+		return layers, nil, nil
+	}
 	unmerged := make([]*MergeLayer, 0, len(layers))
 	for i := range layers {
 		if layers[i].Commit == "" {
 			unmerged = append(unmerged, &layers[i])
 		}
 	}
-	unmerged, err := refreshUnmergedLayers(ctx, store, reads, repo, a.ID, layers, unmerged)
-	return layers, unmerged, err
+	read, err := refreshUnmergedLayers(ctx, store, reads, repo, a.ID, layers, slices.Clone(unmerged))
+	if _, unread := errors.AsType[*landWait](err); unread && a.RefusedKind == RefusedByGitHub {
+		return layers, unmerged, nil
+	}
+	return layers, read, err
 }
 
 func refreshUnmergedLayers(ctx context.Context, store LandStore, reads LandReads, repo string, id int64, layers []MergeLayer, pending []*MergeLayer) ([]*MergeLayer, error) {
@@ -241,7 +272,9 @@ func refreshUnmergedLayers(ctx context.Context, store LandStore, reads LandReads
 	for _, layer := range pending {
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
 		if err != nil {
-			return nil, err
+			wait := memberWait(Member{Number: layer.Number, Head: layer.Head}, fmt.Sprintf("GitHub does not say whether it merged #%d", layer.Number), err)
+			wait.stays = true
+			return nil, wait
 		}
 		if err := recordLayerMerge(ctx, store, id, layers, layer, pull); err != nil {
 			return nil, err
@@ -350,7 +383,31 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			return false, err
 		}
 	}
+	if err := readMergedPart(ctx, reads, repo, a); err != nil {
+		return false, err
+	}
 	return true, store.PostedFailure(ctx, a.ID, a.Layers)
+}
+
+func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAction) error {
+	merged := 0
+	for merged < len(a.Layers) && a.Layers[merged].Commit != "" {
+		merged++
+	}
+	if merged == 0 {
+		return nil
+	}
+	commits, reason, err := readChain(ctx, reads, repo, a.Layers[:merged])
+	if err != nil {
+		layer := a.Layers[merged-1]
+		wait := memberWait(Member{Number: layer.Number, Head: layer.Head}, fmt.Sprintf("GitHub does not answer the merge bot's read of the merge of #%d", layer.Number), err)
+		wait.stays = true
+		return wait
+	}
+	if reason == "" {
+		bindLayerCommits(a.Layers, commits)
+	}
+	return nil
 }
 
 func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction, head string) (bool, error) {
@@ -363,6 +420,9 @@ func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, r
 			return true, nil
 		}
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
+		if err != nil && a.RefusedKind == RefusedByGitHub {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -389,4 +449,10 @@ func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 	title := "not merged: " + strings.TrimSuffix(reason, ".")
 	return githubapp.CheckRunPost{Name: checknames.MergeBotCheck, HeadSHA: head, ExternalID: externalID, Conclusion: "failure", Title: title,
 		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
+}
+
+func (l *landing) endWithNoMerge(ctx context.Context) error {
+	const reason = "every pull request of the group left the landing, and none merged"
+	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
+	return err
 }

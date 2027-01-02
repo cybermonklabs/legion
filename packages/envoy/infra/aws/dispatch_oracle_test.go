@@ -339,3 +339,32 @@ func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchMergeBotAlarmRegistrationsMatchOracle(t *testing.T) {
+	t.Parallel()
+	const values = "oracle/dispatch.values.json"
+	data, err := os.ReadFile(filepath.Join("testdata", "oracle/dispatch.registrations.json"))
+	require.NoError(t, err)
+	var oracle map[string]struct {
+		Inputs map[string]any `json:"inputs"`
+	}
+	require.NoError(t, json.Unmarshal(data, &oracle))
+
+	m := newDispatchMocks(t, values)
+	require.NoError(t, runDispatch(t, m, dispatchArgsFromValues(t, values), false))
+	children := componentChildren(t, m)
+	for _, name := range []string{
+		"dispatch-merge-bot-standstill",
+		"dispatch-merge-bot-standstill-filter",
+		"dispatch-merge-bot-standstill-json-filter",
+		"dispatch-merge-bot-untested-tree",
+		"dispatch-merge-bot-untested-tree-filter",
+		"dispatch-merge-bot-untested-tree-json-filter",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Contains(t, children, name)
+			require.NotEmpty(t, oracle[name].Inputs, "the oracle has no inputs for %s", name)
+			require.Equal(t, oracle[name].Inputs, children[name].Inputs.Mappable())
+		})
+	}
+}

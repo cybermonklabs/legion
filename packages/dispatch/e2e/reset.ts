@@ -301,6 +301,7 @@ const tablesIfPresent = [
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
   "merge_bot_runner_event_positions",
+  "merge_bot_silent_heads",
   "pull_request_commit_read_heads",
 ];
 

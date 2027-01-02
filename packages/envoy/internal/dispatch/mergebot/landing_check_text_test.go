@@ -23,15 +23,18 @@ func (g notSentWithCause) MergeStack(_ context.Context, _ string, top int, head,
 	return "", &mergebot.MergeNotSent{Reason: causeMarker}
 }
 
-// TestALandingFailurePostsTheFactAndLogsItsCause plants a cause that holds a marker in each failure
-// whose error reached the merge-bot check run. The check runs of the pull requests are public: each
-// names the member and the fact, and the cause is in the server log alone.
+// TestALandingFailurePostsTheFactAndLogsItsCause plants a cause that holds a marker in each stop of a
+// landing whose error reached the merge-bot check run. The check runs of the pull requests and what
+// the staging shows it waits for are public: each names the member and the fact, and the cause is in
+// the server log alone. A landing that fails names the fact in a failure; one that waits names it in
+// what its staging waits for.
 func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 	for _, row := range []struct {
 		name, fact string
+		waits      bool
 		start      func(t *testing.T) (*stagingRig, *landingGitHub)
 	}{
-		{"a member's issue facts are unreadable", "member #2 issue facts are unreadable", func(t *testing.T) (*stagingRig, *landingGitHub) {
+		{"a member's issue facts are unreadable", "member #2 issue facts are unreadable", true, func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r, g, _ := newIssueLandingRig(t, 3)
 			var firstMerged atomic.Bool
 			r.b.Results = func(_ context.Context, _, _, _, _ string, number int) (mergebot.IssueResults, error) {
@@ -43,12 +46,12 @@ func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 			g.onMerge = func() { firstMerged.Store(true) }
 			return r, g
 		}},
-		{"a stack merge call did not reach GitHub", "the merge call of #3 did not reach GitHub", func(t *testing.T) (*stagingRig, *landingGitHub) {
+		{"a stack merge call did not reach GitHub", "the merge call of #3 did not reach GitHub", true, func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r, g := newLandingRig(t, 2, 3)
 			r.b.Writes = notSentWithCause{g}
 			return r, g
 		}},
-		{"a stack merge has no recorded request", "the stack merge of #3 has no recorded request", func(t *testing.T) (*stagingRig, *landingGitHub) {
+		{"a stack merge has no recorded request", "the stack merge of #3 has no recorded request", false, func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r, g := newLandingRig(t, 2, 3)
 			r.b.Writes = stackOutcomeUnknown{g}
 			holdNewStagings(r)
@@ -57,9 +60,17 @@ func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := row.start(t)
+			var w *waitingLanding
+			if row.waits {
+				w = waitingLandingOn(t, r, g)
+			}
 			var posted []githubapp.CheckRunPost
 			g.onPost = func(post githubapp.CheckRunPost) { posted = append(posted, post) }
 			r.landSteps(t, g, 2)
+			if row.waits {
+				w.now = w.now.Add(mergebot.LandingWaitLimit)
+				r.landSteps(t, g, 1)
+			}
 			g.mu.Lock()
 			posts := slices.Clone(posted)
 			g.mu.Unlock()
@@ -70,7 +81,12 @@ func TestALandingFailurePostsTheFactAndLogsItsCause(t *testing.T) {
 				}
 				named = named || post.Conclusion == "failure" && strings.Contains(post.Title, row.fact)
 			}
-			if !named || landed(t, r) || landingFailure(t, r) == "" {
+			if row.waits {
+				hold := r.first(t).LandingWait
+				if hold == nil || !strings.Contains(hold.Reason, row.fact) || strings.Contains(hold.Reason, causeMarker) || landed(t, r) || landingFailure(t, r) != "" {
+					t.Fatalf("the staging does not show that it waits for %q: hold=%+v failure=%q posts=%+v calls=%v", row.fact, hold, landingFailure(t, r), posts, g.calls)
+				}
+			} else if !named || landed(t, r) || landingFailure(t, r) == "" {
 				t.Fatalf("no merge-bot failure names %q: posts=%+v staging=%+v calls=%v", row.fact, posts, r.first(t), g.calls)
 			}
 			if !strings.Contains(r.logs.String(), causeMarker) {
