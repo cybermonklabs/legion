@@ -179,7 +179,7 @@ func TestEachRegistrationWriteEndsInOneOutcome(t *testing.T) {
 		{"10 call bound", "bound", "", retry(1)},
 		{"10 transport failure", "transport", "", retry(1)},
 		{"10 retryable answer", "answer", "", retry(1)},
-		{"11 permanent answer", "permanent", "", outcome{arrivals: 1, writes: 1, ended: true, err: "permanent"}},
+		{"11 permanent answer", "permanent", "", outcome{arrivals: 1, writes: 1, waiting: "retry", err: "permanent"}},
 		{"12 context during call", "context transport", "", contextEnded(1, "transient")},
 		{"13 renewal timer", "", "fire", outcome{arrivals: 2, writes: 2, taken: true, waiting: "renewal"}},
 		{"13 retry timer", "retry", "fire", outcome{writes: 2, arrivals: 1, taken: true, waiting: "renewal", err: "transient"}},
@@ -673,6 +673,43 @@ func TestTakenReportsTheFirstSuccessfulWriteExactlyOnce(t *testing.T) {
 			}
 			if taken != 1 {
 				t.Errorf("Taken called %d times, want exactly once despite retries and renewals", taken)
+			}
+		})
+	}
+}
+
+func TestTheBrokersFinalRefusalIsReportedAndAskedAgain(t *testing.T) {
+	const expiry = `{"pod_uid":"pod-paced","session":"ses_paced","thumbprint":"` + testThumbprint + `","generation":7,"expires_at":"2026-11-17T05:00:00Z"}`
+	final := enrollAnswer{status: http.StatusForbidden, body: `{"error":"access_denied"}`}
+	for name, answers := range map[string][]enrollAnswer{
+		"to the first write": {final},
+		"to a retry":         {{status: http.StatusServiceUnavailable, body: `{"error":"unavailable"}`}, final},
+		"to a renewal":       {{status: http.StatusOK, body: expiry}, final},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRegistrationFixture(t)
+			f.broker.answers = answers
+			var refused []error
+			f.r.Refused = func(err error) { refused = append(refused, err) }
+			taken := 0
+			f.r.Taken = func() { taken++ }
+			_, _ = f.keep(t, context.Background())
+			for range answers[1:] {
+				if len(refused) != 0 {
+					t.Fatalf("refused before the broker's final answer: %v", refused)
+				}
+				if !f.timers.fire() {
+					t.Fatal("no later write was armed")
+				}
+			}
+			if len(refused) != 1 || !IsPermanent(refused[0]) {
+				t.Fatalf("Refused heard %v, want the broker's final answer once", refused)
+			}
+			if !f.timers.fire() {
+				t.Fatal("no write is armed after the broker's final answer")
+			}
+			if taken != 1 || len(refused) != 1 {
+				t.Errorf("the broker took the registration %d times after %d refusals, want once after one", taken, len(refused))
 			}
 		})
 	}

@@ -149,7 +149,7 @@ func (c clientRegistrar) KeepPodSession(ctx context.Context, s PodSession) (func
 	}
 	return c.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
 		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Latest: latest,
-		Binding: s.Binding, Taken: s.Taken, Verified: s.Verified, Token: s.Token, After: c.timers.after, Now: s.Now, Bound: s.Bound,
+		Binding: s.Binding, Taken: s.Taken, Verified: s.Verified, Refused: s.Refused, Token: s.Token, After: c.timers.after, Now: s.Now, Bound: s.Bound,
 	})
 }
 
