@@ -57,7 +57,8 @@ A list that a session record has only begun counts once the log holds it, since 
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
 Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
-A mark of an earlier stay is dropped.
+A mark of an earlier stay is dropped: the move back began the old side at it, so its mail is settled there.
+A gap that it still owes goes on under the new stay.
 Each standing mark reaches the old-log pass before the first log message is read, so owed mail goes before later mail.
 
 A copy of the former owner can land as late as 1,180 seconds after the claim, in the mailbox of any session.
