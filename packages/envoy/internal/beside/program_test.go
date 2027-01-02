@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -551,15 +552,12 @@ func asDelivery(mode string) func(event, message, delivery map[string]any) {
 // Dispatch's own login.
 func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	t.Parallel()
-	const text = "Please start.\n\n![the page](dispatch://agent/" + hubSession + "/artifact/page@v2)\n![gone](dispatch://INFRA-12/artifact/gone@v1)"
-	picture := "\x89PNG\r\n\x1a\nthe rest"
-	p := startPod(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() == "/api/v1/agents/"+hubSession+"/artifacts/page/versions/2" {
-			_, _ = io.WriteString(w, picture)
-			return
-		}
-		http.NotFound(w, r)
-	}))
+	const text = "Please start.\n\n![the page](dispatch://agent/" + hubSession + "/artifact/page@v2)\n![gone](dispatch://INFRA-12/artifact/gone@v1)\n![the plan](dispatch://INFRA/artifact/plan@v1)"
+	picture, plan := "\x89PNG\r\n\x1a\nthe rest", "\x89PNG\r\n\x1a\nthe plan"
+	p := startPod(t, dispatchPictures(t,
+		heldPicture{owners: "agents", holder: hubSession, slug: "page", id: "artifact-1", version: "2", bytes: picture},
+		heldPicture{owners: "projects", holder: "INFRA", slug: "plan", id: "artifact-2", version: "1", bytes: plan},
+	))
 	p.begin()
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", text), asDelivery("steer"))
 	p.awaitWaiting(t, 1)
@@ -591,9 +589,53 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	require.Equal(t, []acp.ContentBlock{
 		acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
 		acp.TextBlock("(A picture could not be loaded: dispatch://INFRA-12/artifact/gone@v1)"),
+		acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(plan)), "image/png"),
 	}, p.blocks["d1"])
 	require.Equal(t, "agent:session-2", p.writers[p.waiting[1]])
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
+}
+
+type heldPicture struct {
+	owners, holder, slug, id, version, bytes string
+}
+
+func dispatchRoute(t *testing.T, route string) string {
+	t.Helper()
+	for _, served := range api.DeclaredRoutes() {
+		if served.Method+" "+served.Pattern == route {
+			return route
+		}
+	}
+	t.Fatalf("Dispatch serves no route %s", route)
+	return ""
+}
+
+func dispatchPictures(t *testing.T, held ...heldPicture) http.Handler {
+	t.Helper()
+	mux := http.NewServeMux()
+	for owners, key := range map[string]string{"agents": "session_id", "issues": "key", "projects": "key"} {
+		mux.HandleFunc(dispatchRoute(t, "GET /api/v2/"+owners+"/{"+key+"}/artifacts"), func(w http.ResponseWriter, r *http.Request) {
+			asked := r.URL.Query()
+			items := []map[string]string{}
+			for _, one := range held {
+				if one.owners == owners && one.holder == r.PathValue(key) && one.slug == asked.Get("slug") && (owners != "projects" || asked.Get("issue") == "none") {
+					items = append(items, map[string]string{"id": one.id, "slug": one.slug})
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": len(items), "limit": 50, "offset": 0})
+		})
+	}
+	mux.HandleFunc(dispatchRoute(t, "GET /api/v2/artifacts/{id}/versions/{number}"), func(w http.ResponseWriter, r *http.Request) {
+		for _, one := range held {
+			if one.id == r.PathValue("id") && one.version == r.PathValue("number") {
+				_, _ = io.WriteString(w, one.bytes)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	})
+	return mux
 }
 
 // The listener hands over the messages of a session that is no longer there to the next holder of its role.

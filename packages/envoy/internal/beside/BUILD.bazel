@@ -64,6 +64,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
