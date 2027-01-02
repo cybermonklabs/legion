@@ -42,8 +42,13 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSWakeAdvisories: "WakeAdvisories",
 	}
 	unissued := []string{
+<<<<<<< 6f0fa93b6bea09cc1c162b54c2255491864189d7
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession", "Program",
 		"RoleDispatch", "RoleDispatchListener", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+=======
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+>>>>>>> f5b42845872a
 	}
 	type grant struct {
 		builder string
@@ -59,6 +64,10 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
+	signsIn, placed, err := programDecision("program_example", layouts[natslayout.StepNative])
+	require.NoError(t, err)
+	require.True(t, placed)
+	grants = append(grants, grant{"Program", issued(inventory, signsIn)})
 	operatorIn := func(phase natsgrant.OperatorPhase, builder, user string, layout natslayout.Layout) {
 		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
 		require.NoError(t, err)
