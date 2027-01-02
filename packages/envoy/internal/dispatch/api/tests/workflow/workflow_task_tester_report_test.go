@@ -1226,6 +1226,22 @@ func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
 	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "fail")
 	requireInputsReturned(t, f, inputs, receipt.ID)
+	snapshot := apitest.DecodeBody[testerPublication](t, apitest.WantStatus(t, "read daemon publication after the traced failure",
+		f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
+	if len(snapshot.PullAttestations) != 2 {
+		t.Fatalf("the one failed check must publish for both returned inputs, got %+v", snapshot.PullAttestations)
+	}
+	for _, decision := range snapshot.PullAttestations {
+		input, ok := inputs[decision.Task]
+		if !ok || decision.Step != attempt || decision.Receipt != receipt.ID || decision.Producer != input.Run ||
+			decision.Verdict != report.TaskFail || decision.ReadHead != apitest.TaskWorkflowHead || decision.PullRequest != apitest.SettlementPull {
+			t.Fatalf("incorrect publication for the shared failed check: %+v", decision)
+		}
+		delete(inputs, decision.Task)
+	}
+	if len(inputs) != 0 {
+		t.Fatalf("the failed check did not publish for both inputs: %+v", inputs)
+	}
 }
 
 // R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
@@ -1414,6 +1430,141 @@ func TestTaskTesterReportIsJudgedAtTheCommitItNamesOrThePullHeadAtCompletion(t *
 			f.RequireStoredDecision(t, receipt.ID, tc.want)
 			if ready := apitest.TaskSlotIn(t, f.Workflow(t), "next").Ready; ready != (tc.want == "pass") {
 				t.Fatalf("after a later push the dependent is ready=%t, want the %s decision kept", ready, tc.want)
+			}
+		})
+	}
+}
+
+type testerPublication struct {
+	PullAttestations []report.TaskPullAttestation `json:"pull_attestations"`
+}
+
+func TestATesterAttestationUsesTheStoredCompletionHead(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	producer := f.Worker(t, "session-producer")
+	work := publishTaskWork(t, f, producer, "work", apitest.SettlementPull+1, apitest.TaskWorkflowHead)
+	tester := f.Worker(t, "session-tester")
+	attempt := f.Take(t, "test", f.Team)
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	fail := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
+	publishTesterHeads(t, f, taskTesterHead(apitest.TaskWorkflowHead, apitest.SettlementPull, fail),
+		taskTesterHead(apitest.LifecycleNextHead, apitest.SettlementPull, pass))
+	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Ran the checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	tested := testerAttemptView(t, f, attempt).TestedCommit
+	if tested != apitest.LifecycleNextHead {
+		t.Fatalf("the attempt shows tested commit %q, want %q", tested, apitest.LifecycleNextHead)
+	}
+	snapshot := apitest.DecodeBody[testerPublication](t, apitest.WantStatus(t, "read the daemon publication for the settled test",
+		f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
+	if rows := snapshot.PullAttestations; len(rows) != 1 || rows[0].Step != attempt || rows[0].Receipt != receipt.ID ||
+		rows[0].Producer != work.Run || rows[0].Verdict != report.TaskPass || rows[0].ReadHead != tested ||
+		rows[0].SourceHead != apitest.TaskWorkflowHead || rows[0].PullRequest != apitest.SettlementPull {
+		t.Fatalf("the settled pass tested %s, daemon publication is %+v", tested, rows)
+	}
+}
+
+func TestSettledPullAttestationKeepsTheSignedReportsPullBinding(t *testing.T) {
+	t.Parallel()
+	const repo, otherRepo = apitest.SettlementRepo, "acme/other"
+	const pull, sibling = apitest.SettlementPull, apitest.SettlementPull + 1
+	const head = apitest.TaskWorkflowHead
+	for _, tc := range []struct {
+		name       string
+		placed     bool
+		reportRepo string
+		reportPull int
+		refused    bool
+		want       bool
+	}{
+		{name: "assigned pull", placed: true, want: true},
+		{name: "unbound at shared head"},
+		{name: "revision only signed pull", reportRepo: repo, reportPull: pull, want: true},
+		{name: "signed sibling at the same head", reportRepo: repo, reportPull: sibling},
+		{name: "signed same number in another repository", reportRepo: otherRepo, reportPull: pull, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer", "merges": false},
+				map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+			producer := f.Worker(t, "session-placed-producer")
+			work := publishTaskWork(t, f, producer, "work", pull, head)
+			apitest.WriteHead(t, f.Database, repo, sibling, head, "open", f.Issue.Key)
+			apitest.VerifyFixturePullRepository(t, f.Database, repo, sibling)
+			apitest.WriteHead(t, f.Database, otherRepo, pull, head, "open", f.Issue.Key)
+			apitest.SeedExec(t, f.Database, "complete the fixture pull attributions",
+				`update pull_request_heads set attribution_complete = true where issue_key = $1`, f.Issue.Key)
+			tester := f.Worker(t, "session-signed-tester")
+			attempt := f.Take(t, "test", f.Team)
+			var binding string
+			if tc.placed {
+				binding = f.ConfirmAt(t, attempt, tester, head)
+			} else {
+				binding = f.ConfirmRevision(t, attempt, tester, head)
+			}
+			confirmed, err := workflowstore.ReadRunLaunch(t.Context(), f.Database.Pool, f.Issue.Key, attempt, 1)
+			repoID, pullID := apitest.TestPullIDs(repo, pull)
+			wantPull, wantPullID := 0, int64(0)
+			if tc.placed {
+				wantPull, wantPullID = pull, pullID
+			}
+			if err != nil || confirmed.Number != 1 || confirmed.BindingID != binding || confirmed.Session != tester.Token || confirmed.Placement == nil ||
+				confirmed.Placement.Repository != repo || confirmed.Placement.RepositoryID != repoID ||
+				confirmed.Placement.PullRequest != wantPull || confirmed.Placement.PullID != wantPullID || confirmed.Placement.Revision != head {
+				t.Fatalf("reporting launch %d session %s has the wrong immutable placement: %+v (%v)",
+					confirmed.Number, confirmed.Session, confirmed.Placement, err)
+			}
+			pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+			f.PublishAt(t, head, nil, pass)
+			facts := report.Facts{Summary: "Reported the exact tested commit", Verdict: "pass", Commit: head, Body: "{}"}
+			if tc.reportPull != 0 {
+				reportRepoID, reportPullID := apitest.TestPullIDs(tc.reportRepo, tc.reportPull)
+				facts.PullRequest = &report.ResultPullRequest{Repository: tc.reportRepo, Number: tc.reportPull, RepositoryID: reportRepoID, PullID: reportPullID}
+			}
+			var receipt report.Receipt
+			if tc.refused {
+				apitest.RequireRefused(t, f.Submit(t, attempt, binding, tester, facts), http.StatusBadRequest, "RUN_REPORT_INPUT")
+				if after := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); after.Report != nil {
+					t.Fatalf("the refused foreign report left a receipt: %+v", after.Report)
+				}
+			} else {
+				receipt = f.ReportFor(t, attempt, binding, tester, facts)
+				f.RequireStoredDecision(t, receipt.ID, "pass")
+				replay := f.ReportFor(t, attempt, binding, tester, facts)
+				if replay.ID != receipt.ID || replay.Session != tester.Token || replay.Launch != 1 || !replay.Facts.SameAs(facts) {
+					t.Fatalf("replay lost the original signed launch or facts: %+v", replay)
+				}
+				if facts.PullRequest != nil {
+					var heldRepo, heldPull int64
+					var checked bool
+					err := f.Database.Pool.QueryRow(t.Context(), `
+						select coalesce(pull_repository_id, 0), coalesce(pull_request_id, 0), pull_identity_checked
+						from workflow_run_reports where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID).
+						Scan(&heldRepo, &heldPull, &checked)
+					if err != nil || !checked || heldRepo != facts.PullRequest.RepositoryID || heldPull != facts.PullRequest.PullID {
+						t.Fatalf("the original signed receipt held repository %d pull %d checked %t: %v", heldRepo, heldPull, checked, err)
+					}
+				}
+			}
+			snapshot := apitest.DecodeBody[testerPublication](t, apitest.WantStatus(t, "read the project daemon's publication",
+				f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
+			rows := snapshot.PullAttestations
+			if !tc.want {
+				if len(rows) != 0 {
+					t.Fatalf("the signed report produced an unauthorized pull attestation: %+v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Repository != repo || rows[0].PullRequest != pull ||
+				rows[0].Receipt != receipt.ID || rows[0].Step != attempt || rows[0].Producer != work.Run ||
+				rows[0].SourceHead != head || rows[0].ReadHead != head || rows[0].Verdict != report.TaskPass {
+				t.Fatalf("the signed report did not produce its one exact original pull attestation: %+v", rows)
 			}
 		})
 	}

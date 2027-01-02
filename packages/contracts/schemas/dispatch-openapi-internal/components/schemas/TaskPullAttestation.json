@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "attester": {
+      "type": "string"
+    },
+    "attester_block_id": {
+      "type": "string"
+    },
+    "check_serial": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "generation": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "handoff": {
+      "type": "string"
+    },
+    "producer": {
+      "type": "string"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "read_head": {
+      "type": "string"
+    },
+    "receipt": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "source_head": {
+      "type": "string"
+    },
+    "step": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "task_block_id": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "generation",
+    "task",
+    "attester",
+    "step",
+    "attempt",
+    "check_serial",
+    "receipt",
+    "producer",
+    "source_head",
+    "read_head",
+    "verdict",
+    "repository",
+    "pull_request"
+  ],
+  "type": "object"
+}

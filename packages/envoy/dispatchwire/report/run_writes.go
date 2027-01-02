@@ -70,10 +70,11 @@ type StepCommitsWrite struct {
 
 // AttestationWrite is what an attesting step read of a task, without the member actor, which names
 // its writer.
+// Keep the field order so a pending named write can retry with the same request bytes.
 type AttestationWrite struct {
+	Step            *string `json:"step" required:"true"`
 	TaskBlockID     string  `json:"task_block_id,omitempty"`
 	AttesterBlockID string  `json:"attester_block_id,omitempty"`
-	Step            *string `json:"step" required:"true"`
 	Entry           *int64  `json:"entry" required:"true"`
 	Attempt         *int64  `json:"attempt" required:"true"`
 	SourceHead      *string `json:"source_head" required:"true"`

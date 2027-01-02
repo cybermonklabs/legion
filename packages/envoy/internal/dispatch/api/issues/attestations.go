@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -100,32 +103,103 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
-}
-
-func shownAttestation(ctx context.Context, attestation workflowstore.Attestation) model.AttestationRecord {
-	record := attestation.Record()
-	record.Writer = core.VisibleActor(ctx, "", record.Writer)
-	return record
-}
-
-func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
-	attestations, err := workflowstore.IssueAttestations(r.Context(), s.Deps.Store.Pool, key)
+	ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	records := make([]model.AttestationRecord, len(attestations))
-	for index, attestation := range attestations {
-		records[index] = shownAttestation(r.Context(), attestation)
+	records, err := visibleAttestationRecords(ctx, tx, key, []workflowstore.Attestation{written})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	routing.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, records[0])
+}
+
+func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
+	var kept model.AttestationRecord
+	if err := json.Unmarshal(body, &kept); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the kept attestation reply: %w", err))
+		return nil, false
+	}
+	key := r.PathValue("key")
+	visible := false
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, err := attestationReadContext(r, tx, key)
+		if err != nil {
+			return err
+		}
+		records, err := workflowstore.AttestationRecords(ctx, tx, key, []workflowstore.Attestation{
+			{Step: kept.Step, Attempt: kept.Attempt},
+		}, core.ReferenceSeen(ctx))
+		if err == nil {
+			visible = records[0].Attempt == kept.Attempt && core.VisibleActor(ctx, "", kept.Writer) == kept.Writer
+		}
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		return nil, false
+	}
+	if !visible {
+		core.WriteError(w, r, apicode.KeyCommitted, "the write landed and will not be run again. Read the current attestation to see the fields visible to you")
+		return nil, false
+	}
+	return body, true
+}
+
+func attestationReadContext(r *http.Request, tx pgx.Tx, key string) (context.Context, error) {
+	ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
+	if err != nil {
+		return ctx, err
+	}
+	if access.HidesIssue(ctx, key) {
+		return ctx, pgx.ErrNoRows
+	}
+	project, _, err := core.IssueProject(ctx, tx, key)
+	if err != nil {
+		return ctx, err
+	}
+	if project == "" || !core.ProjectSeen(ctx)(project) {
+		return ctx, pgx.ErrNoRows
+	}
+	return ctx, nil
+}
+
+func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	var answer model.IssueAttestations
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		ctx, err := attestationReadContext(r, tx, key)
+		if err != nil {
+			return err
+		}
+		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		answer.Issue = key
+		answer.Attestations, err = visibleAttestationRecords(ctx, tx, key, attestations)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func visibleAttestationRecords(ctx context.Context, tx pgx.Tx, key string, attestations []workflowstore.Attestation) ([]model.AttestationRecord, error) {
+	records, err := workflowstore.AttestationRecords(ctx, tx, key, attestations, core.ReferenceSeen(ctx))
+	if err != nil {
+		return nil, err
+	}
+	for i := range records {
+		records[i].Writer = core.VisibleActor(ctx, "", records[i].Writer)
+	}
+	return records, nil
 }

@@ -191,9 +191,9 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 		if err != nil {
 			return IssueRuns{}, err
 		}
-		read.Attestations = make([]model.AttestationRecord, len(attestations))
-		for index, attestation := range attestations {
-			read.Attestations[index] = shownAttestation(ctx, attestation)
+		read.Attestations, err = visibleAttestationRecords(ctx, tx, key, attestations)
+		if err != nil {
+			return IssueRuns{}, err
 		}
 	}
 	if at != nil {

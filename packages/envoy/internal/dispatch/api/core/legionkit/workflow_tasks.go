@@ -33,6 +33,7 @@ type IssueWorkflowSnapshot struct {
 	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
 	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
 	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
+	PullAttestations     []report.TaskPullAttestation      `json:"pull_attestations,omitempty"`
 }
 
 func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
