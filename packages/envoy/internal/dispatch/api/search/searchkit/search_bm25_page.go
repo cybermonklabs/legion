@@ -60,7 +60,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
-     and ` + searchNamedKeyMeets(`i.key = any((select named_meeting from placement))`)
+     and ` + searchNamedKeyMeets(`i.key = any((select named_meeting from placement)::text[])`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
