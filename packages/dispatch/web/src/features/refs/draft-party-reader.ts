@@ -13,6 +13,8 @@ export const NO_DRAFT_PARTIES: DraftParties = { named: false, targets: [] };
 let readyReader: DraftPartyReader | undefined;
 let loadingReader: Promise<DraftPartyReader> | undefined;
 
+// RED CONTROL (scratch only, INFRA-7964): the reader's load ends 300 ms late, and each box waits for
+// its own load, so the lines of the agents that the words name are drawn after the paste returns.
 export function loadDraftParties(): Promise<DraftPartyReader> {
   loadingReader ??= import("./draft-party-markdown").then(
     (reader) => {
@@ -24,7 +26,9 @@ export function loadDraftParties(): Promise<DraftPartyReader> {
       throw error;
     }
   );
-  return loadingReader;
+  return loadingReader.then(
+    (reader) => new Promise<DraftPartyReader>((done) => setTimeout(() => done(reader), 300))
+  );
 }
 
 export function loadedDraftPartyReader(): DraftPartyReader | undefined {
@@ -32,8 +36,8 @@ export function loadedDraftPartyReader(): DraftPartyReader | undefined {
 }
 
 export function useDraftPartyReader(needed: boolean): DraftPartyReader | undefined {
-  const [, setReady] = useState(false);
-  const reader = readyReader;
+  const [ready, setReady] = useState(false);
+  const reader = ready ? readyReader : undefined;
   useEffect(() => {
     if (!needed || reader !== undefined) return;
     let mounted = true;
