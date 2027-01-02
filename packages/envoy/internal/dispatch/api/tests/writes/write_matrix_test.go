@@ -185,7 +185,7 @@ func matrixWantOf(each writeMatrixCase, class apitest.CredentialClass) apitest.C
 		}
 		scoped := class
 		scoped.Name = "project-scoped"
-		if want := each.want(scoped); want.NoRoute || want.Code == "OAUTH_SCOPE_REQUIRED" {
+		if want := each.want(scoped); want.NoRoute || matrixAsksNoProject(each, want) {
 			return want
 		}
 		return apitest.CallRefused("PROJECT_SCOPE")
@@ -201,6 +201,11 @@ func matrixWantOf(each writeMatrixCase, class apitest.CredentialClass) apitest.C
 		return each.want(scoped)
 	}
 	return each.want(class)
+}
+
+func matrixAsksNoProject(each writeMatrixCase, want apitest.CallWant) bool {
+	return want.Code == "ISSUE_CREATE_SCOPE_REQUIRED" || each.tool == "dispatch_artifact_delete" ||
+		each.tool == "dispatch_message" && each.targets["in_reply_to"] != ""
 }
 
 const (
