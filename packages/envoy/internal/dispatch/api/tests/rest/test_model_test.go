@@ -45,7 +45,7 @@ func newTestModelRig(t *testing.T, hooks bool) *testModelRig {
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits.","links":[]}]}`}},
 	)
 	candidate := reviewer.Model{Model: agentloop.Model{Endpoint: agentloop.Endpoint{
-		Kind: agentloop.AnthropicMessages, BaseURL: stand,
+		Kind: agentloop.AnthropicMessages, BaseURL: stand.URL,
 		Token: func(context.Context) (string, error) { return "stand-in", nil },
 	}, ID: testModelName, Effort: "off"}}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{

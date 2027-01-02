@@ -31,5 +31,5 @@ func FailingSendListener(t *testing.T, sessions ...string) *envoytest.Envoy {
 		}
 		return nil
 	})
-	return stand
+	return stand.URL
 }

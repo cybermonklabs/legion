@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,10 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -60,9 +57,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	const role = "never-claimed"
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	admin := envoybustest.Fixture(testnats.Connect(t, url, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
-	t.Cleanup(admin.Close)
-	seedRoleHolder(t, admin, "ses_another_holder", "undelivered-host", "another-role")
+	roles := serveBusEnvoy(t, url)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
@@ -72,7 +67,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
 	close(serving)
-	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "undelivered.example"},
+	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: resolveWith(t, map[string]string{machineIDSetting: busMachine}),
 		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker), natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
 	closeNATS := state.connectMessageBus()
@@ -95,30 +90,11 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 		return written[0]
 	}
 	event := write("first")
-	kept, err := state.natsClient.NextStoredMessage(testwait.Context(t), envoybustest.KeptRoleSubject(role), 1)
-	if err != nil {
-		t.Fatalf("read the copy that the stream keeps for the unclaimed role: %v", err)
+	sent := roles.Forwards(role)
+	if len(sent) != 1 || sent[0].SourceEventID != fmt.Sprint(event.ID) {
+		t.Fatalf("the role service was sent %+v, want event %d alone", sent, event.ID)
 	}
-	var item contracts.Envelope
-	if err := json.Unmarshal(kept.Data, &item); err != nil {
-		t.Fatal(err)
-	}
-	if item.SourceEventID != fmt.Sprint(event.ID) {
-		t.Fatalf("the kept lane's first copy is of event %s, want %d", item.SourceEventID, event.ID)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
-		select $1, $2, attempt, 1000000 + attempt, $3, now() - interval '3 hours', now() - interval '1 hour', now(), 'kept'
-		from generate_series(1, 2) attempt
-	`, event.ID, role, item.DedupeKey); err != nil {
-		t.Fatalf("record the event's two earlier keeps: %v", err)
-	}
-	if err := state.natsClient.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role, Attempt: 3, DedupeKey: item.DedupeKey,
-		Sequence: kept.Sequence, KeptAt: kept.Time.UnixMilli(), DroppedAt: kept.Time.Add(time.Hour).UnixMilli(),
-	}); err != nil {
-		t.Fatalf("store the listener's notice that no session took the copy: %v", err)
-	}
+	roles.noticeThatNobodyTook(t, role, sent[0])
 	write("next")
 	comments := testwait.Until(t, "the comment about the event that reached no session", func() ([]string, bool) {
 		var bodies []string
@@ -127,7 +103,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 		}
 		return bodies, len(bodies) != 0
 	})
-	if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch did not deliver") || !strings.Contains(comments[0], role) {
-		t.Fatalf("the issue holds the comments %q, want one that names the event's role and says that no session took it", comments)
+	if len(comments) != 1 || !strings.Contains(comments[0], "No read of ") || !strings.Contains(comments[0], role) {
+		t.Fatalf("the issue holds the comments %q, want one that names the event's role and says that no read of it was seen", comments)
 	}
 }

@@ -30,12 +30,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,7 +45,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestMain(m *testing.M) {
@@ -82,16 +83,10 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 	return accepted
 }
 
-// Request takes a role forward to the role's holder, recording the envelope, whose topic is still
-// the role's.
-func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	return r.PublishAsync(item)
-}
-
-// PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
-// whose topic is still the role's.
-func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
-	return r.PublishAsync(item)
+// Send takes a send to a role, whose topic is still the role's.
+func (r *recorder) Send(_ context.Context, send rolesend.Request) rolesend.Answer {
+	<-r.PublishAsync(send.Envelope)
+	return rolesend.Answer{Outcome: rolesend.Delivered, EventID: send.Envelope.EventID}
 }
 
 func (*recorder) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
@@ -104,22 +99,14 @@ func (r *recorder) sent(eventID string) []string {
 	return slices.Clone(r.topics[eventID])
 }
 
-// heldRoles is the role and session buckets the outbox resolves a role route's holder from
-// (outbox.Deps.RoleHolders and Sessions): every role is held by s-heard, a live self-subscribed
-// session, so a role route is forwarded to it with a Request the recorder takes. It judges that
-// session on the package's own windows, as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roleresolution.Windows }
+type everyRoleHeld struct{}
 
-func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: "s-heard"}, nil
+func (everyRoleHeld) Holder(context.Context, string) (dispatchenvoy.RoleHolder, error) {
+	return dispatchenvoy.RoleHolder{SessionID: "s-heard"}, nil
 }
 
-func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
-}
-
-func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+func (everyRoleHeld) Session(_ context.Context, session string) (dispatchenvoy.Session, error) {
+	return dispatchenvoy.Session{SessionID: session, State: dispatchenvoy.StateLive}, nil
 }
 
 type rig struct {
@@ -164,21 +151,12 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatalf("parse agent token: %v", err)
 	}
-	// Dispatch presents an identity of its own to the listener, as a deployment does: without one
-	// it refuses every send (envoy.ErrNoListenerIdentity), and this rig's mentions are sends. The
-	// stand-in listener checks no bearer.
-	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write Dispatch's test account token: %v", err)
-	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                  database,
 		Identity:               identity.HeaderIdentity{People: people},
 		AgentTokens:            tokens,
 		ServerURL:              "https://dispatch.example",
-		Envoy:                  listener,
-		EnvoyDirectory:         listener.Directory(nil),
-		EnvoyAccountTokenFile:  accountToken,
+		EnvoyDirectory:         listener.Direct(),
 		Docs:                   documents,
 		Events:                 broker,
 		Clock:                  clocktest.Held(),
@@ -268,8 +246,9 @@ func (r *rig) publishAll(t *testing.T) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
-			RoleHolders: heldRoles{}, Sessions: heldRoles{},
-			Intents: r.relay,
+			RoleHolders: everyRoleHeld{}, Sessions: everyRoleHeld{},
+			RoleSender: r.sent,
+			Intents:    r.relay,
 		}).Run(ctx)
 	}()
 	defer func() {

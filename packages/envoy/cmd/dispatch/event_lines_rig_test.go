@@ -22,16 +22,12 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -54,17 +50,16 @@ func eventLinesCommand() cmdtest.Command {
 }
 
 const (
-	heldRole         = "evl-held"
-	unclaimedRole    = "evl-unclaimed"
-	unackedRole      = "evl-unacknowledged"
-	unresponsiveRole = "evl-unresponsive"
-	echoRole         = "evl-echo"
-	invalidRole      = "-evl-invalid"
-	skippedRole      = "evl-skipped"
-	behindRole       = "evl-behind"
-	twinRole         = "evl-twin"
-	releasedRole     = "evl-released"
-	twinClaimant     = "ses_evl_twin_claimant"
+	heldRole        = "evl-held"
+	unclaimedRole   = "evl-unclaimed"
+	unansweredRole  = "evl-unanswered"
+	unavailableRole = "evl-unavailable"
+	echoRole        = "evl-echo"
+	invalidRole     = "-evl-invalid"
+	skippedRole     = "evl-skipped"
+	behindRole      = "evl-behind"
+	twinRole        = "evl-twin"
+	twinClaimant    = "ses_evl_twin_claimant"
 )
 
 func holderOf(role string) string {
@@ -116,16 +111,12 @@ type eventLinesRig struct {
 	process   *dispatchProcess
 	listener  *eventLinesListener
 	publisher *envoybustest.Client
-	roles     *roleresolutiontest.Registry
-	sessions  *roleresolutiontest.SessionRegistry
 	started   time.Time
 	project   string
 	issues    map[string]string
 	child     string
 	keptRole  string
 	run       *eventLinesRun
-	liveMu    sync.Mutex
-	live      map[string]bool
 }
 
 func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
@@ -214,11 +205,6 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	rig.run.held = watch.answered(bound)
 
 	rig.publisher = envoybustest.TestClient(t, natsURL)
-	conn := envoybustest.ConnectFixture(t, natsURL)
-	rig.roles = roleresolutiontest.OpenRoleRegistry(t, conn)
-	rig.sessions = roleresolutiontest.OpenSessionRegistry(t, conn)
-	rig.live = map[string]bool{}
-	rig.heartbeat(t)
 	rig.stageIssues(t)
 	return rig
 }
@@ -242,8 +228,8 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 	t.Helper()
 	r.project = uniqueProjectKey(t, "EVL")
 	r.process.createProject(t, r.project, "Event lines")
-	for _, role := range []string{heldRole, unclaimedRole, unackedRole, unresponsiveRole, echoRole, invalidRole,
-		skippedRole, behindRole, twinRole, releasedRole} {
+	for _, role := range []string{heldRole, unclaimedRole, unansweredRole, unavailableRole, echoRole, invalidRole,
+		skippedRole, behindRole, twinRole} {
 		key, _ := r.process.createIssueIn(t, r.project, "Routed to "+role, "The issue routed to "+role+".")
 		r.issues[role] = key
 	}
@@ -262,55 +248,8 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 		r.issues[twinRole], fmt.Sprintf(`{"kind":"session","id":%q}`, twinClaimant)); err != nil {
 		t.Fatalf("claim the twin route's issue for %s: %v", twinClaimant, err)
 	}
-	for _, role := range []string{heldRole, unackedRole, echoRole, skippedRole, behindRole, twinRole, releasedRole} {
-		r.hold(t, role, holderOf(role))
-	}
-}
-
-const eventLinesHeartbeat = 30 * time.Second
-
-func (r *eventLinesRig) heartbeat(t *testing.T) {
-	t.Helper()
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		tick := time.NewTicker(eventLinesHeartbeat)
-		defer tick.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-tick.C:
-				r.liveMu.Lock()
-				sessions := slices.Collect(maps.Keys(r.live))
-				r.liveMu.Unlock()
-				for _, id := range sessions {
-					_ = r.sessions.Put(id, roleresolution.SessionEntry{MachineID: "event-lines", Title: id, SelfSubscribed: true})
-				}
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stop)
-		<-stopped
-	})
-}
-
-func (r *eventLinesRig) register(t *testing.T, id string) {
-	t.Helper()
-	if err := r.sessions.Put(id, roleresolution.SessionEntry{MachineID: "event-lines", Title: id, SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", id, err)
-	}
-	r.liveMu.Lock()
-	defer r.liveMu.Unlock()
-	r.live[id] = true
-}
-
-func (r *eventLinesRig) hold(t *testing.T, role, holder string) {
-	t.Helper()
-	r.register(t, holder)
-	if _, _, err := r.roles.SetRole(holder, "event-lines", role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, holder, err)
+	for _, role := range []string{heldRole, unansweredRole, echoRole, skippedRole, behindRole, twinRole} {
+		r.listener.names(role, holderOf(role))
 	}
 }
 
@@ -426,40 +365,6 @@ func (r *eventLinesRig) published(t *testing.T, eventID string) bool {
 	return published
 }
 
-func (r *eventLinesRig) uncapture(t *testing.T, role string) (forwards <-chan *natsgo.Msg, restore func()) {
-	t.Helper()
-	subject := contracts.LegacyAgentSubject(holderOf(role))
-	js := r.publisher.JS()
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
-	if err != nil {
-		t.Fatalf("read the stream's subjects: %v", err)
-	}
-	narrowed := slices.DeleteFunc(slices.Clone(info.Config.Subjects), func(stored string) bool {
-		return stored == contracts.AgentTopicPrefix+">"
-	})
-	for other := range r.issues {
-		if other != role {
-			narrowed = append(narrowed, contracts.LegacyAgentSubject(holderOf(other)))
-		}
-	}
-	before := envoybustest.SetStreamSubjects(t, js, narrowed)
-	taken := make(chan *natsgo.Msg, 8)
-	observer := testnats.Connect(t, r.server.URL())
-	sub, err := observer.ChanSubscribe(subject, taken)
-	if err != nil {
-		t.Fatalf("subscribe to %s: %v", subject, err)
-	}
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("confirm the subscription to %s: %v", subject, err)
-	}
-	restore = sync.OnceFunc(func() {
-		_ = sub.Unsubscribe()
-		envoybustest.SetStreamSubjects(t, js, before.Subjects)
-	})
-	t.Cleanup(restore)
-	return taken, restore
-}
-
 func quoteSQL(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
@@ -501,42 +406,33 @@ func number(value any) float64 {
 type eventLinesListener struct {
 	*busEnvoy
 
-	mu    sync.Mutex
-	taken map[string]bool
-	kept  map[string]bool
+	mu   sync.Mutex
+	away map[string]bool
+	lost map[string]bool
 }
 
 func newEventLinesListener(t *testing.T, natsURL string) *eventLinesListener {
 	t.Helper()
-	l := &eventLinesListener{busEnvoy: serveBusEnvoy(t, natsURL), taken: map[string]bool{}, kept: map[string]bool{}}
+	l := &eventLinesListener{
+		busEnvoy: serveBusEnvoy(t, natsURL), away: map[string]bool{}, lost: map[string]bool{},
+	}
 	l.Anyone(eventLinesSession)
 	l.Before(func(_ context.Context, call envoytest.Call) error {
-		if call.Ask != envoytest.AskResolve && call.Ask != envoytest.AskRoleSend {
-			return nil
-		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if !l.taken[call.Send.Session] {
+		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskRoleSend && l.away[call.Role] {
 			return envoytest.Unavailable("service starting")
 		}
 		return nil
 	})
-	l.AnswerPublish(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Topic string `json:"topic"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&request)
+	l.Landed(func(_ context.Context, send envoytest.Send) error {
 		l.mu.Lock()
-		kept := l.kept[request.Topic]
-		l.mu.Unlock()
-		if !kept {
-			envoytest.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "service starting"})
-			return
+		defer l.mu.Unlock()
+		if !l.lost[send.Role] {
+			return nil
 		}
-		envoytest.WriteJSON(w, http.StatusAccepted, map[string]any{
-			"event_id": "kept-envelope", "topic": request.Topic, "kept": true, "kept_reason": "unclaimed",
-			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
-		})
+		delete(l.lost, send.Role)
+		return envoytest.Unanswered("the answer to the send was lost")
 	})
 	return l
 }
@@ -548,16 +444,16 @@ func (l *eventLinesListener) names(role, holder string) {
 	l.Hold(role, holder)
 }
 
-func (l *eventLinesListener) keeps(role string) {
+func (l *eventLinesListener) isAway(role string, away bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.kept[subjectnamestest.RoleTopic(role)] = true
+	l.away[role] = away
 }
 
-func (l *eventLinesListener) takes(session string) {
+func (l *eventLinesListener) losesAnswer(role string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.taken[session] = true
+	l.lost[role] = true
 }
 
 type infoAnswers struct {

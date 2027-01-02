@@ -128,7 +128,7 @@ func NewCallerIAP(t *testing.T) *callerIAP {
 	keys := oidctest.New(t)
 	signing := oidctest.NewES256Key(t, "callers-iap-key")
 	keys.Publish(signing)
-	iap := callerIAPAt(keys() + "/keys")
+	iap := callerIAPAt(keys.URL() + "/keys")
 	iap.keys, iap.signing = keys, signing
 	return iap
 }

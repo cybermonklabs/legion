@@ -92,7 +92,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table that keeps the drafts.","links":[]}]}`}})
 	env := listener.env()
 	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = sideQuestionKillSweepInterval.String()
-	env["DISPATCH_TEST_MODEL_URL"] = stand
+	env["DISPATCH_TEST_MODEL_URL"] = stand.URL
 	options := dispatchOptions{
 		NATSURL:    listener.natsURL,
 		SigningKey: "define-side-question-kill-key",

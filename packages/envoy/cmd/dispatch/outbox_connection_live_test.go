@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -236,17 +234,6 @@ func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustes
 	return startup
 }
 
-func seedRoleHolder(t *testing.T, admin *natsgo.Conn, holder, host, role string) {
-	t.Helper()
-	sessions := roleresolutiontest.OpenSessionRegistry(t, admin)
-	if err := sessions.Put(holder, roleresolution.SessionEntry{MachineID: host, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", holder, err)
-	}
-	if _, _, err := roleresolutiontest.OpenRoleRegistry(t, admin).SetRole(holder, host, role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, holder, err)
-	}
-}
-
 type forgedWindow struct {
 	written []model.Event
 	held    *testnats.Withheld
@@ -265,17 +252,13 @@ func publishedAndNotStored(t *testing.T, database *store.Store, adminURL, issue 
 	}), stored
 }
 
-func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, database *store.Store, broker *events.Broker, start func(t *testing.T, lane string) *forger, issue string, routedAt int) forgedWindow {
+func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, database *store.Store, broker *events.Broker, start func(t *testing.T, lane string) *forger, issue string) forgedWindow {
 	t.Helper()
 	lane := issueSubjectOf(issue)
 	f := start(t, lane)
 	written := make([]model.Event, 20)
 	for i := range written {
-		actor := model.Actor{Kind: "session", ID: "outbox-writer"}
-		if i == routedAt {
-			actor = model.Actor{Kind: "user", ID: "alice"}
-		}
-		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: actor,
+		written[i] = model.Event{IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
 			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-forged-%02d", issue, i+1), IssueKey: new(issue), Body: fmt.Sprintf("%s-forged-%02d-only", issue, i+1)}}}
 	}
 	held := proxy.WithholdFrom("", fmt.Sprintf("%s-forged-%02d-only", issue, len(written)))
@@ -305,17 +288,13 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 // subscribes notifications.> and _INBOX.>, publishes a whole-batch commit answer on every reply
 // subject it has seen. The server refuses each forged answer on the batch's reply subjects, and no
 // event is counted published that the stream does not hold. Once the proxy lets the send go,
-// every event is published and the stream holds each once, in order. The tenth event, a person's
-// message on an issue routed to a role, is forwarded to the role's live holder on the same
-// connection, and answered on the outbox's inbox (natsgrant.DispatchOutboxInbox) by the stream's
-// acknowledgement of the copy it stores: the forward names its reply there, the stream holds the
-// holder's copy once under the forward's Msg-Id, and the event is published. Each row's control is
+// every event is published and the stream holds each once, in order. Each row's control is
 // a session of the same kind whose grant also publishes Dispatch's reply prefix (<prefix>.>): its
 // forged answers are taken, and the outbox counts the last event of that window published while the
 // stream does not hold its send.
 func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 	t.Parallel()
-	const machine, host, role, holder = "outbox-forged-answer", "forged-answer-host", "reviewer", "forged-answer-holder"
+	const machine, host = "outbox-forged-answer", "forged-answer-host"
 	for _, row := range []struct {
 		name    string
 		grant   func(t *testing.T, sessionID string) natsgrant.Permissions
@@ -365,20 +344,10 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 				t.Fatal(err)
 			}
 			envoybustest.SetStreamAllowsBatches(t, admin, true)
-			seedRoleHolder(t, admin, holder, host, role)
-			agent := contracts.LegacyAgentSubject(holder)
-			forwards, err := admin.SubscribeSync(agent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := admin.Flush(); err != nil {
-				t.Fatal(err)
-			}
-
 			database, broker := storetest.Open(t), events.NewBroker()
 			seedIssues(t, database,
 				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
-				`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+role+`', '{"kind":"user","id":"alice"}', 'U')`,
+				`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Issue', '{"kind":"user","id":"alice"}', 'U')`,
 				`insert into issues (key, project_key, number, title, created_by, rank) values ('T-2', 'TT', 2, 'Control issue', '{"kind":"user","id":"alice"}', 'V')`,
 			)
 			proxy := testnats.StartProxy(t, server.URL())
@@ -393,7 +362,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 				return published, published == 1
 			})
 
-			window := forgeOnALaneWindow(t, server.AdminURL, proxy, database, broker, row.forging(server.URL(), server.AdminURL, sessionSeed, forging), "T-1", 9)
+			window := forgeOnALaneWindow(t, server.AdminURL, proxy, database, broker, row.forging(server.URL(), server.AdminURL, sessionSeed, forging), "T-1")
 			if len(window.counted) != 0 {
 				t.Fatalf("events %v counted published that the stream does not hold (it holds %v): a session's forged answer reached the outbox's fast publisher before the stream's",
 					window.counted, window.stored)
@@ -410,32 +379,14 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			})
 			requireStoredOnceInOrder(t, server.AdminURL, "T-1", window.written)
 			stored := streamBySubject(t, server.AdminURL)
-			if routed := fmt.Sprint(window.written[9].ID); !slices.Equal(stored[agent], []string{routed}) {
-				t.Fatalf("%s holds %v, want event %s's role forward once", agent, stored[agent], routed)
-			}
 			if subject := issueSubjectOf("T-2"); !slices.Equal(stored[subject], []string{fmt.Sprint(earlier[0].ID)}) {
 				t.Fatalf("%s holds %v, want the earlier event %d alone", subject, stored[subject], earlier[0].ID)
 			}
-			if len(stored) != 3 {
+			if len(stored) != 2 {
 				t.Fatalf("the stream holds other subjects too: %v", stored)
 			}
-			forward, err := forwards.NextMsgWithContext(testnats.Context(t))
-			if err != nil {
-				t.Fatalf("the role forward to %s: %v", agent, err)
-			}
-			if inbox := natsgrant.DispatchOutboxInbox(machine) + "."; !strings.HasPrefix(forward.Reply, inbox) {
-				t.Fatalf("the role forward to %s is answered on %q, want under the outbox's inbox %s", agent, forward.Reply, inbox)
-			}
-			kept, err := js.GetLastMsg(testnatsstream.NotificationsStream, agent)
-			if err != nil {
-				t.Fatalf("read the holder's stored copy: %v", err)
-			}
-			if id := forward.Header.Get(natsgo.MsgIdHdr); id == "" || kept.Header.Get(natsgo.MsgIdHdr) != id {
-				t.Fatalf("the holder's stored copy carries Msg-Id %q, want the forward's %q", kept.Header.Get(natsgo.MsgIdHdr), id)
-			}
-
 			t.Run("control: a session of the same kind whose grant also publishes Dispatch's reply prefix has its forged answers taken", func(t *testing.T) {
-				taken := forgeOnALaneWindow(t, server.AdminURL, proxy, database, broker, row.forging(server.URL(), server.AdminURL, controlSeed, controlling), "T-2", -1)
+				taken := forgeOnALaneWindow(t, server.AdminURL, proxy, database, broker, row.forging(server.URL(), server.AdminURL, controlSeed, controlling), "T-2")
 				if last := taken.written[len(taken.written)-1].ID; !slices.Contains(taken.counted, last) {
 					t.Fatalf("the control window counts %v published that the stream does not hold (it holds %v), want its last event %d among them: the forged answers were not taken",
 						taken.counted, taken.stored, last)
@@ -484,21 +435,17 @@ func newestOutboxConnection(t *testing.T, server *testnats.Granted) uint64 {
 // refusal of its standing reply subscription, and only then lets the held answers go: the pass reads
 // them, each lane's first event records its subject, and no later send of either lane reaches
 // the proxy. Once the row is given back in the same life, the reply path connects again, on a
-// connection the server has not seen before the refusal, and the lanes' single publishes and the
-// role forward of the routed lane's second event are answered and stored once each, every event in
-// its order.
+// connection the server has not seen before the refusal, and the lanes' single publishes
+// are answered and stored once each, every event in its order.
 func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *testing.T) {
 	t.Parallel()
-	const machine, host, role, holder = "outbox-withdrawn-mid-scan", "withdrawn-host", "reviewer", "withdrawn-holder"
+	const machine = "outbox-withdrawn-mid-scan"
 	const marker = "withdrawn-mid-scan-marker"
 	server, seed, regrant := outboxInboxServer(t, machine, true)
-	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
-	t.Cleanup(admin.Close)
-	seedRoleHolder(t, admin, holder, host, role)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
-		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+role+`', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-1', 'TT', 1, 'Issue', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-2', 'TT', 2, 'Other issue', '{"kind":"user","id":"alice"}', 'V')`,
 	)
 	proxy := testnats.StartProxy(t, server.URL())
@@ -515,11 +462,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	written := make([]model.Event, 0, len(issues)*perLane)
 	for _, issue := range issues {
 		for i := range perLane {
-			actor := model.Actor{Kind: "session", ID: "outbox-writer"}
-			if issue == "T-1" && i == 1 {
-				actor = model.Actor{Kind: "user", ID: "alice"}
-			}
-			written = append(written, model.Event{IssueKey: new(issue), Type: "message.created", Actor: actor,
+			written = append(written, model.Event{IssueKey: new(issue), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
 				Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-withdrawn-%02d", issue, i), IssueKey: new(issue), Body: fmt.Sprintf("%s %02d %s", issue, i, marker)}}})
 		}
 	}
@@ -562,10 +505,6 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	testwait.Until(t, "every event sent", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
 	for issue, written := range committed {
 		requireStoredOnceInOrder(t, server.AdminURL, issue, written)
-	}
-	agent := contracts.LegacyAgentSubject(holder)
-	if stored := streamBySubject(t, server.AdminURL); !slices.Equal(stored[agent], []string{fmt.Sprint(committed["T-1"][1].ID)}) {
-		t.Fatalf("%s holds %v, want event %d's role forward once", agent, stored[agent], committed["T-1"][1].ID)
 	}
 }
 

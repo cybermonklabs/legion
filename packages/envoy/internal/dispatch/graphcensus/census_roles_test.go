@@ -11,45 +11,32 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // censusRoleHolder is the session that holds every role this file's outbox resolves.
 const censusRoleHolder = "ses_census_role_holder"
 
-// censusRoles is the role claim store and the session reader of this file's outbox, standing in
-// for Envoy's role and session buckets, which this package has none of: every role is claimed by
-// censusRoleHolder, a live session that subscribed itself, so a role route is forwarded to it. It
-// judges that session on the windows roles.Buckets judges one on (roles.Windows), at one moment of
-// its own, which the windows' Now answers: the holder's record is stamped at that moment too, so
-// the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
-// users take that moment once from the wall clock as they build it (newCensusRoles), and no
-// verdict compares it with another clock.
-type censusRoles struct{ roleresolution.Windows }
+type censusRoles struct{}
 
-// newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
-// moment, and the record is stamped at it.
-func newCensusRoles(at time.Time) censusRoles {
-	return censusRoles{roleresolution.Windows{Now: func() time.Time { return at }}}
+func (censusRoles) Holder(context.Context, string) (dispatchenvoy.RoleHolder, error) {
+	return dispatchenvoy.RoleHolder{SessionID: censusRoleHolder}, nil
 }
 
-func (censusRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: censusRoleHolder}, nil
+func (censusRoles) Session(_ context.Context, session string) (dispatchenvoy.Session, error) {
+	return dispatchenvoy.Session{SessionID: session, State: dispatchenvoy.StateLive}, nil
 }
 
-func (holders censusRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
-}
-
-func (censusRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+func (censusRoles) Send(_ context.Context, send rolesend.Request) rolesend.Answer {
+	return rolesend.Answer{Outcome: rolesend.Delivered, EventID: send.Envelope.EventID, Holder: censusRoleHolder}
 }
 
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
@@ -64,14 +51,6 @@ func (censusStream) Connected() bool { return true }
 func (censusStream) ConnectionChanged() <-chan struct{} { return nil }
 
 func (censusStream) PublishAsync(contracts.Envelope) <-chan error { return acknowledged() }
-
-func (censusStream) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
-	return acknowledged()
-}
-
-func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
-	return acknowledged()
-}
 
 func (censusStream) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
@@ -376,13 +355,13 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	t.Helper()
 	writes := newAddressingWrites(t)
 	commits := watchOutboxCommits(t, writes.database)
-	holders := newCensusRoles(time.Now())
+	holders := censusRoles{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: writes.database, Publisher: censusStream{}, Broker: writes.broker,
-			Listen: writes.database.Pool.Listener, RoleHolders: holders, Sessions: holders,
+			Listen: writes.database.Pool.Listener, RoleHolders: holders, Sessions: holders, RoleSender: holders,
 		}).Run(ctx)
 		close(done)
 	}()

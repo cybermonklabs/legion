@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"strings"
 	"sync"
@@ -15,11 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -46,9 +49,16 @@ type busEnvoy struct {
 	questions *natsgo.Subscription
 	stored    *natsgo.Subscription
 	asked     []sendQuestion
+
+	forwards []roleForward
 }
 
 type sendQuestion struct{ session, key string }
+
+type roleForward struct {
+	role string
+	item contracts.Envelope
+}
 
 func startBusEnvoy(t *testing.T, sessions ...envoytest.Session) *busEnvoy {
 	t.Helper()
@@ -80,6 +90,22 @@ func serveBusEnvoy(t *testing.T, natsURL string, sessions ...envoytest.Session) 
 			t.Fatalf("serve %s: %v", endpoint, err)
 		}
 	}
+	roles := b.Envoy.RoleRequests(nil)
+	for verb, answer := range map[string]func(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error){
+		native.RoleCallVerbRead: roles.Read,
+		native.RoleHoldersVerb:  roles.Holders,
+		native.RoleSendVerb: func(ctx context.Context, _ string, body []byte) (envoybus.RoleServiceAnswer, error) {
+			answer, err := roles.Request(ctx, body, nil)
+			if err == nil && len(answer.Body) != 0 {
+				err = b.forward(body, answer.Body)
+			}
+			return answer, err
+		},
+	} {
+		if _, err := conn.Subscribe(native.RoleServicePrefix+verb+".>", func(request *natsgo.Msg) { b.takeRole(answer, request) }); err != nil {
+			t.Fatalf("serve the role service's %s: %v", verb, err)
+		}
+	}
 	b.flush()
 	b.Set(sessions...)
 	b.answering.Go(b.keepRecords)
@@ -98,7 +124,7 @@ func (b *busEnvoy) keepRecords() {
 }
 
 func (b *busEnvoy) env() map[string]string {
-	return map[string]string{"ENVOY_URL": b.Envoy, sessionDeliverySetting: sessionDeliveryEnvoy, machineIDSetting: busMachine}
+	return map[string]string{machineIDSetting: busMachine}
 }
 
 // Set is envoytest's, with the presence records of sessions.
@@ -239,6 +265,95 @@ func (b *busEnvoy) take(endpoint string, request *natsgo.Msg) {
 			b.t.Errorf("answer a request to %s: %v", endpoint, err)
 		}
 	})
+}
+
+func (b *busEnvoy) takeRole(
+	ask func(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error), request *natsgo.Msg,
+) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ended {
+		return
+	}
+	b.answering.Go(func() {
+		answer, err := ask(b.lifetime, "", request.Data)
+		if err != nil {
+			if b.lifetime.Err() == nil {
+				b.t.Logf("a request to %s has no answer: %v", request.Subject, err)
+			}
+			return
+		}
+		reply := &natsgo.Msg{Data: answer.Body, Header: answer.Headers}
+		if err := request.RespondMsg(reply); err != nil && b.lifetime.Err() == nil {
+			b.t.Errorf("answer a request to %s: %v", request.Subject, err)
+		}
+	})
+}
+
+// forward stores what the role's holder gets on the holder's own subject, as a listener does.
+func (b *busEnvoy) forward(body, answer []byte) error {
+	sent, err := native.DecodeRoleSendAnswer(answer)
+	if err != nil || sent.Outcome != native.RoleSendOutcomeDelivered && sent.Outcome != native.RoleSendOutcomeStored {
+		return err
+	}
+	request, err := native.DecodeRoleSendRequest(body)
+	if err != nil {
+		return err
+	}
+	forward := roleForward{role: contracts.RoleClaimKey(request.Project, request.Role)}
+	if err := json.Unmarshal(request.Envelope, &forward.item); err != nil {
+		return err
+	}
+	b.taps.Lock()
+	b.forwards = append(b.forwards, forward)
+	b.taps.Unlock()
+	if sent.Holder == nil {
+		return nil
+	}
+	return b.conn.PublishMsg(&natsgo.Msg{
+		Subject: contracts.LegacyAgentSubject(sent.Holder.Session), Data: request.Envelope,
+		Header: natsgo.Header{natsgo.MsgIdHdr: {request.PublicationID}},
+	})
+}
+
+// Forwards is each envelope that the role service took for role.
+func (b *busEnvoy) Forwards(role string) []contracts.Envelope {
+	b.taps.Lock()
+	defer b.taps.Unlock()
+	var items []contracts.Envelope
+	for _, forward := range b.forwards {
+		if forward.role == role {
+			items = append(items, forward.item)
+		}
+	}
+	return items
+}
+
+func (b *busEnvoy) noticeThatNobodyTook(t *testing.T, role string, item contracts.Envelope) {
+	t.Helper()
+	claim, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		t.Fatalf("name the role of the notice: %v", err)
+	}
+	now := time.Now().UnixMilli()
+	if err := envoybustest.TestClient(t, b.natsURL).PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
+		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: claim.Key, Attempt: 1, DedupeKey: item.DedupeKey,
+		Sequence: 1 << 40, KeptAt: now, DroppedAt: now, FinalReason: native.RoleEndedExpired,
+	}); err != nil {
+		t.Fatalf("store the notice that nobody took the message: %v", err)
+	}
+}
+
+func rolesOf(t *testing.T, roles *envoytest.Envoy) func(*startupState) {
+	t.Helper()
+	caller, err := dispatchenvoy.NewRoleCaller(busMachine)
+	if err != nil {
+		t.Fatalf("name Dispatch as a caller of the role service: %v", err)
+	}
+	sender, holders := dispatchenvoy.NewRoleClients(caller, roles.RoleRequests(nil), clock.Real(), slog.New(slog.DiscardHandler))
+	return func(startup *startupState) {
+		startup.roleSender, startup.roleHolders, startup.envoyDirectory = sender, holders, roles.Direct()
+	}
 }
 
 func (b *busEnvoy) answer(endpoint string, raw []byte) (any, error) {

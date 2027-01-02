@@ -104,15 +104,11 @@ func (*silentRoleService) Holders(context.Context, string, []byte) (envoybus.Rol
 	return envoybus.RoleServiceAnswer{}, envoybus.ErrNobodyListens
 }
 
-// The role has a live holder in the listener's buckets, so an outbox that read it there would send.
 func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
 	t.Parallel()
 	const role = "outage-reads"
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	admin := envoybustest.Fixture(testnats.Connect(t, url))
-	t.Cleanup(admin.Close)
-	seedRoleHolder(t, admin, "ses_outage_reads", "outage-reads-host", role)
 	connected, _ := startWithOutbox(t, url)
 	awaitReplyPath(t, connected.replyPath, "the outbox's reply path confirmed", confirmedAndOpen)
 	database, broker := storetest.Open(t), events.NewBroker()

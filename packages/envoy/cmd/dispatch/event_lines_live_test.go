@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
-	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -30,7 +27,7 @@ import (
 // test's own, with a stand-in listener and a stand-in GitHub. It keeps every line Dispatch writes
 // and makes it answer a message on each of its two service durables, hand one back until the
 // head-write cap, where it keeps it for reconcile, and give another up at its first delivery; its
-// outbox works out the six of the eleven role routes it settles with no back-off or read again, each staged by a
+// outbox works out the six of the ten role routes it settles with no back-off or read again, each staged by a
 // subtest; and its held durables' first lookups, its CI notification lane's first read on the fresh
 // server and its github_rate pass's first read of ClickHouse's durable get 10014, and each read of
 // its CI copy and receipt lanes, of the durable and of the stream itself, gets 10059, the server
@@ -56,27 +53,25 @@ func TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute(t *testing.T) {
 	rig.finish(t)
 }
 
-// TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection runs two routes of
+// TestDispatchWritesOneLineForTheRouteHeldBackWhileTheRoleServiceIsAway runs the unavailable route of
 // l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
-// others: the unresponsive route, backed off until its holder comes back, and the released route,
-// whose forward was lost with its connection.
-func TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection(t *testing.T) {
+// others: its event is backed off until the role service takes its forward.
+func TestDispatchWritesOneLineForTheRouteHeldBackWhileTheRoleServiceIsAway(t *testing.T) {
 	t.Parallel()
 	rig := newEventLinesRig(t, false)
 
-	t.Run("unresponsive", rig.unresponsive)
-	t.Run("released", rig.released)
+	t.Run("unavailable", rig.unavailable)
 	rig.finish(t)
 }
 
-// TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward runs the unacknowledged
-// route of l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs
-// the others: its forward, sent again once its holder's subject is captured again.
-func TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward(t *testing.T) {
+// TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnansweredForward runs the unanswered route of
+// l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
+// others: its forward, sent again after the role service's answer to it was lost.
+func TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnansweredForward(t *testing.T) {
 	t.Parallel()
 	rig := newEventLinesRig(t, false)
 
-	t.Run("unacknowledged", rig.unacknowledged)
+	t.Run("unanswered", rig.unanswered)
 	rig.finish(t)
 }
 
@@ -161,38 +156,25 @@ func (r *eventLinesRig) plainRoute(t *testing.T, name, role string) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-func (r *eventLinesRig) unacknowledged(t *testing.T) {
-	forwards, restore := r.uncapture(t, unackedRole)
-	_, eventID := r.comment(t, r.issues[unackedRole], "For the unacknowledged route.")
-	fact := routeFact{name: "unacknowledged", role: unackedRole, eventID: eventID, actor: dispatchTestLogin}
+func (r *eventLinesRig) unanswered(t *testing.T) {
+	r.listener.losesAnswer(unansweredRole)
+	_, eventID := r.comment(t, r.issues[unansweredRole], "For the unanswered route.")
+	fact := routeFact{name: "unanswered", role: unansweredRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
-	testwait.Receive(t, "the first forward of the unacknowledged route", forwards)
-	restore()
-	r.awaitEvent(t, eventID, "published once the stream captures its holder's subject again, after a failed attempt",
-		"published_at is not null and attempt_count >= 1")
+	r.awaitEvent(t, eventID, "published once its forward is answered, after a failed attempt", "published_at is not null and attempt_count >= 1")
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-func (r *eventLinesRig) unresponsive(t *testing.T) {
-	holder := holderOf(unresponsiveRole)
-	conn := envoybustest.ConnectFixture(t, r.server.URL())
-	past := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(func() time.Time {
-		return time.Now().Add(-sessiontiming.LiveWindow - 5*time.Minute)
-	}))
-	if err := past.Put(holder, roleresolution.SessionEntry{MachineID: "event-lines", Title: holder, SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s as last seen past the live window: %v", holder, err)
-	}
-	if _, _, err := r.roles.SetRole(holder, "event-lines", unresponsiveRole, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", unresponsiveRole, holder, err)
-	}
-	_, eventID := r.comment(t, r.issues[unresponsiveRole], "For the unresponsive route.")
-	fact := routeFact{name: "unresponsive", role: unresponsiveRole, eventID: eventID, actor: dispatchTestLogin}
+func (r *eventLinesRig) unavailable(t *testing.T) {
+	r.listener.isAway(unavailableRole, true)
+	_, eventID := r.comment(t, r.issues[unavailableRole], "For the unavailable route.")
+	fact := routeFact{name: "unavailable", role: unavailableRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
-	r.awaitEvent(t, eventID, "backed off for its holder", "published_at is null and attempt_count >= 1")
-	r.requireRoleSend(t, fact, "its event is backed off for its holder")
-	r.run.mark("unresponsive back", len(r.keptLines(t)))
-	r.register(t, holder)
-	r.awaitEvent(t, eventID, "published once its holder is back", "published_at is not null")
+	r.awaitEvent(t, eventID, "backed off while the role service is away", "published_at is null and attempt_count >= 1")
+	r.requireRoleSend(t, fact, "its event is backed off while the role service is away")
+	r.run.mark("unavailable back", len(r.keptLines(t)))
+	r.listener.isAway(unavailableRole, false)
+	r.awaitEvent(t, eventID, "published once the role service is back", "published_at is not null")
 }
 
 func (r *eventLinesRig) echo(t *testing.T) {
@@ -215,13 +197,10 @@ func (r *eventLinesRig) echo(t *testing.T) {
 }
 
 func (r *eventLinesRig) skipped(t *testing.T) {
-	r.listener.names(skippedRole, holderOf(skippedRole))
-	r.listener.takes(holderOf(skippedRole))
 	r.skippedForItsMention(t, "skipped", skippedRole)
 }
 
 func (r *eventLinesRig) kept(t *testing.T) {
-	r.listener.keeps(r.keptRole)
 	r.skippedForItsMention(t, "kept", r.keptRole)
 }
 
@@ -278,21 +257,6 @@ func (r *eventLinesRig) twin(t *testing.T) {
 		t.Fatalf("event %s was published while its claimant's copy waits on the claimant's mention", eventID)
 	}
 	r.run.mark("twin waiting", r.linesBefore(t, forwarded))
-}
-
-func (r *eventLinesRig) released(t *testing.T) {
-	forwards, restore := r.uncapture(t, releasedRole)
-	_, eventID := r.comment(t, r.issues[releasedRole], "For the released route.")
-	fact := routeFact{name: "released", role: releasedRole, eventID: eventID, actor: dispatchTestLogin}
-	r.run.route(fact)
-	testwait.Receive(t, "the first forward of the released route", forwards)
-	restore()
-	if closed := r.server.DisconnectClient(t, "dispatch-outbox"); closed != 1 {
-		t.Fatalf("closed %d connections named dispatch-outbox, want the one that the outbox sends on", closed)
-	}
-	r.process.awaitLoggedLine(t, logLine("dispatch outbox: event released", "event_id", eventID))
-	r.awaitEvent(t, eventID, "published once its client reconnected, with no attempt counted", "published_at is not null and attempt_count = 0")
-	r.requireRoleSend(t, fact, "its event is published")
 }
 
 func (r *eventLinesRig) acknowledgements(t *testing.T) {
@@ -506,9 +470,9 @@ func answerNotGiven(message ackFact, outcome any) string {
 }
 
 const (
-	unresponsiveLate = "the unresponsive route has no line before its holder came back"
-	behindEarly      = "the behind route has a line while its forward is held behind its holder's mention"
-	twinLate         = "the twin route has no line at its forward, while its event waits on a mention"
+	unavailableLate = "the unavailable route has no line before the role service came back"
+	behindEarly     = "the behind route has a line while its forward is held behind its holder's mention"
+	twinLate        = "the twin route has no line at its forward, while its event waits on a mention"
 )
 
 func noRoleSendLine(fact routeFact) string {
@@ -541,9 +505,9 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 			return at, ok
 		}
 		switch name {
-		case "unresponsive":
-			if at, ok := before("unresponsive back"); ok && first >= at {
-				failures = append(failures, unresponsiveLate)
+		case "unavailable":
+			if at, ok := before("unavailable back"); ok && first >= at {
+				failures = append(failures, unavailableLate)
 			}
 		case "skipped", "kept":
 			if at, ok := before(name + " published"); ok && first >= at {
@@ -556,10 +520,6 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 		case "twin":
 			if at, ok := before("twin waiting"); ok && first >= at {
 				failures = append(failures, twinLate)
-			}
-		case "released":
-			if n := countRoleSends(lines, fact); n != 1 {
-				failures = append(failures, fmt.Sprintf("the released route has %d lines, want the one of the pass that sent it again, none for the re-read that left it released", n))
 			}
 		}
 	}
@@ -703,14 +663,14 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 			}), noLine("twin")},
 			codeControl{"the line at a re-read of the route's event after its forward", late, []string{twinLate}})
 	}
-	if first := ranOf("echo", "invalid", "skipped", "kept", "behind"); len(first) > 0 || ran("unresponsive") {
+	if first := ranOf("echo", "invalid", "skipped", "kept", "behind"); len(first) > 0 || ran("unavailable") {
 		failures := noLine(first...)
-		if ran("unresponsive") {
-			failures = append(failures, unresponsiveLate)
+		if ran("unavailable") {
+			failures = append(failures, unavailableLate)
 			queryControls = append(queryControls, everyLineCounted(lines, routes, want.sends))
 		}
 		codeControls = append(codeControls, codeControl{"the line only at a route's first forward or keep", without(func(i int, line keptLine) bool {
-			return isRoute(line, first...) || (ran("unresponsive") && isRoute(line, "unresponsive") && i < marks["unresponsive back"])
+			return isRoute(line, first...) || (ran("unavailable") && isRoute(line, "unavailable") && i < marks["unavailable back"])
 		}), failures})
 	}
 	for _, control := range codeControls {

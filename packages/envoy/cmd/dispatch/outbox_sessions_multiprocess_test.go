@@ -20,90 +20,48 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
-	writesInFlight   = 32
-	holderMachineID  = "multiprocess-sessions"
-	sessionHeartbeat = 30 * time.Second
+	writesInFlight = 32
 )
 
 type sessionRig struct {
-	natsURL  string
-	conn     *natsgo.Conn
-	roles    *roleresolutiontest.Registry
-	sessions *roleresolutiontest.SessionRegistry
-	client   *http.Client
-	writes   context.Context
+	natsURL string
+	conn    *natsgo.Conn
+	envoy   *busEnvoy
+	client  *http.Client
+	writes  context.Context
 }
 
 func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 	t.Helper()
 	conn := envoybustest.ConnectFixture(t, natsURL)
 	t.Cleanup(conn.Close)
-	roles := roleresolutiontest.OpenRoleRegistry(t, conn, roleresolutiontest.WithRequestWait(testwait.UntilGiveUp(t)))
-	sessions := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionRequestWait(testwait.UntilGiveUp(t)))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = writesInFlight
 	t.Cleanup(transport.CloseIdleConnections)
 	return &sessionRig{
-		natsURL:  natsURL,
-		conn:     conn,
-		roles:    roles,
-		sessions: sessions,
-		client:   &http.Client{Transport: transport},
-		writes:   testwait.Context(t),
+		natsURL: natsURL,
+		conn:    conn,
+		envoy:   serveBusEnvoy(t, natsURL),
+		client:  &http.Client{Transport: transport},
+		writes:  testwait.Context(t),
 	}
 }
 
 func (r *sessionRig) registerSession(t *testing.T, id string) {
 	t.Helper()
-	entry := roleresolution.SessionEntry{
-		MachineID:      holderMachineID,
-		Title:          "Multiprocess session " + id,
-		UpdatedAt:      time.Now().UnixMilli(),
-		SelfSubscribed: true,
-	}
-	if err := r.sessions.Put(id, entry); err != nil {
-		t.Fatalf("register session %s: %v", id, err)
-	}
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		heartbeat := time.NewTicker(sessionHeartbeat)
-		defer heartbeat.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-heartbeat.C:
-				entry.UpdatedAt = time.Now().UnixMilli()
-				_ = r.sessions.Put(id, entry)
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stop)
-		<-stopped
-	})
+	r.envoy.Set(envoytest.Live(id, "Multiprocess session "+id))
 }
 
 func (r *sessionRig) registerHolder(t *testing.T, role, holder string) {
 	t.Helper()
 	r.registerSession(t, holder)
-	if err := r.claimRole(role, holder); err != nil {
-		t.Fatalf("claim role %s for %s: %v", role, holder, err)
-	}
-}
-
-func (r *sessionRig) claimRole(role, holder string) error {
-	_, _, err := r.roles.SetRole(holder, holderMachineID, role, false)
-	return err
+	r.envoy.Hold(role, holder)
 }
 
 type commentWrite struct {
@@ -420,9 +378,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 		key := routedIssue(t, role)
 		first := writeComment(t, key, "Event N.")
 		waitUntil(t, outboxDeliveryWithin, "the holder taking event N", takes(leaving, first))
-		if err := rig.claimRole(role, arriving.id); err != nil {
-			t.Fatalf("move the role: %v", err)
-		}
+		rig.envoy.Hold(role, arriving.id)
 		second := writeComment(t, key, "Event N+1.")
 		waitUntil(t, outboxDeliveryWithin, "the new holder taking event N+1", takes(arriving, second))
 		if _, took := leaving.takenComments()[second]; took {
@@ -430,57 +386,6 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 		}
 		requireCommentsPublished(t, pair, leaving, first)
 		requireCommentsPublished(t, pair, arriving, second)
-	})
-
-	t.Run("the role moves while a forward of it is unacknowledged", func(t *testing.T) {
-		role := "unacknowledged-" + name
-		leaving := newTestSession(t, rig, "ses_"+name+"_stranded", contracts.LegacyAgentSubject("ses_"+name+"_stranded"))
-		arriving := newTestSession(t, rig, "ses_"+name+"_taking", contracts.LegacyAgentSubject("ses_"+name+"_taking"))
-		rig.registerHolder(t, role, leaving.id)
-		rig.registerSession(t, arriving.id)
-		key := routedIssue(t, role)
-		js, err := rig.conn.JetStream(testnats.MaxWait(t))
-		if err != nil {
-			t.Fatalf("JetStream context: %v", err)
-		}
-		head := streamHead(t, js)
-		capturing := narrowAgentCapture(t, js, arriving.id)
-		first := writeComment(t, key, "Event N.")
-		waitUntil(t, outboxDeliveryWithin, "the holder being handed the forward", takes(leaving, first))
-		forwarded := leaving.takenComments()[first]
-		row, event := forwarded.eventRow(t), forwarded.event
-		waitUntil(t, outboxDeliveryWithin, "the forward the stream did not acknowledge being counted against the event", func() bool {
-			var attempts int
-			var failure *string
-			var published *time.Time
-			if err := pair.database.Pool.QueryRow(context.Background(),
-				`select attempt_count, publish_error, published_at from event_delivery where id = $1`, row).Scan(&attempts, &failure, &published); err != nil {
-				t.Fatalf("read event %s: %v", event, err)
-			}
-			if published != nil {
-				t.Fatalf("event %s was published though the stream stored no forward of it", event)
-			}
-			return attempts > 0 && failure != nil && strings.Contains(*failure, envoybustest.ErrNotAcknowledged.Error())
-		})
-
-		if err := rig.claimRole(role, arriving.id); err != nil {
-			t.Fatalf("move the role: %v", err)
-		}
-
-		waitUntil(t, outboxDeliveryWithin, "the new holder taking the event", takes(arriving, first))
-		capturing()
-		requireCommentsPublished(t, pair, arriving, first)
-		if frames := framesOfComment(arriving, first); frames != 1 {
-			t.Errorf("the session the role moved to was handed the event %d times, want the one forward that was made once it held the role", frames)
-		}
-		if copies := storedCopiesOf(t, js, head, contracts.LegacyAgentSubject(arriving.id), event); copies != 1 {
-			t.Errorf("the stream holds %d copies of event %s on %s, want the one the new holder's consumer delivers",
-				copies, event, contracts.LegacyAgentSubject(arriving.id))
-		}
-		if copies := storedCopiesOf(t, js, head, contracts.LegacyAgentSubject(leaving.id), event); copies != 0 {
-			t.Errorf("the stream holds %d copies of event %s on %s, want none: the session the role left is delivered what its consumer holds, and nothing of this event is its to read",
-				copies, event, contracts.LegacyAgentSubject(leaving.id))
-		}
 	})
 }
 
@@ -503,46 +408,4 @@ func requireCommentsPublished(t *testing.T, pair *dispatchPair, holder *testSess
 		})
 	}
 	pair.requireRunning(t)
-}
-
-func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...string) func() {
-	t.Helper()
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
-	if err != nil {
-		t.Fatalf("read the notification stream: %v", err)
-	}
-	narrowed := slices.DeleteFunc(slices.Clone(info.Config.Subjects), func(subject string) bool {
-		return subject == contracts.AgentTopicPrefix+">"
-	})
-	for _, holder := range holders {
-		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
-	}
-	before := envoybustest.SetStreamSubjects(t, js, narrowed)
-	var restoreOnce sync.Once
-	restore := func() {
-		restoreOnce.Do(func() { envoybustest.SetStreamSubjects(t, js, before.Subjects) })
-	}
-	t.Cleanup(restore)
-	return restore
-}
-
-func framesOfComment(session *testSession, id string) int {
-	frames := 0
-	for _, frame := range session.allFrames() {
-		if frame.commentID == id {
-			frames++
-		}
-	}
-	return frames
-}
-
-func storedCopiesOf(t *testing.T, js natsgo.JetStreamContext, head uint64, subject, event string) int {
-	t.Helper()
-	copies := 0
-	for _, message := range readStreamMessagesFrom(t, js, head) {
-		if message.subject == subject && message.item.EventID == event {
-			copies++
-		}
-	}
-	return copies
 }

@@ -58,7 +58,7 @@ func TestTheSessionCopyFormIsOffUnlessOn(t *testing.T) {
 
 func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testing.T) {
 	t.Parallel()
-	const direct, holder, role = "ses_form_direct", "ses_form_holder", "form-role"
+	const direct = "ses_form_direct"
 	for _, row := range []struct{ setting, prefix string }{
 		{setting: "", prefix: "notifications.agent."},
 		{setting: "on", prefix: "notifications.dispatch.agent.TT."},
@@ -71,22 +71,18 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 			}
 			_, url := testnats.Start(t)
 			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-			admin := envoybustest.Fixture(testnats.Connect(t, url))
-			t.Cleanup(admin.Close)
-			seedRoleHolder(t, admin, holder, "form-host", role)
 			database := storetest.Open(t)
 			seedIssues(t, database,
 				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
-				`insert into issues (key, project_key, number, title, route, created_by, rank) values
-					('T-1', 'TT', 1, 'Routed to a session', 'session:`+direct+`', '{"kind":"user","id":"alice"}', 'U'),
-					('T-2', 'TT', 2, 'Routed to a role', 'role:`+role+`', '{"kind":"user","id":"alice"}', 'V')`,
+				`insert into issues (key, project_key, number, title, route, created_by, rank)
+					values ('T-1', 'TT', 1, 'Routed to a session', 'session:`+direct+`', '{"kind":"user","id":"alice"}', 'U')`,
 			)
 			ctx, cancel := context.WithCancel(t.Context())
 			serving := make(chan struct{})
 			close(serving)
 			startup := &startupState{
 				ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil),
-				boot: bootConfig{MachineID: "session-form.example", SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
+				boot: bootConfig{MachineID: boot.MachineID, RoleCaller: boot.RoleCaller, SessionCopyForm: boot.SessionCopyForm, outboxBootConfig: outboxBootConfig{OutboxLaneWindow: boot.OutboxLaneWindow}},
 				met:  metrics.New(), database: database, broker: events.NewBroker(), serving: serving, natsLog: envoybustest.Logger(t),
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}},
 			}
@@ -105,22 +101,16 @@ func TestTheStartedOutboxStoresEachSessionsCopyWhereTheSettingPlacesIt(t *testin
 				testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
 			})
 
-			written := make([]model.Event, 2)
-			for index, key := range []string{"T-1", "T-2"} {
-				written[index] = model.Event{IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: model.MessageEventPayload{Message: model.Message{ID: key + "-form", IssueKey: new(key), Body: "A message."}}}
-			}
+			written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-form", IssueKey: new("T-1"), Body: "A message."}}}}
 			appendEvents(t, database, startup.broker, written)
-			testwait.Until(t, "both events published", func() ([]int64, bool) {
+			testwait.Until(t, "the event published", func() ([]int64, bool) {
 				published := publishedOf(t, database, written)
 				return published, len(published) == len(written)
 			})
 			copies := streamBySubject(t, url)
 			maps.DeleteFunc(copies, func(subject string, _ []string) bool { return !strings.Contains(subject, ".agent.") })
-			want := map[string][]string{
-				row.prefix + direct: {fmt.Sprint(written[0].ID)},
-				row.prefix + holder: {fmt.Sprint(written[1].ID)},
-			}
+			want := map[string][]string{row.prefix + direct: {fmt.Sprint(written[0].ID)}}
 			if !reflect.DeepEqual(copies, want) {
 				t.Errorf("the stream holds the sessions' copies of events %v, want %v", copies, want)
 			}
