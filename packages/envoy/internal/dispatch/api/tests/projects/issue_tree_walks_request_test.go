@@ -271,6 +271,7 @@ func TestTheWalksOfTheIssueTreeGoThroughIssuesThatTheirReaderDoesNotSee(t *testi
 		}
 	})
 
+	storetest.HideFromRequests(t, rig.Database, "workflow_tuples", `to_id = '`+hiddenPlan+`'`)
 	limit := func() { testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", public) }
 	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
 		for _, reader := range readers {
