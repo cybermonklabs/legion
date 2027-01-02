@@ -55,6 +55,7 @@ func (w countingWriter) Write(b []byte) (int, error) {
 }
 
 func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	typed := Declare(set, boundOperation("/typed"))
 	refused := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Scope: WriteScope("refused")}})
@@ -113,6 +114,7 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 }
 
 func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	generated := Declare(set, Generated(Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	typed := Declare(set, Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/typed"}})

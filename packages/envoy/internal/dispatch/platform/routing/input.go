@@ -316,6 +316,8 @@ func (shape inputShape) requestBody(form BodyForm) (RequestBody, error) {
 	switch typ := shape.bodyType; {
 	case union && (typ == nil || typ.Kind() != reflect.Interface || len(form.Arms) == 0):
 		return body, errors.New("its body is a union, which has arms, and its input's Body holds one of them as an any")
+	case union && form.TextChecked:
+		return body, errors.New("its Body says TextChecked and is a union, whose reader refuses a text with U+0000 before the handler checks it")
 	case union:
 		return body, armsFault(form.Arms)
 	case form.Kind != BodyNone || form.Arms != nil || form.Optional:
