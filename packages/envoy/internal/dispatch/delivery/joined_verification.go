@@ -62,10 +62,10 @@ func JoinedVerificationVersionsAfter(ctx context.Context, tx pgx.Tx, issue, arti
 
 // JoinedVerificationVersions reads the approved versions of the Verification document artifact
 // that stood over a joined approval, in the order they first stood, 0 where none stood. It cuts
-// issue's events at the approval's sequence from and at each later review of artifact or change
-// of issue's parent before the final sequence final and before the first such change recorded at
-// or after mergeUpper, and reads the standing approval at each cut under the parent issue held
-// then.
+// issue's events at the approval's sequence from and at each later review of artifact, take-back of
+// an answer (which can end a review's standing) or change of issue's parent before the final
+// sequence final and before the first such change recorded at or after mergeUpper, and reads the
+// standing approval at each cut under the parent issue held then.
 func JoinedVerificationVersions(ctx context.Context, tx pgx.Tx, issue, artifact string, from, final int64, mergeUpper time.Time) ([]int, error) {
 	rows, err := tx.Query(ctx, `
 		with parents as materialized (
@@ -77,6 +77,9 @@ func JoinedVerificationVersions(ctx context.Context, tx pgx.Tx, issue, artifact 
 			from artifact_reviews r
 			join events e on e.issue_key = $2 and e.seq = r.event_seq
 			where r.artifact_id = $1 and r.event_seq > $3
+			union all
+			select w.seq, w.created_at from events w
+			where w.issue_key = $2 and w.type = 'ask.opened' and w.payload ? 'withdrawn_answer' and w.seq > $3
 			union all
 			select seq, created_at from parents where seq > $3
 		), cuts as (

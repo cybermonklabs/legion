@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -204,6 +205,46 @@ func TaskApprovalReviewChanged(ctx context.Context, tx pgx.Tx, artifact string, 
 	return AdvanceTaskApprovalBasis(ctx, tx, artifact, TaskApprovalReadinessChange{
 		Standing: standing, version: version, approved: approved,
 	})
+}
+
+// TaskApprovalReviewsWithdrawn marks for a new read the task readiness that the reviews written by the
+// answer given at answeredAt to the approval request askID decided, with the approvals Dispatch carried
+// forward from them. It reads them before the take-back's event lands, as TaskApprovalReviewChanged
+// reads before its review lands, so each still stands.
+func TaskApprovalReviewsWithdrawn(ctx context.Context, tx pgx.Tx, askID string, answeredAt time.Time) error {
+	rows, err := tx.Query(ctx, `select r.artifact_id::text, r.version, r.state from artifact_reviews r
+		where r.ask_id = $1::uuid and r.created_at = $2
+		union
+		select carry.artifact_id::text, carry.version, carry.state from artifact_reviews r
+		join artifact_reviews carry on carry.artifact_id = r.artifact_id and carry.carries_version = r.version
+			and carry.kind = r.kind and carry.actor->>'kind' = r.actor->>'kind' and carry.actor->>'id' = r.actor->>'id'
+			and carry.created_at >= r.created_at and carry.id <> r.id
+		where r.ask_id = $1::uuid and r.created_at = $2 and r.carries_version is null and r.state = 'approved'
+		order by 1, 2`, askID, answeredAt)
+	if err != nil {
+		return err
+	}
+	type withdrawn struct {
+		artifact string
+		version  int
+		state    string
+	}
+	reviews, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (withdrawn, error) {
+		var review withdrawn
+		err := row.Scan(&review.artifact, &review.version, &review.state)
+		return review, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, review := range reviews {
+		if err := AdvanceTaskApprovalBasis(ctx, tx, review.artifact, TaskApprovalReadinessChange{
+			Standing: true, version: review.version, approved: review.state != "approved",
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type TaskApprovalReadinessChange struct {

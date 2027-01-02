@@ -42,6 +42,10 @@ const currentParentSQL = reviewbasis.CurrentParentSQL
 // from reads of standing approvals after the issue moves to another parent.
 const CurrentReviewAuthoritySQL = reviewbasis.CurrentReviewAuthoritySQL
 
+// ReviewStandsSQL leaves out a review whose approver took back the answer that wrote it, or that wrote
+// the approval it carries forward (reviewbasis.ReviewStandsSQL).
+const ReviewStandsSQL = reviewbasis.ReviewStandsSQL
+
 // HistoricalDesignReviewSQL preserves a requirement to run checks once approved, even after the
 // approval can no longer authorize new work.
 const HistoricalDesignReviewSQL = `((kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
@@ -52,7 +56,7 @@ const DesignReviewAuthoritySQL = designPersonReviewSQL + " or (" + recordedParen
 
 const designPersonReviewSQL = `(
 	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
-		and state in ('approved', 'changes_requested'))`
+		and state in ('approved', 'changes_requested') and ` + ReviewStandsSQL + `)`
 
 // StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
 func StandingDesignVersionSQL(artifactID string) string {
@@ -61,7 +65,10 @@ func StandingDesignVersionSQL(artifactID string) string {
 
 // StandingDesignVersionAtSQL reads the standing approval through an owner event sequence.
 func StandingDesignVersionAtSQL(artifactID, sequence, parent string) string {
-	authority := designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and parent_issue_key = " + parent + "))"
+	person := `(
+	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+		and state in ('approved', 'changes_requested') and ` + reviewbasis.ReviewStandsThroughSQL(sequence) + `)`
+	authority := person + " or (" + recordedParentApprovalSQL + " and parent_issue_key = " + parent + "))"
 	return standingDesignVersionSQL(artifactID, "and (event_seq is null or event_seq <= "+sequence+")", authority)
 }
 
@@ -232,7 +239,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
-	where artifact_id = $1 and state = 'approved' and kind = '` + ReviewKindPerson + `'
+	where artifact_id = $1 and state = 'approved' and kind = '` + ReviewKindPerson + `' and ` + ReviewStandsSQL + `
 	order by ` + ReviewOrder + `
 	limit 1
 `

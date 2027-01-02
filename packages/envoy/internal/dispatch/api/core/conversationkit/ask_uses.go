@@ -175,6 +175,10 @@ func (s askServer) ReviewRequested(
 	return reviews, err
 }
 
+func (s askServer) ReviewWithdrawn(ctx context.Context, tx pgx.Tx, request asks.Ask, answer model.AskAnswer) error {
+	return core.TaskApprovalReviewsWithdrawn(ctx, tx, request.ID, answer.At)
+}
+
 // RequestedDocument is the document that an approval request was opened on, and the request's entry
 // for it.
 func (s *Server) RequestedDocument(ctx context.Context, q core.Queryer, request asks.Ask) (model.Artifact, model.AskApprovalDocument, error) {

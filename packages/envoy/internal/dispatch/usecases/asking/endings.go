@@ -113,7 +113,9 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	return written, nil
 }
 
-// WithdrawAnswer takes back the person's answer, or reads back the same withdrawal on a retry.
+// WithdrawAnswer takes back the person's answer, or reads back the same withdrawal on a retry. The answer
+// to an approval request is taken back as any other, by a credential that may answer one: the request
+// opens again, and the reviews that answer wrote stop standing (docs.ReviewStandsSQL).
 func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.Time, who model.Actor, read ReadBack) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
 		var written Written
@@ -126,8 +128,8 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 				return err
 			}
 			written.Ask = current.Ask
-			if current.Ask.Kind == "approval" {
-				return apicode.Refuse(apicode.AskApprovalReview, "an approval is a review of a document version")
+			if err := RefuseAnswerer(current.Ask.Kind, who, false); err != nil {
+				return err
 			}
 			if current.Ask.State == asks.StateOpen {
 				repeats, err := asks.RepeatsWithdrawal(joined, tx, askID, who, expected)
@@ -144,6 +146,11 @@ func (a *Asks) WithdrawAnswer(ctx context.Context, askID string, expected time.T
 			}
 			if model.CanonicalLogin(answer.User) != model.CanonicalLogin(who.ID) {
 				return apicode.Refuse(apicode.NotAnswerer, "only the person who gave the current answer may take it back")
+			}
+			if current.Ask.Kind == "approval" {
+				if err := a.Server.ReviewWithdrawn(joined, tx, current.Ask, *answer); err != nil {
+					return err
+				}
 			}
 			now, err := ledger.Now(joined)
 			if err != nil {

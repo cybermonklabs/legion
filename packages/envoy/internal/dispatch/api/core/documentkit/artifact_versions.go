@@ -19,7 +19,8 @@ var latestArtifactVersionsStatement = `
 		` + NewestListedVersionNumber + `
 	) newest on true
 	left join lateral (
-		select version from artifact_reviews where artifact_id = artifacts.id order by ` + docs.ReviewOrder + ` limit 1
+		select version from artifact_reviews where artifact_id = artifacts.id and ` + docs.ReviewStandsSQL + `
+		order by ` + docs.ReviewOrder + ` limit 1
 	) reviewed on artifacts.kind = 'doc'
 	join lateral (
 		select distinct number from (values (newest.number), (reviewed.version)) candidates(number)

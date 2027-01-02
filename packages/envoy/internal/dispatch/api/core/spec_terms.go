@@ -105,7 +105,7 @@ var approvedSpecTextsQuery = `
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
-				  and artifact_reviews.kind = '` + docs.ReviewKindPerson + `'
+				  and artifact_reviews.kind = '` + docs.ReviewKindPerson + `' and ` + docs.ReviewStandsSQL + `
 				order by ` + docs.ReviewOrder + `
 				limit 1
 			) latest
@@ -315,7 +315,7 @@ var definitionJoinsQuery = `
 			row_number() over (partition by artifact_id, version order by ` + docs.ReviewOrder + `) as of_version
 		from artifact_reviews
 		where artifact_id = any($1::uuid[]) and state = 'approved'
-		  and kind = '` + docs.ReviewKindPerson + `'
+		  and kind = '` + docs.ReviewKindPerson + `' and ` + docs.ReviewStandsSQL + `
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
 		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(` + versions.TextOf("v") + `, '') end,

@@ -72,6 +72,10 @@ type Server interface {
 	// that the request names.
 	ReviewRequested(ctx context.Context, tx store.Tx, ledger *docs.Ledger, request asks.Ask, answer model.AskAnswer, who model.Actor) ([]*model.Event, error)
 
+	// ReviewWithdrawn marks for a new read the task readiness that the reviews of a taken-back answer
+	// to an approval request decided, before the take-back's write phase commits.
+	ReviewWithdrawn(ctx context.Context, tx store.Tx, request asks.Ask, answer model.AskAnswer) error
+
 	// RestoreRefusal returns why a request to approve the documents may not open again with its
 	// issue, or "".
 	RestoreRefusal(ctx context.Context, tx store.Tx, askID string, documents []model.AskApprovalDocument) (string, error)

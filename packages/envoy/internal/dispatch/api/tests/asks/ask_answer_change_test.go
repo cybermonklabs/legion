@@ -385,7 +385,7 @@ func TestWithdrawAnswerRefusesOtherAnswerersAndInvalidState(t *testing.T) {
 		{"stale revision", ask.ID, "alice", oldAt, "ASK_ANSWER_CHANGED", http.StatusConflict},
 		{"already open", open.ID, "alice", currentAt, "ASK_ANSWER_CHANGED", http.StatusConflict},
 		{"resolved", resolved.ID, "alice", currentAt, "ASK_RESOLVED", http.StatusConflict},
-		{"approval", approval.ID, "alice", currentAt, "ASK_APPROVAL_REVIEW", http.StatusConflict},
+		{"open approval request", approval.ID, "alice", currentAt, "ASK_ANSWER_CHANGED", http.StatusConflict},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			body := map[string]any{"state": "open"}

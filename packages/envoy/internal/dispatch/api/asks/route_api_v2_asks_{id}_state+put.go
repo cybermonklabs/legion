@@ -26,11 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
 			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
 			issuekit.ProjectNamesDescription + issuekit.LimitedLinkMentionDescription +
-			"state: open takes back the caller's current answer and reopens the ask, which needs the person scope. " +
-			"expected_answer_at names that answer's at (absent is 400 ASK_REVISION_REQUIRED, a stale answer or an " +
-			"open ask without a matching take-back is 409 ASK_ANSWER_CHANGED, another person's answer is 403 " +
-			"NOT_ANSWERER, and an approval request is 409 ASK_APPROVAL_REVIEW). It emits ask.opened with " +
-			"withdrawn_answer. A repeat by the same person for the same answer returns 200 and writes nothing. " +
+			"state: open takes back the caller's current answer and reopens the ask, which needs the person scope, and " +
+			"the approve scope for an approval request's answer, Approve or Request changes. expected_answer_at names " +
+			"that answer's at (absent is 400 ASK_REVISION_REQUIRED, a stale answer or an open ask without a matching " +
+			"take-back is 409 ASK_ANSWER_CHANGED, and another person's answer is 403 NOT_ANSWERER). It emits " +
+			"ask.opened with withdrawn_answer. A repeat by the same person for the same answer returns 200 and writes nothing. " +
 			"state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
