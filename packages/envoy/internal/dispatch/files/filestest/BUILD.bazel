@@ -8,7 +8,10 @@ go_library(
         "s3.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/files/filestest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/files",
         "@com_github_aws_aws_sdk_go_v2//aws",

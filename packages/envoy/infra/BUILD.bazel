@@ -17,7 +17,6 @@ exports_files(
         "README.md",
     ],
     visibility = [
-        "//packages/envoy/internal/bus/kvrecords:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
@@ -67,6 +66,7 @@ sh_binary(
 with_tools_test(
     name = "plugin_schema",
     size = "small",
+    command_case = True,
     data = [
         ":pulumi-resource-envoy-infra_stamped",
         "//:bazel_pins",

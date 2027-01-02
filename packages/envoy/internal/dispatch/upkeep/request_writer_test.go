@@ -43,7 +43,7 @@ func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 	must(t, pool.QueryRow(t.Context(), `select string_agg(format('alter function %1$s security invoker reset all; grant execute on function %1$s to public', p.oid::regprocedure), '; ')
 		from pg_catalog.pg_proc p
 		where p.pronamespace = 'public'::regnamespace and p.proname ~ '^(search_upkeep|embedding_windows)_'`).Scan(&change))
-	for _, table := range []string{"search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_state", "search_upkeep_window_ages"} {
+	for _, table := range []string{"embedding_queue", "search_upkeep_marks", "search_upkeep_mark_texts", "search_upkeep_state", "search_upkeep_window_ages"} {
 		change += "; alter table " + table + " disable row level security; grant select, insert, update, delete on " + table + " to dispatch_app"
 	}
 	return change + ";"
@@ -296,8 +296,7 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	if got, want := counts(answered), counts(owners); got != want {
 		t.Errorf("the report to a request counts %v (items, current, lacking, failed), want the owner's %v", got, want)
 	}
-	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`,
-		`select count(*) from search_upkeep_marks`, `select count(*) from search_upkeep_mark_texts`, `select count(*) from search_upkeep_window_ages`} {
+	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`} {
 		t.Run("control: the request's own rights refuse "+read, func(t *testing.T) {
 			err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
 				_, err := tx.Exec(reader, read)
@@ -351,8 +350,8 @@ func TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep(t *testing.T) {
 				err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
 					return tx.QueryRow(reader, read).Scan(&count)
 				})
-				if err == nil || !strings.Contains(err.Error(), "permission denied") {
-					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want permission denied", name, table, count, err)
+				if want := "permission denied for table " + table; err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want %s", name, table, count, err, want)
 				}
 			})
 		}

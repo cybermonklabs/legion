@@ -512,9 +512,8 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 // packages/contracts, whose schema test reads it; the Legion daemon reads none of it.
 const fixturePath = "../../../../daemon/internal/intake/testdata/dispatch/server-started.json"
 
-// The envelope of announcement 7 of commit 0f1e2d3… at a fixed time, of a build that says what this
-// one says it emits (step, plan and milestone events, handoff.recorded's waits_for and
-// result.recorded's request_id, attempt_id and ran), is, field for field, the shared fixture.
+// The shared fixture is the envelope of announcement 7 of commit 0f1e2d3…
+// at a fixed time, with the events and fields this build announces.
 func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(fixturePath)

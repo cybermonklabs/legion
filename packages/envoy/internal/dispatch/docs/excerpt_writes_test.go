@@ -375,7 +375,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 	first := refs.Target{Kind: "issue", ID: "CORE-1"}
 	second := refs.Target{Kind: "issue", ID: "CORE-2"}
 	extra := refs.Target{Kind: "issue", ID: "CORE-999"}
-	unknown := refs.Target{Kind: "future-node", ID: "held-by-newer-build"}
+	unknown := refs.Target{Kind: "invented_future-node", ID: "held-by-newer-build"}
 	cut := model.GraphExcerpt{BlockID: "first-block", Text: "First cut."}
 	changed := model.GraphExcerpt{BlockID: "changed-block", Text: "Changed cut."}
 	known := map[refs.Target]model.GraphExcerpt{first: cut}
