@@ -495,30 +495,6 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	if !apitest.TaskAttemptIn(t, merged, aAttempt).Delivered {
 		t.Fatal("A did not reach the protected base while B and A's retro ran")
 	}
-	apitest.RequireRefused(t, f.Submit(t, merger, mergerBinding, mergerWorker, report.Facts{
-		Summary: "Return the delivered work", Verdict: "fail", Commit: a.head, FailedTasks: []string{"a"},
-	}), http.StatusConflict, apicode.RunReportConflict.Name())
-	mergeReport := f.ReportFor(t, merger, mergerBinding, mergerWorker, report.Facts{
-		Summary: "GitHub merged A.", Commit: a.head,
-		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: a.pull, MergeCommit: a.merge},
-	})
-	if saved := apitest.TaskAttemptIn(t, f.Workflow(t), merger).Report; saved == nil || saved.ID != mergeReport.ID ||
-		!saved.ForLaunch(f.Issue.Key, merger, 1, mergerWorker.Token) {
-		t.Fatalf("A's bound merger report is missing after the merge: %+v", saved)
-	}
-	endLaunch(merger, mergerBinding)
-
-	current = append(current,
-		map[string]any{"id": "a-late-review", "role": "reviewer", "attests": []string{"a"}},
-		map[string]any{"id": "a-test", "role": "tester", "attests": []string{"a"}})
-	selectPlan(current)
-	review, reviewBinding, reviewer := a.launch(t, f, "a-late-review", "session-a-late-review")
-	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
-	check := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
-	f.PublishAt(t, a.head, nil, check)
-	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
-	f.RequireStoredDecision(t, testReport.ID, "waiting")
-
 	requireDefectNotice := func(receipt string) {
 		t.Helper()
 		notices := taskNoticeDeliveries(t, f)
@@ -545,10 +521,25 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 		requireNextChangeRunKept(t, read, retroSlot.ID, retro, false)
 		requireDefectNotice(receipt)
 	}
-	reviewFailure := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "A's merged work has a defect", Verdict: "fail",
-		Commit: a.head, Body: "{}", FailedTasks: []string{"a"}})
-	record("the failed report after the merge", reviewFailure.ID)
-	endLaunch(review, reviewBinding)
+	mergerDefect := f.ReportFor(t, merger, mergerBinding, mergerWorker, report.Facts{
+		Summary: "A's merged work loses an error for empty input.", Verdict: "fail", Commit: a.head, FailedTasks: []string{"a"},
+	})
+	record("the merger's defect report after the merge", mergerDefect.ID)
+	if saved := apitest.TaskAttemptIn(t, f.Workflow(t), merger).Report; saved == nil || saved.ID != mergerDefect.ID ||
+		!saved.ForLaunch(f.Issue.Key, merger, 1, mergerWorker.Token) {
+		t.Fatalf("A's bound merger defect report is missing after the merge: %+v", saved)
+	}
+	endLaunch(merger, mergerBinding)
+
+	current = append(current,
+		map[string]any{"id": "a-test", "role": "tester", "attests": []string{"a"}})
+	selectPlan(current)
+	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
+	check := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	f.PublishAt(t, a.head, nil, check)
+	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
+	f.RequireStoredDecision(t, testReport.ID, "waiting")
+
 	(*apidelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
@@ -592,7 +583,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 		result.CheckVersion != 1 || result.CommitSHA != a.merge || result.Verdict != "fail" {
 		t.Fatalf("the architect's failed check did not record the deployed merge of A: %+v", result)
 	}
-	receipts := []string{reviewFailure.ID, testReport.ID, result.ID}
+	receipts := []string{mergerDefect.ID, testReport.ID, result.ID}
 	wantDefects := slices.Sorted(slices.Values(receipts))
 	requireOpenDefects := func() {
 		t.Helper()

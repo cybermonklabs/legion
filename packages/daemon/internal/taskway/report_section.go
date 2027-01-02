@@ -249,6 +249,9 @@ func (t Task) mergerForm() reportForm {
 		},
 		after: "\nTo return the work instead of merging it, where your role's text allows that, send only `summary`, `\"verdict\": \"fail\"` and `commit` with the pull request's head. " +
 			"In `summary`, name the required check that failed and each defect.\n\n" +
+			"If you found defects in the delivered work, wait until Dispatch records the merge. Then send `summary` with the defects and their evidence, `\"verdict\": \"fail\"`, " +
+			"`commit` with the merged pull request's head, and the delivered task's slug in `failed_tasks`. Omit `pull_request`. Use this as your completion report. " +
+			"Dispatch keeps the task delivered and informs the architect so the defects can be fixed in the next change.\n\n" +
 			"Dispatch takes the report of a merge only after GitHub has told it of the merge. If it has not recorded the merge yet, wait one minute in the shell and send the same report again.\n",
 	}
 }
