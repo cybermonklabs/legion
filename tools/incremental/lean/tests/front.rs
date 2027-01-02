@@ -159,18 +159,23 @@ fn a_setting_that_keeps_nothing_is_for_lake() {
 fn a_variable_that_names_this_program_names_lake_in_all_that_it_starts() {
     let pack = Pack::new("inside", r#"echo "leanplug: $INNER $OTHER"; "$INNER" env inside; exit ${ENDS:-0}"#);
     let lake = pack.0.join("shim/bin/.lake-real");
-    program(&pack.0.join("tc/bin/lake"), r#"echo "Lake: $* $INNER $OTHER ${LAKE_PACK_LAKE-no}""#);
+    program(
+        &pack.0.join("tc/bin/lake"),
+        r#"echo "Lake: $* $INNER $OTHER ${LAKE_PACK_LAKE-no} ${LAKE_USAGE_DECISIONS-no}""#,
+    );
     std::os::unix::fs::symlink("pack", pack.0.join("current")).unwrap();
     let says = |args: &[&str], ends: &str| {
         let mut command = pack.lake(args);
         command.env("INNER", pack.0.join("current/lake")).env("OTHER", "/there/lake").env("ENDS", ends);
+        // What Lake keeps is noted in this file for the build that it does itself, and for no other one.
+        command.env("LAKE_USAGE_DECISIONS", "/there/decisions");
         said(output(&mut command)).1
     };
     let (lake, other) = (lake.display(), "/there/lake");
-    let by_leanplug = format!("leanplug: {lake} {other}\nLake: env inside {lake} {other} no\n");
+    let by_leanplug = format!("leanplug: {lake} {other}\nLake: env inside {lake} {other} no no\n");
     assert_eq!(says(&["build"], "0"), by_leanplug);
-    assert_eq!(says(&["build"], "86"), format!("{by_leanplug}Lake: build {lake} {other} no\n"));
-    assert_eq!(says(&["env", "printenv"], "0"), format!("Lake: env printenv {lake} {other} no\n"));
+    assert_eq!(says(&["build"], "86"), format!("{by_leanplug}Lake: build {lake} {other} no /there/decisions\n"));
+    assert_eq!(says(&["env", "printenv"], "0"), format!("Lake: env printenv {lake} {other} no /there/decisions\n"));
 }
 
 #[test]
