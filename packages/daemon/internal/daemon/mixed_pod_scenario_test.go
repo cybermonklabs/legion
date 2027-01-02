@@ -108,7 +108,6 @@ func newMixedPodRig(t *testing.T, issues int, closes bool) *mixedPodRig {
 		if m.closes {
 			m.w.engine = workflow.New(m.w.records, workflow.Config{Project: m.w.dispatchProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			m.w.admission = admit.New(m.w.records, m.w.engine, len(m.issues), m.w.dispatchProject, quietLogger())
-			m.queue.lifecycleHandlers = admit.Handlers(m.w.records, m.w.dispatchProject, m.w.engine, m.w.admission)
 		}
 		sup := m.w.outbox.supervisor
 		registry, runs := taskway.NewRegistry(), newTaskwayRuns()
@@ -375,7 +374,9 @@ func (m *mixedPodRig) resume(issues ...string) {
 			m.reconcile("to let the agents of the issue go on")
 		}
 		architect := m.machine(m.agents[issue][0].token)
-		architect.RetryWaitingLaunch()
+		if !architect.RetryWaitingLaunch() {
+			m.t.Logf("the architect of %s has no waiting launch to retry: state %s", issue, architect.Claim().State)
+		}
 		architect.Wait()
 		m.reconcile("after the architect's retry")
 	}
@@ -434,7 +435,8 @@ func (m *mixedPodRig) resumedOnItsWork(t *testing.T, why string, since int, issu
 	for _, agent := range m.agents[issue] {
 		calls := m.resumesOf(agent.token, resumed)
 		if len(calls) != 1 {
-			t.Errorf("%s: %s resumed %d times, want once", why, agent.token, len(calls))
+			c := m.claimRow(agent.token)
+			t.Errorf("%s: %s resumed %d times, want once: it is %s with process %v", why, agent.token, len(calls), c.State, c.Locator)
 			continue
 		}
 		spec := calls[0].Spec
@@ -542,12 +544,23 @@ func (m *mixedPodRig) holdAgain(t *testing.T, issue string) {
 // and a third issue of another project is held too. Each pod reaches the limit of failures in a row before
 // any turn ends, and one failure is reported again across a restart without counting twice. No agent is
 // charged, and no agent of a held pod starts before a release, even after a restart. The retry commands of
-// the controller's notice, run as the controller and then as a person, let the issue they name, or every
-// held issue of the project, go on, and no other. Each released agent resumes once on its own task,
-// conversation, protocol and pushed revision. A later failure of one agent in a pod that answers changes
-// that agent alone.
-func TestHeldMixedPodsGoOnOnlyWhereARetryReachesAndEachAgentKeepsItsWork(t *testing.T) {
+// the controller's notice, run by the controller, let the issue they name, or every held issue of the
+// project, go on, and no other. Each released agent resumes once on its own task, conversation, protocol
+// and pushed revision.
+func TestHeldMixedPodsGoOnOnlyWhereTheControllersRetryReaches(t *testing.T) {
 	t.Parallel()
+	heldMixedPodRetries(t, "controller")
+}
+
+// The same held mixed pods as in the controller's case go on only where a person's retry reaches, with the
+// commands of the controller's notice, and a later failure of one agent in a pod that answers changes that
+// agent alone.
+func TestHeldMixedPodsGoOnOnlyWhereAPersonsRetryReaches(t *testing.T) {
+	t.Parallel()
+	heldMixedPodRetries(t, "person")
+}
+
+func heldMixedPodRetries(t *testing.T, by string) {
 	m := newMixedPodRig(t, 2, false)
 	a, b := m.issues[0], m.issues[1]
 	m.holdForeignIssue()
@@ -562,43 +575,61 @@ func TestHeldMixedPodsGoOnOnlyWhereARetryReachesAndEachAgentKeepsItsWork(t *test
 		}
 	}
 
-	step("each pod reaches the limit once per failure before any turn ends", func(t *testing.T) {
-		m.freeze(a)
-		second := m.freeze(a)
-		m.restartDaemon()
-		m.reportAgain(second)
-		if m.held(a) {
-			t.Fatalf("after two frozen pods of %s and one of them reported again across a restart the issue is held, want a pod failure counted once", a)
-		}
-		m.freeze(a)
-		for range 3 {
-			m.freeze(b)
-		}
-		for _, issue := range []string{a, b} {
-			if !m.held(issue) {
-				t.Fatalf("the pod of %s failed three times in a row, and the issue is not held", issue)
+	if by == "controller" {
+		step("each pod reaches the limit once per failure before any turn ends", func(t *testing.T) {
+			before := m.starts()
+			m.freeze(a)
+			second := m.freeze(a)
+			m.restartDaemon()
+			m.reportAgain(second)
+			if m.held(a) {
+				t.Fatalf("after two frozen pods of %s and one of them reported again across a restart the issue is held, want a pod failure counted once", a)
 			}
-			if notice := m.latestNotice(t, issue); !strings.Contains(notice, fmt.Sprintf("The pod of %s failed 3 times in a row", issue)) {
-				t.Errorf("the controller's notice of %s is %q, want the count of three failures in a row", issue, notice)
+			m.freeze(a)
+			for range 3 {
+				m.freeze(b)
 			}
-		}
-		m.lose(a)
-		m.lose(b)
-		m.budgetsKept(t, "when the pods were held", a, b)
-	})
+			for _, issue := range []string{a, b} {
+				if !m.held(issue) {
+					t.Fatalf("the pod of %s failed three times in a row, and the issue is not held", issue)
+				}
+				if notice := m.latestNotice(t, issue); !strings.Contains(notice, fmt.Sprintf("The pod of %s failed 3 times in a row", issue)) {
+					t.Errorf("the controller's notice of %s is %q, want the count of three failures in a row", issue, notice)
+				}
+			}
+			m.lose(a)
+			m.lose(b)
+			if got := m.starts(); got != before {
+				t.Fatalf("while held the runtime started %d processes in total, want the original %d", got, before)
+			}
+			m.budgetsKept(t, "when the pods were held", a, b)
+		})
 
-	step("no agent of a held pod starts even after a restart", func(t *testing.T) {
-		before := m.starts()
-		m.restartDaemon()
-		m.startsRefused(t, "after the restart", a, b)
-		m.recover(a, b)
-		if got := m.starts(); got != before {
-			t.Fatalf("while held the runtime started %d processes in total, want the original %d", got, before)
-		}
-		m.budgetsKept(t, "after the restart", a, b)
-	})
+		step("no agent of a held pod starts even after a restart", func(t *testing.T) {
+			before := m.starts()
+			m.restartDaemon()
+			m.startsRefused(t, "after the restart", a, b)
+			m.recover(a, b)
+			if got := m.starts(); got != before {
+				t.Fatalf("while held the runtime started %d processes in total, want the original %d", got, before)
+			}
+			m.budgetsKept(t, "after the restart", a, b)
+		})
+	} else {
+		step("each pod reaches the limit and holds every agent", func(t *testing.T) {
+			before := m.starts()
+			for _, issue := range []string{a, b} {
+				m.holdAgain(t, issue)
+			}
+			if got := m.starts(); got != before {
+				t.Fatalf("while held the runtime started %d processes in total, want the original %d", got, before)
+			}
+			m.budgetsKept(t, "when the pods were held", a, b)
+		})
+	}
 
 	retry, actors := m.retryActors()
+	actor := actors[slices.IndexFunc(actors, func(r retryActor) bool { return r.name == by })]
 	held := func(t *testing.T, why string, want ...string) {
 		t.Helper()
 		var got []string
@@ -611,56 +642,54 @@ func TestHeldMixedPodsGoOnOnlyWhereARetryReachesAndEachAgentKeepsItsWork(t *test
 			t.Errorf("%s: %v stay held, want %v", why, got, want)
 		}
 	}
-	for i, actor := range actors {
-		named := []string{a, b}[i]
-		other := []string{b, a}[i]
-		step("the notice's issue command as "+actor.name+" lets only its issue go on", func(t *testing.T) {
-			if i > 0 {
-				m.holdAgain(t, a)
-				m.holdAgain(t, b)
-			}
-			one, _ := retryRequestsOf(t, m.latestNotice(t, named))
-			if one.Issue != named {
-				t.Fatalf("the notice of %s names the retry of %s", named, one.Issue)
-			}
-			resumed, spawned := len(m.rt.CallsOf("Resume")), len(m.rt.CallsOf("Spawn"))
-			if got := retry(one, actor.grant()); !slices.Equal(got, []string{named}) {
-				t.Fatalf("the answer names %v, want [%s]", got, named)
-			}
-			held(t, "after the retry of one issue", other, m.foreign)
-			m.resume(a, b)
-			m.resumedOnItsWork(t, "after the retry of "+named, resumed, named)
-			m.noResumes(t, "after the retry of "+named, resumed, other)
-			if got := len(m.rt.CallsOf("Spawn")); got != spawned {
-				t.Errorf("the retry of %s made %d fresh starts, want only resumes", named, got-spawned)
-			}
-			m.settle(named)
-			for _, agent := range m.agents[named] {
+	named, other := a, b
+	if by != "controller" {
+		named, other = b, a
+	}
+	step("the notice's issue command as "+by+" lets only its issue go on", func(t *testing.T) {
+		one, _ := retryRequestsOf(t, m.latestNotice(t, named))
+		if one.Issue != named {
+			t.Fatalf("the notice of %s names the retry of %s", named, one.Issue)
+		}
+		resumed, spawned := len(m.rt.CallsOf("Resume")), len(m.rt.CallsOf("Spawn"))
+		if got := retry(one, actor.grant()); !slices.Equal(got, []string{named}) {
+			t.Fatalf("the answer names %v, want [%s]", got, named)
+		}
+		held(t, "after the retry of one issue", other, m.foreign)
+		m.resume(a, b)
+		m.resumedOnItsWork(t, "after the retry of "+named, resumed, named)
+		m.noResumes(t, "after the retry of "+named, resumed, other)
+		if got := len(m.rt.CallsOf("Spawn")); got != spawned {
+			t.Errorf("the retry of %s made %d fresh starts, want only resumes", named, got-spawned)
+		}
+		m.settle(named)
+		for _, agent := range m.agents[named] {
+			agent.saved = m.claimRow(agent.token)
+		}
+	})
+	step("the notice's project command as "+by+" lets every held issue of the project go on", func(t *testing.T) {
+		m.holdAgain(t, named)
+		_, all := retryRequestsOf(t, m.latestNotice(t, named))
+		resumed := len(m.rt.CallsOf("Resume"))
+		want := []string{a, b}
+		if got := retry(all, actor.grant()); !slices.Equal(got, want) {
+			t.Fatalf("the answer names %v, want %v", got, want)
+		}
+		held(t, "after the retry of the project", m.foreign)
+		m.resume(a, b)
+		for _, issue := range want {
+			m.resumedOnItsWork(t, "after the retry of the project", resumed, issue)
+		}
+		m.settle(a, b)
+		for _, issue := range want {
+			for _, agent := range m.agents[issue] {
 				agent.saved = m.claimRow(agent.token)
 			}
-		})
-		step("the notice's project command as "+actor.name+" lets every held issue of the project go on", func(t *testing.T) {
-			m.holdAgain(t, named)
-			_, all := retryRequestsOf(t, m.latestNotice(t, named))
-			resumed := len(m.rt.CallsOf("Resume"))
-			want := []string{a, b}
-			if got := retry(all, actor.grant()); !slices.Equal(got, want) {
-				t.Fatalf("the answer names %v, want %v", got, want)
-			}
-			held(t, "after the retry of the project", m.foreign)
-			m.resume(a, b)
-			for _, issue := range want {
-				m.resumedOnItsWork(t, "after the retry of the project", resumed, issue)
-			}
-			m.settle(a, b)
-			for _, issue := range want {
-				for _, agent := range m.agents[issue] {
-					agent.saved = m.claimRow(agent.token)
-				}
-			}
-		})
+		}
+	})
+	if by == "controller" {
+		return
 	}
-
 	step("a failure of one agent in a pod that answers changes that agent alone", func(t *testing.T) {
 		worker := m.agents[a][1]
 		machine := m.machine(worker.token)
@@ -717,7 +746,9 @@ func TestAStoppedAndAClosedMixedPodLoseTheirHoldsAndOnlyTheMoveResumesTheStopped
 		t.Fatalf("the person's stop left %s stopped by %q", stopped, by)
 	}
 	m.issue = closed
+	m.queue.lifecycleHandlers = admit.Handlers(m.w.records, m.w.dispatchProject, m.w.engine, m.w.admission)
 	m.receive(m.move("done"))
+	m.queue.lifecycleHandlers = nil
 	if m.held(closed) {
 		t.Fatalf("the person's close of %s left its pod held", closed)
 	}
@@ -794,7 +825,7 @@ func TestFreezesOfARecoveredIssueReachTheCurrentControllerOncePerInterval(t *tes
 	out := runner()
 	deliver := func(t *testing.T, want int, why string) []controllerRolePublish {
 		t.Helper()
-		outboxAt = outboxAt.Add(fault.BackoffMost + time.Second)
+		outboxAt = latest(outboxAt, m.clock.Now()).Add(fault.BackoffMost + time.Second)
 		if err := out.RunOnce(m.ctx); err != nil {
 			t.Fatal(err)
 		}

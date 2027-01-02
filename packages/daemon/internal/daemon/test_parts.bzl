@@ -140,7 +140,8 @@ _MARK_LAUNCH = [
 # shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
     "daemon_agent_failures_record_test": "TestAnIssuesAgentFailuresReachDispatchAndTheirOwnersAloneAcrossRestarts",
-    "daemon_agent_failures_retry_test": "TestHeldMixedPodsGoOnOnlyWhereARetryReachesAndEachAgentKeepsItsWork",
+    "daemon_agent_failures_controller_retry_test": "TestHeldMixedPodsGoOnOnlyWhereTheControllersRetryReaches",
+    "daemon_agent_failures_person_retry_test": "TestHeldMixedPodsGoOnOnlyWhereAPersonsRetryReaches",
     "daemon_agent_failures_stop_test": "TestAStoppedAndAClosedMixedPodLoseTheirHoldsAndOnlyTheMoveResumesTheStoppedOne",
     "daemon_agent_failures_freeze_test": "TestFreezesOfARecoveredIssueReachTheCurrentControllerOncePerInterval",
     "daemon_agents_keys_test": "TestTheAgentsOfOneIssueFollowTheirKeysAndTheArchitectAcceptsItsOwnTask",
