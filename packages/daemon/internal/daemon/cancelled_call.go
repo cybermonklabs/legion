@@ -31,28 +31,29 @@ func (t *taskwayRuns) CallLimits() shimwire.LauncherCallLimits {
 	return t.limits
 }
 
-func (t *taskwayRuns) tellsCancelledCalls(tell func(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error) {
+func (t *taskwayRuns) tellsCancelledCalls(tell func(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.tellCancelled = tell
 }
 
-func (t *taskwayRuns) cancelledCall(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
-	if end.Overdue == nil {
+func (t *taskwayRuns) cancelledCall(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
+	if ended.End.Overdue == nil {
 		return nil
 	}
 	t.mu.RLock()
 	tell := t.tellCancelled
 	t.mu.RUnlock()
 	if tell == nil {
-		return fmt.Errorf("%w: the cancelled call in turn %s of %s", errTurnEndsUnwired, end.Turn, token)
+		return fmt.Errorf("%w: the cancelled call in turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
 	}
-	return tell(ctx, token, end)
+	return tell(ctx, token, ended)
 }
 
-func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error {
+func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, claim.Token, shimwire.LauncherTurnEnded) error {
 	records := record.NewStore()
-	return func(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
+	return func(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
+		end := ended.End
 		issue, ofIssue := token.IssueKey()
 		slot, _ := token.Slot()
 		if !ofIssue || slot == claim.Agent(claim.RoleArchitect) {

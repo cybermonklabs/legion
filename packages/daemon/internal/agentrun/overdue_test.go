@@ -1,7 +1,11 @@
 package agentrun_test
 
 import (
+	"cmp"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
@@ -147,6 +152,150 @@ func TestATurnIsCancelledAtTheLimitOfItsCall(t *testing.T) {
 				r.wantNoCancel("a second before the limit")
 				pass(2 * time.Second)
 				r.wantCancelFor(call, tc.tool)
+			})
+		})
+	}
+}
+
+func TestTheEndOfACancelledTurnHasTheCallsArgumentsAndTheProcessesBeforeTheCancel(t *testing.T) {
+	t.Parallel()
+	began := time.Unix(1700000000, 0).UTC()
+	tree := journal.ProcessTree{More: 2, Processes: []journal.Process{
+		{PID: 40, Parent: 1, Command: "claude", Since: began, State: "S", CPU: time.Minute},
+		{PID: 41, Parent: 40, Command: "make deploy", Since: began, State: "D", CPU: 30 * time.Millisecond, Call: "toolu_1"},
+	}}
+	for name, tc := range map[string]struct {
+		read func(ended <-chan struct{}) (journal.ProcessTree, error)
+		late time.Duration
+		want journal.ProcessTree
+	}{
+		"the processes are read": {
+			read: func(<-chan struct{}) (journal.ProcessTree, error) { return tree, nil },
+			want: tree,
+		},
+		"the read fails": {
+			read: func(<-chan struct{}) (journal.ProcessTree, error) {
+				return journal.ProcessTree{}, errors.New("no process has the number 40")
+			},
+			want: journal.ProcessTree{Unread: "no process has the number 40"},
+		},
+		"the read does not return": {
+			read: func(ended <-chan struct{}) (journal.ProcessTree, error) {
+				<-ended
+				return tree, nil
+			},
+			late: 5 * time.Second,
+			want: journal.ProcessTree{Unread: "the launcher could not read them within 5s"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ended := make(chan struct{})
+				defer close(ended)
+				var saved string
+				var r *rig
+				r = limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() != "Do it." {
+						return agentruntest.Outcome{}
+					}
+					turn.Use("Bash", "make deploy", map[string]any{"command": "make deploy", "env": map[string]any{"A": "1 < 2"}, "timeout": 5})
+					outcome := turn.Hold()
+					data, err := os.ReadFile(filepath.Join(r.settings.Journal, "state.json"))
+					if err != nil {
+						t.Error(err)
+					}
+					saved = string(data)
+					return outcome
+				})
+				var before atomic.Int32
+				r.host.tree = func() (journal.ProcessTree, error) {
+					before.Store(int32(cancels(r)))
+					return tc.read(ended)
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Hour + tc.late + time.Second)
+				wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
+				over := r.daemon.ends()[0].Overdue
+				if over == nil || over.Tree == nil || !reflect.DeepEqual(*over.Tree, tc.want) {
+					t.Fatalf("the end of the turn names the call %+v, want it with the processes %+v", over, tc.want)
+				}
+				if want := `command="make deploy" env={"A":"1 < 2"} timeout=5`; over.Arguments != want {
+					t.Errorf("the arguments of the call are %q, want %q", over.Arguments, want)
+				}
+				if before.Load() != 0 {
+					t.Error("the processes were read after the cancel, which can end them")
+				}
+				if said := cmp.Or(tc.want.Unread, "make deploy"); !strings.Contains(saved, `"tree":{`) || !strings.Contains(saved, said) {
+					t.Errorf("when the cancel came, the journal was %s, want it to say %q of the processes", saved, said)
+				}
+			})
+		})
+	}
+}
+
+func TestACallThatEndsWhileItsProcessesAreReadIsNotCancelled(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := limited(t, begins(func(turn *agentruntest.Turn) {
+			call := turn.Use("Bash", "make", nil)
+			time.Sleep(time.Hour + time.Second)
+			turn.Answer(call)
+		}))
+		reads := 0
+		r.host.tree = func() (journal.ProcessTree, error) {
+			reads++
+			time.Sleep(3 * time.Second)
+			return journal.ProcessTree{}, nil
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour + time.Minute)
+		r.wantNoCancel("after the call ended")
+		if reads != 1 {
+			t.Errorf("the processes were read %d times, want once", reads)
+		}
+	})
+}
+
+func TestTheArgumentsOfAnOverdueCallAreShortAndHaveNoCredentialsOfAURL(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		input map[string]any
+		want  []string
+		runes int
+	}{
+		"a URL with credentials": {
+			input: map[string]any{"command": "psql postgres://user:hunter2@db/legion\n-c 'select 1'"},
+			want:  []string{`command="psql postgres://`, `-c 'select 1'"`},
+		},
+		"a long text": {
+			input: map[string]any{"content": strings.Repeat("x", 4000), "path": "notes"},
+			want:  []string{`content="xxx`, "…"}, runes: 512,
+		},
+		"no arguments": {input: map[string]any{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, begins(func(turn *agentruntest.Turn) { turn.Use("Bash", "a command", tc.input) }))
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Hour + time.Second)
+				got := r.daemon.ends()[0].Overdue.Arguments
+				for _, want := range tc.want {
+					if !strings.Contains(got, want) {
+						t.Errorf("the arguments are %q, want them to say %q", got, want)
+					}
+				}
+				if strings.Contains(got, "hunter2") || len(tc.want) == 0 && got != "" {
+					t.Errorf("the arguments are %q, want no credentials, and nothing of an empty input", got)
+				}
+				if runes := utf8.RuneCountInString(got); tc.runes != 0 && runes != tc.runes {
+					t.Errorf("the arguments have %d characters, want %d", runes, tc.runes)
+				}
 			})
 		})
 	}
