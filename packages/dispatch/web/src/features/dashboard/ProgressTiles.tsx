@@ -2,7 +2,7 @@ import { TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import type { IssueAskRow, IssueChecks, IssueCoverage, IssueDetails } from "../../api/types";
 import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
@@ -52,7 +52,7 @@ export function tileViews({
   asks: readonly IssueAskRow[] | undefined;
   coverage: IssueCoverage | undefined;
   issue: IssueDetails;
-  results: IssueCheckResults | undefined;
+  results: IssueChecks | undefined;
   viewer: string | undefined;
 }): readonly TileView[] {
   const met = metTile(issue, coverage, results);

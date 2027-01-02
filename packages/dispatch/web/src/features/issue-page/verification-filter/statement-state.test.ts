@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-
-import type { Artifact, ArtifactBlock, CheckBlock, IssueDetails } from "@legion/contracts";
+import type { Artifact, ArtifactBlock, IssueDetails } from "@legion/contracts";
+import type { CheckV2 } from "../../../api/types";
 import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";
@@ -29,13 +29,13 @@ import {
 
 function reading(
   statements: readonly TreeNode[],
-  checks: readonly CheckBlock[],
+  checks: readonly CheckV2[],
   ...loose: readonly TreeNode[]
 ): VerificationReading {
   return verificationReading({ checks, view: verificationView([...statements, ...loose]) });
 }
 
-function passing(blockId: string): CheckBlock {
+function passing(blockId: string): CheckV2 {
   return check({
     block_id: blockId,
     pass_stands: { answer: "yes" },
@@ -355,7 +355,7 @@ test("a fail at the commit the page names reads Failed whatever older pass still
   expect(read.statements.map((held) => held.state)).toEqual(["not_met"]);
 });
 
-function issueTree(checks: readonly CheckBlock[]): TreeNode {
+function issueTree(checks: readonly CheckV2[]): TreeNode {
   const document = (id: string, slug: string, name: string, primary: boolean): Artifact => ({
     created_at: "2026-11-05T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -469,7 +469,7 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
     root.children
       .find((child) => child.id === statement)
       ?.children.find((child) => child.id === checkId(blockId));
-  const bodyStates = (root: TreeNode, checks: readonly CheckBlock[]) =>
+  const bodyStates = (root: TreeNode, checks: readonly CheckV2[]) =>
     verificationReading({
       checks,
       view: presetView(root, "verification", "").root,

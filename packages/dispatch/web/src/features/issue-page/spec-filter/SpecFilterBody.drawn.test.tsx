@@ -1,10 +1,8 @@
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type {
   Actor,
-  CheckBlock,
   Decision,
   DecisionLink,
-  IssueCheckResults,
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
@@ -36,6 +34,7 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import type { CheckV2, IssueChecks } from "../../../api/types";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
@@ -151,7 +150,7 @@ interface Reads {
   readonly mockRestore: () => void;
 }
 
-function resultsOf(checks: readonly CheckBlock[]): IssueCheckResults {
+function resultsOf(checks: readonly CheckV2[]): IssueChecks {
   return { checks: [...checks], issue: KEY, verification_artifact_id: "" };
 }
 
@@ -185,7 +184,7 @@ function drawBody(
   }: {
     asks?: ReadState;
     blocks?: ReadState;
-    checks?: readonly CheckBlock[];
+    checks?: readonly CheckV2[];
     context?: Set<string>;
     counts?: BriefCounts;
     coverage?: ReadState;

@@ -92,7 +92,7 @@ import { pressChord } from "./keyboard";
 import { expect, type Request, type Route, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 
-const RESULTS_ROUTE = "**/api/v1/issues/*/results";
+const RESULTS_ROUTE = (url: URL) => /^\/api\/v2\/issues\/[^/]+\/checks$/.test(url.pathname);
 
 function recordPass(seeded: WholeIssueSeed, observed: string, screenshots?: string[]) {
   return recordCheckResult(
@@ -459,8 +459,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
 
     await page.route(RESULTS_ROUTE, async (route) => {
       const answer = await route.fetch();
-      const body: { checks?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
-      for (const check of body.checks ?? []) {
+      const body: { items?: { block_id: string; pass_stands?: unknown }[] } = await answer.json();
+      for (const check of body.items ?? []) {
         if (check.block_id === seeded.checks.passed) delete check.pass_stands;
       }
       await route.fulfill({ json: body, response: answer });
@@ -1021,7 +1021,7 @@ test("the Verification view says nothing of a check's statements before the Veri
     const readsAnswered = () =>
       Promise.all([
         answered(`/api/v1/issues/${seeded.key}/coverage`),
-        answered(`/api/v1/issues/${seeded.key}/results`),
+        answered(`/api/v2/issues/${seeded.key}/checks`),
       ]);
     const out = new Set<Request>();
     page.on("request", (request) => {

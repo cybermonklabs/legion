@@ -6,7 +6,6 @@ import type {
   Comment,
   CommentWithTrees,
   DisplayTree,
-  IssueCheckResults,
   IssueChild,
   IssueCoverage,
   IssueDecisions,
@@ -14,6 +13,7 @@ import type {
   MessageRead,
   ReferenceTarget,
 } from "@legion/contracts";
+import type { IssueChecks } from "../../api/types";
 import { storedReading } from "../decision-card/stored-reading";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
@@ -154,7 +154,7 @@ export interface IssueTreeReads {
   readonly documents?: readonly DocumentBlocks[];
   readonly issue: IssueDetails;
   readonly messages?: readonly MessageRead[];
-  readonly results?: IssueCheckResults;
+  readonly results?: IssueChecks;
   readonly targets?: readonly ReferenceTarget[];
   readonly viewer?: string;
 }

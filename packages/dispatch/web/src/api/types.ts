@@ -57,7 +57,6 @@ export type {
   BlockTypeSchema,
   ChangedReference,
   CheckBasis,
-  CheckBlock,
   CheckResult,
   ChildStatusEventPayload,
   ClaimHolderLiveness,
@@ -132,7 +131,6 @@ export type {
   Issue,
   IssueAskRow,
   IssueAskThreadRow,
-  IssueCheckResults,
   IssueChild,
   IssueClaim,
   IssueClaimEventPayload,
@@ -254,6 +252,7 @@ export type {
   BroadcastRead,
   BroadcastRecipient,
   BroadcastSummary,
+  CheckV2,
   CreateBroadcastV2Input,
   CreatedAgentToken,
   CreatePriorityInput,
@@ -283,6 +282,7 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 export type {
   DispatchUser,
+  IssueChecks,
   IssueCollaboratorLegionAgent,
   ProjectDefaultAssignee,
   ShownArtifact,

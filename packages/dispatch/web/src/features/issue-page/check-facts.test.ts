@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-
-import type { CheckBlock, CheckResult } from "@legion/contracts";
+import type { CheckResult } from "@legion/contracts";
+import type { CheckV2 } from "../../api/types";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import { nodeFactLabel, RESULT_STANDS_WORDS, STATE_LINES } from "./page-words";
 
@@ -89,7 +89,7 @@ test("a result whose session held no role draws that in words", () => {
   expect(role(recorded({ role: "", issue_key: "CORE-2" }))).toBe("no role of CORE-2");
 });
 
-function check(extra: Partial<CheckBlock> = {}): CheckBlock {
+function check(extra: Partial<CheckV2> = {}): CheckV2 {
   return {
     artifact_id: "artifact-verification",
     block_id: "c-ci",
@@ -109,7 +109,7 @@ function check(extra: Partial<CheckBlock> = {}): CheckBlock {
   };
 }
 
-function ciRead(extra: Partial<NonNullable<CheckBlock["ci"]>> = {}): NonNullable<CheckBlock["ci"]> {
+function ciRead(extra: Partial<NonNullable<CheckV2["ci"]>> = {}): NonNullable<CheckV2["ci"]> {
   return {
     case: "success",
     detail: `CI run contracts concluded success at ${RESULT_COMMIT}, the head of acme/widgets#7.`,
@@ -120,7 +120,7 @@ function ciRead(extra: Partial<NonNullable<CheckBlock["ci"]>> = {}): NonNullable
   };
 }
 
-function factsByName(block: CheckBlock): Record<string, string> {
+function factsByName(block: CheckV2): Record<string, string> {
   return Object.fromEntries(checkFacts(block).map((fact) => [fact.name, fact.value]));
 }
 

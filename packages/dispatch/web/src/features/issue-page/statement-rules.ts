@@ -1,11 +1,6 @@
-import type {
-  CheckBlock,
-  CheckResult,
-  DisplayTree,
-  IssueCoverage,
-  IssueDetails,
-} from "@legion/contracts";
+import type { CheckResult, DisplayTree, IssueCoverage, IssueDetails } from "@legion/contracts";
 import { primarySpec } from "../../api/issue-cache";
+import type { CheckV2 } from "../../api/types";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { parseNodeReference } from "../refs/routes";
 import type { CheckState, StatementState } from "./page-words";
@@ -72,9 +67,9 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
-export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "results" | "when"> & {
-  readonly pass_stands?: CheckBlock["pass_stands"];
-  readonly subject?: CheckBlock["subject"];
+export type CheckStateReads = Pick<CheckV2, "ci_unread" | "results" | "when"> & {
+  readonly pass_stands?: CheckV2["pass_stands"];
+  readonly subject?: CheckV2["subject"];
 };
 
 export interface CheckStanding {

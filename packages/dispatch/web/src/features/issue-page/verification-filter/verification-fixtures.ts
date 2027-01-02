@@ -1,4 +1,5 @@
-import type { CheckBlock, CheckResult } from "@legion/contracts";
+import type { CheckResult } from "@legion/contracts";
+import type { CheckV2 } from "../../../api/types";
 import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
@@ -31,7 +32,7 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-export function check(partial: Partial<CheckBlock> & { block_id: string }): CheckBlock {
+export function check(partial: Partial<CheckV2> & { block_id: string }): CheckV2 {
   const blockId = partial.block_id;
   return {
     artifact_id: "artifact-verification",
@@ -79,7 +80,7 @@ export function result(partial: Partial<CheckResult> & { id: string }): CheckRes
   };
 }
 
-export function checkNode(block: CheckBlock): TreeNode {
+export function checkNode(block: CheckV2): TreeNode {
   return node({
     children: (block.results ?? []).map((recorded) =>
       node({

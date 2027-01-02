@@ -1,8 +1,8 @@
 import { primarySpec } from "../../api/issue-cache";
 import type {
-  CheckBlock,
+  CheckV2,
   IssueAskRow,
-  IssueCheckResults,
+  IssueChecks,
   IssueChild,
   IssueCoverage,
   IssueDetails,
@@ -35,7 +35,7 @@ export const TILE_LIST_STEP = 20;
 export function metTile(
   issue: TileIssue,
   coverage: IssueCoverage | undefined,
-  results: IssueCheckResults | undefined
+  results: IssueChecks | undefined
 ): Tile<RequirementCoverage> {
   const statements = coverage?.requirements ?? [];
   const specSlug = primarySpec(issue)?.slug ?? "";
@@ -55,7 +55,7 @@ export function metTile(
   };
 }
 
-export function passedTile(results: IssueCheckResults | undefined): Tile<CheckBlock> {
+export function passedTile(results: IssueChecks | undefined): Tile<CheckV2> {
   const checks = results?.checks ?? [];
   const commit = namedCommit(checks);
   return {

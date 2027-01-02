@@ -1,10 +1,5 @@
-import type {
-  Actor,
-  CheckBlock,
-  DecisionEntry,
-  DisplayTree,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { Actor, DecisionEntry, DisplayTree, IssueDecisions } from "@legion/contracts";
+import type { CheckV2 } from "../../../api/types";
 import { decisionContent } from "../../decision-card/change-anchor";
 import { storedReading } from "../../decision-card/stored-reading";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
@@ -91,7 +86,7 @@ export function specDecidedBy({
   view,
 }: {
   readonly asksHeld: boolean;
-  readonly checks: readonly CheckBlock[];
+  readonly checks: readonly CheckV2[];
   readonly decisions: IssueDecisions | undefined;
   readonly lineNames: LineNames;
   readonly nodeIdOf: (reference: string) => string | undefined;

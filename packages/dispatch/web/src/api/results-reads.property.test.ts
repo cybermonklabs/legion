@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
+import type { IssueCoverage } from "@legion/contracts";
 import { metTile, passedTile, type TileIssue } from "../features/dashboard/tiles";
 import { checkStanding, namedCommit, stateAtCommit } from "../features/issue-page/statement-rules";
 import { check, result } from "../features/issue-page/verification-filter/verification-fixtures";
+import type { CheckV2, IssueChecks } from "./types";
 
 const masks = Buffer.from(
   readFileSync(new URL("./results-reads-masks.txt", import.meta.url), "utf8").trim(),
@@ -44,8 +45,8 @@ const coverage = {
   })),
 } satisfies IssueCoverage;
 
-function testStates(checks: CheckBlock[]) {
-  const answer: IssueCheckResults = { checks, issue: issue.key, verification_artifact_id: "v" };
+function testStates(checks: CheckV2[]) {
+  const answer: IssueChecks = { checks, issue: issue.key, verification_artifact_id: "v" };
   const commit = namedCommit(checks);
   const standings = checks.map(checkStanding);
   const met = metTile(issue, coverage, answer);

@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
 import { QueryObserver, type QueryObserverOptions } from "@tanstack/react-query";
 import { appQueryClient, inABrowser } from "../__tests__/app-query-client";
 import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
@@ -9,11 +8,12 @@ import { EVENT_FRESH } from "../features/refs/reference-queries";
 import { ApiError, api } from "./client";
 import { checkHistoryQuery, issueResultsQuery, standingResultsQuery } from "./queries";
 import type { DispatchQueryClient } from "./query-client";
+import type { CheckV2, IssueChecks } from "./types";
 
 const KEY = "CORE-1";
 const MINUTE_MS = 60_000;
 
-type CI = NonNullable<CheckBlock["ci"]>;
+type CI = NonNullable<CheckV2["ci"]>;
 
 function ciOf(state: CI["state"], kind: string): CI {
   return { case: kind, detail: "", line: "", run: "browser-tests", state };
@@ -30,7 +30,7 @@ const UNREAD = check({
 });
 
 interface Rig {
-  answer: () => Promise<readonly CheckBlock[]>;
+  answer: () => Promise<readonly CheckV2[]>;
   readonly client: DispatchQueryClient;
   readonly readAt: number[];
   readonly readKeys: string[];
@@ -77,7 +77,7 @@ function onAPage(
           checks: [...(await rig.answer())],
           issue,
           verification_artifact_id: "artifact-verification",
-        } satisfies IssueCheckResults;
+        } satisfies IssueChecks;
       });
       try {
         await body(rig);
@@ -164,7 +164,7 @@ test("a page that opens while an older read is out, and gets its unread answer, 
     const view = await rig.open();
     await tick(8 * MINUTE_MS);
     expect(waits(rig.readAt)).toEqual([30, 60, 120, 240]);
-    const older = Promise.withResolvers<readonly CheckBlock[]>();
+    const older = Promise.withResolvers<readonly CheckV2[]>();
     rig.answer = () => older.promise;
     void rig.client.invalidateQueries({ queryKey: ["issue", KEY, "results"] });
     view.destroy();
@@ -208,7 +208,7 @@ test("a reread that fails is followed by the next one, after a longer wait", () 
     expect(waits(rig.readAt)).toEqual([30, 60, 120]);
   }));
 
-test.each<[string, Partial<CheckBlock>, number[]]>([
+test.each<[string, Partial<CheckV2>, number[]]>([
   [
     "reads again for a check that failed at one head and has unread CI at a head it does not name",
     { ci: ciOf("fail", "failure"), ci_unread: true, pass_stands: { answer: "no" } },

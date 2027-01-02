@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { CheckBlock, IssueCheckResults } from "@legion/contracts";
+import type { IssueChecksV2 } from "@legion/contracts/dispatch-api-v2";
 import { act, type RenderResult, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { appQueryClient, inABrowser } from "../../../__tests__/app-query-client";
@@ -9,6 +9,7 @@ import { api } from "../../../api/client";
 import { legionIssueQuery } from "../../../api/legion-issue";
 import { issueResultsQuery, standingResultsQuery } from "../../../api/queries";
 import { type DispatchQueryClient, readOut } from "../../../api/query-client";
+import type { CheckV2, IssueChecks } from "../../../api/types";
 import configuredFalse from "../../dashboard/fixtures/legion-issue/configured-false.json";
 import { KEY } from "../../decision-card/decision-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
@@ -57,7 +58,7 @@ const PASSED_CI = {
   result: PASS.id,
   run: RUN,
   state: "pass",
-} satisfies NonNullable<CheckBlock["ci"]>;
+} satisfies NonNullable<CheckV2["ci"]>;
 const UNREAD_CI = {
   case: "read_failed",
   commit: COMMIT,
@@ -66,9 +67,9 @@ const UNREAD_CI = {
   repo: REPO,
   run: RUN,
   state: "unread",
-} satisfies NonNullable<CheckBlock["ci"]>;
+} satisfies NonNullable<CheckV2["ci"]>;
 
-function results(block: CheckBlock): IssueCheckResults {
+function results(block: CheckV2): IssueChecks {
   return { checks: [block], issue: KEY, verification_artifact_id: DOCUMENT.id };
 }
 
@@ -152,9 +153,16 @@ test.each([...VIEWS])(
     let answer = unread;
     let requests = 0;
     answerRequests(
-      http.get(`/api/v1/issues/${KEY}/results`, () => {
+      http.get(`/api/v2/issues/${KEY}/checks`, () => {
         requests++;
-        return Response.json(answer);
+        const { checks, ...around } = answer;
+        return Response.json({
+          ...around,
+          items: [...checks],
+          limit: 200,
+          offset: 0,
+          total: checks.length,
+        } satisfies IssueChecksV2);
       })
     );
     const stubs = stubIssueReads();
@@ -205,13 +213,13 @@ test.each([...VIEWS])(
 );
 
 interface OpenPage {
-  answer: IssueCheckResults;
+  answer: IssueChecks;
   reads: number;
 }
 
 function leftOpen(
   preset: Preset,
-  answer: IssueCheckResults,
+  answer: IssueChecks,
   body: (page: OpenPage, view: RenderResult) => Promise<void>
 ): Promise<void> {
   return inABrowser(() =>

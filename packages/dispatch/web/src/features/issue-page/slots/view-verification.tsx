@@ -1,9 +1,9 @@
-import type { CheckBlock } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import type { CheckV2 } from "../../../api/types";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
@@ -73,7 +73,7 @@ export function ViewVerificationSlot({
 }
 
 export function useVerificationReads(issueKey: string): {
-  checks: readonly CheckBlock[];
+  checks: readonly CheckV2[];
   documentId: string | undefined;
   reads: VerificationReads;
 } {

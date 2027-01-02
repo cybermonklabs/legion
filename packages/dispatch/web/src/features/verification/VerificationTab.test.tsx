@@ -11,8 +11,8 @@ import { api } from "../../api/client";
 import type {
   Artifact,
   CheckBasis,
-  CheckBlock,
   CheckResult,
+  CheckV2,
   ResultCommitStands,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -56,7 +56,7 @@ function result(overrides: Partial<CheckResult> = {}): CheckResult {
   };
 }
 
-function check(blockId: string, results: CheckResult[], overrides: Partial<CheckBlock> = {}) {
+function check(blockId: string, results: CheckResult[], overrides: Partial<CheckV2> = {}) {
   return {
     artifact_id: "artifact-1",
     block_id: blockId,
@@ -73,10 +73,10 @@ function check(blockId: string, results: CheckResult[], overrides: Partial<Check
     version: 2,
     when: "before_merge",
     ...overrides,
-  } satisfies CheckBlock;
+  } satisfies CheckV2;
 }
 
-function ciCheck(blockId: string, ci: NonNullable<CheckBlock["ci"]>, results: CheckResult[]) {
+function ciCheck(blockId: string, ci: NonNullable<CheckV2["ci"]>, results: CheckResult[]) {
   return check(blockId, results, {
     ci,
     ci_check: ci.run,
@@ -112,11 +112,7 @@ const verification: Artifact = {
   versions: [],
 };
 
-function renderTab(
-  artifact: Artifact | undefined,
-  checks: CheckBlock[],
-  history: CheckBlock[] = []
-) {
+function renderTab(artifact: Artifact | undefined, checks: CheckV2[], history: CheckV2[] = []) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
       checks: query?.check === undefined ? checks : history,
@@ -486,7 +482,12 @@ test("a check names what the server compared its results with", async () => {
       ],
     }),
     check("c-nothing", [result({ id: "result-2" })], {
-      compared_nothing: "no_pull_request_or_branch",
+      compared_nothing: "no_pull_request",
+      compared_with: [],
+      pass_stands: { answer: "no" },
+    }),
+    check("c-no-repository", [], {
+      compared_nothing: "no_repository",
       compared_with: [],
       pass_stands: { answer: "no" },
     }),
@@ -502,7 +503,8 @@ test("a check names what the server compared its results with", async () => {
     .map((row) => row.textContent);
   expect(compared[0]).toContain(`branch main, the head of pull request 7 ${commit}`);
   expect(compared[0]).toContain("Dispatch read it");
-  expect(compared[1]).toBe("This issue holds no pull request and no branch.");
+  expect(compared[1]).toBe("This issue has no pull request to compare with.");
+  expect(compared[2]).toBe("This issue resolves to no repository.");
 });
 
 test("a check no pull request applies to says why, and a scoped check names its branches", async () => {
