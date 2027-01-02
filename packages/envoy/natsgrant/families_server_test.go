@@ -49,6 +49,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.kept.for.*.role.>":                {"notifications.envoy.kept.for.5.role.example"},
 		"notifications.envoy.resume.>":                         {"notifications.envoy.resume.ses_a"},
 		"notifications.envoy.takeover.>":                       {"notifications.envoy.takeover.example"},
+		"notifications.envoy.holder.>":                         {"notifications.envoy.holder.example"},
 		"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.ses_a"},
 		"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.example"},
 		"notifications.envoy.exceptions.notifications.role.>":  {"notifications.envoy.exceptions.notifications.role.fixture.architect", "notifications.envoy.exceptions.notifications.role.FIXTURE.architect"},
@@ -332,7 +333,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	}
 	for _, name := range built[:6] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake", "notifications.legion.wake",
-			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example"} {
+			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example", "notifications.envoy.holder.example"} {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)
 		}
 	}
@@ -343,7 +344,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		},
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
 		"kind:" + natsgrant.KindRoleStorage: {
-			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
+			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice, "notifications.envoy.holder.example",
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
 			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_outcomes.example",
 		},
