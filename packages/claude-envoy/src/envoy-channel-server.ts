@@ -363,6 +363,8 @@ import {
   readAskedRole,
   readForkedFrom,
   readLeftRoles,
+  readLeftSession,
+  readLeftSessions,
   readPersistedRole,
   readSessionHandoff,
   roleStateFile,
@@ -1194,6 +1196,7 @@ export type OpenHostRecords = (input: {
 
 interface ClaudeRecordsConfig {
   readonly configDir: string
+  readonly claudeStartedAt?: number
   readonly requiresKeeper: boolean
   readonly keeper?: ClaudeKeeper
   readonly ready?: () => Promise<void>
@@ -1229,7 +1232,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly stateDirectory: string
   readonly clientInstanceID: string
   readonly handoffPid?: number
-  readonly waitsForLeftRole?: boolean
+  readonly notesEveryMove?: boolean
   readonly title?: Title
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
@@ -2484,8 +2487,8 @@ function openClaudeRecords(
       config.keeper ??
       (config.requiresKeeper ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
     const pod = launcher === undefined ? {} : { keeper: watchKeeperOwner(launcher, replaced) }
-    const { configDir } = config
-    const records = createClaudeHostRecords({ binding, configDir, steps, ...pod })
+    const { claudeStartedAt, configDir } = config
+    const records = createClaudeHostRecords({ binding, claudeStartedAt, configDir, steps, ...pod })
     const restored = await takeOverClaudeRecords({
       binding,
       records,
@@ -2559,6 +2562,8 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   startOpening: Promise<void> | undefined
   roleTransferFrom: string | undefined
   roleAwaited: AwaitedRole | undefined
+  cameFrom: string | undefined
+  resumed: string | undefined
   regained: RoleRegainHook | undefined
   roleTransferFailureReported: boolean
   registrationFailed: boolean
@@ -2610,6 +2615,8 @@ function newChannelSessionState(
     startOpening: undefined,
     roleTransferFrom: undefined,
     roleAwaited: undefined,
+    cameFrom: undefined,
+    resumed: undefined,
     regained: undefined,
     roleTransferFailureReported: false,
     registrationFailed: false,
@@ -2935,6 +2942,16 @@ function installChannelSetup<Host extends object, Mod>(
   const showStatus = (content: string, line?: StatusLine): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.status(content, line)
   const handoffFile = handoffFileOf({ options })
+  const sessionBefore = async (sessionId: string): Promise<string | undefined> => {
+    try {
+      return await readLeftSession(options.stateDirectory, sessionId)
+    } catch (error) {
+      sessionStderr(
+        `envoy-channel: could not read which session ${sessionId} replaces (${messageFor(error)}); its next start reads it again\n`,
+      )
+      return undefined
+    }
+  }
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
     const result = vars.registryWrites.then(() => write())
@@ -3039,6 +3056,7 @@ function installChannelSetup<Host extends object, Mod>(
     tellAnswer,
     showStatus,
     handoffFile,
+    sessionBefore,
     serialized,
     shutdownSettleMs,
     deregister,
@@ -4168,11 +4186,12 @@ function installRecordRestore(
             later.replaced(reason),
           ),
         }
-  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> => {
-    const open = [...recordRuntimes].find(
+  const openRuntimeOf = (sessionId: string): ClaudeRecordRuntime | undefined =>
+    [...recordRuntimes].find(
       (runtime) => runtime.binding.sessionId === sessionId && !runtime.isClosed(),
     )
-    if (open !== undefined || options.hostRecords === undefined) return open
+  const closedRecordOf = async (sessionId: string) => {
+    if (options.hostRecords === undefined) return undefined
     const { file, openRecords } = recordsOf(options.hostRecords, sessionId)
     if (!existsSync(file)) return undefined
     const binding = { sessionId, journalId: sessionId }
@@ -4182,6 +4201,27 @@ function installRecordRestore(
       steps: recordSteps,
     })
     return found.kind === "found" ? { binding, records: found.value.records } : undefined
+  }
+  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> =>
+    openRuntimeOf(sessionId) ?? (await closedRecordOf(sessionId))
+  const takeCardsOfLeft = async (to: ClaudeRecordRuntime): Promise<void> => {
+    if (options.notesEveryMove === true || vars.cameFrom === undefined) return
+    const left = await readLeftSessions(options.stateDirectory, to.binding.sessionId)
+    for (const sessionId of [...left].reverse()) {
+      const open = openRuntimeOf(sessionId)
+      if (open !== undefined) {
+        await moveOwedCards(open, to)
+        continue
+      }
+      const record = await closedRecordOf(sessionId)
+      if (record === undefined) continue
+      const from = createClaudeRecordRuntime(record)
+      try {
+        await moveOwedCards(from, to)
+      } finally {
+        await from.close()
+      }
+    }
   }
   const followRecords = (
     active: ClaudeRecordRuntime,
@@ -4363,15 +4403,17 @@ function installRecordRestore(
     await restoreTurns()
     const { cleared } = vars
     vars.cleared = undefined
-    if (cleared !== undefined) {
+    if (cleared !== undefined || (left === undefined && vars.cameFrom !== undefined)) {
       const { recordDelivery } = vars
-      const moving = moveOwedCards(cleared.records, active)
+      const moving = (
+        cleared === undefined ? takeCardsOfLeft(active) : moveOwedCards(cleared.records, active)
+      )
         .catch((error: unknown) =>
           sessionStderr(
             `envoy-channel: could not take the open cards of the cleared session along; they show when it is resumed - ${messageFor(error)}\n`,
           ),
         )
-        .finally(cleared.moved)
+        .finally(cleared?.moved)
       const isLate = await Promise.race([
         moving.then(() => false),
         delay(CLEARED_CARDS_MS, true, { ref: false }),
@@ -4583,7 +4625,6 @@ function installRoleRecord(
 ) {
   const { identity, serialized, sessionStderr, showNotice, followedTopics, deregister } = scope
   const { registry, registryOrNone: roles } = scope
-  const leftRoleHandoff = options.waitsForLeftRole === true ? scope.handoffFile : undefined
   const writeRoleRecord = async (file: string, record: AskedRole): Promise<void> => {
     if (vars.shuttingDown) return
     await (options.writePersistedRole ?? writePersistedRole)(file, record)
@@ -4604,7 +4645,7 @@ function installRoleRecord(
 
   let leftRole: string | undefined
   const awaitsRole = (role: string): boolean => {
-    if (leftRoleHandoff === undefined) return false
+    if (vars.cameFrom === undefined) return false
     const from = vars.roleTransferFrom ?? identity.id
     return sameRole(role, leftRole) || (from !== identity.id && sameRole(role, vars.heldRole))
   }
@@ -4619,8 +4660,11 @@ function installRoleRecord(
       registry()?.giveUpClaim?.(role)
     }
     vars.roleAwaited = undefined
-    if (leftRoleHandoff === undefined) return
-    await dropRoleRecord(leftSessionFile(leftRoleHandoff, identity.id))
+    if (vars.cameFrom === undefined) return
+    vars.cameFrom = undefined
+    const note = leftSessionFile(options.stateDirectory, identity.id)
+    if (vars.native === undefined) await dropRoleRecord(note)
+    else void vars.native.namesLeft(identity.id).then(() => dropRoleRecord(note))
   }
 
   const ownRecord = (role: string): RoleRecord => ({
@@ -5072,7 +5116,7 @@ function installRoleRecord(
     }
     const sessionID = identity.id
     const isNative = vars.native?.stands() === true
-    const isLeft = leftRoleHandoff !== undefined && persisted.session_id !== sessionID
+    const isLeft = vars.cameFrom !== undefined && persisted.session_id !== sessionID
     if (isLeft) leftRole = persisted.role
     const claim = await claimHeldRole(persisted.role, persisted)
     if (vars.shuttingDown) return "pending"
@@ -5094,8 +5138,8 @@ function installRoleRecord(
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
     holdRole({ identity, vars, followedTopics, role: persisted.role })
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
-    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     await writeRoleRecord(currentFile, ownRecord(persisted.role))
+    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     return "settled"
   }
 
@@ -5166,20 +5210,19 @@ function installRoleRecord(
     let thread: string | undefined = left
     while (thread !== undefined && !threads.includes(thread)) {
       threads.push(thread)
-      if (leftRoleHandoff === undefined || (await hasRoleRecord(thread))) break
-      thread = await readSessionHandoff(leftSessionFile(leftRoleHandoff, thread))
+      if (vars.cameFrom === undefined || (await hasRoleRecord(thread))) break
+      thread = await readLeftSession(options.stateDirectory, thread)
     }
     return threads
   }
 
   const leftSession = async (): Promise<string | undefined> => {
-    if (leftRoleHandoff === undefined) return undefined
+    const { cameFrom: left } = vars
+    if (left === undefined) return undefined
     if (vars.heldRole !== undefined) {
       await endRoleWait()
       return undefined
     }
-    const left = await readSessionHandoff(leftSessionFile(leftRoleHandoff, identity.id))
-    if (left === undefined) return undefined
     const { hostRecords } = options
     if (hostRecords !== undefined && "leaves" in hostRecords) {
       for (const thread of await threadsLeft(left)) {
@@ -5260,6 +5303,7 @@ function installSessionAdoption(
     userTopics,
     retireRecords,
     handoffFile,
+    sessionBefore,
     deregister,
     restoreTurns,
     closingRelays,
@@ -5282,6 +5326,8 @@ function installSessionAdoption(
     }
     const isEnded =
       native !== undefined && (await options.native?.startsNew?.(previous, next)) === true
+    const isResumed = vars.sessionEnd !== undefined && vars.sessionEnd !== "clear"
+    const cameFrom = isResumed ? undefined : await sessionBefore(next)
     const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
@@ -5329,7 +5375,9 @@ function installSessionAdoption(
       vars.removals = undefined
     }
     const moved = Promise.withResolvers<void>()
-    const isCleared = vars.sessionEnd === "clear"
+    const isCleared =
+      vars.sessionEnd === "clear" || (options.notesEveryMove !== true && cameFrom === previous)
+    vars.resumed = isResumed ? next : undefined
     if (!isCleared) {
       vars.cleared?.moved()
       vars.cleared = undefined
@@ -5339,6 +5387,7 @@ function installSessionAdoption(
     } else moved.resolve()
     vars.sessionEnd = undefined
     identity.set(next)
+    vars.cameFrom = cameFrom
     inboundOutage.sessionChanged()
     noteRoleTransfer({ vars, previous })
     vars.shortRegistryKeys = undefined
@@ -5546,6 +5595,8 @@ function nativeChannelHost(
       log,
     }),
     recordOf: native.recordOf ?? scope.recordOf,
+    left: async (sessionID) =>
+      vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
     async openRelay(runtime, link) {
       await vars.replayWriters.get(link.sessionId)?.idle()
       const view = await runtime.read()
@@ -5665,6 +5716,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     turnStopLifetime,
     turnStop,
     handoffFile,
+    sessionBefore,
     serialized,
     shutdownSettleMs,
     deregister,
@@ -5826,6 +5878,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
 
   followedTopics.follow(vars.directSubject)
   await restoreTurns()
+  vars.cameFrom = handoffFile === undefined ? undefined : await sessionBefore(identity.id)
   vars.startOpening = openDelivery()
   await vars.startOpening.catch(() => undefined)
   if (!areInterestsAdopted) {
@@ -6603,6 +6656,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       "envoy-channel: the Legion bridge is older than this plugin and confirms no message\n",
     )
   }
+  const claudeStartedAt = processStartedAt(process.ppid, Date.now())
   const hostRecords = sessionHostRecords({
     served: identity.id,
     transcript: claudeRuntimeId,
@@ -6826,7 +6880,9 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           identity,
           connection,
           notifier,
-          ...(hostRecords === undefined ? {} : { hostRecords }),
+          ...(hostRecords === undefined
+            ? {}
+            : { hostRecords: { ...hostRecords, claudeStartedAt } }),
           askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
           clockOffset: () => serverClock.offset(),
           claudeStop: {
@@ -6889,7 +6945,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
-          startedAt: processStartedAt(process.ppid, Date.now()),
+          startedAt: claudeStartedAt,
           ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
           transcript: {
             configDir,
