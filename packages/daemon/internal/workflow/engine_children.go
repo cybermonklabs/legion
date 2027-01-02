@@ -255,7 +255,7 @@ func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.I
 		return nil, nil
 	}
 	if child != nil && (!child.Behind(fact.Seq) ||
-		(claim.IsTreeRoot(child.Key, child.Tree) && (!fact.HandedOver || !child.Readmittable())) ||
+		claim.IsTreeRoot(child.Key, child.Tree) ||
 		(!claim.IsTreeRoot(child.Key, child.Tree) && child.Phase != phase.Done)) {
 		return nil, nil
 	}
