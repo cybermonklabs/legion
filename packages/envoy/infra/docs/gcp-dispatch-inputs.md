@@ -1222,7 +1222,8 @@ on any change of it and never updates it in place, because Kubernetes refuses a 
 pod template.
 
 After you restore the database from a backup, run the step again before Dispatch serves.
-An apply that changes nothing of the Job runs no step, so name the Job: `pulumi stack --show-urns` prints the URN of `migrate-<hostname>`, and `pulumi up --replace <URN of the Job>` replaces it and then updates the app's Deployments.
+An apply that changes nothing of the Job runs no step, so name the Job: `pulumi stack --show-urns` prints the URN of `migrate-<hostname>`, and `pulumi up --replace <URN of the Job>` replaces it.
+That apply restarts no Deployment that it does not change otherwise.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
 Dispatch applies and whose views it reads. It is an object of three required fields and an

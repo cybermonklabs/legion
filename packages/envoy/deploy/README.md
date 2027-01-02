@@ -56,6 +56,7 @@ docker compose -f compose/dispatch.compose.yml up -d
 At each start, Dispatch's container first runs `envoy-dispatch migrate` of its image, and then the server.
 If that command fails, the container ends with its error and Docker starts it again; until it has ended, nothing answers `/healthz`.
 A stop during that command reaches it: it cancels the statement that it runs, the container ends with status 143 and no server starts, and the next start runs the command again.
+The build of a search index is the exception: PostgreSQL goes on with it after the stop.
 A container that gets a subcommand runs that alone: `docker compose -f compose/dispatch.compose.yml run --rm dispatch config check` migrates nothing.
 An image without the `migrate` command ends with exit status 2 under this compose file: start it with the compose file of its own release.
 

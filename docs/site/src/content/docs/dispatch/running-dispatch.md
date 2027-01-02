@@ -2011,6 +2011,7 @@ Dispatch applies migrations and the other work of a release in `envoy-dispatch m
 `gcp:Dispatch` runs it as a Job before it changes the servers, unless its `migrateStep` is `false`.
 In `aws:Dispatch` and the two Compose files, the server's container runs it and then starts the server.
 A stop during the step reaches it there: the step cancels the statement that it runs, no server starts, and the next start runs the step again.
+The build of a search index is the exception: PostgreSQL goes on with it after the stop.
 In any other deployment, run it with the new image and the same database, dashboard
 files and configuration that its servers will use:
 
