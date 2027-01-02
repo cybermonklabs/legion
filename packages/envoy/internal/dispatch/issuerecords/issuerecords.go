@@ -161,12 +161,6 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Type, line.Payload) {
 				continue
 			}
-			if slices.Contains(pullRequestEventTypes, line.Type) && !visible.seesPullRequest(line.Payload) {
-				if !contracts.DispatchPullRequestEvent(line.Type) {
-					continue
-				}
-				line.Payload = json.RawMessage(`{}`)
-			}
 			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
 			}

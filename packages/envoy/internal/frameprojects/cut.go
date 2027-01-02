@@ -174,9 +174,6 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 			return nil, ErrDispatchProjectUnread
 		}
 	}
-	if contracts.DispatchPullRequestEvent(kind) && len(payload) != 0 && !reader.seesUnplaced() {
-		projected = json.RawMessage(`{}`)
-	}
 	if projected != nil {
 		event["payload"] = projected
 	}

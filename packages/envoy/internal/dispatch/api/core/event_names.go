@@ -124,10 +124,6 @@ func SessionsNamedIn(cuts []EventCut) ([]string, error) {
 
 func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
-	if contracts.DispatchPullRequestEvent(kind) && !names.PullRequests[cut.pullRequest()] {
-		cut.event.Payload = json.RawMessage(`{}`)
-		return nil
-	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesCited := func(reference contracts.DispatchReference) bool {
 		id, _ := citedItem(reference)
