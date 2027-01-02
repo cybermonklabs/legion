@@ -10,6 +10,7 @@ const OLDER_NAMES: readonly GraphEdgeKind[] = [
   "blocked_by",
   "attached_to",
   "depends_on",
+  "answers",
 ];
 
 const STRUCTURAL_KINDS: readonly GraphEdgeKind[] = [
@@ -17,7 +18,6 @@ const STRUCTURAL_KINDS: readonly GraphEdgeKind[] = [
   "anchored_to",
   "owned_by",
   "replies_to",
-  "answers",
   "followed_by",
   "part_of",
   "needs",
