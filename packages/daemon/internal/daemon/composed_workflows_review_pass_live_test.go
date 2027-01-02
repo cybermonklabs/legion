@@ -354,6 +354,7 @@ func composedReviewRecipients(t *testing.T, r composedFailedReview) {
 		architect.requireQuiet(t)
 	})
 	row("inactive-branch-holder-reaches-tree-architect", func(t *testing.T) {
+		branch.stopRenewing()
 		branch.awaitHolder(t, role, session, "unresponsive")
 		architect.claim(t, architectRole)
 		review := composedPersonReview(r.pull.head, "COMMENTED", 820)
@@ -460,12 +461,21 @@ func requireComposedForeignReviewRefusal(t *testing.T, r composedFailedReview, p
 	composedReviewPhase(t, "foreign-review-retained-without-event", 0)
 }
 
+// composedReviewLiveWindow is the listener's session live window in the review recipient rows.
+const composedReviewLiveWindow = 6 * time.Second
+
+// composedReviewRenewal is how often a review mailbox renews its registration. A running session
+// renews every 90 s of its 300 s live window (SESSION_HEARTBEAT_MS and SESSION_LIVE_WINDOW_MS in
+// packages/contracts), and a mailbox renews at that share of composedReviewLiveWindow.
+const composedReviewRenewal = composedReviewLiveWindow * 90 / 300
+
 type composedReviewMailbox struct {
-	listener *idleRigListener
-	session  string
-	streamID string
-	inbox    <-chan *nats.Msg
-	consumer jetstream.Consumer
+	listener     *idleRigListener
+	session      string
+	streamID     string
+	inbox        <-chan *nats.Msg
+	consumer     jetstream.Consumer
+	stopRenewing func()
 }
 
 func registerComposedReviewMailbox(t *testing.T, r composedFailedReview, session string) composedReviewMailbox {
@@ -493,17 +503,19 @@ func registerComposedReviewMailbox(t *testing.T, r composedFailedReview, session
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	status, body := listener.call("/v1/interests/subscribe", map[string]any{
+	registration := map[string]any{
 		"session_id": session, "title": "Review recipient", "host": "127.0.0.1", "topics": []string{},
 		"self_subscribed": true, "capabilities": []string{"prompt_async"},
 		"delivery": map[string]any{"consumer": true, "epoch": uuid.NewString()},
-	})
-	var registration listenerwire.SubscribeResponse
-	if status != http.StatusOK || json.Unmarshal([]byte(body), &registration) != nil ||
-		registration.Delivery == nil || registration.Delivery.Mode != idleRigDeliveryConsumer ||
-		registration.Delivery.Subject != idleRigDeliverSubjectPrefix+session || registration.Delivery.StreamID == "" {
+	}
+	status, body := listener.call("/v1/interests/subscribe", registration)
+	var registered listenerwire.SubscribeResponse
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &registered) != nil ||
+		registered.Delivery == nil || registered.Delivery.Mode != idleRigDeliveryConsumer ||
+		registered.Delivery.Subject != idleRigDeliverSubjectPrefix+session || registered.Delivery.StreamID == "" {
 		t.Fatalf("register the review recipient's relay: HTTP %d %s", status, body)
 	}
+	stopRenewing := renewComposedReviewMailbox(t, listener, registration, registered.Delivery.StreamID)
 	stream, err := workflowJetStream(t, r.fixture.board.natsURL).Stream(t.Context(), statesNotificationStream)
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +538,63 @@ func registerComposedReviewMailbox(t *testing.T, r composedFailedReview, session
 	if err != nil {
 		t.Fatal(err)
 	}
-	return composedReviewMailbox{listener: listener, session: session, streamID: registration.Delivery.StreamID, inbox: inbox, consumer: c}
+	return composedReviewMailbox{listener: listener, session: session, streamID: registered.Delivery.StreamID, inbox: inbox, consumer: c,
+		stopRenewing: stopRenewing}
+}
+
+func renewComposedReviewMailbox(t *testing.T, listener *idleRigListener, registration map[string]any, streamID string) func() {
+	t.Helper()
+	encoded, err := json.Marshal(registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renew := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), composedReviewLiveWindow)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, listener.url+"/v1/interests/subscribe", bytes.NewReader(encoded))
+		if err != nil {
+			return err
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+listener.bearer)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+		if err != nil {
+			return err
+		}
+		var renewed listenerwire.SubscribeResponse
+		if response.StatusCode != http.StatusOK || json.Unmarshal(body, &renewed) != nil ||
+			renewed.Delivery == nil || renewed.Delivery.StreamID != streamID {
+			return fmt.Errorf("HTTP %d %s", response.StatusCode, body)
+		}
+		return nil
+	}
+	stop, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		ticker := time.NewTicker(composedReviewRenewal)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+			}
+			if err := renew(); err != nil {
+				t.Errorf("renew review recipient %s's registration as a running session does: %v", registration["session_id"], err)
+			}
+		}
+	}()
+	stopRenewing := sync.OnceFunc(func() {
+		close(stop)
+		<-ended
+	})
+	t.Cleanup(stopRenewing)
+	return stopRenewing
 }
 
 func (m composedReviewMailbox) claim(t *testing.T, role string) {
@@ -1322,7 +1390,8 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	var listenerEnv []string
 	var reviewTransport *composedReviewTransport
 	if name == "review-pass-first" {
-		listenerEnv = []string{"ENVOY_GITHUB_BODIES=on", "ENVOY_API_TOKEN=" + composedReviewListenerToken, "ENVOY_SESSION_LIVE_WINDOW=6s"}
+		listenerEnv = []string{"ENVOY_GITHUB_BODIES=on", "ENVOY_API_TOKEN=" + composedReviewListenerToken,
+			"ENVOY_SESSION_LIVE_WINDOW=" + composedReviewLiveWindow.String()}
 	}
 	listener := f.deliveryListener(listenerEnv...)
 	if name == "review-pass-first" {
