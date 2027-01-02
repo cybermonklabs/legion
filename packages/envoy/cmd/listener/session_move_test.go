@@ -65,6 +65,23 @@ func (r *moveReads) RequestWithContext(ctx context.Context, subject string, data
 	return answer, err
 }
 
+func (r *moveReads) answerAgainSlowly() {
+	var held atomic.Bool
+	wait := func(ctx context.Context) {
+		if held.Swap(true) {
+			return
+		}
+		slow := time.NewTimer(300 * time.Millisecond)
+		defer slow.Stop()
+		select {
+		case <-slow.C:
+		case <-ctx.Done():
+		}
+	}
+	r.wait.Store(&wait)
+	r.fail.Store(false)
+}
+
 func (r *moveReads) holdUntil(released <-chan struct{}) {
 	wait := func(ctx context.Context) {
 		select {
@@ -470,7 +487,7 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	records.reads.fail.Store(true)
 	requireRefused("a new socket of a session that moves, while the records cannot be read")
 	rig.openWith(t, stays, "access-token-of-"+stays).stillOpen(10*relaySocketTestCheck, "a session that stays, while the records cannot be read")
-	records.reads.fail.Store(false)
+	records.reads.answerAgainSlowly()
 
 	records.put(t, moves, moveEnded(native.SideLegacy, true))
 	records.awaitReadAsOld(t, moves)
@@ -770,7 +787,7 @@ func TestALossOfMessagesIsRepairedOnceTheSideIsKnownAgain(t *testing.T) {
 				t.Fatalf("the relay restarted %d times while its restart can repair nothing", len(lines))
 			}
 
-			records.reads.fail.Store(false)
+			records.reads.answerAgainSlowly()
 			records.awaitReadAsOld(t, session)
 			clk.askAgain(t)
 			requireFrames(t, standIn.receive(t, len(handled)), handled...)
@@ -914,7 +931,7 @@ func TestAConsumerThatFollowsMoreServesWhileTheSideIsNotKnown(t *testing.T) {
 	if !slices.Contains(filter(), otherTopic) {
 		t.Fatalf("the filter is %v, want the one that stood, with %s", filter(), otherTopic)
 	}
-	records.reads.fail.Store(false)
+	records.reads.answerAgainSlowly()
 	records.awaitReadAsOld(t, session)
 	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	if !slices.Equal(filter(), asked) {
