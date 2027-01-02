@@ -441,6 +441,24 @@ func TestTheListenersWordThatASessionIsElsewhereBringsANewToken(t *testing.T) {
 	})
 }
 
+func TestTheProbeReportsAFailedPathRefreshEvenWithALiveToken(t *testing.T) {
+	t.Parallel()
+	withNative(t, func(r *nativeRig) {
+		r.broker.says(http.StatusOK, legacyPath())
+		if _, err := r.client.Token(t.Context()); err != nil {
+			t.Fatalf("trade for a live listener token: %v", err)
+		}
+		r.broker.says(http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
+		r.probe.native.asksForItsPath(t.Context())
+		if got := r.broker.trades(); got != 2 {
+			t.Errorf("broker received %d trades, want the initial trade and the path refresh", got)
+		}
+		if got := r.logs.Lines("the broker has not said which path the third session is on"); got == "" {
+			t.Errorf("the refused refresh did not log a warning:\n%s", r.logs.String())
+		}
+	})
+}
+
 // A wake of the client reaches one loop that waits for a new token, and here that is the keeper of the
 // listener's connection.
 func TestTheListenersWordReachesTheSessionBesideTheKeeperOfItsConnection(t *testing.T) {
