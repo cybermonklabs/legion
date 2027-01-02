@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -154,6 +156,24 @@ func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
 	}
 }
 
+// answerRoleHolder answers each read of a role's holder in the place of the role service.
+func answerRoleHolder(t *testing.T, admin *natsgo.Conn, boot bootConfig, session, process string) {
+	t.Helper()
+	reads, err := bus.RoleReadEndpoint(boot.RoleCaller.Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 1, Holder: &native.RoleLeaseHolder{
+		Session: session, ClientInstanceID: process, HolderState: native.HolderLive,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Subscribe(reads, func(asked *natsgo.Msg) { _ = asked.Respond(lease) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The listener's session bucket is opened with no record in it, since a read of a missing bucket fails
 // where this one says that it holds no such session.
 func TestAFeedGoesOnceToAControllerThatTheListenersStoreDoesNotHold(t *testing.T) {
@@ -174,19 +194,7 @@ func TestAFeedGoesOnceToAControllerThatTheListenersStoreDoesNotHold(t *testing.T
 	boot := resolveWith(t, map[string]string{
 		sessionDeliverySetting: sessionDeliveryEnvoy, roleDeliverySetting: roleDeliveryService, machineIDSetting: "dispatch", "DISPATCH_ROLES": "worker",
 	})
-	reads, err := bus.RoleReadEndpoint(boot.RoleCaller.Subject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 1, Holder: &native.RoleLeaseHolder{
-		Session: controller, ClientInstanceID: process, HolderState: native.HolderLive,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Subscribe(reads, func(asked *natsgo.Msg) { _ = asked.Respond(lease) }); err != nil {
-		t.Fatal(err)
-	}
+	answerRoleHolder(t, admin, boot, controller, process)
 	sends := make(chan native.RoleSendRequest, 8)
 	envoybustest.ServeRoleSends(t, admin, func(_ context.Context, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
 		sends <- request
@@ -213,6 +221,48 @@ func TestAFeedGoesOnceToAControllerThatTheListenersStoreDoesNotHold(t *testing.T
 	}
 	if sent := <-sends; sent.Role != role || sent.Project != "TT" || sent.DeliveryMode != native.RoleDeliveryConnectedOnly {
 		t.Errorf("the feed went to role %q of project %q as %q, want %q of TT as %q", sent.Role, sent.Project, sent.DeliveryMode, role, native.RoleDeliveryConnectedOnly)
+	}
+}
+
+// The holder has no presence and the read service no record. A reader without the setting would take the holder for
+// stopped, while the other one says that nobody can tell.
+func TestBothReadersOfARolesHolderGetTheNativeFollowersSetting(t *testing.T) {
+	t.Parallel()
+	const role, holder, process = "native-reviewer", "ses_native_holder", "native-holder-process"
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	admin := envoybustest.Fixture(testnats.Connect(t, url))
+	t.Cleanup(admin.Close)
+	testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	boot := resolveWith(t, map[string]string{
+		sessionDeliverySetting: sessionDeliveryEnvoy, roleDeliverySetting: roleDeliveryService, nativeFollowersSetting: "on",
+		machineIDSetting: "dispatch", "DISPATCH_ROLES": "worker",
+	})
+	answerRoleHolder(t, admin, boot, holder, process)
+	endpoint, err := native.DispatchEndpointSubject(native.DispatchEndpointSendsResolve, bus.ListenerSpelling(boot.MachineID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Subscribe(endpoint, func(asked *natsgo.Msg) {
+		answer, _ := json.Marshal(listenerwire.SendsResolveAnswer{
+			RequestID: listenerwire.ReadDispatchRequestNames(asked.Data).RequestID, Outcome: listenerwire.DispatchOutcomeSession,
+			Session: &listenerwire.ResolvedSession{SessionID: holder, State: listenerwire.ResolvedUnknown, Capabilities: []string{}},
+		})
+		_ = asked.Respond(answer)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	state, _ := startWithOutboxAs(t, boot, clock.Real(), url)
+
+	if found, err := state.envoyDirectory(dispatchenvoy.New("")).Role(testwait.Context(t), role); !errors.Is(err, dispatchenvoy.ErrAbsenceUnknown) {
+		t.Errorf("the API reads the holder as %q (%v), want %q", found.State, err, dispatchenvoy.ErrAbsenceUnknown)
+	}
+	if _, err := state.holderSessions.HolderProcess(testwait.Context(t), holder, process); !errors.Is(err, dispatchenvoy.ErrAbsenceUnknown) {
+		t.Errorf("the outbox reads the holder with %v, want %q", err, dispatchenvoy.ErrAbsenceUnknown)
 	}
 }
 
