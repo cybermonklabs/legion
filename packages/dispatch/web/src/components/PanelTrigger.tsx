@@ -1,4 +1,4 @@
-import { PaletteScope, ToolbarButton, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { PaletteScope, TextButton, ToolbarButton, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { textPrimaryOnCanvas } from "../theme/shell-classes";
 import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
@@ -48,11 +49,26 @@ export interface ItemAppearance {
   readonly kind: "item";
 }
 
-export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
+interface TextAppearance {
+  readonly kind: "text";
+  readonly strong?: string;
+}
+
+export type PanelTriggerAppearance =
+  | BarAppearance
+  | ClassAppearance
+  | ItemAppearance
+  | TextAppearance;
 
 export type PanelTriggerFace =
   | { readonly appearance?: BarAppearance; readonly count?: number; readonly label: string }
-  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined };
+  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined }
+  | {
+      readonly appearance: TextAppearance;
+      readonly ariaDisabled?: never;
+      readonly count?: undefined;
+      readonly label: string;
+    };
 
 export interface PanelTriggerOptions {
   readonly actionName?: string;
@@ -154,6 +170,15 @@ export function PanelTrigger({
     <>
       {Item !== undefined ? (
         <Item {...shared}>{label}</Item>
+      ) : appearance?.kind === "text" ? (
+        <TextButton {...shared} title={tooltip ?? title} tone="inherit" wrap>
+          <span className="block min-w-0 truncate underline decoration-dotted underline-offset-2 any-pointer-coarse:h-11 any-pointer-coarse:pt-2">
+            {appearance.strong === undefined ? null : (
+              <strong className={textPrimaryOnCanvas}>{appearance.strong} </strong>
+            )}
+            {label}
+          </span>
+        </TextButton>
       ) : bar === undefined ? (
         // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own; the design package has no part with that look
         <button
