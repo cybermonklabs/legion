@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	wire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,23 +24,16 @@ import (
 )
 
 // RebuildFrom is where the text of a rebuilt document came from.
-type RebuildFrom string
+type RebuildFrom = wire.RebuildFrom
 
 const (
-	FromStoredUpdates RebuildFrom = "stored_updates"
-	FromSavedVersion  RebuildFrom = "saved_version"
-	FromMarkdown      RebuildFrom = "markdown"
+	FromStoredUpdates = wire.FromStoredUpdates
+	FromSavedVersion  = wire.FromSavedVersion
+	FromMarkdown      = wire.FromMarkdown
 )
 
-type RebuildReport struct {
-	Head               int64       `json:"head"`
-	RemovedCheckpoints int64       `json:"removed_checkpoints"`
-	RemovedSnapshots   int64       `json:"removed_snapshots"`
-	RemovedUpdates     int64       `json:"removed_updates"`
-	Source             RebuildFrom `json:"source" enum:"stored_updates,saved_version,markdown"`
-	SourceVersion      int         `json:"source_version"`
-	ValidationError    string      `json:"validation_error"`
-}
+// RebuildReport says what a rebuild removed and where its text came from.
+type RebuildReport = wire.ArtifactRebuildReport
 
 // RebuildDocument reads the count of deletes the caller made supplied markdown at from
 // precondition (model.EditPrecondition.DeleteCount), and refuses supplied markdown made at
