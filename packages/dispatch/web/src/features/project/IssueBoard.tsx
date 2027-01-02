@@ -36,7 +36,7 @@ import {
 import { ControlRow } from "../../components/list/ControlRow";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
+import { WINDOW_ROW_ATTRIBUTE } from "../../components/window-row";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";

@@ -72,11 +72,21 @@ For a benchmark part such as `pmdoc_bench_test`, `test.xml` can list benchmarks 
 ## Slow test cases
 
 After the tests, `ci` runs the comparison base's `bazel/slow_tests.py` on the collected reports.
-It refuses a test case over 60 seconds that the tested tree's `bazel/slow-tests.tsv` does not allow, also when the result came from the cache.
+A case's limit is its row in `bazel/slow-tests.tsv`, or 60 seconds when no row applies.
+The case cap that a Go or Bun test action selects can lower that limit, never raise it.
+A Playwright try's limit is the lower of its row and the effective timeout of that try.
 A command case, the one case of a command report (a `command` suite that holds one `command` case, as a command-result writer writes it), with no row may take up to the `legion.command-deadline` its report records, where that is over 60 seconds.
-If a target passed and its report is missing, is unreadable or holds no case, the step judges the time of the whole attempt.
-If Bazel failed the target, the step names such a report and does not judge it.
-This step fails the job on its own, and does not change the result of `Build and test`.
+A row decides a command case, whatever deadline its report records.
+These checks apply to cached reports too.
+The step reports a passing attempt as unreadable when its report is missing, malformed, or contains no runner cases.
+CI keeps native Go case files beside the corresponding XML.
+A Go case's time is its native case file's seconds, less the time it waited for a slot that other tests share.
+Without a case file for it, the step uses the Go XML time, or the longest case of its suite when `test.log` is missing or holds the Go runner's own framed `=== PAUSE` line for the test, and names a missing log.
+A missing or malformed case file gives a warning, and the XML time stays.
+Bazel's own placeholder report counts only when the attempt's complete `go-cases.jsonl` timed a case, or when the action declares the native Go case adapter and a native case file at the top of the attempt's `casecap` outputs timed a case; every such file of a passed attempt must be complete.
+The step also reads each native Go case file, `go-<n>.jsonl`, that Bazel lists among an attempt's outputs, in a Bun action as in a Go one.
+For an unreadable failed attempt in a failed target, it names the attempt and leaves its timing unjudged.
+The timing step can fail the job independently of `Build and test`.
 
 ## Failed targets and interruptions
 

@@ -78,6 +78,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change of the first part of a split Go test between the names `<name>` and `<name>_shard_1` needs none of these steps: the selector takes either name for the same test.
   `EXACT_TESTS` names the tests that must keep their name.
 
+- A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules, or that hold a test database to them: `blockwire:blockwire_test`, `graphstore:graphstore_kinds_test`, `store:store_table_classes_test`, `store/storetest:storetest_kinds_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
+  A change to the generated declaration of a command of `dispatch`, `packages/envoy/internal/dispatch/toolspec/dispatch_tool_<name>_generated.go`, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the commands that have none.
+
 - The selector takes a package of `dispatch/internal`, the Go module that Dispatch's packages move to, for the package of the same path below `packages/envoy/internal/dispatch`.
   So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
   A change in `packages/envoy` outside `packages/envoy/infra`, or in `dispatch/internal`, runs the vets of both modules where both exist, since each imports packages of the other.
