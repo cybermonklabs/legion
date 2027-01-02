@@ -115,7 +115,7 @@ var routesStatusRoutes = []routesStatusRoute{
 
 const (
 	routesStatusRefusal = "only a person or the project's controller"
-	routesLanes         = 6
+	routesLanes         = 10
 )
 
 func (s *boundariesRun) routes(t *testing.T) {
