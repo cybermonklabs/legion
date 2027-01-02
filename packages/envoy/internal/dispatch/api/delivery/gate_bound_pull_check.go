@@ -53,42 +53,44 @@ func (g *GateReader) returnBoundPullChecks(ctx context.Context, issue string) (h
 		return false, nil
 	}
 	for _, c := range checks {
-		attempt := c.selectedCheck(w)
-		if attempt == nil {
-			continue
+		for _, slot := range w.Tasks {
+			attempt, from := c.selectedCheck(w, slot.Key)
+			if attempt == nil {
+				continue
+			}
+			ordinary, unknown, err := g.ordinaryBoundPullCheck(ctx, c, from)
+			if err != nil {
+				return held, err
+			}
+			held = held || unknown
+			if !ordinary {
+				continue
+			}
+			moved, err := g.staleBoundPullCheck(ctx, issue, c, w.Plan, attempt, from)
+			if err != nil {
+				return held, err
+			}
+			held = held || moved
 		}
-		ordinary, unknown, err := g.ordinaryBoundPullCheck(ctx, c, attempt.Report.Commit)
-		if err != nil {
-			return held, err
-		}
-		held = held || unknown
-		if !ordinary {
-			continue
-		}
-		moved, err := g.staleBoundPullCheck(ctx, issue, c, w.Plan, attempt)
-		if err != nil {
-			return held, err
-		}
-		held = held || moved
 	}
 	return held, nil
 }
 
-func (c boundPullCheck) selectedCheck(w *workflowstore.TaskWorkflow) *workflowstore.TaskAttempt {
+func (c boundPullCheck) selectedCheck(w *workflowstore.TaskWorkflow, key string) (*workflowstore.TaskAttempt, string) {
 	pull := w.Pull(c.pull.Repository, c.pull.Number)
 	if pull == nil || pull.State != "open" || pull.Head != c.head || !commitid.Valid(c.head) ||
 		pull.RepositoryID != c.pull.RepositoryID || pull.PullID != c.pull.PullID {
-		return nil
+		return nil, ""
 	}
 	if producer := w.MergeProducer(c.pull.Repository, c.pull.Number); producer != nil && !w.ProducerFreePullCheck(producer) {
-		return nil
+		return nil, ""
 	}
-	attempt := w.BoundPullChecker(c.task, pull)
+	attempt, from := w.BoundPullChecker(key, c.task, pull)
 	if attempt == nil || !attempt.PassStands || attempt.Delivered || attempt.Report == nil ||
-		attempt.Decision != report.TaskPass || !commitid.Valid(attempt.Report.Commit) || attempt.Report.Commit == c.head {
-		return nil
+		attempt.Decision != report.TaskPass || !commitid.Valid(from) || from == c.head {
+		return nil, ""
 	}
-	return attempt
+	return attempt, from
 }
 
 func (g *GateReader) ordinaryBoundPullCheck(ctx context.Context, c boundPullCheck, from string) (ordinary, unknown bool, err error) {
@@ -122,7 +124,7 @@ func (g *GateReader) ordinaryBoundPullCheck(ctx context.Context, c boundPullChec
 }
 
 func (g *GateReader) staleBoundPullCheck(ctx context.Context, issue string, c boundPullCheck, plan *workflowstore.Plan,
-	prior *workflowstore.TaskAttempt) (moved bool, err error) {
+	prior *workflowstore.TaskAttempt, priorHead string) (moved bool, err error) {
 	tx, err := g.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{c.pull}); err != nil {
 			return err
@@ -153,11 +155,11 @@ func (g *GateReader) staleBoundPullCheck(ctx context.Context, issue string, c bo
 	if !workflowstore.SameSelectedTaskPlan(w.Plan, plan) {
 		return true, nil
 	}
-	current := c.selectedCheck(w)
+	current, from := c.selectedCheck(w, prior.TaskKey)
 	if current == nil {
 		return false, nil
 	}
-	if current.ID != prior.ID || current.Report.ID != prior.Report.ID || current.Report.Commit != prior.Report.Commit {
+	if current.ID != prior.ID || current.Report.ID != prior.Report.ID || current.Report.Commit != prior.Report.Commit || from != priorHead {
 		return true, nil
 	}
 	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale'

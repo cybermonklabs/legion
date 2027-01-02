@@ -1194,16 +1194,18 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 73
 	const first, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
-	for _, origin := range []string{"opening", "imported", "link_only"} {
+	for _, origin := range []string{"opening", "opening_shared_binding", "imported", "link_only"} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
+			sharedBinding := origin == "opening_shared_binding"
+			isOpening := origin == "opening" || sharedBinding
 			rig := testserver.NewTaskWorkflowRig(t)
 			project := core.LegionProjectOfForTest(rig.Issue.Key)
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 			repositoryID, pullID := apitest.TestPullIDs(repo, number)
-			if origin == "opening" {
+			if isOpening {
 				api.ServerDepsForTest(rig.Served).MergeWindowRepos = []string{repo}
 				apitest.SeedExec(t, rig.Database, "register the opening pull's repository and required check", `
 					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -1235,7 +1237,7 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/commits/"+first+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
 				core.WriteJSON(w, http.StatusOK, []any{})
 			})
-			if origin == "opening" {
+			if isOpening {
 				rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
 				})
@@ -1278,8 +1280,18 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			}
 
 			task := map[string]any{"id": "check", "role": "reviewer", "agent": "checker", "repository": repo, "pull_request": number, "merges": true}
+			tasks := []map[string]any{task}
+			checkPull := number
+			if sharedBinding {
+				task = map[string]any{"id": "check", "role": "reviewer", "agent": "checker"}
+				tasks = []map[string]any{task, {
+					"id": "acceptance", "role": "acceptance", "needs": []string{"check"},
+					"repository": repo, "pull_request": number, "merges": true,
+				}}
+				checkPull = 0
+			}
 			if !t.Run("select_the_authorized_checking_assignment", func(t *testing.T) {
-				rig.SetPlan(t, task)
+				rig.SetPlan(t, tasks...)
 			}) {
 				return
 			}
@@ -1290,19 +1302,23 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			}
 			slot := apitest.TaskSlotIn(t, *selected, "check")
 			if definition := selected.Plan.TaskByKey(slot.Key); definition == nil || definition.ProducesWork() ||
-				definition.Role != "reviewer" || definition.Agent != "checker" || definition.PullRequest != number ||
-				len(selected.Plan.Tasks) != 1 || len(selected.Attempts) != 0 {
+				definition.Role != "reviewer" || definition.Agent != "checker" || definition.PullRequest != checkPull ||
+				len(selected.Plan.Tasks) != len(tasks) || len(selected.Attempts) != 0 {
 				t.Fatalf("selected plan = %+v, want a checker assigned without a producer, joiner or prior attempt", selected.Plan)
 			}
 			opening := selected.OpeningGitHubReference.PullRequest()
-			if origin == "opening" && (opening == nil || opening.RepositoryID != repositoryID || opening.PullID != pullID) ||
+			if isOpening && (opening == nil || opening.RepositoryID != repositoryID || opening.PullID != pullID) ||
 				origin == "imported" && opening != nil {
 				t.Fatalf("%s plan has opening pull %+v, want only the bot's opening case to name the pull as its creation subject", origin, opening)
 			}
-			if issue, task, err := bindingOfPull(); err != nil || issue != rig.Issue.Key || task != slot.Key {
-				t.Fatalf("pull binding = %s/%s (%v), want %s/%s", issue, task, err, rig.Issue.Key, slot.Key)
+			boundSlot := slot.Key
+			if sharedBinding {
+				boundSlot = apitest.TaskSlotIn(t, *selected, "acceptance").Key
 			}
-			identity, err := workflowstore.TaskBoundPullIdentity(t.Context(), rig.Database.Pool, rig.Issue.Key, slot.Key, repo, number)
+			if issue, task, err := bindingOfPull(); err != nil || issue != rig.Issue.Key || task != boundSlot {
+				t.Fatalf("pull binding = %s/%s (%v), want %s/%s", issue, task, err, rig.Issue.Key, boundSlot)
+			}
+			identity, err := workflowstore.TaskBoundPullIdentity(t.Context(), rig.Database.Pool, rig.Issue.Key, boundSlot, repo, number)
 			if err != nil || identity.RepositoryID != repositoryID || identity.PullID != pullID {
 				t.Fatalf("saved pull identity = %+v (%v), want repository %d and pull %d", identity, err, repositoryID, pullID)
 			}
@@ -1382,7 +1398,11 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				return input.BindingID
 			}
 			facts := func(head string) report.Facts {
-				return report.Facts{Summary: "Reviewed the dependencies", Verdict: "pass", Commit: head, Body: "{}"}
+				facts := report.Facts{Summary: "Reviewed the dependencies", Verdict: "pass", Commit: head, Body: "{}"}
+				if origin == "imported" {
+					facts.PullRequest = &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID}
+				}
+				return facts
 			}
 			checker := rig.Worker(t, "session-checker-first")
 			var attempt, binding, firstResult string
@@ -1399,8 +1419,11 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				t.Helper()
 				state, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, apitest.OriginalPullBaseCommit, number)
 				stale := !allowed && head == first
-				if err != nil || !state.Read || (state.AcceptancePassed && len(state.Failing) == 0) != allowed ||
-					!allowed && !slices.Contains(state.Failing, proof) ||
+				passed := state.AcceptancePassed && len(state.Failing) == 0
+				if sharedBinding {
+					passed = !slices.Contains(state.Failing, proof)
+				}
+				if err != nil || !state.Read || passed != allowed || !allowed && !slices.Contains(state.Failing, proof) ||
 					stale && (state.StaleHead == nil || state.StaleHead.Stored != next || state.StaleHead.Asked != first) ||
 					!stale && state.StaleHead != nil {
 					t.Errorf("%s: merge evidence for %s = %+v (%v), want readiness %t and stale head %t", stage, head, state, err, allowed, stale)

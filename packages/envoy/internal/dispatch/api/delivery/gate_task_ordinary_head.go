@@ -97,8 +97,11 @@ func (g *GateReader) returnUncarriedProducerHeads(ctx context.Context, issue str
 		if producer == nil {
 			continue
 		}
-		if task := w.Plan.TaskByKey(producer.TaskKey); task != nil && task.PullRequest > 0 && w.ProducerFreePullCheck(producer) {
-			continue
+		if task := w.Plan.TaskByKey(producer.TaskKey); task != nil && w.ProducerFreePullCheck(producer) {
+			opening, _ := w.TaskOpeningPull(*task)
+			if task.PullRequest > 0 || opening != nil {
+				continue
+			}
 		}
 		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
 		if err != nil {

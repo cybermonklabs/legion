@@ -515,29 +515,38 @@ func (w *TaskWorkflow) ProducerFreePullCheck(a *TaskAttempt) bool {
 }
 
 // BoundPullChecker returns the selected result only when its reporting launch holds the exact bound pull.
-func (w *TaskWorkflow) BoundPullChecker(key string, pull *TaskPull) *TaskAttempt {
+func (w *TaskWorkflow) BoundPullChecker(key, boundTask string, pull *TaskPull) (*TaskAttempt, string) {
 	a := w.TaskResultAttempt(w.Slot(key))
 	if a == nil {
-		return nil
+		return nil, ""
 	}
 	p := w.boundPullCheckPlacement(a)
 	if p == nil || p.PullRequest != pull.Number || !strings.EqualFold(p.Repository, pull.Repository) ||
 		p.RepositoryID != pull.RepositoryID || p.PullID != pull.PullID {
-		return nil
+		return nil, ""
+	}
+	if key != boundTask {
+		task := w.Plan.TaskByKey(key)
+		implicit, err := w.TaskOpeningPull(task.withRoleTypeFrom(a))
+		if err != nil || implicit == nil || implicit.Number != pull.Number ||
+			!strings.EqualFold(implicit.Repository, pull.Repository) ||
+			!implicit.MatchesIdentity(pull.RepositoryID, pull.PullID) {
+			return nil, ""
+		}
 	}
 	identity := ReportPullIdentity{RepositoryID: pull.RepositoryID, PullID: pull.PullID}
 	for i := range w.Attempts {
 		other := &w.Attempts[i]
-		if other != a && w.currentResultBindsPullIdentity(other, pull.Repository, pull.Number, identity) {
-			return nil
+		if other != a && !w.ProducerFreePullCheck(other) && w.currentResultBindsPullIdentity(other, pull.Repository, pull.Number, identity) {
+			return nil, ""
 		}
 	}
-	return a
+	return a, checkedCommit(a)
 }
 
 func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement {
 	selected := w.Plan.TaskByKey(a.TaskKey)
-	if selected == nil || selected.PullRequest <= 0 || a.Report == nil || a.Report.PullRequest != nil ||
+	if selected == nil || a.Report == nil ||
 		!w.ProducerFreePullCheck(a) {
 		return nil
 	}
@@ -550,8 +559,22 @@ func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement
 		return nil
 	}
 	p := launch.Placement
-	if p.RepositoryID <= 0 || p.PullID <= 0 || p.PullRequest != task.PullRequest ||
-		!strings.EqualFold(p.Repository, task.Repository) || p.Revision != a.Report.Commit {
+	if p.RepositoryID <= 0 || p.PullID <= 0 || p.Revision != checkedCommit(a) {
+		return nil
+	}
+	if task.PullRequest > 0 {
+		if p.PullRequest != task.PullRequest || (task.Repository != "" && !strings.EqualFold(p.Repository, task.Repository)) {
+			return nil
+		}
+	} else {
+		opening, err := w.TaskOpeningPull(task)
+		if err != nil || opening == nil || p.PullRequest != opening.Number || !strings.EqualFold(p.Repository, opening.Repository) ||
+			!opening.MatchesIdentity(p.RepositoryID, p.PullID) {
+			return nil
+		}
+	}
+	if result := a.Report.PullRequest; result != nil && (result.Number != p.PullRequest || !strings.EqualFold(result.Repository, p.Repository) ||
+		!result.MatchesIdentity(p.RepositoryID, p.PullID)) {
 		return nil
 	}
 	return p

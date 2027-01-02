@@ -102,7 +102,7 @@ func (s *Server) readResultCarryRange(ctx context.Context, q core.Queryer, issue
 	for _, other := range pulls[1:] {
 		if other.RowRepo() != pull.RowRepo() || other.Number != pull.Number {
 			return resultCarryRange{}, core.Errorf(apicode.CarryRangeNotConfirmed,
-				"cannot carry %s to %s: the target is the head of multiple pull requests that held the source", from, head)
+				"cannot carry %s to %s: the target is the head of multiple pull requests", from, head)
 		}
 	}
 	r := resultCarryRange{
@@ -301,8 +301,16 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 		}
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
-			if a.Report == nil || (!strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID)) {
+			if a.Report == nil {
 				continue
+			}
+			if !strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID) {
+				reported := w.RecordedResultPull(a)
+				if reported == nil || pull.RepositoryID <= 0 || pull.PullID <= 0 ||
+					reported.RepositoryID != pull.RepositoryID || reported.PullID != pull.PullID ||
+					w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
+					continue
+				}
 			}
 			same, err := w.ReportAuthorMatches(ctx, q, a, session)
 			if err != nil {
