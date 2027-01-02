@@ -1,0 +1,10 @@
+set -x
+/work/bin/rt-npm-cache bun install --frozen-lockfile | tail -3
+(cd packages/contracts && bun run gen:api) | tail -5
+cd packages/dispatch
+unset DATABASE_URL
+export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+bun run build:contracts | tail -2; bun run build:web:test | tail -2
+S="deep-links.e2e issue-page-dashboard.e2e issue-page-h.e2e issue-page-i.e2e issue-page-j.e2e issue-page-l.e2e issue-page-line-acts.e2e issue-page-m.e2e issue-page-threads.e2e  load-settled.e2e issue-dashboard-today.e2e"
+bunx playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone --workers=6 --retries=0 --reporter=list --output /work/out/real $S; echo "REAL exit $?"
+bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 --retries=0 --reporter=list --output /work/out/alone $S; echo "ALONE exit $?"
