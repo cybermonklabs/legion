@@ -159,6 +159,8 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 			return 0, true
 		}
 		return len(*value), true
+	case textWithRoom:
+		return len(value.text), true
 	case []string:
 		size := 0
 		for _, element := range value {

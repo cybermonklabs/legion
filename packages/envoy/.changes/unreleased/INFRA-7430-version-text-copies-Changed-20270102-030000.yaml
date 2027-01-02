@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A write that stores a large text, such as an edit of a large document, holds room in the
+  connection's send buffer for the text and for what the write sends after it, so the server copies
+  the text one time less. An edit of a 1 MB document allocates about 1 MB less.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-7430
