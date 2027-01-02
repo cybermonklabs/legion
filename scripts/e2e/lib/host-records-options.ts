@@ -216,6 +216,7 @@ const schedules: readonly Schedule[] = [
   { case: "follows", name: "native-stop-after-a-second-send", placement: ["local"] },
   { case: "follows", name: "native-stop-after-a-second-send-on-the-relay", placement: ["local"] },
   { case: "follows", name: "native-stop-after-both", placement: ["local"] },
+  { case: "follows", name: "native-stop-after-a-second-send-aside-first", placement: ["local"] },
   { case: "follows", name: "native-quiet-cards", placement: ["local"] },
   { case: "follows", name: "native-quiet-cards-after-a-kill", placement: ["local"] },
   { case: "follows", name: "native-quiet-cards-at-a-clear", placement: ["local"] },

@@ -6,7 +6,7 @@ import { shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
-import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
+import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
@@ -114,3 +114,4 @@ export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Pro
 export const codexMovesThereAndBack = (scenarios: CodexScenarios, dir: string): Promise<void> => movesThereAndBack(codexNative(scenarios, dir));
 export const codexLosesAProject = (scenarios: CodexScenarios, dir: string): Promise<void> => losesAProject(codexNative(scenarios, dir));
 export const codexQuietCards = (scenarios: CodexScenarios, dir: string, then: "goes-on" | "dies" | "clears"): Promise<void> => quietCardsOnNative(codexNative(scenarios, dir), then);
+export const codexStopsOnNative = (scenarios: CodexScenarios, dir: string, asideFirst: boolean): Promise<void> => stopsOnNative(codexNative(scenarios, dir), { movesBack: false, sendsAgain: true, asideFirst });

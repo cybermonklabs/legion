@@ -18,16 +18,15 @@ function note(session: NativeSession, name: string, found: Json): void {
   console.log(`${name} ${JSON.stringify(found).slice(0, 2_500)}`);
 }
 
-const STARTED_AT = Date.now();
 /**
  * Envoy's read service trusts the log's name for a move only where fan-out drew its part of the name at least a minute before. Otherwise it gives
  * the session its mail from the log's beginning and says that some may be missing. Fan-out draws it at its first start, before this program starts.
  */
-const NAME_IS_OLD_MS = 120_000;
+const NAME_IS_OLD_MS = 150_000;
 
 /** Runs the repository's own program that moves a session. It asks with --check first, as the guide says. */
 async function moves(session: NativeSession, services: Services, to: "native" | "legacy", hasRoles: boolean): Promise<{ readonly moving: Promise<Ran & { readonly tookMs: number }> }> {
-  if (to === "native") await Bun.sleep(Math.max(0, STARTED_AT + NAME_IS_OLD_MS - Date.now()));
+  if (to === "native") await Bun.sleep(NAME_IS_OLD_MS);
   const argv = [
     join(services.bin, "envoy-admin"), "session", "move", session.id(), "--to", to, "--servers", services.servers,
     ...(to === "legacy" && services.nativeServers !== undefined ? ["--native-servers", services.nativeServers] : []),
@@ -337,7 +336,7 @@ export const attemptsOf = async (session: NativeSession, id: string): Promise<{ 
  * A person's message waits on native behind a running turn. Then the session goes back to the relay, or the person sends the message again in the
  * other delivery mode, or both. The person presses Stop while that turn still runs. The Stop names the message only where the agent never gets it.
  */
-export async function stopsOnNative(session: NativeSession, how: { readonly movesBack: boolean; readonly sendsAgain: boolean; readonly isOnTheRelay?: boolean }): Promise<void> {
+export async function stopsOnNative(session: NativeSession, how: { readonly movesBack: boolean; readonly sendsAgain: boolean; readonly isOnTheRelay?: boolean; readonly asideFirst?: boolean }): Promise<void> {
   const services = servicesOf(session);
   const { relay } = session;
   const isOnRelay = how.isOnTheRelay === true;
@@ -368,7 +367,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
       if (now.rows + now.asked > 0) throw new Refusal(`The person's message does not wait ${when}: ${JSON.stringify(now)}`);
     };
     const from = relay.deliveries.length;
-    const { id } = await relay.person(session.id(), words, "steer");
+    const { id } = await relay.person(session.id(), words, how.asideFirst === true ? "aside" : "steer");
     const stores = await storesOf(session);
     if (isOnRelay) await relay.delivery(session.id(), words, from);
     else await inTheMailbox(stores, words);
@@ -389,7 +388,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     }
     if (how.sendsAgain) {
       const floor = relay.deliveries.length;
-      const again = await relay.retryPerson(id, "aside");
+      const again = await relay.retryPerson(id, how.asideFirst === true ? "steer" : "aside");
       if (again.duplicate === true || again.attempt !== 2) throw new Refusal(`Dispatch made no second attempt: ${JSON.stringify(again).slice(0, 600)}`);
       if (how.movesBack || isOnRelay) await until("the relay to bring the second attempt", () => (relay.deliveries.slice(floor).some((row) => row.session === session.id() && String(row.data).includes(words)) ? true : undefined), 120_000);
       else await until("the mailbox to hold the second attempt", async () => ((await stores.copies(words).catch(() => [])).length > 1 ? true : undefined), 120_000);
