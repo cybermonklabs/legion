@@ -27,7 +27,6 @@ permissions:
 jobs:
   first-message-pod-kind:
     name: a first message reaches the worker in a real issue pod
-    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
