@@ -217,6 +217,7 @@ go_test_part(
         ],
         data = [
             "//packages/envoy/cmd/cipherd",
+            "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
             "//packages/envoy/cmd/role-service",
         ],
         env = {"ENVOY_TEST_BINARIES": json.encode([
@@ -257,6 +258,7 @@ exports_files(
         data = [
             "//packages/envoy/cmd/cipherd",
             "//packages/envoy/cmd/listener",
+            "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
             "//packages/envoy/cmd/role-service",
         ],
         env = {"ENVOY_TEST_BINARIES": json.encode([
