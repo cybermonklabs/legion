@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -85,20 +83,10 @@ func TestTheListOfASessionsRolesHoldsTheRolesOfBothSides(t *testing.T) {
 		{movingFrom(roles.GroupListener, sidesSmall), rest},
 	} {
 		rig.serveAtOnce(t, small, rest)
-		inner, listing, moved := *rig.readKeys.Load(), atomic.Bool{}, atomic.Bool{}
-		changing := readKey(func(ctx context.Context, key string) (rolestore.GroupRead, error) {
-			if listing.Load() && moved.CompareAndSwap(false, true) {
-				rolestoretest.Serve(t, rig.admin, change.small, change.rest)
-			}
-			return inner(ctx, key)
+		var between *httptest.ResponseRecorder
+		rig.changesDuring(t, change.small, change.rest, func() {
+			between = rig.call(t, http.MethodGet, token, "/v1/sessions?ids="+sidesHolder, "")
 		})
-		rig.readKeys.Store(&changing)
-		listing.Store(true)
-		between := rig.call(t, http.MethodGet, token, "/v1/sessions?ids="+sidesHolder, "")
-		listing.Store(false)
-		if !moved.Load() {
-			t.Fatal("UNKNOWN: the list read no record again, so nothing changed between its halves")
-		}
 		if between.Code != http.StatusOK {
 			requireTryAgain(t, between, "a list whose group changes its record between the two halves", listenerwire.CodeBusUnanswered, "the role service", "changed their side")
 		} else if got := slices.Sorted(slices.Values(listed(t, between)[sidesHolder].Roles)); !slices.Equal(got, both) {

@@ -85,6 +85,22 @@ func (r *sidesRig) afterGuards(t *testing.T, asks int32, then func()) {
 	}, r.deps.sides.namesHolder)
 }
 
+func (r *sidesRig) changesDuring(t *testing.T, small, rest roles.Group, act func()) {
+	t.Helper()
+	inner, acting, change := *r.readKeys.Load(), atomic.Bool{}, sync.Once{}
+	changing := readKey(func(ctx context.Context, key string) (rolestore.GroupRead, error) {
+		if acting.Load() {
+			change.Do(func() { rolestoretest.Serve(t, r.admin, small, rest) })
+		}
+		return inner(ctx, key)
+	})
+	r.readKeys.Store(&changing)
+	acting.Store(true)
+	act()
+	acting.Store(false)
+	change.Do(func() { t.Fatal("UNKNOWN: the list read no record again, so nothing changed between its halves") })
+}
+
 func (r *sidesRig) stopService(t *testing.T) {
 	t.Helper()
 	r.stop()
