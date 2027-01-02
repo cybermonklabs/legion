@@ -206,8 +206,8 @@ func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) func() {
 	oldest := now.Add(-capacityReceiptHistory)
 	keep := sort.Search(len(c.refusals), func(i int) bool { return !c.refusals[i].At.Before(oldest) })
 	c.refusals = slices.Delete(c.refusals, 0, keep)
-	incoming := sort.Search(len(c.refusals), func(i int) bool { return c.refusals[i].At.After(report.At) })
-	c.refusals = slices.Insert(c.refusals, incoming, report)
+	incoming := len(c.refusals)
+	c.refusals = append(c.refusals, report)
 	cause := capacityCause(c.refusals, incoming)
 	if len(cause) == 0 {
 		return nil
