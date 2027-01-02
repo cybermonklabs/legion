@@ -727,7 +727,7 @@ func (r *awarenessRelay) watchRoomAwareness(room string, aw *awareness.Awareness
 		r.host.awarenessWindows().onRecord(room, aw, entries)
 		r.record(room, aw, entries)
 		if len(event.Removed) > 0 {
-			reclaimAwarenessSlots(r.host.log(), room, aw)
+			r.reclaimUnlessInbound(room, aw)
 		}
 	})
 }

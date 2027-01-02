@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+
+	"github.com/reearth/ygo/awareness"
 )
 
 func (r *awarenessRelay) hearOutage(room string) {
@@ -73,25 +75,35 @@ func (r *awarenessRelay) apply(ctx context.Context, message awarenessMessage, en
 	if _, resident := r.host.roomAwareness(message.Room); !resident {
 		return
 	}
-	defer r.mark(message.Room, entries, -1)
 	r.mark(message.Room, entries, 1)
 	r.inject(ctx, message.Room, entries)
+	r.mark(message.Room, entries, -1)
 	if aw, resident := r.host.roomAwareness(message.Room); resident {
-		reclaimAwarenessSlots(r.host.log(), message.Room, aw)
+		r.reclaimUnlessInbound(message.Room, aw)
+	}
+}
+
+func (r *awarenessRelay) reclaimUnlessInbound(room string, aw *awareness.Awareness) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.roomIn(room).inbound) == 0 {
+		reclaimAwarenessSlots(r.host.log(), room, aw)
 	}
 }
 
 func (r *awarenessRelay) inject(ctx context.Context, room string, entries []awarenessEntry) {
-	states := make([][]byte, 0, len(entries))
+	var removals, states [][]byte
 	for _, entry := range entries {
 		if entry.removed {
-			r.injectUpdate(ctx, room, [][]byte{entry.raw})
+			removals = append(removals, entry.raw)
 		} else {
 			states = append(states, entry.raw)
 		}
 	}
-	if len(states) > 0 {
-		r.injectUpdate(ctx, room, states)
+	for _, update := range [][][]byte{removals, states} {
+		if len(update) > 0 {
+			r.injectUpdate(ctx, room, update)
+		}
 	}
 }
 

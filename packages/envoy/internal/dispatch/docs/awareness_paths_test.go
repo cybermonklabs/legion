@@ -374,6 +374,7 @@ type readingRelayHost struct {
 	hearingRelayHost
 	aw      *awareness.Awareness
 	applied []string
+	updates int
 }
 
 func (h *readingRelayHost) hasLocalConnection(string) bool { return true }
@@ -383,6 +384,7 @@ func (h *readingRelayHost) roomAwareness(string) (*awareness.Awareness, bool) {
 }
 
 func (h *readingRelayHost) injectAwareness(_ context.Context, _ string, update []byte) error {
+	h.updates++
 	entries, err := decodeAwarenessEntries(update)
 	for _, entry := range entries {
 		h.applied = append(h.applied, fmt.Sprintf("%d at %d, removed %t", entry.client, entry.clock, entry.removed))
@@ -462,6 +464,36 @@ func TestALateRemovalIsAppliedUnlessTheBrowserCameToAnotherProcess(t *testing.T)
 		{"the first answering with what it still holds", 0, "a", 6, false, [][]byte{relayStateEntry(1001, 8, live)}, []string{"1001 at 8, removed false"}},
 		{"a removal once the first has been silent for the expiry", awarenessExpiry, "b", 7, false, [][]byte{awarenessRemoval(1001, 8)}, []string{"1001 at 8, removed true"}},
 	})
+}
+
+func TestTheLeavesOfOneMessageReachTheRoomInOneUpdate(t *testing.T) {
+	t.Parallel()
+	const room = "00000000-0000-0000-0000-000000000007"
+	const leaves = peerWriteQueueFrames + 1
+	host := &readingRelayHost{
+		hearingRelayHost: hearingRelayHost{clock: clocktest.New(time.Unix(1_800_000_000, 0))},
+		aw:               awareness.New(0),
+	}
+	relay := newAwarenessRelay(host)
+	came, left := make([][]byte, leaves), make([][]byte, leaves)
+	for i := range came {
+		client := uint64(10_000 + i)
+		came[i], left[i] = relayStateEntry(client, 1, floodState), awarenessRemoval(client, 1)
+	}
+	relay.received(context.Background(), numberedAwareness(t, "another-process", room, 1, true, came...))
+	if held := len(host.aw.GetStates()); held != leaves {
+		t.Fatalf("the room holds %d of the %d cursors that came, so nothing here is tested", held, leaves)
+	}
+
+	host.updates = 0
+	relay.received(context.Background(), numberedAwareness(t, "another-process", room, 2, false, left...))
+	if held := len(host.aw.GetStates()); held != 0 {
+		t.Errorf("the room still holds %d of the %d cursors that left", held, leaves)
+	}
+	if host.updates != 1 {
+		t.Errorf("the %d leaves of one message reached the room in %d updates, want 1: each update is a frame to every page, and a page's queue holds %d",
+			leaves, host.updates, peerWriteQueueFrames)
+	}
 }
 
 func TestRelayedAwarenessCannotClaimTheRoomsOwnClient(t *testing.T) {

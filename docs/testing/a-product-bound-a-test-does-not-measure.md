@@ -79,6 +79,12 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
   The one listener send a request makes on its own context is a definition's side question, whose system frame `sendSideQuestion` sends through `sendSystemFrame` (`definitions.go`); a test that cuts such a request and asks whether that send outlives it records the send itself.
 
+- Give Dispatch's `/readyz` and `/healthz` the deadline `clock.DeadlineAt(testwait.GiveUpAt(t))` when a test in the handler's own process wants an answer other than "the database is missing", as `readyzOf` in `packages/envoy/cmd/dispatch` does.
+  `readyzHandler`, `healthzHandler` and `dispatchHandler`, which mounts both, take it as a `clock.Deadline`.
+  The database ping and the prerequisite reads of `/readyz` (`readyzTimeout`, 1 s) and the schema read of `/healthz` (`store.HealthProbeTimeout`) then end at the give-up, so a slow machine is not answered as a database that does not answer.
+  A deployment passes the zero value, which keeps both bounds.
+  `TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld` keeps the bound of `/readyz` itself, on a `clocktest.Fake`.
+
 - The token-expiry clock is not the wall clock used for IO give-up.
   A fake clock still judges token expiry, confirmation age, retry spacing, timers and backoffs.
   Where an earlier product parent also bounds IO, give that parent the shared adapter `clocktest.TimeoutsAtGiveUp(t, c)`.

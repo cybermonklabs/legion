@@ -80,7 +80,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	issuers issuers, reads *gitHubReads) {
 	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox, nats.access))
+	readyzPath.HandleFunc(mux, readyzHandler(database, clock.Real(), d, release, nats.outbox, nats.access))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)

@@ -133,11 +133,18 @@ func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, err
 
 // PingHealthWithin checks database reachability on the health pool without reading the schema.
 func (p *Pool) PingHealthWithin(ctx context.Context, bound time.Duration) error {
+	return p.PingHealthBy(ctx, clock.Real(), clock.Deadline{}, bound)
+}
+
+// PingHealthBy is PingHealthWithin with its bound armed on c as d arms it, as HealthyOnBy arms its
+// own: the zero value of d keeps bound. /readyz pings through it, and a deployment passes
+// clock.Real and the zero value.
+func (p *Pool) PingHealthBy(ctx context.Context, c clock.Clock, d clock.Deadline, bound time.Duration) error {
 	health, err := p.healthPool()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, bound)
+	ctx, cancel := d.WithTimeout(c, ctx, bound)
 	defer cancel()
 	return p.runHealthProbe(ctx, health, func(ctx context.Context, conn *pgxpool.Conn) error {
 		_, err := conn.Exec(ctx, "select 1")

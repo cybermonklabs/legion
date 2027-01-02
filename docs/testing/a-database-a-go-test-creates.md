@@ -94,7 +94,7 @@ When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the te
 `.golangci.yml` enables `paralleltest` with `ignore-missing-subtests: true` and `nolintlint` with `require-explanation: true` to check top-level parallel calls and require reasons on suppressions.
 Eight run at once (`storeTestParallelism`).
 
-A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).
+A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`, `PingHealthBy`).
 The store's clock is the Clock of `Store.locking`, which pgmigrate reads itself (a nil Clock as `clock.Real()`) and which `clk()` reads the same way for `pollSessionKey`'s pause, the held time that a BM25 counts fill batch and a search items worker batch answer, and the step's index builds alone.
 On it run the runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis, `pollSessionKey`'s pause between two tries of the migration key, the time that a BM25 counts fill batch and a search items worker batch answer they held the shared lock (`fillBM25CountsBatch`, `drainSearchItemsQueueBatch`), and the time each small marked build of a run spends of the step's index build budget, with the remainder it reads right before the build's statement (`buildUnderBudget`); the `statement_timeout` that remainder sets runs on the server's clock.
 No test waits out the key's pauses on the real clock.
