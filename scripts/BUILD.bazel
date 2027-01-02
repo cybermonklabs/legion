@@ -239,6 +239,21 @@ harness_test(
 )
 
 harness_test(
+    name = "stopped_helper_proof_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/stopped-helper-proof",
+        "test_proof",
+    ],
+    data = [
+        "e2e/stopped-helper-proof/proof.py",
+        "e2e/stopped-helper-proof/test_proof.py",
+    ],
+)
+
+harness_test(
     name = "merger_role_probe_test",
     size = "small",
     timeout = "short",
