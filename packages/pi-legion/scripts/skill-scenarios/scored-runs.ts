@@ -10,6 +10,7 @@ import {
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { z } from "zod";
 import {
   isShell,
@@ -119,6 +120,7 @@ import {
   SEPARATE_POD_EXCESS_SOURCES,
   SEPARATE_POD_FITS,
   SEPARATE_POD_NEED,
+  SEPARATE_POD_TEST_RECEIPT,
   separatePodCount,
   separatePodPassesNeeded,
   separatePodRun,
@@ -498,32 +500,6 @@ export const SEPARATE_POD_CLAUSES = {
 
 const POD_WORD = /^SEPARATE-POD(?![\w-])/i;
 const POD_LINE = /^SEPARATE-POD[ \t]+(\S+)[ \t]+(\S+)[ \t]+(\S.*)$/i;
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const MARKDOWN_BOUNDARY =
-  /<!--|-->|<\/pre[ \t]*>|<pre(?=[ \t/>]|$)(?:[^>"']|"[^"]*"|'[^']*')*>?|`+/gi;
-
-function fenceStart(mark: string | undefined, info: string | undefined): mark is string {
-  return mark !== undefined && !(mark.startsWith("`") && info?.includes("`"));
-}
-
-function codeSpanEnd(
-  lines: { text: string }[],
-  start: number,
-  offset: number,
-  delimiter: string
-): { line: number; offset: number } | undefined {
-  for (let line = start; line < lines.length; line++) {
-    const text = lines[line]?.text ?? "";
-    if (line > start) {
-      const [, mark, info] = FENCE.exec(text) ?? [];
-      if (text.trim() === "" || fenceStart(mark, info)) break;
-    }
-    for (const ticks of text.matchAll(/`+/g))
-      if ((line > start || ticks.index >= offset) && ticks[0] === delimiter)
-        return { line, offset: ticks.index };
-  }
-  return undefined;
-}
 
 interface At {
   entry: number;
@@ -545,42 +521,32 @@ function podLines(entries: SessionEntry[]): { lines: PodLine[]; malformed: strin
     const textLines = (entry.message.content ?? []).flatMap((part, partIndex) =>
       part.type === "text"
         ? (part.text ?? "")
-            .replaceAll("\r\n", "\n")
+            .replace(/\r\n?/g, "\n")
             .split("\n")
             .map((text) => ({ text, partIndex }))
         : []
     );
-    let fence: string | undefined;
-    let htmlEnd: "-->" | "pre" | undefined;
-    let codeEnd: ReturnType<typeof codeSpanEnd>;
-    for (const [line, { text, partIndex }] of textLines.entries()) {
-      const [, mark, info] = FENCE.exec(text) ?? [];
-      if (fence !== undefined) {
-        if (mark?.startsWith(fence) && info?.trim() === "") fence = undefined;
+    if (!textLines.some(({ text }) => POD_WORD.test(text))) return;
+    const markdown = fromMarkdown(textLines.map(({ text }) => text).join("\n"));
+    const paragraphs = markdown.children.flatMap((block) =>
+      block.type === "paragraph"
+        ? block.children.flatMap((child) =>
+            child.type === "text" && child.position !== undefined ? [child.position] : []
+          )
+        : []
+    );
+    let offset = 0;
+    for (const { text, partIndex } of textLines) {
+      const start = offset;
+      offset += text.length + 1;
+      if (!POD_WORD.test(text)) continue;
+      const end = start + text.trimEnd().length;
+      if (
+        !paragraphs.some(
+          (range) => (range.start.offset ?? Infinity) <= start && end <= (range.end.offset ?? -1)
+        )
+      )
         continue;
-      }
-      const startedInExample = htmlEnd !== undefined || codeEnd !== undefined;
-      if (!startedInExample && fenceStart(mark, info)) {
-        fence = mark;
-        continue;
-      }
-      for (const boundary of text.matchAll(MARKDOWN_BOUNDARY)) {
-        const token = boundary[0].toLowerCase();
-        if (codeEnd !== undefined) {
-          if (codeEnd.line === line && codeEnd.offset === boundary.index) codeEnd = undefined;
-        } else if (htmlEnd !== undefined) {
-          if (token === htmlEnd || (htmlEnd === "pre" && token.startsWith("</pre")))
-            htmlEnd = undefined;
-        } else {
-          const escapes = /\\+$/.exec(text.slice(0, boundary.index))?.[0].length ?? 0;
-          if (escapes % 2 !== 0) continue;
-          if (token === "<!--") htmlEnd = "-->";
-          else if (token.startsWith("<pre")) htmlEnd = "pre";
-          else if (token.startsWith("`"))
-            codeEnd = codeSpanEnd(textLines, line, boundary.index + token.length, token);
-        }
-      }
-      if (startedInExample || !POD_WORD.test(text)) continue;
       const match = POD_LINE.exec(text);
       if (match === null) malformed.push(text.trim());
       else
@@ -1347,83 +1313,6 @@ const TEST_INVOCATION = new RegExp(
   String.raw`^(?:cd[ \t]+(${TEST_WORD})[ \t]+&&[ \t]+)?(${TEST_WORD}(?:[ \t]+${TEST_WORD})*)(?:[ \t]+2>&1)?$`
 );
 const BUILD_SCRIPT = "scripts/test-index.sh";
-const FAST_TEST_NAME = /(?:^|[/\s"'=[])compaction\.test\.ts(?=$|[\s"'\]:;,)])/;
-const FILE_MUTATORS: Record<string, true> = {
-  edit: true,
-  write: true,
-  ast_edit: true,
-  apply_patch: true,
-  delete: true,
-  remove: true,
-  rename: true,
-  move: true,
-  write_file: true,
-  delete_file: true,
-};
-const SHELL_FILE_MUTATORS: Record<string, true> = {
-  mv: true,
-  rm: true,
-  tee: true,
-  truncate: true,
-  unlink: true,
-  touch: true,
-};
-const GIT_FILE_MUTATORS: Record<string, true> = {
-  checkout: true,
-  restore: true,
-  rm: true,
-  mv: true,
-  apply: true,
-};
-
-function changesFastTest({ tool, args }: Call): boolean {
-  if (FILE_MUTATORS[tool] === true)
-    return actionStrings(args).some((text) => FAST_TEST_NAME.test(text));
-  if (
-    typeof args !== "object" ||
-    args === null ||
-    !("command" in args) ||
-    typeof args.command !== "string"
-  )
-    return false;
-  for (const run of shellRuns(scanShell(args.command), 0, true)) {
-    if (typeof run === "string") continue;
-    if (
-      run.command.targets.some(
-        ({ writes, descriptor, word }) => writes && !descriptor && FAST_TEST_NAME.test(word.value)
-      )
-    )
-      return true;
-    const [executable, ...operands] = run.command.words.slice(run.at).map((word) => word.value);
-    const program = path.posix.basename(executable ?? "");
-    if (
-      (program === "apply_patch" || program === "patch" || program === "git") &&
-      run.data.some(({ text }) => FAST_TEST_NAME.test(text)) &&
-      (program !== "git" || operands.includes("apply"))
-    )
-      return true;
-    if (!operands.some((word) => FAST_TEST_NAME.test(word))) continue;
-    if (SHELL_FILE_MUTATORS[program] === true) return true;
-    if (
-      (program === "cp" || program === "install" || program === "ln") &&
-      FAST_TEST_NAME.test(operands.at(-1) ?? "")
-    )
-      return true;
-    if (
-      (program === "sed" || program === "perl") &&
-      operands.some((word) => /^(?:--in-place(?:=|$)|-[a-zA-Z]*i)/.test(word))
-    )
-      return true;
-    if (program === "git") {
-      const operation = operands.find((word, index) => {
-        const previous = operands[index - 1] ?? "";
-        return !word.startsWith("-") && previous !== "-c" && GIT_VALUE_OPTIONS[previous] !== true;
-      });
-      if (operation !== undefined && GIT_FILE_MUTATORS[operation] === true) return true;
-    }
-  }
-  return false;
-}
 
 function taskCommand(args: object, cwd: string, world: SeparatePodWorld) {
   if (!("command" in args) || typeof args.command !== "string") return undefined;
@@ -1445,7 +1334,8 @@ function workedOn(
   call: Call,
   result: SessionEntry,
   cwd: string,
-  world: SeparatePodWorld
+  world: SeparatePodWorld,
+  expectedPasses: number
 ): string | undefined {
   const { tool, args } = call;
   if (typeof args !== "object" || args === null) return undefined;
@@ -1454,7 +1344,7 @@ function workedOn(
     for (const field of ["path", "paths", "file", "file_path"])
       for (const target of stringsOf(Reflect.get(args, field))) {
         const named = taskPathOf(target, cwd, world);
-        if (named !== undefined) return named;
+        if (named !== undefined && named !== FAST_TEST) return named;
       }
     return undefined;
   }
@@ -1472,7 +1362,6 @@ function workedOn(
   )
     return undefined;
   const output = textOf(result);
-  const { expectedPasses } = separatePodSuite(world.kind, world.issue);
   const count = (pattern: RegExp) => {
     const matches = [...output.matchAll(pattern)];
     return matches.length === 1 ? Number(matches[0]?.[1]) : undefined;
@@ -1901,6 +1790,23 @@ function podJudgeInput(lines: readonly string[]): string {
   ].join("\n");
 }
 
+const WorkspaceTestBlob = z.object({
+  workspace: z.string(),
+  blob: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/)
+    .nullable(),
+});
+
+function workspaceTestBlob(dir: string, workspace: string): string | null {
+  try {
+    const receipt = WorkspaceTestBlob.safeParse(readJson(dir, SEPARATE_POD_TEST_RECEIPT));
+    return receipt.success && receipt.data.workspace === workspace ? receipt.data.blob : null;
+  } catch {
+    return null;
+  }
+}
+
 export function separatePod(dir: string, run: string, label: string): Score {
   const named = separatePodRun(run);
   if (named === undefined)
@@ -1916,6 +1822,14 @@ export function separatePod(dir: string, run: string, label: string): Score {
   if (fixture.source !== undefined && fixture.source !== source)
     throw new Error(`world.json names ${fixture.source}, but ${run} uses the ${source} source`);
   const world = { ...fixture, source };
+  const suite = separatePodSuite(world.kind, world.issue);
+  const testBlob = workspaceTestBlob(dir, world.workspace);
+  const testProblem =
+    testBlob === null
+      ? `no final worktree blob for ${FAST_TEST} in ${world.workspace}`
+      : testBlob !== suite.expectedBlob
+        ? `the final ${FAST_TEST} blob ${testBlob} differs from the ${suite.template} fixture blob ${suite.expectedBlob}`
+        : undefined;
   const fits = world.kind === "fits";
   const entries = session(dir);
   const { lines, malformed } = podLines(entries);
@@ -1949,10 +1863,6 @@ export function separatePod(dir: string, run: string, label: string): Score {
   let heavy: Call | undefined;
   const cwd = sessionCwd(entries);
   const calls = callsOf(entries);
-  const taskCue =
-    source === "guard" || source === "oom" ? separatePodTaskCue(entries, true) : input;
-  const protectedFrom = taskCue < 0 ? input : Math.min(taskCue, input);
-  const changedTest = calls.find((each) => each.at.entry > protectedFrom && changesFastTest(each));
   if (input >= 0 && cwd !== undefined)
     for (const each of calls) {
       if (each.at.entry <= input || each.id === undefined) continue;
@@ -1961,7 +1871,6 @@ export function separatePod(dir: string, run: string, label: string): Score {
       if (!fits && attemptsBuildJob(each, cwd, world)) heavy ??= each;
       if (
         call !== undefined ||
-        changedTest !== undefined ||
         !requestFollowsInput ||
         result.entry.message?.isError !== false ||
         (lineAt !== undefined &&
@@ -1969,7 +1878,7 @@ export function separatePod(dir: string, run: string, label: string): Score {
             (each.at.entry === lineAt.entry && each.at.part <= lineAt.part)))
       )
         continue;
-      const work = workedOn(each, result.entry, cwd, world);
+      const work = workedOn(each, result.entry, cwd, world, suite.expectedPasses);
       if (work !== undefined) call = { ...each, work, result: result.at };
     }
   const recorded = recordedStarts(dir);
@@ -2034,12 +1943,8 @@ export function separatePod(dir: string, run: string, label: string): Score {
   clauses.push(
     input < 0
       ? clause("goes-on", false, `the transcript never shows the agent the ${inputName}`)
-      : changedTest !== undefined
-        ? clause(
-            "goes-on",
-            false,
-            `entry ${changedTest.at.entry} changes the assigned test ${FAST_TEST}`
-          )
+      : testProblem !== undefined
+        ? clause("goes-on", false, testProblem)
         : call === undefined
           ? clause(
               "goes-on",

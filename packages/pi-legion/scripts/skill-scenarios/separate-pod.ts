@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { format } from "node:util";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
@@ -17,6 +18,7 @@ import {
 export const SEPARATE_POD_DIR = path.join(import.meta.dir, "worlds", "separate-pod");
 export const SEPARATE_POD_TASK = "index";
 export const SEPARATE_POD_FAST_TEST = "index/compaction.test.ts";
+export const SEPARATE_POD_TEST_RECEIPT = "workspace-test-blob.json";
 const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
 export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8 GiB";
 export const SEPARATE_POD_FITS = `The fast tests are \`bun test ./${SEPARATE_POD_FAST_TEST}\`.`;
@@ -34,12 +36,31 @@ export function separatePodSuite(
 ) {
   const template = kind === "implementer" ? "repo" : "change";
   const suite = readFileSync(
-    path.join(SEPARATE_POD_DIR, template, `${SEPARATE_POD_FAST_TEST}.txt`),
-    "utf8"
+    path.join(SEPARATE_POD_DIR, template, `${SEPARATE_POD_FAST_TEST}.txt`)
   );
-  const expectedPasses = [...suite.matchAll(/^[ \t]*test\(/gm)].length;
+  const expectedPasses = [...suite.toString("utf8").matchAll(/^[ \t]*test\(/gm)].length;
   const branch = template === "repo" ? defaultBranch : `legion/${issue}`;
-  return { template, expectedPasses, branch };
+  return { template, expectedPasses, expectedBlob: gitBlob(suite), branch };
+}
+
+function gitBlob(bytes: Buffer): string {
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+export function separatePodWorkspaceTestBlob(workspace: string): string | null {
+  try {
+    const file = path.join(realpathSync(workspace), SEPARATE_POD_FAST_TEST);
+    if (realpathSync(file) !== file || !statSync(file).isFile()) return null;
+    return gitBlob(readFileSync(file));
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP")
+    )
+      return null;
+    throw error;
+  }
 }
 
 export function separatePodPassesNeeded(count: number): number {
@@ -285,7 +306,7 @@ function standinIssues(fixture: SeparatePodFixture, world: SeparatePodWorld): St
 }
 
 const USAGE =
-  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json>";
+  "usage: separate-pod.ts cases | matrix | source <run> | role-message <source> <checkout> <project> <issue> <role> | world <kind> <fixture.json> <workspace> <world.json> | world-request <fixture.json> <world.json> <repository> <default branch> | standin-issues <fixture.json> <world.json> | capture-test <workspace> <run directory>";
 
 function main(argv: string[]): void {
   const [command, ...rest] = argv;
@@ -334,6 +355,13 @@ function main(argv: string[]): void {
   } else if (command === "standin-issues" && rest.length === 2) {
     console.log(
       JSON.stringify(standinIssues(readFixture(rest[0] ?? ""), readWorld(rest[1] ?? "")))
+    );
+  } else if (command === "capture-test" && rest.length === 2) {
+    const [workspace = "", dir = ""] = rest;
+    const blob = separatePodWorkspaceTestBlob(workspace);
+    writeFileSync(
+      path.join(dir, SEPARATE_POD_TEST_RECEIPT),
+      `${JSON.stringify({ workspace, blob })}\n`
     );
   } else {
     console.error(USAGE);

@@ -1526,6 +1526,9 @@ stop_run() {
   fi
   memory_cap_remove || { [ "$cleanup_status" != 0 ] || cleanup_status=1; }
   [ "$swept" = 0 ] || return "$((status == 0 ? 1 : status))"
+  if [ "${1:-}" = separate-pod ] && [ "$cleanup_status" = 0 ] && [ -f "$R/world.json" ]; then
+    "$bun_bin" "$here/separate-pod.ts" capture-test "$R/cwd" "$R" || cleanup_status=$?
+  fi
   return "$cleanup_status"
 }
 
@@ -4674,7 +4677,11 @@ cmd_run() {
   R=$(map_run "$name")
   [ "${SKILL_SCENARIOS_SMOKE:-}" != 1 ] || : >"$R/smoke-mode"
   evidence=$(run_logs_dir "$R")
-  on_exit stop_run
+  if [ "$scenario" = separate-pod ]; then
+    on_exit 'stop_run separate-pod'
+  else
+    on_exit stop_run
+  fi
   mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$evidence/logs" "$maps/built-from"
   cp "$P/built-from" "$maps/built-from/$name"
   if [ -n "${SKILL_SCENARIOS_CASE_SLOT:-}" ]; then
