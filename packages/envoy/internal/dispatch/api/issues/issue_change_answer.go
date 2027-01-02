@@ -18,6 +18,8 @@ import (
 
 const closeMember = "close"
 
+var membersBehindClose = []string{"advice", "write_recipients"}
+
 func decodedBody(r *http.Request) any {
 	if decoded, ok := core.DecodedV2(r); ok {
 		return decoded.Body
@@ -58,8 +60,17 @@ func (s *Server) withClosePart(ctx context.Context, key string, answer []byte, b
 	if err != nil {
 		return nil, err
 	}
+	members, err := core.BodyMembers(answer)
+	if err != nil {
+		return nil, err
+	}
 	end := bytes.LastIndexByte(answer, '}')
-	return slices.Concat(answer[:end], []byte(`,"`+closeMember+`":`), encoded, []byte("}")), nil
+	behind := slices.IndexFunc(members, func(member core.BodyMember) bool { return slices.Contains(membersBehindClose, member.Name) })
+	if behind < 0 {
+		return slices.Concat(answer[:end], []byte(`,"`+closeMember+`":`), encoded, []byte("}")), nil
+	}
+	start := members[behind].Start
+	return slices.Concat(answer[:start], []byte(`"`+closeMember+`":`), encoded, []byte(","), answer[start:end+1]), nil
 }
 
 func (s *Server) statusChangeAnswer(ctx context.Context, answer core.StatusChangeAnswer, body any) StatusChangeAnswer {
