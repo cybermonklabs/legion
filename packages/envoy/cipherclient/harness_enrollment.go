@@ -41,17 +41,20 @@ type HarnessEnrollmentClientConn struct {
 
 // DialHarnessEnrollmentConn runs the TLS client handshake on raw. It clones cfg (nil means an
 // empty config), then sets ServerName = serverName, InsecureSkipVerify = false and
-// MinVersion = tls.VersionTLS13. It keeps RootCAs, Certificates, NextProtos and the rest. It
-// refuses an empty serverName, a handshake error, anything but TLS 1.3, empty VerifiedChains,
-// or a leaf that is not valid for serverName (VerifyHostname). On a refusal it closes the TLS conn.
+// MinVersion = tls.VersionTLS13, and clears Time and KeyLogWriter. It keeps RootCAs,
+// Certificates, NextProtos and the rest. It refuses an empty serverName, a handshake error,
+// anything but TLS 1.3, empty VerifiedChains, or a leaf that is not valid for serverName
+// (VerifyHostname). On a refusal it closes the TLS conn.
 //
-// It sets those three fields itself because each one decides whom a proof is signed for: a
-// ServerName from the caller's config could name another server, InsecureSkipVerify would let an
-// unverified peer take the proof, and only TLS 1.3 binds the exporter behind the nonce to the
-// whole handshake. It clones cfg so that the caller's config is not changed. The checks after the
-// handshake repeat what the handshake enforces with these settings, so that a change to the
-// settings alone cannot hand out an unverified connection. It also closes raw when it refuses an
-// empty serverName, so the caller holds nothing open after any refusal.
+// It sets those fields itself because each one decides whom a proof is signed for: a ServerName
+// from the caller's config could name another server, InsecureSkipVerify would let an unverified
+// peer take the proof, only TLS 1.3 binds the exporter behind the nonce to the whole handshake, a
+// Time of the caller's choice would let an expired certificate verify, and a KeyLogWriter would
+// write out the secrets of the connection that the proof binds. It clones cfg so that the caller's
+// config is not changed. The checks after the handshake repeat what the handshake enforces with
+// these settings, so that a change to the settings alone cannot hand out an unverified connection.
+// It also closes raw when it refuses an empty serverName, so the caller holds nothing open after
+// any refusal.
 func DialHarnessEnrollmentConn(ctx context.Context, raw net.Conn, cfg *tls.Config, serverName string) (*HarnessEnrollmentClientConn, error) {
 	if raw == nil {
 		return nil, errors.New("the harness enrollment connection needs a network connection to run its TLS handshake on")
@@ -67,6 +70,8 @@ func DialHarnessEnrollmentConn(ctx context.Context, raw net.Conn, cfg *tls.Confi
 	config.ServerName = serverName
 	config.InsecureSkipVerify = false
 	config.MinVersion = tls.VersionTLS13
+	config.Time = nil
+	config.KeyLogWriter = nil
 	conn := tls.Client(raw, config)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()

@@ -73,13 +73,19 @@ type harnessPKI struct {
 
 func newHarnessPKI(t *testing.T) harnessPKI {
 	t.Helper()
-	caKey := harnessKey(t)
 	now := time.Now()
+	return newHarnessPKIValid(t, now.Add(-time.Hour), now.Add(time.Hour))
+}
+
+// newHarnessPKIValid is a harnessPKI whose CA and leaves are valid from notBefore to notAfter.
+func newHarnessPKIValid(t *testing.T, notBefore, notAfter time.Time) harnessPKI {
+	t.Helper()
+	caKey := harnessKey(t)
 	caTemplate := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "harness enrollment test CA"},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(time.Hour),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -100,8 +106,8 @@ func newHarnessPKI(t *testing.T) harnessPKI {
 			SerialNumber: big.NewInt(serial),
 			Subject:      pkix.Name{CommonName: name},
 			DNSNames:     []string{name},
-			NotBefore:    now.Add(-time.Hour),
-			NotAfter:     now.Add(time.Hour),
+			NotBefore:    notBefore,
+			NotAfter:     notAfter,
 			KeyUsage:     x509.KeyUsageDigitalSignature,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		}
@@ -464,6 +470,50 @@ func TestDialHarnessEnrollmentConnRefusesAServerThatStopsAtTLS12(t *testing.T) {
 	}
 	if served == nil {
 		t.Fatal("the server completed a TLS 1.2 handshake with the dial")
+	}
+}
+
+func TestDialHarnessEnrollmentConnChecksTheServerCertificateAtTheRealTime(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	expired := newHarnessPKIValid(t, now.Add(-3 * time.Hour), now.Add(-time.Hour))
+	// The config's clock reads a time inside the certificates' validity, so only the real time that
+	// the dial checks at refuses them.
+	cfg := &tls.Config{RootCAs: expired.roots, Time: func() time.Time { return now.Add(-2 * time.Hour) }}
+	refusal, served := harnessDialRefused(t, expired.daemon, 0, cfg, harnessDaemonName)
+	var verification *tls.CertificateVerificationError
+	var invalid x509.CertificateInvalidError
+	if !errors.As(refusal, &verification) || !errors.As(refusal, &invalid) || invalid.Reason != x509.Expired {
+		t.Fatalf("refusal = %v; want the handshake to refuse the expired certificate, though the config's clock reads a time when it was valid", refusal)
+	}
+	if served == nil {
+		t.Fatal("the server completed its handshake with a client that refused its certificate")
+	}
+	if cfg.Time == nil {
+		t.Fatal("the dial changed its caller's config rather than a clone")
+	}
+}
+
+func TestDialHarnessEnrollmentConnWritesNoKeyLog(t *testing.T) {
+	t.Parallel()
+	pki := newHarnessPKI(t)
+	serverRaw, clientRaw := harnessLoopback(t)
+	_, served := harnessServe(t, serverRaw, harnessServerConfig(pki.daemon))
+	var keyLog strings.Builder
+	cfg := &tls.Config{RootCAs: pki.roots, KeyLogWriter: &keyLog}
+	client, err := DialHarnessEnrollmentConn(t.Context(), clientRaw, cfg, harnessDaemonName)
+	if err != nil {
+		t.Fatalf("dial %s: %v", harnessDaemonName, err)
+	}
+	t.Cleanup(func() { _ = client.Conn().Close() })
+	if err := <-served; err != nil {
+		t.Fatalf("server handshake: %v", err)
+	}
+	if keyLog.Len() != 0 {
+		t.Fatalf("the dial wrote %d bytes of the connection's secrets to the config's key log; want none", keyLog.Len())
+	}
+	if cfg.KeyLogWriter == nil {
+		t.Fatal("the dial changed its caller's config rather than a clone")
 	}
 }
 
