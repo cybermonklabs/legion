@@ -124,6 +124,7 @@ go_test(
         "search_keyword_list_setting_test.go",
         "search_keyword_list_test.go",
         "search_keyword_list_ties_test.go",
+        "search_keyword_list_titles_test.go",
         "search_keyword_list_total_test.go",
         "search_keyword_list_unpack_test.go",
         "search_keywords_only_test.go",
