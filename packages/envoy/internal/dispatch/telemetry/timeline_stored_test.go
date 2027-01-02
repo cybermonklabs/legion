@@ -427,9 +427,13 @@ func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 	if followsEachChangeDeclared(unrun, followsEachChangePartTests) == "" {
 		t.Error("control: a part no test of this file declares is a part the target runs")
 	}
+	targetRun, ownsRun := os.LookupEnv("GO_TEST_TARGET_RUN")
 	if strings.HasSuffix(os.Getenv("TEST_TARGET"), "//packages/envoy/internal/dispatch/telemetry:telemetry_containers_timeline_refresh_test") &&
-		os.Getenv("TESTBRIDGE_TEST_ONLY") == "" {
-		pattern, err := regexp.Compile(flag.Lookup("test.run").Value.String())
+		(ownsRun || os.Getenv("TESTBRIDGE_TEST_ONLY") == "") {
+		if !ownsRun {
+			targetRun = flag.Lookup("test.run").Value.String()
+		}
+		pattern, err := regexp.Compile(targetRun)
 		if err != nil {
 			t.Fatalf("UNKNOWN: cannot read the Bazel timeline refresh selection: %v", err)
 		}

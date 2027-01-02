@@ -16,16 +16,24 @@ index 0326b3b..7dfe035 100644
  func testsInShard() []testing.InternalTest {
  	totalShards, err := strconv.Atoi(os.Getenv("TEST_TOTAL_SHARDS"))
  	if err != nil || totalShards <= 1 {
-@@ -166,7 +173,7 @@ func main() {
+@@ -166,7 +173,15 @@ func main() {
  	_ = os.Unsetenv("GO_TEST_RUN_FROM_BAZEL")
  
++	if directory := os.Getenv("LEGION_GO_TEST_INVENTORY"); directory != "" {
++		testing.Init()
++		if err := bzltestutil.WriteTestInventory(directory, allTests, testsInShard(), benchmarks, fuzzTargets, examples); err != nil {
++			log.Fatal(err)
++		}
++		return
++	}
++
  	if bzltestutil.ShouldWrap() {
 -		err := bzltestutil.Wrap("{{.Pkgname}}")
 +		err := bzltestutil.WrapCases("{{.Pkgname}}", len(allTests), len(fuzzTargets)+len(examples))
  		exitCode := 0
  		if xerr, ok := err.(*exec.ExitError); ok {
  			exitCode = xerr.ExitCode()
-@@ -192,7 +199,9 @@ func main() {
+@@ -192,7 +207,9 @@ func main() {
  		testdeps.CoverMarkProfileEmittedFunc = cfile.MarkProfileEmitted
  	{{end}}
  
@@ -40,7 +48,7 @@ diff --git a/go/tools/bzltestutil/BUILD.bazel b/go/tools/bzltestutil/BUILD.bazel
 index ae93800..5e7698e 100644
 --- a/go/tools/bzltestutil/BUILD.bazel
 +++ b/go/tools/bzltestutil/BUILD.bazel
-@@ -3,6 +3,8 @@ load("//go:def.bzl", "go_test", "go_tool_library")
+@@ -3,6 +3,9 @@ load("//go:def.bzl", "go_test", "go_tool_library")
  go_tool_library(
      name = "bzltestutil",
      srcs = [
@@ -48,8 +56,9 @@ index ae93800..5e7698e 100644
 +        "casecap.go",
          "lcov.go",
          "test2json.go",
++        "testinventory.go",
          "timeout.go",
-@@ -20,6 +22,7 @@ go_tool_library(
+@@ -20,6 +23,7 @@ go_tool_library(
  go_test(
      name = "bzltestutil_test",
      srcs = [
@@ -1540,3 +1549,53 @@ index e2079fc..c12c14a 100644
  			}
  			return fmt.Errorf("error while generating testreport: %s", werr)
  		}
+diff --git a/go/tools/bzltestutil/testinventory.go b/go/tools/bzltestutil/testinventory.go
+new file mode 100644
+--- /dev/null
++++ b/go/tools/bzltestutil/testinventory.go
+@@ -0,0 +1,45 @@
++package bzltestutil
++
++import (
++	"encoding/json"
++	"flag"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++// WriteTestInventory records the generated test tables and registered flag arities before TestMain.
++func WriteTestInventory(directory string, tests, shard []testing.InternalTest, benchmarks []testing.InternalBenchmark, fuzz []testing.InternalFuzzTarget, examples []testing.InternalExample) error {
++	inventory := struct {
++		Tests       []string
++		Shard       []string
++		Benchmarks  []string
++		FuzzTargets []string
++		Examples    []string
++		Flags       map[string]bool
++	}{Flags: make(map[string]bool)}
++	for _, test := range tests {
++		inventory.Tests = append(inventory.Tests, test.Name)
++	}
++	for _, test := range shard {
++		inventory.Shard = append(inventory.Shard, test.Name)
++	}
++	for _, benchmark := range benchmarks {
++		inventory.Benchmarks = append(inventory.Benchmarks, benchmark.Name)
++	}
++	for _, target := range fuzz {
++		inventory.FuzzTargets = append(inventory.FuzzTargets, target.Name)
++	}
++	for _, example := range examples {
++		inventory.Examples = append(inventory.Examples, example.Name)
++	}
++	flag.VisitAll(func(f *flag.Flag) {
++		value, ok := f.Value.(interface{ IsBoolFlag() bool })
++		inventory.Flags[f.Name] = ok && value.IsBoolFlag()
++	})
++	data, err := json.Marshal(inventory)
++	if err != nil {
++		return err
++	}
++	return os.WriteFile(filepath.Join(directory, "inventory.json"), data, 0600)
++}

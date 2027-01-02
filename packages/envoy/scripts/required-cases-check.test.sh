@@ -134,11 +134,9 @@ printf '#!/bin/sh\nexit 0\n' >"$work/cap"
 chmod +x "$work/cap"
 cat >"$work/inner" <<'SH'
 #!/bin/sh
-if [ "${1:-}" = -test.list ]; then
-  case $2 in
-    'a^') ;;
-    *) printf '%s\n' TestFirst TestOther ;;
-  esac
+if [ -n "${LEGION_GO_TEST_INVENTORY:-}" ]; then
+  printf '%s\n' '{"Tests":["TestFirst","TestOther"],"Shard":["TestFirst","TestOther"],"Flags":{}}' \
+    >"$LEGION_GO_TEST_INVENTORY/inventory.json"
   exit 0
 fi
 printf '=== RUN   TestFirst\n--- PASS: TestFirst (0.00s)\nPASS\n'

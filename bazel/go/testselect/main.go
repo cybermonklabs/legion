@@ -35,19 +35,33 @@ func main() {
 
 func command(args []string) error {
 	switch {
-	case len(args) == 5 && args[0] == "names":
-		listed, err := readNames(args[2])
+	case len(args) == 5 && args[0] == "inventory":
+		inventory, err := readInventory(args[2])
 		if err != nil {
 			return err
 		}
-		noise, err := readNames(args[3])
+		if err := writeNames(args[3], slices.Concat(inventory.Tests, inventory.FuzzTargets, inventory.Examples)); err != nil {
+			return err
+		}
+		if args[4] == args[3] {
+			return nil
+		}
+		return writeNames(args[4], slices.Concat(inventory.Shard, inventory.FuzzTargets, inventory.Examples))
+	case len(args) == 4 && args[0] == "flag-kind":
+		inventory, err := readInventory(args[2])
 		if err != nil {
 			return err
 		}
-		printedByTestMain := nameSet(noise)
-		return writeNames(args[4], slices.DeleteFunc(listed, func(line string) bool {
-			return !topLevelName.MatchString(line) || printedByTestMain(line)
-		}))
+		isBool, ok := inventory.Flags[args[3]]
+		if !ok {
+			return nil
+		}
+		kind := "value"
+		if isBool {
+			kind = "bool"
+		}
+		_, err = fmt.Println(kind)
+		return err
 	case len(args) == 12 && args[0] == "plan":
 		dir := args[2]
 		declared, err := readNames(args[3])
@@ -58,7 +72,11 @@ func command(args []string) error {
 		if err != nil {
 			return err
 		}
-		plan, err := selectTests(declared, shard, args[5:11], args[11] != "")
+		inventory, err := readInventory(filepath.Join(dir, "inventory.json"))
+		if err != nil {
+			return err
+		}
+		plan, err := selectTests(declared, shard, inventory.Benchmarks, args[5:11], args[11] != "")
 		if err != nil {
 			return err
 		}
@@ -93,7 +111,6 @@ func command(args []string) error {
 			if err != nil {
 				return err
 			}
-			names = slices.DeleteFunc(names, func(name string) bool { return !topLevelName.MatchString(name) })
 			independent = true
 		} else if declared := wholeNames(args[4]); len(declared) != 0 {
 			names, independent = declared, true
@@ -119,6 +136,30 @@ func command(args []string) error {
 	default:
 		return fmt.Errorf("invalid test-selection helper arguments")
 	}
+}
+
+type testInventory struct {
+	Tests       []string
+	Shard       []string
+	Benchmarks  []string
+	FuzzTargets []string
+	Examples    []string
+	Flags       map[string]bool
+}
+
+func readInventory(path string) (testInventory, error) {
+	var inventory testInventory
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return inventory, err
+	}
+	if err := json.Unmarshal(data, &inventory); err != nil {
+		return inventory, fmt.Errorf("read Go test inventory: %w", err)
+	}
+	if inventory.Flags == nil {
+		return inventory, fmt.Errorf("Go test inventory has no flag table")
+	}
+	return inventory, nil
 }
 
 func readNames(path string) ([]string, error) {
@@ -277,7 +318,7 @@ func printTaggedRun(tagged, owned string, extraTests bool) error {
 	if len(names) == 0 {
 		return fmt.Errorf("invalid tagged test name list %q", tagged)
 	}
-	plan, err := selectTests(names, names, []string{tagged, owned, "", "", "", ""}, extraTests)
+	plan, err := selectTests(names, names, nil, []string{tagged, owned, "", "", "", ""}, extraTests)
 	if err != nil {
 		return err
 	}
@@ -285,7 +326,7 @@ func printTaggedRun(tagged, owned string, extraTests bool) error {
 	return err
 }
 
-func selectTests(declared, shard []string, args []string, extraTests bool) (selection, error) {
+func selectTests(declared, shard, benchmarks []string, args []string, extraTests bool) (selection, error) {
 	match := cachedMatcher()
 	bazelRun, bazelSkip, err := bazelPatterns(args[5], match)
 	if err != nil {
@@ -329,7 +370,7 @@ func selectTests(declared, shard []string, args []string, extraTests bool) (sele
 			presentSkips = append(presentSkips, skip)
 		}
 	}
-	plan.skip, err = mergeSkips(declared, presentSkips, match)
+	plan.skip, err = mergeSkips(slices.Concat(declared, benchmarks), presentSkips, match)
 	if err != nil {
 		return selection{}, err
 	}

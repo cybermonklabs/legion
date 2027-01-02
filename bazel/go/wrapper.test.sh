@@ -126,6 +126,10 @@ records=("$work/native-outputs"/casecap/go-*.jsonl)
 
 cat >"$work/filter-inner" <<'SH'
 #!/usr/bin/env bash
+if [[ -n ${LEGION_GO_TEST_INVENTORY:-} ]]; then
+  printf '%s\n' '{"Tests":["TestFirst"],"Shard":["TestFirst"],"Flags":{}}' >"$LEGION_GO_TEST_INVENTORY/inventory.json"
+  exit 0
+fi
 if [ "${1:-}" = -test.list ]; then
   case $2 in
     '^TestFirst$'|'^(Test|Fuzz|Example)'|.) printf '%s\n' TestFirst ;;
@@ -272,6 +276,17 @@ if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
   for i in "${!tests[@]}"; do
     if ((i % TEST_TOTAL_SHARDS == TEST_SHARD_INDEX)); then indices+=("$i"); fi
   done
+fi
+if [[ -n ${LEGION_GO_TEST_INVENTORY:-} ]]; then
+  printf '%s' "${SELECT_LIST_NOISE:-}${SELECT_BARE_NOISE:-}"
+  printf -v declared '"%s",' "${tests[@]}"
+  held=()
+  for i in "${indices[@]}"; do held+=("${tests[i]}"); done
+  shard=''
+  if ((${#held[@]})); then printf -v shard '"%s",' "${held[@]}"; fi
+  printf '{"Tests":[%s],"Shard":[%s],"Benchmarks":["BenchmarkMine"],"Flags":{}}\n' \
+    "${declared%,}" "${shard%,}" >"$LEGION_GO_TEST_INVENTORY/inventory.json"
+  exit 0
 fi
 if [[ -n $list ]]; then
   [[ '' =~ $list ]] || [[ $? != 2 ]] || { echo 'invalid list regexp' >&2; exit 1; }
@@ -609,4 +624,10 @@ selection_row listing-keeps-registered-test-despite-TestMain-output listing_keep
 selection_row skip-only-bazel-filter-refused-by-required-cases skip_only_required_cases
 selection_row merged-skip-keeps-benchmark-exclusion benchmark_keeps_exclusion
 selection_row tagged-with-empty-owned-run tagged_with_empty_owned_run
+late_flag_needs_equals() {
+  observe 2 0 "$fixture" -late '-test.run=^TestOther$' &&
+    grep -Fq -- 'write -late=value' "$work/select.err"
+}
+selection_row unregistered-value-flag-needs-equals-before-a-dash late_flag_needs_equals
+selection_row native-caller-filter-needs-inventory observe 2 0 --native native "$fixture" '-test.run=^TestMine$'
 [[ $failed_rows == 0 ]]

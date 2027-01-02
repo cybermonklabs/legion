@@ -12,6 +12,7 @@
 #       saves the inner's stdout and stderr to $TEST_UNDECLARED_OUTPUTS_DIR/inner.log and
 #       invokes <check> <that log> <the inner's arguments> after the converter and case cap pass.
 #       The check also receives the selected names, effective skip and completed case record.
+#       It also receives the original Bazel filter and whether the caller gave a Go filter.
 #
 # LEGION_GO_TARGET_ARG_COUNT counts the target's arguments after <inner>. The target's -test.run
 # and --tagged selection, the caller's -test.run and Bazel's --test_filter inclusions all apply.
@@ -21,6 +22,7 @@
 # somewhere in the binary. A shard or part with no selected test runs the converter and verifies
 # its completed empty case record. Benchmark and fuzz flags have their own Go selectors.
 # Without a caller filter, only explicit shards and launchers with shard checks need inventories.
+# GO_TEST_TARGET_RUN holds the target's own -test.run when one was declared.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -61,6 +63,7 @@ shift
 own_count=${LEGION_GO_TARGET_ARG_COUNT:-0}
 
 flag_kind() {
+  kind_from_help=''
   case $1 in
     test.artifacts|test.benchmem|test.failfast|test.fullpath|test.fuzzworker|test.paniconexit0|test.short|test.v)
       kind=bool ;;
@@ -71,11 +74,17 @@ flag_kind() {
     test.testlogfile|test.timeout|test.trace)
       kind=value ;;
     *)
+      if [ -z "$native" ]; then
+        discover
+        kind=$("$helper" flag-kind "$target" "$inventory_file" "$1")
+        [ -z "$kind" ] || return 0
+      fi
       if [ -z "$read_help" ]; then
         read_help=1
         flag_help=$(GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX \
           "$inner" -help 2>&1) || :
       fi
+      kind_from_help=1
       kind=$(printf '%s\n' "$flag_help" | awk -F '\t' -v flag="  -$1" '
         $1 == flag { print "bool"; exit }
         index($1, flag " ") == 1 { print "value"; exit }
@@ -88,7 +97,7 @@ flag_error() { echo "wrapper.sh: $target: $*" >&2; exit 2; }
 # Scan the prefix that flag.Parse reads, including a flag's value when it looks like a terminator.
 scan_flags() {
   flag_end=0 read_help='' list_mode='' extra_tests='' remove_flags=''
-  own_run='' own_skip='' caller_run='' caller_skip='' caller_filter=''
+  own_run='' own_run_set='' own_skip='' caller_run='' caller_skip='' caller_filter=''
   while [ "$#" -gt 0 ]; do
     case $1 in --|-|[!-]*|'') break ;; esac
     name=${1#-} name=${name#-}
@@ -102,6 +111,9 @@ scan_flags() {
           bool) value=true ;;
           value)
             [ "$#" -ge 2 ] || flag_error "Go flag $1 needs a value"
+            case $2 in
+              -*) [ -z "$kind_from_help" ] || flag_error "Go flag $1 has no registered arity and its value starts with '-'; write $1=value" ;;
+            esac
             value=$2 width=2 ;;
           *) flag_error "cannot determine the arity of Go flag $1" ;;
         esac ;;
@@ -114,7 +126,7 @@ scan_flags() {
         remove_flags="$remove_flags $flag_end"
         if [ "$width" = 2 ]; then remove_flags="$remove_flags $((flag_end + 1))"; fi
         case "$name:$((flag_end < own_count))" in
-          test.run:1) own_run=$value ;;
+          test.run:1) own_run=$value own_run_set=1 ;;
           test.run:0) caller_run=$value caller_filter=1 ;;
           test.skip:1) own_skip=$value ;;
           test.skip:0) caller_skip=$value caller_filter=1 ;;
@@ -166,22 +178,25 @@ helper=${LEGION_GO_TESTSELECT:-}
 case $helper in /*) ;; *) helper=$runfiles/$helper ;; esac
 [ -f "$helper" ] && [ -x "$helper" ] || case_error "$target: missing test selection helper $helper"
 
-list_once() {
-  list_file=$1 list_pattern=$2
-  shift 2
-  if ! GO_TEST_WRAP=0 GO_TEST_CASE_FRAME='' GORACE="$list_race" \
-    "$@" "$inner" -test.list "$list_pattern" > "$list_file"; then
-    echo "wrapper.sh: $target: $inner -test.list failed, so no test ran" >&2
+discover() {
+  [ ! -f "$inventory_file" ] || return 0
+  [ -z "$native" ] || flag_error "the native Go binary has no test inventory hook"
+  if ! GO_TEST_WRAP=0 GO_TEST_CASE_FRAME='' GORACE="$list_race" LEGION_GO_TEST_INVENTORY="$selection" \
+    env -u TESTBRIDGE_TEST_ONLY "$inner" -test.list 'a^' > "$selection/probe.log"; then
+    cat "$selection/probe.log" >&2
+    echo "wrapper.sh: $target: $inner test inventory probe failed, so no test ran" >&2
     exit 1
   fi
+  [ -f "$inventory_file" ] || flag_error "the Go binary did not supply its test inventory"
 }
 
-list_binary() {
-  destination=$1
-  shift
-  list_once "$selection/names" '^(Test|Fuzz|Example)' "$@"
-  list_once "$selection/listed" 'a^' "$@"
-  "$helper" names "$target" "$selection/names" "$selection/listed" "$destination"
+read_inventories() {
+  discover
+  "$helper" inventory "$target" "$inventory_file" "$declared" "$partition"
+  if [ "$sharded" = 1 ]; then
+    export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
+    echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
+  fi
 }
 
 record=$outputs/casecap/go-cases.jsonl
@@ -197,15 +212,22 @@ fresh_record
 case $own_count in ''|*[!0-9]*) flag_error "invalid target argument count $own_count" ;; esac
 [ "$own_count" -le "$#" ] || flag_error "target argument count $own_count exceeds $# arguments"
 unset GO_TEST_SELECTED_TESTS GO_TEST_REQUIRED_TESTS GO_TEST_EFFECTIVE_SKIP GO_TEST_DISJOINT_SELECTION GO_TEST_CHECK_CASE_RECORD
+unset GO_TEST_TARGET_RUN GO_TEST_CALLER_FILTER LEGION_GO_TEST_INVENTORY
 bazel_filter=${TESTBRIDGE_TEST_ONLY:-}
 list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
-scan_flags "$@"
 if [ -n "$shards" ]; then
   export TEST_SHARD_STATUS_FILE="${TEST_TMPDIR:-$outputs}/wrapper-shard-status"
   export TEST_TOTAL_SHARDS="$shards" TEST_SHARD_INDEX="$shard"
 fi
 
 selection=$(mktemp -d "${TEST_TMPDIR:-$outputs}/wrapper-selection.XXXXXX")
+case $selection in /*) ;; *) selection=$PWD/$selection ;; esac
+inventory_file=$selection/inventory.json
+scan_flags "$@"
+if [ -n "$own_run_set" ]; then export GO_TEST_TARGET_RUN="$own_run"; fi
+if [ -n "$native" ] && [ -n "$caller_filter$bazel_filter" ]; then
+  flag_error "caller filters require a Go test binary with the test inventory hook"
+fi
 effective_run='' effective_skip='' disjoint=false zero_case='' owned_inventory='' rewrite_args=''
 tagged_run='' unfiltered=''
 if [ -n "$list_mode" ]; then
@@ -227,12 +249,7 @@ else
     partition=$outputs/shard-tests.txt
   fi
   if [ -n "$caller_filter$bazel_filter" ]; then
-    list_binary "$declared" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY
-    if [ "$sharded" = 1 ]; then
-      export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
-      list_binary "$partition" env -u TESTBRIDGE_TEST_ONLY
-      echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
-    fi
+    read_inventories
     "$helper" plan "$target" "$selection" "$declared" "$partition" "$tagged_run" "$own_run" "$caller_run" \
       "$own_skip" "$caller_skip" "$bazel_filter" "$extra_tests" > "$selection/plan" || exit "$?"
     IFS= read -r disjoint < "$selection/plan"
@@ -247,14 +264,11 @@ else
     effective_run=${own_run:-$tagged_run}
     effective_skip=$own_skip
     if [ "$sharded" = 1 ] && { [ -n "$shards" ] || [ "${LEGION_GO_SHARD_INVENTORIES:-}" = 1 ]; }; then
-      export GO_TEST_SHARD_TESTS="$partition" GO_TEST_DECLARED_TESTS="$declared"
-      list_once "$declared" '^(Test|Fuzz|Example)' env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX
-      list_once "$partition" '^(Test|Fuzz|Example)'
+      read_inventories
       owned_inventory=$partition
-      echo "wrapper.sh: shard $TEST_SHARD_INDEX of $TEST_TOTAL_SHARDS: $(wc -l < "$partition") of the $(wc -l < "$declared") tests $inner declares" >&2
     fi
     if [ -n "$tagged_run" ]; then
-      if [ -n "$own_run" ]; then
+      if [ -n "$own_run_set" ]; then
         effective_run=$("$helper" tagged-run "$target" "$tagged_run" "$own_run" "$extra_tests") || exit "$?"
         rewrite_args=1
       else
@@ -351,6 +365,7 @@ export GO_TEST_WRAP_TESTV=1
 check_status=0
 GO_TEST_SELECTED_TESTS="$selection/selected" GO_TEST_REQUIRED_TESTS="$selection/required" \
   GO_TEST_EFFECTIVE_SKIP="$effective_skip" GO_TEST_DISJOINT_SELECTION="$disjoint" GO_TEST_CHECK_CASE_RECORD="$record" \
+  GO_TEST_CALLER_FILTER="$caller_filter" TESTBRIDGE_TEST_ONLY="$bazel_filter" \
   "$check" "$log" "$@" || check_status=$?
 if [ "$check_status" -ne 0 ]; then
   echo "wrapper.sh: the inner passed, and its check $check failed (status $check_status) over $log" >&2

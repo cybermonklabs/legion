@@ -52,6 +52,10 @@ if [[ -n ${TESTBRIDGE_TEST_ONLY:-} ]]; then
   say "the test ran with TESTBRIDGE_TEST_ONLY=$TESTBRIDGE_TEST_ONLY (--test_filter), a test-name filter, instead of the complete assertions"
   exit 1
 fi
+if [[ -n ${GO_TEST_CALLER_FILTER:-} ]]; then
+  say "the caller gave a test-name filter, instead of the complete assertions"
+  exit 1
+fi
 for variable in "${refused[@]}"; do
   if [[ -n ${!variable:-} ]]; then
     say "the test ran with $variable set, which the proof refuses"

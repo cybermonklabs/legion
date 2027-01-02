@@ -68,14 +68,13 @@ cmp "$GO_TEST_DECLARED_TESTS" "$TEST_TMPDIR/declared-tests.txt"
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantList := raceOptions + " atexit_sleep_ms=0\n"
-	if want := strings.Repeat(wantList, 2) + raceOptions + "\n"; string(options) != want {
-		t.Errorf("race options by invocation = %q, want the full and shard listings and one execution: %q", options, want)
+	if want := raceOptions + " atexit_sleep_ms=0\n" + raceOptions + "\n"; string(options) != want {
+		t.Errorf("race options by invocation = %q, want one inventory probe and one execution: %q", options, want)
 	}
 
-	nonlister := filepath.Join(outputs, "no-list")
-	if err := os.WriteFile(nonlister, []byte(`#!/usr/bin/env bash
-[ "$1" != -test.list ] || exit 7
+	failedProbe := filepath.Join(outputs, "failed-probe")
+	if err := os.WriteFile(failedProbe, []byte(`#!/usr/bin/env bash
+[[ -z ${LEGION_GO_TEST_INVENTORY:-} ]] || exit 7
 touch "$SHARD_EXECUTED"
 `), 0700); err != nil {
 		t.Fatal(err)
@@ -89,7 +88,7 @@ touch "$SHARD_EXECUTED"
 		{name: "index out of range", index: "2", count: "2", bazelShards: "0", binary: binary, wantExit: 2},
 		{name: "one shard", index: "0", count: "1", bazelShards: "0", binary: binary, wantExit: 2},
 		{name: "already sharded", index: "1", count: "3", bazelShards: "2", binary: binary, wantExit: 2},
-		{name: "listing fails", index: "1", count: "3", bazelShards: "0", binary: nonlister, args: []string{"-test.run", "^TestB$"}, wantExit: 1},
+		{name: "inventory probe fails", index: "1", count: "3", bazelShards: "0", binary: failedProbe, args: []string{"-test.run", "^TestB$"}, wantExit: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			outputs := t.TempDir()
@@ -105,8 +104,8 @@ touch "$SHARD_EXECUTED"
 			if got := cmd.ProcessState.ExitCode(); got != tc.wantExit {
 				t.Errorf("invalid shard exit = %d, want %d: %v\n%s", got, tc.wantExit, err, out)
 			}
-			if len(tc.args) != 0 && !strings.Contains(string(out), "-test.list failed") {
-				t.Errorf("listing failure did not reach discovery:\n%s", out)
+			if len(tc.args) != 0 && !strings.Contains(string(out), "test inventory probe failed") {
+				t.Errorf("failed inventory probe did not reach discovery:\n%s", out)
 			}
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Errorf("invalid shard ran the test: stat %s: %v", path, err)

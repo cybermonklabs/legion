@@ -95,7 +95,7 @@ func TestSelection(t *testing.T) {
 			if shard == nil {
 				shard = declared
 			}
-			plan, err := selectTests(declared, shard, []string{row.tagged, row.owned, row.caller, row.ownSkip, row.callerSkip, row.bazel}, row.extraTests)
+			plan, err := selectTests(declared, shard, nil, []string{row.tagged, row.owned, row.caller, row.ownSkip, row.callerSkip, row.bazel}, row.extraTests)
 			if row.errorText != "" {
 				if err == nil || !strings.Contains(err.Error(), row.errorText) {
 					t.Fatalf("error = %v, want %q", err, row.errorText)

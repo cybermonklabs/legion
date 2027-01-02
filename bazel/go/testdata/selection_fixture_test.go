@@ -12,6 +12,7 @@ func init() {
 }
 
 func TestMain(m *testing.M) {
+	flag.String("late", "", "a value registered in TestMain")
 	flag.Parse()
 	if os.Getenv("SELECTION_FIXTURE_LIST_NOISE") != "" && flag.Lookup("test.list").Value.String() != "" {
 		fmt.Println("TestMine")
