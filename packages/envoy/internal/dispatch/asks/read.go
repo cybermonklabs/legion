@@ -74,7 +74,7 @@ func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
 	var scope *string
 	var err error
-	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
+	ask.ask, err = scanPlaced(row, nil, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
 	if scope != nil {
 		ask.scope = *scope
 	}

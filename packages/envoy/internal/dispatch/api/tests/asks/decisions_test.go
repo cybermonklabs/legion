@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -544,41 +545,175 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	logs, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond, Logger: logger})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE",
-		":::ask{#store}\nWhich store?\n:::\n\n:::ask{#name}\nWhich name?\n:::\n\n:::ask{#port}\nWhich port?\n:::\n")
-	whole, _ := waitForOpenQuestions(t, handler, issue.Key, 3)
-	first, broken, last := whole.OpenQuestions[0].ID, whole.OpenQuestions[1].ID, whole.OpenQuestions[2].ID
-	facts.SetAuthor(t, database.Pool, "ask", broken, `"alice"`)
+	noAuthor, authorless := issueOfThreeQuestions(t, handler, "CORE")
+	facts.SetAuthor(t, database.Pool, "ask", authorless[1], `"mallory"`)
+	apitest.CreateReferenceAPIProject(t, handler, "TIME")
+	noTime, timeless := issueOfThreeQuestions(t, handler, "TIME")
+	damageQuestion(t, database.Pool, unreadableAnswerTime, timeless[1])
 
-	said := ""
-	for _, read := range []struct{ name, target string }{
-		{"v1", "/api/v1/issues/" + issue.Key + "/decisions"},
-		{"v2", "/api/v2/issues/" + issue.Key + "/decisions?include=open_questions"},
+	for _, read := range []struct {
+		name, target, issue string
+		asked               []string
+		logged, stored      string
+	}{
+		{"author on v1", "/api/v1/issues/" + noAuthor + "/decisions", noAuthor, authorless, "value=author", "mallory"},
+		{"author on v2", "/api/v2/issues/" + noAuthor + "/decisions?include=open_questions", noAuthor, authorless, "value=author", "mallory"},
+		{"answer time on v1", "/api/v1/issues/" + noTime + "/decisions", noTime, timeless, `value="node's answer"`, "next Tuesday"},
+		{"answer time on v2", "/api/v2/issues/" + noTime + "/decisions?include=open_questions", noTime, timeless, `value="node's answer"`, "next Tuesday"},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, read.target, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%s, want the answer without the ask %s", read.target, response.Code, response.Body.String(), broken)
+			before := len(logs.String())
+			shown := readShownQuestions(t, handler, read.target).OpenQuestions
+			if got, want := idsOfQuestions(shown), []string{read.asked[0], read.asked[2]}; !slices.Equal(got, want) {
+				t.Errorf("open_questions = %v, want the two asks that decode, oldest first, %v", got, want)
 			}
-			ids := []string{}
-			for _, question := range apitest.DecodeBody[struct {
-				OpenQuestions []struct {
-					ID string `json:"id"`
-				} `json:"open_questions"`
-			}](t, response).OpenQuestions {
-				ids = append(ids, question.ID)
-			}
-			if want := []string{first, last}; !slices.Equal(ids, want) {
-				t.Errorf("open_questions = %v, want the two asks whose rows decode, oldest first, %v", ids, want)
-			}
-			every := logs.Lines("an ask whose stored value does not decode is left out of the issue's open questions")
-			line := strings.TrimPrefix(every, said)
-			said = every
-			if strings.Count(strings.TrimSpace(line), "\n") != 0 || !strings.Contains(line, "level=WARN") || !strings.Contains(line, "ask="+broken) ||
-				!strings.Contains(line, "issue="+issue.Key) || !strings.Contains(line, "decode its author") {
-				t.Errorf("the read logged %q, want one WARN naming the ask %s of %s and its author", line, broken, issue.Key)
-			}
+			requireOneWarningOfAsk(t, logs.String()[before:], read.asked[1], read.issue, "is left out of the issue's open questions", read.logged, read.stored)
 		})
+	}
+}
+
+func TestASpecAskWhoseRewordingDoesNotDecodeStaysInTheOpenQuestionsWithoutIt(t *testing.T) {
+	t.Parallel()
+	logs, logger := apitest.ServerLog()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond, Logger: logger})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue, asked := issueOfThreeQuestions(t, handler, "CORE")
+	damageQuestion(t, database.Pool, unreadableRewording, asked[1])
+
+	before := len(logs.String())
+	shown := readShownQuestions(t, handler, "/api/v2/issues/"+issue+"/decisions?include=open_questions").OpenQuestions
+	if got := idsOfQuestions(shown); !slices.Equal(got, asked) {
+		t.Fatalf("open_questions = %v, want the three asks, oldest first, %v", got, asked)
+	}
+	if shown[1].Rewrite != nil {
+		t.Errorf("the ask whose rewording does not decode shows the rewrite %s, want none", shown[1].Rewrite)
+	}
+	requireOneWarningOfAsk(t, logs.String()[before:], asked[1], issue, "is shown without a stored value", "value=rewording", "misworded")
+}
+
+func TestAnOpenAskStaysInTheListWithoutAStoredValueThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	logs, logger := apitest.ServerLog()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond, Logger: logger})
+	for _, damage := range []struct {
+		name, project, logged, stored, statement string
+	}{
+		{"author", "AUTHOR", "value=author", "mallory", ""},
+		{"anchor", "ANCHOR", "value=anchor", "misplaced", unreadableAnchor},
+		{"answer time", "ANSWER", `value="node's answer"`, "next Tuesday", unreadableAnswerTime},
+		{"rewording", "REWORD", "value=rewording", "misworded", unreadableRewording},
+	} {
+		t.Run(damage.name, func(t *testing.T) {
+			apitest.CreateReferenceAPIProject(t, handler, damage.project)
+			issue, asked := issueOfThreeQuestions(t, handler, damage.project)
+			if damage.statement == "" {
+				facts.SetAuthor(t, database.Pool, "ask", asked[1], `"mallory"`)
+			} else {
+				damageQuestion(t, database.Pool, damage.statement, asked[1])
+			}
+			if old := idsOfQuestions(readShownQuestions(t, handler, "/api/v1/asks/open?project="+damage.project).Asks); !slices.Equal(old, asked) {
+				t.Fatalf("control: GET /api/v1/asks/open lists %v, want the three asks %v", old, asked)
+			}
+
+			before := len(logs.String())
+			page := readShownQuestions(t, handler, "/api/v2/asks?state=open&sort=created_at&project="+damage.project)
+			if got := idsOfQuestions(page.Items); !slices.Equal(got, asked) || page.Total != len(asked) {
+				t.Fatalf("GET /api/v2/asks lists %v of a total of %d, want the three asks that the old route lists, %v", got, page.Total, asked)
+			}
+			whole, shown := page.Items[0], page.Items[1]
+			author := whole.Author
+			if damage.name == "author" {
+				author = model.Actor{Kind: "system", ID: "unknown"}
+			}
+			if shown.Author.Kind != author.Kind || shown.Author.ID != author.ID {
+				t.Errorf("the ask's author = %s %s, want %s %s", shown.Author.Kind, shown.Author.ID, author.Kind, author.ID)
+			}
+			if string(shown.Answer) != "null" || shown.Rewrite != nil || shown.State != "open" {
+				t.Errorf("the ask is %s with the answer %s and the rewrite %s, want it open with neither", shown.State, shown.Answer, shown.Rewrite)
+			}
+			if string(shown.Anchor) != "null" || shown.AnchorArtifact != nil {
+				t.Errorf("the ask's anchor = %s in the document %s, want neither", shown.Anchor, shown.AnchorArtifact)
+			}
+			requireOneWarningOfAsk(t, logs.String()[before:], asked[1], issue, "is shown without a stored value", damage.logged, damage.stored)
+		})
+	}
+}
+
+const (
+	unreadableAnchor = `
+		update asks set anchor = jsonb_build_object('artifact_id', block_artifact_id, 'version', 'misplaced')
+		where id = $1::text::uuid`
+	unreadableAnswerTime = `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('` + graphstore.KindAsk + `', $1, '` + graphstore.TupleAnsweredAt + `', '` + graphstore.KindValue + `', 'next Tuesday', now(),
+			'{"kind":"user","id":"alice"}'::jsonb, 0, true)`
+	unreadableRewording = `
+		insert into ask_rewrites (ask_id, run, state, asked_by, original)
+		values ($1::text::uuid, gen_random_uuid(), 'rewriting', '{"kind":"user","id":"alice"}'::jsonb, '"misworded"'::jsonb)`
+)
+
+func damageQuestion(t *testing.T, pool *store.Pool, statement, ask string) {
+	t.Helper()
+	if stored, err := pool.Exec(t.Context(), statement, ask); err != nil || stored.RowsAffected() != 1 {
+		t.Fatalf("store a value that does not decode for the ask %s: %d rows, %v", ask, stored.RowsAffected(), err)
+	}
+}
+
+func issueOfThreeQuestions(t *testing.T, handler http.Handler, project string) (string, []string) {
+	t.Helper()
+	issue := apitest.CreateSpecIssue(t, handler, project,
+		":::ask{#store}\nWhich store?\n:::\n\n:::ask{#name}\nWhich name?\n:::\n\n:::ask{#port}\nWhich port?\n:::\n")
+	view, _ := waitForOpenQuestions(t, handler, issue.Key, 3)
+	return issue.Key, []string{view.OpenQuestions[0].ID, view.OpenQuestions[1].ID, view.OpenQuestions[2].ID}
+}
+
+type shownQuestion struct {
+	ID             string          `json:"id"`
+	State          string          `json:"state"`
+	Author         model.Actor     `json:"author"`
+	Anchor         json.RawMessage `json:"anchor"`
+	AnchorArtifact json.RawMessage `json:"anchor_artifact"`
+	Answer         json.RawMessage `json:"answer"`
+	Rewrite        json.RawMessage `json:"rewrite"`
+}
+
+type shownQuestions struct {
+	OpenQuestions []shownQuestion `json:"open_questions"`
+	Asks          []shownQuestion `json:"asks"`
+	Items         []shownQuestion `json:"items"`
+	Total         int             `json:"total"`
+}
+
+func readShownQuestions(t *testing.T, handler http.Handler, target string) shownQuestions {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[shownQuestions](t, response)
+}
+
+func idsOfQuestions(shown []shownQuestion) []string {
+	ids := []string{}
+	for _, question := range shown {
+		ids = append(ids, question.ID)
+	}
+	return ids
+}
+
+func requireOneWarningOfAsk(t *testing.T, logged, ask, issue, message, value, stored string) {
+	t.Helper()
+	warned := []string{}
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "ask="+ask) {
+			warned = append(warned, line)
+		}
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], message) || !strings.Contains(warned[0], "issue="+issue) || !strings.Contains(warned[0], value) {
+		t.Errorf("the read logged %q of the ask %s, want one WARN that it %s, with issue=%s and %s", warned, ask, message, issue, value)
+	}
+	if strings.Contains(logged, stored) {
+		t.Errorf("the log holds the stored words %q:\n%s", stored, logged)
 	}
 }
 

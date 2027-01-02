@@ -25,7 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. " +
 			"A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. " +
 			"include=open_questions adds open_questions beside them, its open asks whose " +
-			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. " +
+			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. An ask whose stored rewording cannot be " +
+			"read has no rewrite, one with another stored value that cannot be read is left out, and Dispatch logs both. " +
 			"include=entries adds entries beside them, always whole: limit and offset page items alone, so a caller that " +
 			"wants entries only sends limit=1. entries holds the issue's decision records, the open and the declined asks " +
 			"that items leaves out among them: one entry for each ask node of a question the issue asked, on any of its " +

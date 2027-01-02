@@ -172,6 +172,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	h.Kit.LogLackingAsks(r.Context(), listed.Asks)
 	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
 	if list.Source == nil {
 		answer.Page = routing.NewPage(rows, listed.Total, query.PageQuery)
@@ -317,7 +318,11 @@ func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, tr
 		return nil, nil, err
 	}
 	rows, err := finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
-	return rows, listed.Undecoded, err
+	if err != nil {
+		return nil, nil, err
+	}
+	h.Kit.LogLackingAsks(ctx, listed.Asks)
+	return rows, listed.Undecoded, nil
 }
 
 func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {

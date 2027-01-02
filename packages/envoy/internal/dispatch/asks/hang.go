@@ -63,14 +63,14 @@ func (r *Reads) opened(ctx context.Context, asks []*Ask) error {
 
 func (r *Reads) beside(ctx context.Context, who model.Actor, asks []*Ask, hangs hanging) error {
 	batch := &pgx.Batch{}
-	give := r.hang(ctx, batch, who, distinctIDs(asks), hangs, false)
+	give := r.hang(ctx, batch, who, distinctIDs(asks), hangs, false, nil)
 	if err := r.Send(ctx, batch); err != nil {
 		return err
 	}
 	return give(asks)
 }
 
-func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, hangs hanging, planned bool) func(asks []*Ask) error {
+func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, hangs hanging, planned bool, lacks func(*UndecodableError)) func(asks []*Ask) error {
 	beside := &Beside{Opened: make(map[string]int64, len(ids))}
 	if len(ids) == 0 {
 		return beside.Give
@@ -90,7 +90,7 @@ func (r *Reads) hang(ctx context.Context, b *pgx.Batch, who model.Actor, ids []s
 	}
 	if hangs >= reworded {
 		beside.Reworded = map[string]model.TextRewrite{}
-		r.queueRewordings(b, ids, beside.Reworded)
+		r.queueRewordings(b, ids, beside.Reworded, lacks)
 	}
 	restoreMode := func() {}
 	if planned {
@@ -139,10 +139,15 @@ func nameParts(ask *Ask, ids refs.AskIDs) {
 	}
 }
 
-func (r *Reads) queueRewordings(batch *pgx.Batch, ids []string, into map[string]model.TextRewrite) {
+func (r *Reads) queueRewordings(batch *pgx.Batch, ids []string, into map[string]model.TextRewrite, lacks func(*UndecodableError)) {
 	batch.Queue(rows.RewordingsUnchecked, ids, r.RewriteBound).Query(func(found pgx.Rows) error {
 		for found.Next() {
-			if err := r.ScanRewording(found, into); err != nil {
+			err := r.ScanRewording(found, into)
+			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && lacks != nil {
+				lacks(undecodable)
+				continue
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -154,7 +159,7 @@ func (r *Reads) queueRewordings(batch *pgx.Batch, ids []string, into map[string]
 func (r *Reads) RewordingsUnchecked(ctx context.Context, ids []string) (map[string]model.TextRewrite, error) {
 	batch := &pgx.Batch{}
 	reworded := map[string]model.TextRewrite{}
-	r.queueRewordings(batch, ids, reworded)
+	r.queueRewordings(batch, ids, reworded, nil)
 	return reworded, r.Send(ctx, batch)
 }
 
@@ -166,10 +171,13 @@ func (r *Reads) ScanRewording(found pgx.Row, into map[string]model.TextRewrite) 
 		return err
 	}
 	rewording, err := r.rewordingOf(row)
-	if err == nil && rewording != nil {
+	if err != nil {
+		return &UndecodableError{AskID: row.id, Value: "rewording", Err: err}
+	}
+	if rewording != nil {
 		into[row.id] = *rewording
 	}
-	return err
+	return nil
 }
 
 const rewordingStopped = "the rewrite did not finish"
@@ -205,10 +213,10 @@ func (r *Reads) rewordingOf(row rewordingRow) (*model.TextRewrite, error) {
 				previous model.AskEditPrevious
 			)
 			if err := json.Unmarshal(row.rewrite, &record); err != nil {
-				return nil, fmt.Errorf("read the rewrite of ask %s: %w", row.id, err)
+				return nil, fmt.Errorf("the rewrite: %w", err)
 			}
 			if err := json.Unmarshal(row.previous, &previous); err != nil {
-				return nil, fmt.Errorf("read the original of ask %s: %w", row.id, err)
+				return nil, fmt.Errorf("its original: %w", err)
 			}
 			rewritten = &model.TextRewrite{
 				State: model.RewriteRewritten, By: record.By, At: row.editedAt.UTC(), Instructions: record.Reason,
@@ -226,7 +234,7 @@ func (r *Reads) rewordingOf(row rewordingRow) (*model.TextRewrite, error) {
 	}
 	run := model.TextRewrite{By: model.RewriteByPerson, Instructions: row.instructions}
 	if err := json.Unmarshal(row.runOriginal, &run.Original); err != nil {
-		return nil, fmt.Errorf("read the original of ask %s's rewrite: %w", row.id, err)
+		return nil, fmt.Errorf("the original of its run: %w", err)
 	}
 	switch {
 	case *row.state == model.RewriteRewriting && row.running:
