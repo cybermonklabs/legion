@@ -505,7 +505,7 @@ func (w *workflowRuntime) verifyImportedTaskEvidence(ctx context.Context, issue 
 		if strings.HasPrefix(want.Task, claim.RetroTaskPrefix) {
 			for _, launch := range want.Launches {
 				if !slices.ContainsFunc(actual.Launches, func(got dispatch.WorkflowLaunch) bool {
-					return got.Number == launch.Number && got.BindingID == launch.BindingID && got.Session == launch.Session
+					return got.Number == launch.Number && (got.BindingID == launch.BindingID || got.BindingID == "") && got.Session == launch.Session
 				}) {
 					return fmt.Errorf("verify retrospective import of %s attempt %s launch %d: original_binding_missing", issue, want.ID, launch.Number)
 				}
