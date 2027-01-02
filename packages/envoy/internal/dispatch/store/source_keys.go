@@ -17,7 +17,7 @@ import (
 const (
 	firstRowPlace   = "(0,0)"
 	pastRowPlaces   = "(4294967295,0)"
-	sourceFillTries = 3
+	sourceFillTries = 1
 	sourceFillLimit = 5 * time.Second
 )
 
