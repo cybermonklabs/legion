@@ -109,7 +109,7 @@ func TestALossOfTheMailboxesThatRenewsTheLogTooIsToldOnce(t *testing.T) {
 	slow := r.replica(relay.URL())
 	relay.DropCarrying(key, 0)
 	release := make(chan struct{})
-	relay.HoldNext(release)
+	relay.HoldNextAndRepeats(release)
 	ctx, settled := r.ctx(), make(chan error, 1)
 	go func() {
 		_, err := slow.Settle(ctx, slow.store, "ses_a", Ask{AllSlices: true})

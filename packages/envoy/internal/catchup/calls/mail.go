@@ -52,18 +52,28 @@ const (
 //
 // What the session's last move lost on the old side is judged before the copies, by the reader and the private projects of
 // this page. Where one of these losses cannot be judged now, all of them wait for a later page, and this one goes out.
+//
+// A call that got no page because a store stayed silent or no place became free may come again after Wait's shortest time:
+// it has waited long, and until its first page the session gets no new mail either. So may one whose page lacks mail after
+// such a wait, since the wait has taken the time of its reads.
 func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionMailPage{}, err
 	}
 	call := &mailCall{Calls: c, store: store, conns: conns, caller: caller, request: request, began: c.settings.Clock.Now(), noted: map[string]string{}}
+	ctx, end := inTimeToSayWhy(ctx)
+	defer end()
 	page, err := readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
 	switch {
 	case err != nil:
+		err = waitedFor(err, stores.ErrStoreSilent, stores.ErrNoPlace)
 	case call.needsAnother(page):
 		err = ErrElsewhere
 	default:
+		if page.RetryAfterMs != 0 && store.MetSilence() {
+			page.RetryAfterMs = uint64(between(shortRetryMin, shortRetryMax).Milliseconds())
+		}
 		call.putsBack(ctx)
 	}
 	return page, err

@@ -191,7 +191,7 @@ func TestTheCountGoesByTheListOfPrivateProjectsAfterItsReads(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+native.MailboxStream)
 	slow := s.equips(s.startReplica(relay.URL()))
 	release, ctx := make(chan struct{}), s.context()
-	relay.HoldNext(release)
+	relay.HoldNextAndRepeats(release)
 	var counted native.MoveEndResult
 	answered := make(chan error, 1)
 	go func() {

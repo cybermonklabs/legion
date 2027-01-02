@@ -79,7 +79,7 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 		relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], recordsGets)
 		slow := r.replica(relay.URL())
 		first, second := make(chan struct{}), make(chan struct{})
-		relay.HoldNext(first)
+		relay.HoldNextAndRepeats(first)
 		type answer struct {
 			got Reading
 			err error
@@ -94,7 +94,7 @@ func TestASessionIsReadByItsRecordFirst(t *testing.T) {
 			testwait.Until(t, what, func() (int, bool) { return relay.Sent(), relay.Sent() == 1 })
 		}
 		sent("the first question for the session")
-		relay.HoldNext(second)
+		relay.HoldNextAndRepeats(second)
 		close(first)
 		sent("the second question for the session")
 		at, err := r.Settle(r.ctx(), r.store, "ses_s", Ask{})

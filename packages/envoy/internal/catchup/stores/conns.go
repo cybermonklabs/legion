@@ -34,7 +34,7 @@ func (c Conns) To(stream string) (*nats.Conn, error) {
 }
 
 func (c Conns) toStreamOf(subject string) (*nats.Conn, error) {
-	for _, call := range []string{"$JS.API" + infoRequest, "$JS.API.STREAM.MSG.GET."} {
+	for _, call := range []string{"$JS.API" + infoRequest, valueRequest} {
 		if stream, names := strings.CutPrefix(subject, call); names {
 			return c.To(stream)
 		}

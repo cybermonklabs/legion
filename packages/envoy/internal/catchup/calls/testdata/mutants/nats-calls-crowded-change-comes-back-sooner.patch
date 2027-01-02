@@ -3,7 +3,7 @@
 # must fail: TestASignInThatWaitedBehindOthersComesBackSooner
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -55,7 +55,7 @@
+@@ -58,7 +58,7 @@
  		if overtaken(err) {
  			continue
  		}
@@ -11,4 +11,4 @@
 +		if request.End != "" {
  			err = notCrowded(err)
  		}
- 		return result, err
+ 		return result, waitedFor(err, stores.ErrStoreSilent)

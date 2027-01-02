@@ -167,6 +167,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
+	s.requestPlaces.Log = logger
 	s.running, s.halt = context.WithCancel(context.Background())
 	s.searcher = search.New(logger, c)
 	s.series = newSeries(s)

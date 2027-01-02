@@ -40,6 +40,25 @@ func TestHangingMailCannotTakeReadinessOrWritePlaces(t *testing.T) {
 	})
 }
 
+func TestAReadOfMailWaitsForAPlaceAlmostToTheEndOfItsCall(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		places := stores.NewPlaces()
+		for range stores.ReadShares()[stores.Mail] {
+			held, err := places.Take(t.Context(), stores.Mail)
+			require.NoError(t, err)
+			defer held.Release()
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+		defer cancel()
+		began := time.Now()
+		_, err := places.Take(ctx, stores.Mail)
+		require.ErrorIs(t, err, stores.ErrNoPlace)
+		require.NoError(t, ctx.Err())
+		require.Greater(t, time.Since(began), 8*time.Second)
+	})
+}
+
 func TestTheWritesOfSignInsKeepNoOtherWriteOut(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
