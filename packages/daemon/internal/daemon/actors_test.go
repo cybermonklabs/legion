@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -245,28 +244,21 @@ current-context: ops
 `
 
 // The daemon reads the actors block's operators into the operator route, which it serves beside the
-// worker stream over its actor runtime, and into the runtime's rescue: the claim writer's client with
-// the daemon's token file and the block's roots, the copy, and the rescue placement of each worker
-// class the block names. A daemon whose block names no operators, or that serves no worker stream,
-// serves no route and rescues nothing.
+// worker stream over its actor runtime, and into the runtime's rescue: the rescue share's server,
+// the copy, and the rescue placement of each worker class the block names. A daemon whose block
+// names no operators, or that serves no worker stream, serves no route and rescues nothing.
 func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	kubeconfig, caFile := filepath.Join(dir, "kubeconfig"), filepath.Join(dir, "claims-ca.pem")
-	writer := httptest.NewTLSServer(http.NotFoundHandler())
-	t.Cleanup(writer.Close)
+	kubeconfig := filepath.Join(dir, "kubeconfig")
 	if err := os.WriteFile(kubeconfig, []byte(operatorsKubeconfig), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: writer.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	withOps := func(edit func(*config.ActorOperators)) config.Config {
 		block := testActorsBlock()
 		block.Operators = &config.ActorOperators{
-			Kubeconfig: kubeconfig, Context: "ops", ClaimWriter: writer.URL, ClaimWriterCAFile: caFile,
-			ClaimTokenFile: "/var/run/secrets/actor-claim-writer/token",
-			RescueImage:    "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Kubeconfig: kubeconfig, Context: "ops", RescueShareServer: "10.204.0.18",
+			RescueImage: "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			RescuePlacements: map[string]config.RescuePlacement{"mvm-8g": {
 				NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
 				Tolerations:  []config.RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"}},
@@ -297,22 +289,16 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 	}
 	ops := reads.operators
 	if ops == nil || ops.caller == nil || ops.rescue == nil || ops.rescue.Copy == nil || ops.rescue.RemovePod == nil {
-		t.Fatalf("operators = %+v, want the route's admission and a rescue's claims, copy and pod removal", ops)
+		t.Fatalf("operators = %+v, want the route's admission and a rescue's copy and pod removal", ops)
+	}
+	if ops.rescue.ShareServer != "10.204.0.18" {
+		t.Fatalf("the rescue's share server = %q, want the block's 10.204.0.18", ops.rescue.ShareServer)
 	}
 	wantPlacement := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
 		Tolerations: []corev1.Toleration{{Key: "ate.dev/sandboxClass", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule}}}
 	if class, placement, err := ops.rescue.Placements.For("mvm-8g-default"); err != nil || class != "mvm-8g" ||
 		!reflect.DeepEqual(placement, wantPlacement) {
 		t.Fatalf("the rescue's placement of the pool mvm-8g-default = %q, %+v, %v; want the class mvm-8g and %+v", class, placement, err, wantPlacement)
-	}
-	claims, ok := ops.rescue.Claims.(actorrequests.ClaimClient)
-	if !ok || claims.Origin != writer.URL || claims.TokenFile != "/var/run/secrets/actor-claim-writer/token" || claims.HTTP == nil {
-		t.Fatalf("the rescue's claims = %#v, want the claim writer's client with the daemon's token file", ops.rescue.Claims)
-	}
-	if response, err := claims.HTTP.Get(writer.URL); err != nil {
-		t.Errorf("the claim writer's client does not trust the block's roots: %v", err)
-	} else {
-		_ = response.Body.Close()
 	}
 	p := &plan{project: "legion"}
 	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), p)
@@ -348,10 +334,10 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 		edit func(*config.ActorOperators)
 		want string
 	}{
-		"a kubeconfig that is missing":  {func(o *config.ActorOperators) { o.Kubeconfig = filepath.Join(dir, "absent") }, "runtime.actors.operators.kubeconfig"},
-		"a CA file with no certificate": {func(o *config.ActorOperators) { o.ClaimWriterCAFile = kubeconfig }, "claim_writer_ca_file " + kubeconfig + " holds no PEM certificate"},
-		"a copy image by tag":           {func(o *config.ActorOperators) { o.RescueImage = "us-docker.pkg.dev/theorem/rescue/tar:v1" }, "is not pinned by digest"},
-		"no rescue placement":           {func(o *config.ActorOperators) { o.RescuePlacements = nil }, "rescue_placements names no worker class"},
+		"a kubeconfig that is missing": {func(o *config.ActorOperators) { o.Kubeconfig = filepath.Join(dir, "absent") }, "runtime.actors.operators.kubeconfig"},
+		"a share server by name":       {func(o *config.ActorOperators) { o.RescueShareServer = "filestore.internal" }, "rescue_share_server: the rescue share server \"filestore.internal\" is not a private IPv4 address"},
+		"a copy image by tag":          {func(o *config.ActorOperators) { o.RescueImage = "us-docker.pkg.dev/theorem/rescue/tar:v1" }, "is not pinned by digest"},
+		"no rescue placement":          {func(o *config.ActorOperators) { o.RescuePlacements = nil }, "rescue_placements names no worker class"},
 		"a toleration by Exists": {func(o *config.ActorOperators) {
 			o.RescuePlacements = map[string]config.RescuePlacement{"mvm-8g": {NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
 				Tolerations: []config.RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Exists", Effect: "NoSchedule"}}}}

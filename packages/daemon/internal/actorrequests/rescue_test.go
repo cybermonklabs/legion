@@ -3,13 +3,9 @@ package actorrequests
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"maps"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -23,83 +19,87 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 )
 
 const rescueImage = "us-docker.pkg.dev/theorem/copy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-func issuedFor(uid string) IssuedClaim {
-	return IssuedClaim{ActorUID: uid, ExternalVolumeUID: "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", Namespace: RescueNamespace,
-		ClaimName: "actor-" + uid, ClaimUID: "11111111-2222-4333-8444-555555555555", VolumeName: RescueNamespace + "-" + uid, ReadOnly: true}
+// shareServer is the rescue share's address in the tests: a private IPv4 address.
+const shareServer = "10.204.0.18"
+
+// shareVolume is the work volume object of issueActor, as Agent Substrate answers it: a managed
+// volume of the NFS driver in the directory provisioned-name of the share's export /work, whose
+// own status names the actor as its owner. change, when set, changes it.
+func shareVolume(change func(*substrate.Volume)) substrate.Volume {
+	v := substrate.Volume{Atespace: infraAtespace, Name: "work-old-actor", UID: "63fac5cc-9051-41ad-bc16-7640da97f315",
+		Owner:   substrate.Ref{Atespace: infraAtespace, Name: "old-actor", UID: issueActor},
+		Managed: true, Driver: RescueDriver, Handle: shareServer + "#work#provisioned-name##",
+		Context: map[string]string{"server": shareServer, "share": "/work", "subDir": "provisioned-name"}}
+	if change != nil {
+		change(&v)
+	}
+	return v
 }
 
-// The daemon takes only the writer's read-only claim of the actor it asked for.
-func TestARescueTakesOnlyTheReadOnlyClaimOfItsActor(t *testing.T) {
+// RescueDir takes the actor's directory on the rescue share only from the work volume object that
+// the owner's record names, and only when the object's own status names the record's actor as its
+// owner and places the volume, by its volume context and its CSI handle alike, in one directory of
+// the export /work of the share server the rescue mounts. Each refused volume is one that the
+// rescue pod's subPath would otherwise read: another actor's directory, a directory of another
+// share, or a path out of the share's directory.
+func TestTheRescueDirectoryIsTheActorsOwnVolumeOnTheShare(t *testing.T) {
 	t.Parallel()
-	if err := CheckIssued(issuedFor(issueActor), issueActor); err != nil {
-		t.Fatalf("CheckIssued of the writer's claim = %v, want nil", err)
+	actor := substrate.Ref{Atespace: infraAtespace, Name: "old-actor", UID: issueActor}
+	dir, err := RescueDir(shareVolume(nil), actor, "work-old-actor", shareServer)
+	if err != nil || dir != "provisioned-name" {
+		t.Fatalf("RescueDir of the actor's own volume = %q, %v; want provisioned-name", dir, err)
 	}
-	for name, change := range map[string]func(*IssuedClaim){
-		"a writable claim":           func(c *IssuedClaim) { c.ReadOnly = false },
-		"another actor's claim":      func(c *IssuedClaim) { c.ActorUID = otherActor },
-		"a claim in another place":   func(c *IssuedClaim) { c.Namespace = "default" },
-		"a claim of another name":    func(c *IssuedClaim) { c.ClaimName = "actor-" + otherActor },
-		"a volume of another name":   func(c *IssuedClaim) { c.VolumeName = "pv-" + issueActor },
-		"a claim UID that is no UID": func(c *IssuedClaim) { c.ClaimUID = "x" },
-		"no volume UID":              func(c *IssuedClaim) { c.ExternalVolumeUID = "" },
+	for _, tc := range []struct {
+		name   string
+		volume substrate.Volume
+		server string
+	}{
+		{"a volume another actor UID owns", shareVolume(func(v *substrate.Volume) { v.Owner.UID = otherActor }), shareServer},
+		{"a volume an actor of another name owns", shareVolume(func(v *substrate.Volume) { v.Owner.Name = "another" }), shareServer},
+		{"a volume an actor of another atespace owns", shareVolume(func(v *substrate.Volume) { v.Owner.Atespace = "legion-bet" }), shareServer},
+		{"a volume no actor owns", shareVolume(func(v *substrate.Volume) { v.Owner = substrate.Ref{} }), shareServer},
+		{"a volume object of another name", shareVolume(func(v *substrate.Volume) { v.Name = "work-other" }), shareServer},
+		{"a volume object of another atespace", shareVolume(func(v *substrate.Volume) { v.Atespace = "legion-bet" }), shareServer},
+		{"a volume object with no UID", shareVolume(func(v *substrate.Volume) { v.UID = "" }), shareServer},
+		{"a volume Agent Substrate does not manage", shareVolume(func(v *substrate.Volume) { v.Managed = false }), shareServer},
+		{"a volume of another driver", shareVolume(func(v *substrate.Volume) { v.Driver = "filestore.csi.storage.gke.io" }), shareServer},
+		{"a volume on another share server", shareVolume(func(v *substrate.Volume) {
+			v.Context["server"] = "10.204.0.26"
+			v.Handle = "10.204.0.26#work#provisioned-name##"
+		}), shareServer},
+		{"a volume of another share", shareVolume(func(v *substrate.Volume) { v.Context["share"] = "/" }), shareServer},
+		{"a nested directory", shareVolume(func(v *substrate.Volume) {
+			v.Context["subDir"] = "provisioned-name/inner"
+			v.Handle = shareServer + "#work#provisioned-name/inner##"
+		}), shareServer},
+		{"a directory out of the share's directory", shareVolume(func(v *substrate.Volume) {
+			v.Context["subDir"] = "../neighbor"
+			v.Handle = shareServer + "#work#../neighbor##"
+		}), shareServer},
+		{"no directory", shareVolume(func(v *substrate.Volume) {
+			delete(v.Context, "subDir")
+			v.Handle = shareServer + "#work###"
+		}), shareServer},
+		{"a handle naming another directory", shareVolume(func(v *substrate.Volume) { v.Handle = shareServer + "#work#neighbor##" }), shareServer},
+		{"a handle naming another server", shareVolume(func(v *substrate.Volume) { v.Handle = "10.204.0.26#work#provisioned-name##" }), shareServer},
+		{"a handle naming another export", shareVolume(func(v *substrate.Volume) { v.Handle = shareServer + "#data#provisioned-name##" }), shareServer},
+		{"a handle of another shape", shareVolume(func(v *substrate.Volume) { v.Handle = shareServer + "#work#provisioned-name" }), shareServer},
+		{"a rescue whose share server is no private IPv4 address", shareVolume(func(v *substrate.Volume) {
+			v.Context["server"] = "filestore.internal"
+			v.Handle = "filestore.internal#work#provisioned-name##"
+		}), "filestore.internal"},
 	} {
-		claim := issuedFor(issueActor)
-		change(&claim)
-		if err := CheckIssued(claim, issueActor); err == nil {
-			t.Errorf("CheckIssued of %s = nil, want a refusal", name)
-		}
-	}
-}
-
-// The claim client sends the writer the daemon's token from its file, read at each request, and the
-// request as the writer reads it.
-func TestTheClaimClientSendsTheDaemonsTokenAndTheActorsRecord(t *testing.T) {
-	t.Parallel()
-	var mu sync.Mutex
-	var bearers []string
-	var got ClaimRequest
-	writer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != ClaimPath {
-			http.NotFound(w, r)
-			return
-		}
-		mu.Lock()
-		bearers = append(bearers, r.Header.Get("Authorization"))
-		mu.Unlock()
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(issuedFor(got.ActorUID))
-	}))
-	t.Cleanup(writer.Close)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenFile, []byte("first-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	client := ClaimClient{Origin: writer.URL, HTTP: writer.Client(), TokenFile: tokenFile}
-	want := ClaimRequest{ActorUID: issueActor, Atespace: infraAtespace, ActorName: "legion-infra-208-abc", ExternalVolume: issueActor, Purpose: ClaimRescue}
-	issued, err := client.Issue(context.Background(), want)
-	if err != nil || CheckIssued(issued, issueActor) != nil || got != want {
-		t.Fatalf("Issue = %+v, %v; the writer read %+v, want %+v and the writer's claim", issued, err, got, want)
-	}
-	if err := os.WriteFile(tokenFile, []byte("renewed-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Issue(context.Background(), want); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(bearers, []string{"Bearer first-token", "Bearer renewed-token"}) {
-		t.Errorf("the writer got the bearers %q, want the file's token at each request", bearers)
-	}
-	for _, origin := range []string{"http://writer.internal", writer.URL + "/v1", "https://user@writer.internal"} {
-		if _, err := (ClaimClient{Origin: origin, HTTP: writer.Client(), TokenFile: tokenFile}).Issue(context.Background(), want); err == nil {
-			t.Errorf("Issue at %q = nil error, want a refusal of an address that is no https origin", origin)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if dir, err := RescueDir(tc.volume, actor, "work-old-actor", tc.server); err == nil {
+				t.Fatalf("RescueDir = %q, want a refusal", dir)
+			}
+		})
 	}
 }
 
@@ -113,21 +113,24 @@ var productionPlacement = Placement{
 	},
 }
 
-// A rescue copies /work from the claim, mounted read-only in the rescue pod of actor-rescue that the
-// caller names, less PID 1's state directory, and deletes the pod. The pod carries exactly the node
-// selector and the tolerations of its placement, which the share's admission requires, and no other
-// key. A placement the admission cannot admit is refused before any pod.
-func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
+// A rescue copies /work from the rescue pod of actor-rescue that the caller names, less PID 1's
+// state directory, and deletes the pod. The pod's one volume is the share's one claim,
+// actor-rescue-share, read-only, and its one mount is only the actor's own directory of it, as the
+// subPath, read-only at /work. The pod carries exactly the node selector and the tolerations of its
+// placement, which the share's admission requires, and no other key. A directory that is not one
+// directory of the share, and a placement the admission cannot admit, are refused before any pod.
+func TestTheRescuePodMountsOnlyTheActorsDirectoryReadOnly(t *testing.T) {
 	t.Parallel()
 	kube := fake.NewClientset()
 	var mu sync.Mutex
 	var created *corev1.Pod
-	deleted := false
+	creates, deleted := 0, false
 	kube.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
 		pod.UID = types.UID("9a9a9a9a-0000-4000-8000-000000000001")
 		mu.Lock()
 		created = pod.DeepCopy()
+		creates++
 		mu.Unlock()
 		return true, pod, nil
 	})
@@ -155,20 +158,28 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		return err
 	}
 	var out bytes.Buffer
-	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, productionPlacement, &out); err != nil {
-		t.Fatalf("CopyClaim = %v", err)
+	if err := CopyDir(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, "provisioned-name", "rescue-x1", rescueImage, productionPlacement, &out); err != nil {
+		t.Fatalf("CopyDir = %v", err)
 	}
 	if out.String() != "tar bytes" || !deleted {
-		t.Fatalf("CopyClaim wrote %q, deleted the pod %t; want the archive and the pod deleted", out.String(), deleted)
+		t.Fatalf("CopyDir wrote %q, deleted the pod %t; want the archive and the pod deleted", out.String(), deleted)
 	}
 	if want := []string{"rescue-x1", rescueContainer, "tar", "-C", "/work", "--exclude=./" + ActorStateDir, "-cf", "-", "."}; !slices.Equal(command, want) {
 		t.Errorf("the copy ran %q, want %q", command, want)
 	}
 	spec := created.Spec
-	volume := spec.Volumes[0].PersistentVolumeClaim
-	if created.Name != "rescue-x1" || created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || volume == nil || volume.ClaimName != "actor-"+issueActor || !volume.ReadOnly ||
-		!spec.Containers[0].VolumeMounts[0].ReadOnly || *spec.AutomountServiceAccountToken {
-		t.Errorf("the rescue pod is %+v, want actor-rescue's pod that mounts the actor's claim read-only", created)
+	if created.Name != "rescue-x1" || created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || *spec.AutomountServiceAccountToken {
+		t.Errorf("the rescue pod is %s/%s as %s (token mounted %t), want actor-rescue's pod rescue-x1 as %s with no token",
+			created.Namespace, created.Name, spec.ServiceAccountName, *spec.AutomountServiceAccountToken, RescueAccount)
+	}
+	wantVolumes := []corev1.Volume{{Name: "work", VolumeSource: corev1.VolumeSource{
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: RescueShareClaim, ReadOnly: true}}}}
+	if !reflect.DeepEqual(spec.Volumes, wantVolumes) {
+		t.Errorf("the rescue pod's volumes are %+v, want only the claim %s, read-only", spec.Volumes, RescueShareClaim)
+	}
+	wantMounts := []corev1.VolumeMount{{Name: "work", MountPath: "/work", SubPath: "provisioned-name", ReadOnly: true}}
+	if len(spec.Containers) != 1 || len(spec.InitContainers) != 0 || !reflect.DeepEqual(spec.Containers[0].VolumeMounts, wantMounts) {
+		t.Errorf("the rescue pod's containers mount %+v, want one container that mounts only the actor's directory provisioned-name, read-only, at /work", spec.Containers)
 	}
 	if !maps.Equal(spec.NodeSelector, productionPlacement.NodeSelector) || !slices.Equal(spec.Tolerations, productionPlacement.Tolerations) {
 		t.Errorf("the rescue pod has the node selector %v and the tolerations %+v, want exactly %v and %+v",
@@ -178,24 +189,30 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		return Placement{NodeSelector: productionPlacement.NodeSelector, Tolerations: []corev1.Toleration{t}}
 	}
 	for name, c := range map[string]struct {
-		image     string
-		placement Placement
-		want      string
+		dir, image string
+		placement  Placement
+		want       string
 	}{
-		"an image by tag":               {"us-docker.pkg.dev/theorem/copy:latest", productionPlacement, "digest-pinned copy image"},
-		"no node selector":              {rescueImage, Placement{Tolerations: productionPlacement.Tolerations}, "needs a node selector"},
-		"a node selector with no value": {rescueImage, Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": ""}}, "is not a label and a value"},
-		"a toleration by Exists": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpExists,
+		"no directory":                  {"", rescueImage, productionPlacement, "the actor's one directory on the share"},
+		"a nested directory":            {"provisioned-name/inner", rescueImage, productionPlacement, "the actor's one directory on the share"},
+		"the share's parent":            {"..", rescueImage, productionPlacement, "the actor's one directory on the share"},
+		"an image by tag":               {"provisioned-name", "us-docker.pkg.dev/theorem/copy:latest", productionPlacement, "digest-pinned copy image"},
+		"no node selector":              {"provisioned-name", rescueImage, Placement{Tolerations: productionPlacement.Tolerations}, "needs a node selector"},
+		"a node selector with no value": {"provisioned-name", rescueImage, Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": ""}}, "is not a label and a value"},
+		"a toleration by Exists": {"provisioned-name", rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpExists,
 			Effect: corev1.TaintEffectNoSchedule}), "the operator Equal"},
-		"a toleration with no operator written": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Value: "microvm",
+		"a toleration with no operator written": {"provisioned-name", rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Value: "microvm",
 			Effect: corev1.TaintEffectNoSchedule}), "the operator Equal"},
-		"a toleration with no effect": {rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual,
+		"a toleration with no effect": {"provisioned-name", rescueImage, withToleration(corev1.Toleration{Key: "sandbox.gke.io/runtime", Operator: corev1.TolerationOpEqual,
 			Value: "microvm"}), "no taint effect"},
 	} {
-		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", c.image, c.placement, io.Discard); err == nil ||
+		if err := CopyDir(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, c.dir, "rescue-x1", c.image, c.placement, io.Discard); err == nil ||
 			!strings.Contains(err.Error(), c.want) {
-			t.Errorf("CopyClaim with %s = %v, want a refusal naming %q before any pod", name, err, c.want)
+			t.Errorf("CopyDir with %s = %v, want a refusal naming %q before any pod", name, err, c.want)
 		}
+	}
+	if creates != 1 {
+		t.Errorf("the rescues made %d pods, want only the first: each refused one before any pod", creates)
 	}
 }
 

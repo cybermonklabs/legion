@@ -1,0 +1,15 @@
+kind: Changed
+body: >-
+  An operator's rescue of an actor no longer asks the actor claim writer, which agent-infra removed,
+  for a claim. The daemon reads the actor's work volume object from Agent Substrate by the name its
+  record holds, with its own Agent Substrate client, and takes the volume's directory on the rescue
+  share only when the volume's own status names the actor as its owner and places the volume in one
+  directory of the export `/work` on the share's server. The copy pod mounts the share's one
+  read-only claim `actor-rescue/actor-rescue-share` with that directory as its subPath, read-only. A
+  volume that another actor owns, of another server or share, a nested directory or a handle that
+  names another directory is refused before the record takes the rescue. `runtime.actors.operators`
+  takes `rescue_share_server`, the share's private IPv4 address, and refuses `claim_writer`,
+  `claim_writer_ca_file` and `claim_token_file`, naming the key.
+time: 2027-01-02T06:24:55Z
+custom:
+    Issue: INFRA-9380

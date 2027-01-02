@@ -1,16 +1,13 @@
 package actorrequests
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
-	"os"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,105 +22,60 @@ import (
 	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 )
 
-// The claim writer's names, as agent-infra's shared/actorclaim names them. A rescue claim, and the
-// rescue pod that mounts it, are in RescueNamespace; the pod runs as RescueAccount. A caller sends
-// the writer a token whose audience is ClaimAudience.
+// The rescue's names, as agent-infra's sessions/actor/rescue.go names them. RescueNamespace holds
+// the share's one read-only claim, RescueShareClaim, and the rescue pod that mounts it; the pod runs
+// as RescueAccount. Agent-infra's sessions program declares RescueShareVolume, a static read-only
+// PersistentVolume of the Filestore share's export RescueExport over the NFS CSI driver
+// RescueDriver, prebound to RescueShareClaim. Each actor's work volume is one directory of that
+// export, and a rescue pod mounts only that directory of the claim, as its subPath.
 const (
-	RescueNamespace = "actor-rescue"
-	RescueAccount   = "actor-rescue"
-	ClaimAudience   = "actor-claim-writer"
-	ClaimPath       = "/v1/actor-claims"
-	// ClaimRescue is the claim's purpose: a read-only claim of the actor's work volume.
-	ClaimRescue = "rescue"
+	RescueNamespace   = "actor-rescue"
+	RescueAccount     = "actor-rescue"
+	RescueShareVolume = "actor-rescue-share"
+	RescueShareClaim  = "actor-rescue-share"
+	RescueExport      = "/work"
+	RescueDriver      = "nfs.csi.k8s.io"
 	// ActorStateDir is PID 1's state directory on /work, which holds its keys; a rescue copies
 	// none of it.
 	ActorStateDir = ".theorem-actor"
 )
 
-// ClaimRequest names an actor by what its owner's record holds, and the work volume object Agent
-// Substrate lists for it. The writer checks the volume object's own owner against them.
-type ClaimRequest struct {
-	ActorUID       string `json:"actor_uid"`
-	Atespace       string `json:"atespace"`
-	ActorName      string `json:"actor_name"`
-	ExternalVolume string `json:"external_volume"`
-	Purpose        string `json:"purpose"`
-}
-
-// IssuedClaim is the writer's answer: the claim, in RescueNamespace, of the actor's work volume.
-type IssuedClaim struct {
-	ActorUID          string `json:"actor_uid"`
-	ExternalVolumeUID string `json:"external_volume_uid"`
-	Namespace         string `json:"namespace"`
-	ClaimName         string `json:"claim_name"`
-	ClaimUID          string `json:"claim_uid"`
-	VolumeName        string `json:"volume_name"`
-	ReadOnly          bool   `json:"read_only"`
-}
-
-// CheckIssued refuses a claim that is not the read-only claim of uid that the writer makes.
-func CheckIssued(issued IssuedClaim, uid string) error {
-	if issued.ActorUID != uid || issued.Namespace != RescueNamespace || !issued.ReadOnly ||
-		issued.ClaimName != "actor-"+uid || issued.VolumeName != RescueNamespace+"-"+uid ||
-		!canonicalUUID.MatchString(issued.ClaimUID) || issued.ExternalVolumeUID == "" {
-		return errors.New("the claim writer returned a different or writable actor claim")
+// CheckRescueShare refuses a share server that is not a private IPv4 address: the Filestore
+// instance's address in its reserved range.
+func CheckRescueShare(server string) error {
+	if a, err := netip.ParseAddr(server); err != nil || !a.Is4() || !a.IsPrivate() || a.String() != server {
+		return fmt.Errorf("the rescue share server %q is not a private IPv4 address", server)
 	}
 	return nil
 }
 
-// ClaimClient asks the claim writer for a claim: POST ClaimPath at Origin over HTTPS, with the
-// daemon's own token for ClaimAudience, read from TokenFile at each request (a projected service
-// account token, which the kubelet renews).
-type ClaimClient struct {
-	Origin    string
-	HTTP      *http.Client
-	TokenFile string
-}
-
-func (c ClaimClient) Issue(ctx context.Context, req ClaimRequest) (IssuedClaim, error) {
-	origin, err := url.Parse(c.Origin)
-	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.User != nil || origin.RawQuery != "" ||
-		(origin.Path != "" && origin.Path != "/") {
-		return IssuedClaim{}, errors.New("the claim writer's address must be an https origin")
+// RescueDir gives the directory, on the share at server that RescueShareVolume mounts, of the
+// work volume v: the ExternalVolume object that Agent Substrate answered for the volume name that
+// the actor's owner record holds, for the actor that the record holds (atespace, name and UID). It
+// takes the directory only if v is that volume object, with a UID; v's own status names the actor
+// as its owner; Agent Substrate manages it; it is a volume of RescueDriver on the export
+// RescueExport of server; its directory (the CSI volume context's subDir) is one DNS label; and its
+// CSI handle, which encodes the server, the export and the directory, names the same one
+// directory. Each other volume is one whose directory a rescue pod's subPath would otherwise read:
+// another actor's, a directory of another share, or a path out of the share's directory.
+func RescueDir(v substrate.Volume, actor substrate.Ref, volume, server string) (string, error) {
+	if err := CheckRescueShare(server); err != nil {
+		return "", err
 	}
-	if c.HTTP == nil || c.TokenFile == "" {
-		return IssuedClaim{}, errors.New("the claim client needs an HTTP client and a token file")
+	dir := v.Context["subDir"]
+	handle := strings.Split(v.Handle, "#")
+	if v.Atespace != actor.Atespace || v.Name != volume || !canonicalUUID.MatchString(v.UID) ||
+		v.Owner != actor || !canonicalUUID.MatchString(actor.UID) || !v.Managed ||
+		v.Driver != RescueDriver || v.Context["server"] != server || v.Context["share"] != RescueExport ||
+		len(validation.IsDNS1123Label(dir)) != 0 || len(handle) != 5 || handle[0] != server ||
+		handle[1] != strings.TrimPrefix(RescueExport, "/") || handle[2] != dir {
+		return "", fmt.Errorf("actor %s's work volume %s/%s is not its own directory on the rescue share %s", actor.UID, actor.Atespace, volume, server)
 	}
-	raw, err := os.ReadFile(c.TokenFile)
-	if err != nil {
-		return IssuedClaim{}, fmt.Errorf("read the claim writer's caller token: %w", err)
-	}
-	token := strings.TrimSpace(string(raw))
-	if token == "" {
-		return IssuedClaim{}, fmt.Errorf("the claim writer's caller token file %s is empty", c.TokenFile)
-	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return IssuedClaim{}, err
-	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+origin.Host+ClaimPath, bytes.NewReader(body))
-	if err != nil {
-		return IssuedClaim{}, err
-	}
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("Content-Type", "application/json")
-	response, err := c.HTTP.Do(r)
-	if err != nil {
-		return IssuedClaim{}, fmt.Errorf("claim writer request: %w", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return IssuedClaim{}, fmt.Errorf("claim writer answered HTTP %d", response.StatusCode)
-	}
-	var issued IssuedClaim
-	d := json.NewDecoder(io.LimitReader(response.Body, 64<<10))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&issued); err != nil {
-		return IssuedClaim{}, errors.New("claim writer answered an invalid claim")
-	}
-	return issued, nil
+	return dir, nil
 }
 
 const rescueContainer = "copy"
@@ -139,8 +91,11 @@ func CheckRescueCopy(image string) error {
 }
 
 // Placement is where a rescue pod runs: the node selector and the tolerations of the worker nodes
-// of one worker class, as the deployment configures them. A rescue pod carries exactly these, and
-// no other node selector key or toleration.
+// of one worker class, as the deployment configures them from agent-infra's worker placement
+// (shared/substrate/workernodes). The share admits a mount only from the worker nodes' addresses,
+// and its admission (substrate-share-rescue-placement) requires a pod in RescueNamespace to select
+// the nodes of one worker class and tolerate each worker taint. A rescue pod carries exactly these,
+// and no other node selector key or toleration.
 type Placement struct {
 	NodeSelector map[string]string
 	Tolerations  []corev1.Toleration
@@ -191,9 +146,11 @@ func (p Placements) For(workerPool string) (string, Placement, error) {
 
 var errRescuePodMayRemain = errors.New("the rescue pod's removal is unconfirmed")
 
-func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*corev1.Pod, error) {
-	if len(validation.IsDNS1123Subdomain(claim.ClaimName)) != 0 || CheckRescueCopy(image) != nil {
-		return nil, errors.New("a rescue needs an exact actor claim and a digest-pinned copy image")
+// rescuePod mounts RescueShareClaim read-only, and in the copy container only the actor's own
+// directory dir of it, read-only, at /work.
+func rescuePod(dir, name, image string, placement Placement) (*corev1.Pod, error) {
+	if len(validation.IsDNS1123Label(dir)) != 0 || CheckRescueCopy(image) != nil {
+		return nil, errors.New("a rescue needs the actor's one directory on the share and a digest-pinned copy image")
 	}
 	if err := placement.Check(); err != nil {
 		return nil, err
@@ -212,10 +169,10 @@ func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*cor
 			Tolerations:  slices.Clone(placement.Tolerations),
 			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &user, RunAsGroup: &user,
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
-			Volumes: []corev1.Volume{{Name: "work", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim.ClaimName, ReadOnly: true}}}},
+			Volumes: []corev1.Volume{{Name: "work", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: RescueShareClaim, ReadOnly: true}}}},
 			Containers: []corev1.Container{{Name: rescueContainer, Image: image, Command: []string{"sleep", "600"},
 				SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: &no, ReadOnlyRootFilesystem: &yes, Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
-				VolumeMounts:    []corev1.VolumeMount{{Name: "work", MountPath: "/work", ReadOnly: true}}}},
+				VolumeMounts:    []corev1.VolumeMount{{Name: "work", MountPath: "/work", SubPath: dir, ReadOnly: true}}}},
 		},
 	}, nil
 }
@@ -223,12 +180,13 @@ func rescuePod(claim IssuedClaim, name, image string, placement Placement) (*cor
 // Exec runs command in container of pod in RescueNamespace and writes its standard output to out.
 type Exec func(ctx context.Context, pod, container string, command []string, out io.Writer) error
 
-// CopyClaim mounts the claim read-only in the rescue pod name, placed as placement says, writes
-// /work from it to out as a tar stream, less ActorStateDir, and deletes the pod. It creates only a pod: it never writes or
-// discovers a persistent volume or a claim. The caller records the pod's name before the call, so
-// that a pod whose removal is not confirmed is found again (RemovePod).
-func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image string, placement Placement, out io.Writer) (err error) {
-	pod, err := rescuePod(claim, name, image, placement)
+// CopyDir mounts the actor's directory dir of RescueShareClaim read-only in the rescue pod name,
+// placed as placement says, writes /work from it to out as a tar stream, less ActorStateDir, and
+// deletes the pod. It creates only a pod: it never writes or discovers a persistent volume or a
+// claim. The caller records the pod's name before the call, so that a pod whose removal is not
+// confirmed is found again (RemovePod).
+func CopyDir(ctx context.Context, pods coreclient.PodInterface, exec Exec, dir, name, image string, placement Placement, out io.Writer) (err error) {
+	pod, err := rescuePod(dir, name, image, placement)
 	if err != nil {
 		return err
 	}
@@ -280,15 +238,16 @@ func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, cla
 	return exec(ctx, pod.Name, rescueContainer, []string{"tar", "-C", "/work", "--exclude=./" + ActorStateDir, "-cf", "-", "."}, out)
 }
 
-// KubernetesCopy copies a claim out through a rescue pod on the cluster that holds RescueNamespace.
+// KubernetesCopy copies an actor's directory of the share out through a rescue pod on the cluster
+// that holds RescueNamespace.
 type KubernetesCopy struct {
 	Config *rest.Config
 	Core   coreclient.CoreV1Interface
 	Image  string
 }
 
-func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string, placement Placement, out io.Writer) error {
-	return CopyClaim(ctx, k.Core.Pods(RescueNamespace), func(ctx context.Context, pod, container string, command []string, out io.Writer) error {
+func (k KubernetesCopy) Copy(ctx context.Context, dir, pod string, placement Placement, out io.Writer) error {
+	return CopyDir(ctx, k.Core.Pods(RescueNamespace), func(ctx context.Context, pod, container string, command []string, out io.Writer) error {
 		request := k.Core.RESTClient().Post().Resource("pods").Namespace(RescueNamespace).Name(pod).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
 		exec, err := remotecommand.NewSPDYExecutor(k.Config, http.MethodPost, request.URL())
@@ -296,7 +255,7 @@ func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string,
 			return err
 		}
 		return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: out, Stderr: io.Discard})
-	}, claim, pod, k.Image, placement, out)
+	}, dir, pod, k.Image, placement, out)
 }
 
 // RemovePod deletes the rescue pod name in RescueNamespace on the cluster that holds it.

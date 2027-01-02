@@ -112,11 +112,23 @@ type TokenExchange struct {
 // FormEntry is one application/x-www-form-urlencoded entry.
 type FormEntry struct{ Key, Value string }
 
-// Client is the owner's view of Agent Substrate's Control API: the calls that change an actor, and
-// no read of an actor's state. The owner reads its own record, never the actor's state, on a timer
-// or after an event, so the interface has neither GetActor nor ListActors (Reader has them, for
-// tests and tools). Its errors wrap ErrExists, ErrGone, ErrChanged, ErrNoUID and ErrNoRequestID
-// where those apply, and the gRPC status of a refused call.
+// Volume is what Agent Substrate holds for one ExternalVolume: its atespace, name and UID; Owner,
+// the actor it was provisioned for (atespace, name and UID), empty for a volume that no actor owns;
+// Managed, whether Agent Substrate manages its storage; and the CSI volume that backs it: Driver,
+// Handle (its volume_id, in the driver's own format) and Context (its volume_context).
+type Volume struct {
+	Atespace, Name, UID string
+	Owner               Ref
+	Managed             bool
+	Driver, Handle      string
+	Context             map[string]string
+}
+
+// Client is the owner's view of Agent Substrate's Control API: the calls that change an actor, the
+// read of an ExternalVolume object, and no read of an actor's state. The owner reads its own record,
+// never the actor's state, on a timer or after an event, so the interface has neither GetActor nor
+// ListActors (Reader has them, for tests and tools). Its errors wrap ErrExists, ErrGone, ErrChanged,
+// ErrNoUID and ErrNoRequestID where those apply, and the gRPC status of a refused call.
 //
 // CreateActor creates a suspended actor from a template in the same atespace. It sends requestID,
 // a lowercase UUID that the caller recorded with the actor's atespace and name before the call, as
@@ -185,6 +197,11 @@ type FormEntry struct{ Key, Value string }
 // actor before or after the write. A replace reads the held policy, whose UID and version the
 // fork's update takes as its precondition; it reads no actor. The fork refuses a write for an actor
 // that is not there with FAILED_PRECONDITION (the parent check of its egress policy store).
+//
+// ExternalVolume reads the ExternalVolume object of name in atespace, under the caller's context: a
+// read of the volume object alone, which names its owner actor, and never of an actor. An operator's
+// rescue reads the work volume that the owner's record names, and checks the volume's own status
+// against the record. A volume that is not there is ErrGone.
 type Client interface {
 	CreateActor(ctx context.Context, atespace, name, template, requestID string) (Actor, error)
 	DeleteActor(ctx context.Context, ref Ref) error
@@ -193,14 +210,15 @@ type Client interface {
 	RevertActor(ctx context.Context, ref Ref) (Actor, error)
 	UpdateActor(ctx context.Context, ref Ref, version, template string) (Actor, error)
 	PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error
+	ExternalVolume(ctx context.Context, atespace, name string) (Volume, error)
 }
 
 // Reader reads actors and their egress policies, for tests and tools: the owner reads no actor's
-// state, so the daemon's actor runtime holds a Client, which has no read. GetActor reads an actor;
-// when ref.UID is set, an actor with another UID is ErrChanged, and an actor that is not there is
-// ErrGone. ListActors reads every actor of one atespace, page by page. EgressPolicy reads the
-// egress policy of the actor that holds ref's name, and ok is false when it has none or the actor
-// is not there. Each takes the caller's context.
+// state, so the daemon's actor runtime holds a Client, which has no read of an actor. GetActor
+// reads an actor; when ref.UID is set, an actor with another UID is ErrChanged, and an actor that
+// is not there is ErrGone. ListActors reads every actor of one atespace, page by page.
+// EgressPolicy reads the egress policy of the actor that holds ref's name, and ok is false when it
+// has none or the actor is not there. Each takes the caller's context.
 type Reader interface {
 	GetActor(ctx context.Context, ref Ref) (Actor, error)
 	ListActors(ctx context.Context, atespace string) ([]Actor, error)

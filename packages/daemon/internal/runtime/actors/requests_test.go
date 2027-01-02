@@ -87,17 +87,55 @@ func TestAnAdmittedSuspendAndResumeActOnTheActor(t *testing.T) {
 	}
 }
 
-type claimSpy struct {
-	mu   sync.Mutex
-	asks []actorrequests.ClaimRequest
+// rescueShare is the rescue share's address in the tests.
+const rescueShare = "10.204.0.18"
+
+// shareDir is the directory of owner's work volume on the rescue share in the tests: one DNS label.
+func shareDir(owner Owner) string { return "work-" + owner.UID }
+
+// shareVolume is the work volume object volume of owner's actor as Agent Substrate answers it: a
+// managed volume of the NFS driver in shareDir of the export /work of rescueShare, whose own status
+// names the actor as its owner. change, when set, changes it.
+func shareVolume(owner Owner, volume string, change func(*substrate.Volume)) substrate.Volume {
+	v := substrate.Volume{Atespace: owner.Atespace, Name: volume, UID: "63fac5cc-9051-41ad-bc16-7640da97f315",
+		Owner:   substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID},
+		Managed: true, Driver: actorrequests.RescueDriver, Handle: rescueShare + "#work#" + shareDir(owner) + "##",
+		Context: map[string]string{"server": rescueShare, "share": "/work", "subDir": shareDir(owner)}}
+	if change != nil {
+		change(&v)
+	}
+	return v
 }
 
-func (c *claimSpy) Issue(_ context.Context, req actorrequests.ClaimRequest) (actorrequests.IssuedClaim, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.asks = append(c.asks, req)
-	return actorrequests.IssuedClaim{ActorUID: req.ActorUID, ExternalVolumeUID: "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9", Namespace: actorrequests.RescueNamespace,
-		ClaimName: "actor-" + req.ActorUID, ClaimUID: "11111111-2222-4333-8444-555555555555", VolumeName: actorrequests.RescueNamespace + "-" + req.ActorUID, ReadOnly: true}, nil
+// answerVolumes has the rig answer each read of a work volume object with owner's volume of that
+// name, changed by change.
+func (g *rig) answerVolumes(owner Owner, change func(*substrate.Volume)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.volume = func(_, name string) substrate.Volume { return shareVolume(owner, name, change) }
+}
+
+func (g *rig) readVolumes() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.volumeReads)
+}
+
+// rescueOf is the rescue of owner's actor through g's operator route: the archive it wrote, and
+// its error.
+func (g *rig) rescueOf(owner Owner) (string, error) {
+	g.t.Helper()
+	result, err := g.r.Serve(g.ctx, actorrequests.OpRescue, owner.Atespace, owner.UID, nil)
+	if err != nil {
+		return "", err
+	}
+	stream, ok := result.(actorrequests.StreamResult)
+	if !ok {
+		g.t.Fatalf("Serve(rescue) = %T, want a StreamResult", result)
+	}
+	var out bytes.Buffer
+	err = stream(&out)
+	return out.String(), err
 }
 
 // podSpy is the rescue's pod removal: it answers whether each pod is gone as gone says.
@@ -120,20 +158,20 @@ func (p *podSpy) answer(gone bool) {
 	p.gone = gone
 }
 
-// An admitted rescue copies a suspended actor's work out through the read-only claim that the
-// claim writer issues for the work volume that the actor's record holds from Agent Substrate's last
-// lifecycle answer, and holds the actor's key lock during the copy, so no spawn resumes the actor.
-// It refuses an actor that runs, and a daemon with no rescue set up. The copy's pod takes the
-// placement of the worker class of the worker pool that the record holds from Agent Substrate's
-// lifecycle answers, also once the actor is suspended; a record with no pool, or a pool of no class
-// with a placement, refuses the rescue before any claim. Until the rescue pod's removal is
-// confirmed, the record holds the rescue, and neither a resume nor a spawn resumes the actor.
+// An admitted rescue copies a suspended actor's work out through the actor's own directory of the
+// rescue share's one read-only claim: the directory of the work volume object that the actor's
+// record holds from Agent Substrate's last lifecycle answer, which the runtime reads with its own
+// client. It holds the actor's key lock during the copy, so no spawn resumes the actor. It refuses
+// an actor that runs, and a daemon with no rescue set up. The copy's pod takes the placement of the
+// worker class of the worker pool that the record holds from Agent Substrate's lifecycle answers,
+// also once the actor is suspended; a record with no pool, or a pool of no class with a placement,
+// refuses the rescue before any read of the volume. Until the rescue pod's removal is confirmed,
+// the record holds the rescue, and neither a resume nor a spawn resumes the actor.
 //
 // Controls: a record that holds no volume refuses the rescue although Agent Substrate lists one, so
 // the rescue reads the record and not the actor; and once the pod is gone, the resume goes on.
 func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	t.Parallel()
-	claims := &claimSpy{}
 	pods := &podSpy{}
 	var lockHeld bool
 	var copiedBy []string
@@ -144,7 +182,7 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	var g *rig
 	g = newRig(t, func(o *Options) {
 		placements := actorrequests.Placements{"local": local, "mvm-8g": mvm8g}
-		o.Rescue = &Rescue{Claims: claims, RemovePod: pods.remove, Placements: placements, Copy: func(_ context.Context, claim actorrequests.IssuedClaim, pod string,
+		o.Rescue = &Rescue{ShareServer: rescueShare, RemovePod: pods.remove, Placements: placements, Copy: func(_ context.Context, dir, pod string,
 			placement actorrequests.Placement, out io.Writer) error {
 			held, _ := g.r.keys.Load(testIssue)
 			if mu, ok := held.(*sync.Mutex); ok && !mu.TryLock() {
@@ -154,7 +192,7 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 			}
 			copiedBy = append(copiedBy, pod)
 			placedAt = append(placedAt, placement)
-			_, err := io.WriteString(out, "archive of "+claim.ClaimName)
+			_, err := io.WriteString(out, "archive of "+dir)
 			return err
 		}}
 	})
@@ -162,19 +200,8 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := g.owner(testIssue)
-	rescue := func() (string, error) {
-		result, err := g.r.Serve(g.ctx, actorrequests.OpRescue, owner.Atespace, owner.UID, nil)
-		if err != nil {
-			return "", err
-		}
-		stream, ok := result.(actorrequests.StreamResult)
-		if !ok {
-			t.Fatalf("Serve(rescue) = %T, want a StreamResult", result)
-		}
-		var out bytes.Buffer
-		err = stream(&out)
-		return out.String(), err
-	}
+	g.answerVolumes(owner, nil)
+	rescue := func() (string, error) { return g.rescueOf(owner) }
 	if _, err := rescue(); !errors.Is(err, actorrequests.ErrRefused) || !strings.Contains(err.Error(), "RUNNING") {
 		t.Fatalf("a rescue of an actor that runs = %v, want ErrRefused naming RUNNING", err)
 	}
@@ -196,8 +223,8 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 			t.Fatalf("a rescue of an actor whose record holds the worker pool %q = %v, want ErrRefused naming %q", pool, err, want)
 		}
 	}
-	if len(claims.asks) != 0 || len(copiedBy) != 0 {
-		t.Fatalf("the refused rescues asked for the claims %+v and copied in %q, want neither", claims.asks, copiedBy)
+	if reads := g.readVolumes(); len(reads) != 0 || len(copiedBy) != 0 {
+		t.Fatalf("the refused rescues read the volumes %q and copied in %q, want neither", reads, copiedBy)
 	}
 	g.owners.setWorkerPool(owner.UID, recorded.WorkerPool)
 
@@ -211,16 +238,14 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "waits for the removal of the rescue pod") {
 		t.Fatalf("a rescue whose pod is not yet removed = %q, %v, want the wait for its removal", out, err)
 	}
-	if out != "archive of actor-"+owner.UID {
-		t.Fatalf("the rescue wrote %q, want the archive of its claim", out)
+	if out != "archive of "+shareDir(owner) {
+		t.Fatalf("the rescue wrote %q, want the archive of the actor's directory %s", out, shareDir(owner))
 	}
 	if !lockHeld {
 		t.Error("the copy ran without the actor's key lock held: a spawn could resume the actor during the rescue")
 	}
-	want := actorrequests.ClaimRequest{ActorUID: owner.UID, Atespace: owner.Atespace, ActorName: owner.Name, ExternalVolume: recorded.Volumes[0],
-		Purpose: actorrequests.ClaimRescue}
-	if len(claims.asks) != 1 || claims.asks[0] != want {
-		t.Errorf("the claim writer was asked %+v, want once %+v", claims.asks, want)
+	if reads := g.readVolumes(); !slices.Equal(reads, []string{owner.Atespace + "/" + recorded.Volumes[0]}) {
+		t.Errorf("the rescue read the volumes %q, want once the record's volume %s/%s", reads, owner.Atespace, recorded.Volumes[0])
 	}
 	if len(copiedBy) != 1 || !slices.Contains(pods.removed, copiedBy[0]) {
 		t.Fatalf("the copy ran in the pods %q and the removal asked for %q, want the removal of the copy's pod", copiedBy, pods.removed)
@@ -253,6 +278,78 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	plain, other, _ := spawned(t)
 	if _, err := plain.r.Serve(plain.ctx, actorrequests.OpRescue, other.Atespace, other.UID, nil); !errors.Is(err, actorrequests.ErrRefused) {
 		t.Errorf("a rescue by a daemon with no rescue set up = %v, want ErrRefused", err)
+	}
+}
+
+// A rescue whose work volume object is not the actor's own directory on the rescue share is
+// refused after the runtime reads the volume and before the record takes the rescue or any pod is
+// made: a volume whose owner is another actor, a volume on another share server, a volume of another
+// share, a nested directory, and a handle that names another directory. Each refusal releases the
+// fence: the actor's key lock is free, the record holds the actor suspended as before, with no
+// rescue, and the next resume goes on.
+//
+// Control: the actor's own volume, read the same way, is copied out of its directory.
+func TestARescueWhoseDirectoryIsRefusedReleasesTheFence(t *testing.T) {
+	t.Parallel()
+	var copied []string
+	local := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "local"}}
+	g := newRig(t, func(o *Options) {
+		o.Rescue = &Rescue{ShareServer: rescueShare, RemovePod: (&podSpy{gone: true}).remove, Placements: actorrequests.Placements{"local": local},
+			Copy: func(_ context.Context, dir, _ string, _ actorrequests.Placement, out io.Writer) error {
+				copied = append(copied, dir)
+				_, err := io.WriteString(out, "archive of "+dir)
+				return err
+			}}
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := shareDir(owner)
+	for _, tc := range []struct {
+		name   string
+		change func(*substrate.Volume)
+	}{
+		{"a volume whose owner is another actor", func(v *substrate.Volume) { v.Owner.UID = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d" }},
+		{"a volume on another share server", func(v *substrate.Volume) {
+			v.Context["server"] = "10.204.0.26"
+			v.Handle = "10.204.0.26#work#" + dir + "##"
+		}},
+		{"a volume of another share", func(v *substrate.Volume) { v.Context["share"] = "/" }},
+		{"a nested directory", func(v *substrate.Volume) {
+			v.Context["subDir"] = dir + "/inner"
+			v.Handle = rescueShare + "#work#" + dir + "/inner##"
+		}},
+		{"a handle naming another directory", func(v *substrate.Volume) { v.Handle = rescueShare + "#work#neighbor##" }},
+	} {
+		g.answerVolumes(owner, tc.change)
+		before := g.owners.sleepOf(owner.UID)
+		reads := len(g.readVolumes())
+		out, err := g.rescueOf(owner)
+		if !errors.Is(err, actorrequests.ErrRefused) || !strings.Contains(err.Error(), "is not its own directory on the rescue share") {
+			t.Fatalf("a rescue of %s = %q, %v; want ErrRefused naming the directory", tc.name, out, err)
+		}
+		if len(g.readVolumes()) != reads+1 || len(copied) != 0 {
+			t.Fatalf("the rescue of %s read %d volumes and copied %q, want one read and no copy", tc.name, len(g.readVolumes())-reads, copied)
+		}
+		if held, _ := g.r.keys.Load(testIssue); held == nil || !held.(*sync.Mutex).TryLock() {
+			t.Fatalf("after the refused rescue of %s the actor's key lock is held", tc.name)
+		} else {
+			held.(*sync.Mutex).Unlock()
+		}
+		if after := g.owners.sleepOf(owner.UID); after != before || after.Phase == SleepRescuing || !after.Suspended {
+			t.Fatalf("after the refused rescue of %s the record holds %+v, want the suspend it held before, %+v", tc.name, after, before)
+		}
+	}
+	g.answerVolumes(owner, nil)
+	if out, err := g.rescueOf(owner); err != nil || out != "archive of "+dir || !slices.Equal(copied, []string{dir}) {
+		t.Fatalf("control: the rescue of the actor's own volume = %q, %v, copied %q; want the archive of %s", out, err, copied, dir)
+	}
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpResume, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatalf("a resume after the rescues = %v, want the actor resumed", err)
 	}
 }
 

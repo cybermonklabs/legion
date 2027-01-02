@@ -284,6 +284,15 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 			return err
 		}, nil},
 		{"an update", func() error { _, err := c.UpdateActor(ctx, ref, version, next); return err }, nil},
+		{"a read of the actor's work volume object", func() error {
+			// atefake keeps no ExternalVolume object and answers Unimplemented: the call reaches the
+			// server, which is what this test checks of it (TestExternalVolumeTakesTheVolumesOwnStatus
+			// checks its answer).
+			if _, err := c.ExternalVolume(ctx, space, ref.UID); status.Code(err) != codes.Unimplemented {
+				return fmt.Errorf("ExternalVolume through atefake = %v, want atefake's Unimplemented", err)
+			}
+			return nil
+		}, []string{ateapi.Control_GetExternalVolume_FullMethodName}},
 		{"a delete", func() error { return c.DeleteActor(ctx, ref) }, nil},
 		{"a suspend of the deleted actor", func() error {
 			if _, err := c.SuspendActor(ctx, ref); !errors.Is(err, ErrGone) {
@@ -328,6 +337,57 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		if name := client.Method(i).Name; !invoked[name] {
 			t.Errorf("no call from Client.%s reached the server, so its header goes unchecked", name)
 		}
+	}
+}
+
+// volumeControl answers GetExternalVolume from its fields and records the volume it was asked for.
+// Any other call panics on the nil embedded client.
+type volumeControl struct {
+	ateapi.ControlClient
+	volume *ateapi.ExternalVolume
+	err    error
+	asked  *ateapi.ObjectRef
+}
+
+func (c *volumeControl) GetExternalVolume(_ context.Context, in *ateapi.GetExternalVolumeRequest, _ ...grpc.CallOption) (*ateapi.ExternalVolume, error) {
+	c.asked = in.GetExternalVolume()
+	return c.volume, c.err
+}
+
+// ExternalVolume reads the volume object by the atespace and name it is given, and no actor, and
+// takes what the object's own status says: its owner actor and that actor's UID, whether Agent
+// Substrate manages it, and its CSI driver, handle and volume context. A volume of another
+// management mode is not managed, and a volume that is not there is ErrGone.
+func TestExternalVolumeTakesTheVolumesOwnStatus(t *testing.T) {
+	t.Parallel()
+	const owner, uid = "42ab1425-5a56-4eff-9140-8c482962f08f", "63fac5cc-9051-41ad-bc16-7640da97f315"
+	control := &volumeControl{volume: &ateapi.ExternalVolume{
+		Metadata: &ateapi.ResourceMetadata{Atespace: space, Name: "work-old-actor", Uid: uid},
+		Status: &ateapi.ExternalVolumeStatus{OwnerActor: &ateapi.ObjectRef{Atespace: space, Name: "old-actor"}, OwnerActorUid: owner,
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			Csi: &ateapi.CsiVolumeStatus{DriverName: "nfs.csi.k8s.io", VolumeId: "10.204.0.18#work#provisioned-name##",
+				VolumeContext: map[string]string{"server": "10.204.0.18", "share": "/work", "subDir": "provisioned-name"}}}}}
+	c := &grpcClient{control: control}
+	got, err := c.ExternalVolume(t.Context(), space, "work-old-actor")
+	want := Volume{Atespace: space, Name: "work-old-actor", UID: uid, Owner: Ref{Atespace: space, Name: "old-actor", UID: owner}, Managed: true,
+		Driver: "nfs.csi.k8s.io", Handle: "10.204.0.18#work#provisioned-name##",
+		Context: map[string]string{"server": "10.204.0.18", "share": "/work", "subDir": "provisioned-name"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ExternalVolume = %+v, %v; want %+v", got, err, want)
+	}
+	if control.asked.GetAtespace() != space || control.asked.GetName() != "work-old-actor" {
+		t.Fatalf("ExternalVolume asked for %v, want %s/work-old-actor", control.asked, space)
+	}
+	for _, mode := range []ateapi.ExternalVolumeManagementMode{ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED,
+		ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED} {
+		control.volume.Status.ManagementMode = mode
+		if got, err := c.ExternalVolume(t.Context(), space, "work-old-actor"); err != nil || got.Managed {
+			t.Errorf("ExternalVolume of a volume in the mode %s = %+v, %v; want it not managed", mode, got, err)
+		}
+	}
+	control.err = status.Error(codes.NotFound, "no such volume")
+	if _, err := c.ExternalVolume(t.Context(), space, "work-old-actor"); !errors.Is(err, ErrGone) {
+		t.Errorf("ExternalVolume of a volume that is not there = %v, want ErrGone", err)
 	}
 }
 
