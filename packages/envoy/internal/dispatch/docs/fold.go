@@ -248,7 +248,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 		if err := updates(ctx, func(update []byte) error {
 			rest, err := crdt.DiffUpdateV1(update, made)
 			if err != nil {
-				return fmt.Errorf("%w: read parked document update: %w", errUnfoldable, err)
+				return fmt.Errorf("%w: read held-back document update: %w", errUnfoldable, err)
 			}
 			parts = append(parts, rest)
 			return nil
@@ -258,7 +258,7 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 			return nil, nil, nil, err
 		}
 		if state, err = crdt.MergeUpdatesV1(parts...); err != nil {
-			return nil, nil, fmt.Errorf("keep parked document updates: %w", err), nil
+			return nil, nil, fmt.Errorf("keep held-back document updates: %w", err), nil
 		}
 	}
 	doc = nil

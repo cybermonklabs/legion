@@ -121,7 +121,7 @@ An agent token is not a substitute, whatever scopes it holds; see the current-si
 
 Removing a Legion issue's `legion` label requires a person or the project's proven controller.
 With `proven_sessions` enabled, changing the parent of Legion work or moving it to `triage`, `icebox`, `backlog` or `done` generally requires the same authority.
-A proven managing architect can park an active child, resume an eligible park it made in the same session, or move work within its own Legion tree.
+A proven managing architect can move an active child to `backlog`, resume the child after an eligible move to `backlog` it made in the same session, or move work within its own Legion tree.
 The parent-status rule also covers child status and root backlog moves in listed projects.
 [Statuses](/legion/dispatch/issues-and-projects/#statuses)
 

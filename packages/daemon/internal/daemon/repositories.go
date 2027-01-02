@@ -1745,7 +1745,7 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	project, _, _ := strings.Cut(fact.Key, "-")
 	parked, err := w.dispatch.ParkedLabelled(ctx, project)
 	if err != nil {
-		return fact, fmt.Errorf("read the parked labelled issues of %s from Dispatch before applying a person's approval of document %s of %s: %w",
+		return fact, fmt.Errorf("read the labelled issues of %s on the backlog or in the icebox from Dispatch before applying a person's approval of document %s of %s: %w",
 			project, fact.ArtifactID, fact.Key, err)
 	}
 	if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {

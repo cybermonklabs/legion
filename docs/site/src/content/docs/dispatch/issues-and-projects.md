@@ -112,15 +112,15 @@ The controller does not need permission to set priority P0 for that move.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog in a listed project.
 
 In a listed project or a project with proven sessions enabled, the managing architect can move its child in In progress, Testing, Needs review or Retro to Backlog.
-A child still waiting in Todo holds no admission, so its managing architect cannot park it; a person or the project's proven controller moves that child.
+A child still waiting in Todo holds no admission, so its managing architect cannot move it to Backlog; a person or the project's proven controller moves that child.
 The same proven session can move the child back to Todo when its parent is unchanged and the child can run.
 Repeating the request does not launch the child again.
 A person or the project's proven controller can stop the child while it is already in Backlog.
-Only a person or the controller can resume a child after that stop or when Dispatch cannot verify the managing architect's earlier park.
+Only a person or the controller can resume a child after that stop or when Dispatch cannot verify the managing architect's earlier move to Backlog.
 
 Removing the `legion` label needs a person or the project's proven controller.
 With proven sessions enabled, that authority also applies to moving Legion work to Triage, Icebox, Backlog or Done, or changing its parent, including through **Unlink them**.
-The managing architect can still park its active child and move work under another issue of its own tree.
+The managing architect can still move its active child to Backlog and move work under another issue of its own tree.
 A person or the current managing parent's proven architect can request cancellation with a recorded reason when close verification finds unfinished work and no direct child is open.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.

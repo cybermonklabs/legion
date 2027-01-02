@@ -29,7 +29,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
   This remains the default until `ci-lane serve`.
 
 - A control: an activation or a suspension.
-  The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
+  The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it sets the message aside).
 
 Spec-file result writes use Dispatch's recorded check runs in both serving modes.
 New check runs are recorded once copies are on at every listener that receives the webhooks and Dispatch's CI intake runs.
@@ -97,7 +97,7 @@ Each does these steps, in order:
 
 4. It waits, for up to `--wait` (2 minutes when not given), for the intake's verdict, which it reads from `ci_lane_controls` and `ci_event_parked`.
    Generation `<N>` recorded with this request's digest exits 0.
-   A parked copy of this message exits 3, with the intake's reason and error text.
+   A set-aside copy of this message exits 3, with the intake's reason and error text.
    Generation `<N>` recorded with another digest exits 3.
    A wait that ends with none of these exits 3: the control may still apply, so run `ci-lane status`, and then the same command again.
 
@@ -112,7 +112,7 @@ ci-lane: <op> generation <N> id "<id>" digest <sha256>: <outcome>
 | 0 | The control is applied, by this run or an earlier one. |
 | 1 | A failure before anything was published, such as a database or NATS that could not be reached. |
 | 2 | Refused before anything was published: a usage error, a control of the wrong shape, or a control the lane does not take next. |
-| 3 | Published and not applied, or not known to be applied: the stream did not acknowledge the publish, the intake parked the control, another request holds the generation, or the wait ended. |
+| 3 | Published and not applied, or not known to be applied: the stream did not acknowledge the publish, the intake set the control aside, another request holds the generation, or the wait ended. |
 
 ## The evidence record
 

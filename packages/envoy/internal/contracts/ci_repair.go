@@ -268,7 +268,7 @@ func DecodeCIRepair(payload []byte) (CIRepair, error) {
 	case RepairOverdue, RepairBodyOmitted, RepairUnresolved, RepairSuiteShort, RepairReadFailed, RepairColdStart:
 	case RepairReplay:
 		if r.Delivery == "" || r.ReplayOf == nil {
-			return CIRepair{}, fmt.Errorf("%w: a replay names no delivery or parked message", errNotRepair)
+			return CIRepair{}, fmt.Errorf("%w: a replay names no delivery or set-aside message", errNotRepair)
 		}
 	default:
 		return CIRepair{}, fmt.Errorf("%w: it was read for no reason a repair has", errNotRepair)

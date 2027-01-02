@@ -498,11 +498,11 @@ func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, result Res
 		on conflict (stream_epoch, stream_seq) do nothing`,
 		msg.StreamEpoch, int64(msg.StreamSeq), storable(msg.Kind), storable(msg.Subject), storable(msg.ID), result.Parked,
 		storable(text), storable(string(data)), msg.PublishedAt); err != nil {
-		return result, fmt.Errorf("cievents: park the message at %d:%d as %s: %w", msg.StreamEpoch, msg.StreamSeq, result.Parked, err)
+		return result, fmt.Errorf("cievents: set aside the message at %d:%d as %s: %w", msg.StreamEpoch, msg.StreamSeq, result.Parked, err)
 	}
 	if msg.Repair != nil && msg.Repair.IsRead() {
 		if err := RecordParkedRead(ctx, savepoint, msg); err != nil {
-			return result, fmt.Errorf("cievents: record the parked repair answer's read: %w", err)
+			return result, fmt.Errorf("cievents: record the set-aside repair answer's read: %w", err)
 		}
 		result.Applied = append(result.Applied, Applied{Repo: clean(msg.Repair.Repo), SHA: clean(msg.Repair.HeadSHA), evidenceChanged: true})
 	}

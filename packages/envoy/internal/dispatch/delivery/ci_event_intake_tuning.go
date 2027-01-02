@@ -68,7 +68,7 @@ var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
 
 func registerCIIntakeMetrics(registry *metrics.Registry, attempts func() map[string]int) *ciIntakeMetrics {
 	registry.NewGaugeSetFunc("envoy_dispatch_ci_parked_retry_attempts",
-		"The most RetryLater attempts of any parked CI-lane message of each kind that waits for its replay",
+		"The most RetryLater attempts of any set-aside CI-lane message of each kind that waits for its replay",
 		func() []metrics.GaugeSample {
 			var samples []metrics.GaugeSample
 			for kind, most := range attempts() {
@@ -91,11 +91,11 @@ func registerCIIntakeMetrics(registry *metrics.Registry, attempts func() map[str
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
 			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
-			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
+			"CI-lane messages the CI intake set aside, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",
 			"Messages applied by the CI intake, by kind"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",
-			"Replay messages (parked messages published again) the CI intake applied, by kind"),
+			"Replay messages (set-aside messages published again) the CI intake applied, by kind"),
 		refused: registry.NewCounter("envoy_dispatch_ci_intake_refused_total",
 			"CI messages acknowledged and refused by the intake, by reason (subject or duplicate)"),
 		repairAnswers: cievents.RepairAnswers(registry),

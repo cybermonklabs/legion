@@ -114,11 +114,11 @@ Where its fields name no `forced` flag and the push deletes no branch, or name a
 A `forced` flag other than `true` or `false` counts as no flag, in a marker's fields and in the fields of an envelope with no GitHub body alike; the listener writes the flag only as `true` or `false`, so another value does not come from it.
 Where such a push changes the tip of a branch, the window records an uncertain invalidation; where it creates or deletes the branch, a confirmed one.
 A push of a tag moves no branch.
-A repair pass records the parked pushes of one branch that name no `forced` flag as one uncertain invalidation at the newest of their push times, and then the parked forced pushes as one confirmed rewrite at the newest of theirs.
-A parked push with no usable push time is recorded as the branch's newest move.
-The repair records a parked push at its own push time, so a later move of the same branch that the window recorded first stays the branch's newest.
-Until the repair pass records a parked move, none of the branch's saved file lists counts as current in `merge_window_current_file_lists`, which only an earlier release that reads file lists uses after a roll back.
-During a roll, a replica of an earlier release still records every parked move as uncertain.
+A repair pass records the pushes of one branch that were set aside for it and name no `forced` flag as one uncertain invalidation at the newest of their push times, and then the set-aside forced pushes as one confirmed rewrite at the newest of theirs.
+A set-aside push with no usable push time is recorded as the branch's newest move.
+The repair records a set-aside push at its own push time, so a later move of the same branch that the window recorded first stays the branch's newest.
+Until the repair pass records a set-aside move, none of the branch's saved file lists counts as current in `merge_window_current_file_lists`, which only an earlier release that reads file lists uses after a roll back.
+During a roll, a replica of an earlier release still records every set-aside move as uncertain.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
@@ -180,8 +180,8 @@ Where nothing else that GitHub answers keeps the pull request out, the readiness
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
-A repair of a pull request whose base moved at or after its read stays owed, so a later pass reads the pull request again: a move counts where the window recorded it, where it moved the stored default branch, or where the intake parked it in `merge_window_base_moves_owed` and the park is visible when the repair's deletion statement takes its snapshot.
-A park that commits after that snapshot does not keep the repair; a later pass records the move.
+A repair of a pull request whose base moved at or after its read stays owed, so a later pass reads the pull request again: a move counts where the window recorded it, where it moved the stored default branch, or where the intake set it aside for the repair pass in `merge_window_base_moves_owed` and that row is visible when the repair's deletion statement takes its snapshot.
+A set-aside row that commits after that snapshot does not keep the repair; a later pass records the move.
 A repair this release owes over a row where `not read_owed and reason = 'mergeable'` is owed from its own time, with its own reason; over any other row it keeps that row's time, a microsecond later, and its reason.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
@@ -201,7 +201,7 @@ A pass reads up to `windowHeadReads` of each repository's attributions already o
 An issue link's change and the read it owes commit together, so neither a late head nor a process that stops after the commit loses the read.
 That owed-read statement must not lock a head row: an issue write holds the issue's owner, and a head write locks its row before its owners, so each could wait for the other.
 A link read ends only the generation it selected, so a concurrent link change keeps its own read owed.
-Before the pass parks a pull request's pending link read, it takes the advisory lock that a head write takes (`store.PullRequestHeadLockOf`), so it cannot park a read that the head write has just made due.
+Before the pass holds a pull request's pending link read until a head write makes it due, it takes the advisory lock that a head write takes (`store.PullRequestHeadLockOf`), so it cannot hold a read that the head write has just made due.
 
 GitHub can return a review with no author after its account is deleted ([a reported null author](https://github.com/anthropics/claude-code-action/pull/1490)), so the window has no reviewer to credit and leaves the review out.
 The write after a cut-off review listing has a bound of its own, so the end of the pass does not also lose the pull request's window facts.

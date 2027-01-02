@@ -142,7 +142,7 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 		t.Fatalf("kept %#v, want nothing kept for the machinery's notice", kept)
 	}
 	if strings.Count(logged.String(), `msg="outbox notice finished undelivered: its architect stopped with its finished tree"`) != 1 ||
-		strings.Contains(logged.String(), "parked decision") {
+		strings.Contains(logged.String(), "outbox tree decision") {
 		t.Fatalf("log %q; want one finished-undelivered line and no parked decision line", logged.String())
 	}
 }
@@ -179,7 +179,7 @@ func TestASpecDecisionThatNamesNoPersonIsNotKept(t *testing.T) {
 			}
 			var line string
 			for candidate := range strings.SplitSeq(logged.String(), "\n") {
-				if strings.Contains(candidate, `msg="outbox parked decision not relayed: it names no person"`) {
+				if strings.Contains(candidate, `msg="outbox tree decision not relayed: it names no person"`) {
 					line = candidate
 				}
 			}

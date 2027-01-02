@@ -671,12 +671,12 @@ scan:
 		}
 		raw := events[j]
 		if err := json.Unmarshal(raw, &head); err != nil {
-			return fmt.Errorf("read the park %d of %s: %w", entry.seq, recorded.Key, err)
+			return fmt.Errorf("read the move %d of %s to backlog, icebox or triage: %w", entry.seq, recorded.Key, err)
 		}
 		change, _, err := intake.ReadTaskIssueLifecycle(ctx, func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil },
 			intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
 		if err != nil {
-			return fmt.Errorf("decode the park %d of %s: %w", entry.seq, recorded.Key, err)
+			return fmt.Errorf("decode the move %d of %s to backlog, icebox or triage: %w", entry.seq, recorded.Key, err)
 		}
 		if !change.Parked {
 			continue
@@ -710,7 +710,7 @@ scan:
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("hold %s at the parks after a session's todo: %w", key, err)
+		return fmt.Errorf("hold %s at the moves to backlog, icebox or triage after a session's todo: %w", key, err)
 	}
 	fresh, err := w.recordOf(ctx, key)
 	if err != nil {
@@ -719,7 +719,7 @@ scan:
 	if fresh != nil {
 		*recorded = *fresh
 	}
-	w.log.Info("workflow: the listing took the parks after a session's todo of a stopped issue onto its stop, as the delivered events hold it",
+	w.log.Info("workflow: the listing took the moves to backlog, icebox or triage after a session's todo of a stopped issue onto its stop, as the delivered events hold it",
 		"issue", key, "todo", todo, "stop_seq", recorded.StopSeq, "stop_actor_was", own)
 	return nil
 }

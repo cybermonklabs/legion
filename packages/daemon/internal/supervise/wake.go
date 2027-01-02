@@ -89,13 +89,13 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 			return run(ctx)
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
-		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
+		m.wakeQueued(ran, "the wake gate held this launch, and its turn came before the gate bound it")
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
 		return run(ctx)
 	}
 	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: run, again: again,
 		pluginMark: m.takePluginRelaunch()}
-	m.wakeQueued(waiting, "the wake gate parked this launch")
+	m.wakeQueued(waiting, "the wake gate held this launch")
 	return m.waitOnMachine(ctx, waiting)
 }
 
@@ -124,7 +124,7 @@ func (m *Machine) paceTaskStart() error {
 			return nil
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: WakeLaunch}
-		m.wakeQueued(ran, "the wake gate parked this task process start, and its turn came before the gate bound it")
+		m.wakeQueued(ran, "the wake gate held this task process start, and its turn came before the gate bound it")
 		m.wakeRan(WakeLaunch, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
 		return nil
 	}
@@ -135,7 +135,7 @@ func (m *Machine) paceTaskStart() error {
 		return nil
 	}
 	waiting.again = waiting.run
-	m.wakeQueued(waiting, "the wake gate parked this task process start")
+	m.wakeQueued(waiting, "the wake gate held this task process start")
 	m.wake = waiting
 	return ErrTaskStartPaced
 }
@@ -481,10 +481,10 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 			return err
 		}
 		if relaunchTask(owed) {
-			m.log.Info("supervise: the operator's task replaces the daemon's delivery of the relaunch's record, and the launch parked over the claim's process runs for it",
+			m.log.Info("supervise: the operator's task replaces the daemon's delivery of the relaunch's record, and the launch that waits over the claim's process runs for it",
 				"replaced", owed)
 		} else {
-			m.log.Info("supervise: the operator's task replaces the one a provider error took back, and the launch parked over the claim's process runs for it",
+			m.log.Info("supervise: the operator's task replaces the one a provider error took back, and the launch that waits over the claim's process runs for it",
 				"owed", owed, "attempt", attempt)
 		}
 	}

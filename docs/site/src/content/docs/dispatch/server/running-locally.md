@@ -33,8 +33,8 @@ curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 ```
 
 Do not use `resident_bytes` as a measure of all room memory: it counts encoded state, not the Go heap.
-It includes updates parked while they wait for missing edits, both those in the history a room loaded and those that came later, and the parts of that history that the load holds back (`guardedCuts`).
-ygo bounds parked updates per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
+It includes updates held back while they wait for missing edits, both those in the history a room loaded and those that came later, and the parts of that history that the load holds back (`guardedCuts`).
+ygo bounds held-back updates per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
 
 `charged_bytes` is the heap the process counts its open documents to take, with those that pages it is admitting are about to load, and `limit_bytes` is the limit on it: `DISPATCH_OPEN_DOCUMENTS_LIMIT`, else a third of the process's memory limit, or 1 GiB where it has none.
 A document that loads is charged 96 bytes for each stored byte, and a loaded one for what it holds.

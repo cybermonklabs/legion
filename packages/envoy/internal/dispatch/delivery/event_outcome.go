@@ -102,7 +102,7 @@ func (o *EventOutcomes) count(part eventPart, outcome string) {
 const (
 	eventHandedBackLine = "dispatch delivery: a GitHub event was not applied; handing it back"
 	eventSavedLine      = "dispatch delivery: saved an envelope for reconcile"
-	windowParkedLine    = "dispatch delivery: parked a merge window event; the repair pass reads what it names"
+	windowParkedLine    = "dispatch delivery: set aside a merge window event; the repair pass reads what it names"
 	eventGivenUpLine    = "dispatch delivery: gave up a part of a GitHub event"
 	eventTooOldLine     = "dispatch delivery: owed envelope expired with its work still owed"
 )

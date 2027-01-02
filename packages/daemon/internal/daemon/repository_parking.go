@@ -283,13 +283,13 @@ func (w *workflowRuntime) readEnded(apps appInstallations, answer nameAnswer) {
 	parked, woken := w.repositories.readEnded(under, failed, apps.implement.answered || apps.review.answered, now, bounds.rereads)
 	if parked {
 		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so the daemon's timers take the stored answer; "+
-			"it is read again once each parked retry for the parked tries, then once each parked backstop, for each piece of new work that needs it (an issue, a spawn or a follow), "+
+			"it is read again once each retry interval for the set number of tries, then once each backstop interval, for each piece of new work that needs it (an issue, a spawn or a follow), "+
 			"on GitHub's next answer for another repository of its owner, and at the daemon's start",
 			"repo", under.String(), "reason", readError, "rereads", bounds.rereads, "nextTry", now.Add(bounds.parkedRetry),
 			"parkedRetry", bounds.parkedRetry.String(), "parkedTries", bounds.parkedTries, "parkedBackstop", bounds.parkedBackstop.String())
 	}
 	if len(woken) != 0 {
-		w.log.Info("workflow: GitHub answered a read for an owner, so each repository of that owner parked on failed reads is read once more",
+		w.log.Info("workflow: GitHub answered a read for an owner, so each repository of that owner held after failed reads is read once more",
 			"repo", under.String(), "woken", woken)
 		wake(w.rereadWake)
 		wake(w.recoverWake)
@@ -310,7 +310,7 @@ func (w *workflowRuntime) tryParked(ctx context.Context, now time.Time) {
 	if len(live)+len(pairs) == 0 {
 		return
 	}
-	w.log.Info("workflow: reading GitHub once more for the repositories parked on failed reads whose try is due",
+	w.log.Info("workflow: reading GitHub once more for the repositories held after failed reads whose try is due",
 		"repositories", repositoryNames(slices.Concat(live, pairs)))
 	w.readPairNames(ctx, pairs)
 	branches := w.onceRecordedBranches(ctx)

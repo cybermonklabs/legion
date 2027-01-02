@@ -733,7 +733,7 @@ func (s *server) removedChildRerunRoute(w http.ResponseWriter, r *http.Request) 
 }
 
 // ownParkResumeWords is the one restart Dispatch takes from a managing architect.
-const ownParkResumeWords = "A child you parked in backlog yourself can go back to todo from the same proven session " +
+const ownParkResumeWords = "A child you moved to backlog yourself can go back to todo from the same proven session " +
 	"while its parent is unchanged and it can run: `dispatch issue-update --issue <child> --status todo`. "
 
 func validPhase(value phase.Phase) bool {

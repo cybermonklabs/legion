@@ -796,13 +796,13 @@ func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, ch
 	}
 	events, err := q.work.dispatch.EventsAfter(ctx, current.Key, current.LastDispatchSeq)
 	if err != nil {
-		return 0, 0, fmt.Errorf("read the event log of %s after %d for the move into the parked status of its event at %d: %w",
+		return 0, 0, fmt.Errorf("read the event log of %s after %d for the move into the backlog, icebox or triage status of its event at %d: %w",
 			current.Key, current.LastDispatchSeq, fact.Seq, err)
 	}
 	park, stored, err := intake.NewestParkUpTo(events, current.DispatchStatus, fact.Seq)
 	if err == nil && park == nil && runs {
 		if events, err = q.work.dispatch.EventsAfter(ctx, current.Key, 0); err != nil {
-			return 0, 0, fmt.Errorf("read the event log of %s for the park its record's copy of Dispatch's status shows: %w", current.Key, err)
+			return 0, 0, fmt.Errorf("read the event log of %s for the move into backlog, icebox or triage that its record's copy of Dispatch's status shows: %w", current.Key, err)
 		}
 		park, stored, err = intake.NewestParkUpTo(events, "", fact.Seq)
 	}
@@ -818,7 +818,7 @@ func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, ch
 		Type string `json:"type"`
 	}
 	if err := json.Unmarshal(stored, &head); err != nil {
-		return 0, 0, fmt.Errorf("read the event of the park of %s at %d: %w", current.Key, park.Seq, err)
+		return 0, 0, fmt.Errorf("read the event of the move of %s into backlog, icebox or triage at %d: %w", current.Key, park.Seq, err)
 	}
 	if park.Seq == fact.Seq {
 		return fact.Seq, head.ID, nil
@@ -833,7 +833,7 @@ func (q *taskIssueQueue) parkProof(ctx context.Context, current record.Issue, ch
 	fact.PersonActor, fact.ActorSession, fact.StatusRole, fact.Requester = moved.PersonActor, moved.ActorSession, moved.StatusRole, moved.Requester
 	fact.ControllerStatusMove, fact.ManagingParentPark = moved.ControllerStatusMove, moved.ManagingParentPark
 	fact.StatusMoveSeq = park.Seq
-	q.work.log.Info("issue worker: a park the record did not take is taken at its own event", "issue", current.Key,
+	q.work.log.Info("issue worker: a move into backlog, icebox or triage that the record did not take is taken at its own event", "issue", current.Key,
 		"seq", park.Seq, "actor", parked.Actor, "carried_by", fact.Seq, "recorded", current.LastDispatchSeq)
 	return park.Seq, head.ID, nil
 }
@@ -2434,7 +2434,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	// or an earlier park it carries, whose event the walk reads Dispatch's subtree at.
 	stopAt, move := fact.Seq, hint.Event
 	if stop && change.Parked {
-		current, err := q.readTaskIssue(ctx, "read whether a parked issue was closed or parked here", hint.Issue)
+		current, err := q.readTaskIssue(ctx, "read whether the local issue record is closed or already shows the move out of the workflow", hint.Issue)
 		if err != nil {
 			return false, err
 		}

@@ -229,7 +229,7 @@ func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
 	if got := controllerNoticeRows(t, pool); got != 0 {
 		t.Fatalf("queued %d notices for the controller, want none", got)
 	}
-	if !strings.Contains(logged.String(), `msg="outbox parked decision kept for its tree's next start"`) {
+	if !strings.Contains(logged.String(), `msg="outbox tree decision kept for its tree's next start"`) {
 		t.Fatalf("log %q, want the approval kept for the tree's next start", logged.String())
 	}
 	earlierCopy{issue: "LEGION-1", sent: notice, key: key, of: id, due: time.Now()}.besideItsNotice(t, pool, records)
@@ -239,7 +239,7 @@ func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
 	_, delivered := publisher.snapshot()
 	relays, queued := relayed(id), controllerNoticeRows(t, pool)
 	if relays != 1 || queued != 0 || len(delivered) != 0 ||
-		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key="+record.OutboxKey(id)) {
+		!strings.Contains(logged.String(), `msg="outbox tree decision handled before under this key"`) || !strings.Contains(logged.String(), "key="+record.OutboxKey(id)) {
 		t.Fatalf("%d relays, %d queued controller notices, published %+v, log %q; want one relay, no controller notices, no publishes, and the copy logged as handled before",
 			relays, queued, delivered, logged.String())
 	}

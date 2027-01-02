@@ -805,9 +805,9 @@ func fillTable(t *builder) {
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
 
-	t.row(onPodStartTimer, "the issue pod's gate granted this claim's parked launch its start: ask the runtime for its process now", podStartDue,
+	t.row(onPodStartTimer, "the issue pod's gate granted this claim's waiting launch its start: ask the runtime for its process now", podStartDue,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching)
-	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a parked launch keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its park",
+	t.ignore(onPodStartTimer, "no launch waits at the issue pod's gate: a launch that waits there keeps its claim launching, and every decision that moves the claim out of launching lets that launch go with its hold at the gate",
 		StateQueued, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle,
 		StateFailed)
 

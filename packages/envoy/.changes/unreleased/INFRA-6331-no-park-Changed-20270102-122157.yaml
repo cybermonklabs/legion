@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's refusals, errors, CLI output and metric help no longer use a word that named no
+  status. A refused resume of a child now says that the child moved to `backlog`, the CI intake says
+  that it set a message aside, and the document store says that it held back an edit. Stored values,
+  report keys, event names, metric names and identifiers did not change.
+time: 2027-01-02T12:21:57Z
+custom:
+  Issue: INFRA-6331

@@ -199,13 +199,13 @@ const (
 // release's mint, has passed since (Loader.ValueChecked), which check asks GitHub nothing. A park
 // writes one line: a try that fails after it writes none, and a check that passes or that GitHub
 // refuses ends the park.
-const ValueCheckParkedMessage = "broker: a github-app-kms secret's App check failed 3 times in a row and is parked: it is tried hourly from next_try and at each new policy version until hourly_until, then on a staged load, a new policy version or a reread, at activation, and once another check of its App and key version passes"
+const ValueCheckParkedMessage = "broker: a github-app-kms secret's App check failed 3 times in a row and is on hold: it is tried hourly from next_try and at each new policy version until hourly_until, then on a staged load, a new policy version or a reread, at activation, and once another check of its App and key version passes"
 
 // errCheckParked is what a value read comes to when the check of the App and key version its
 // github-app-kms value names is parked and no try is due (mayCheck), so no check ran: readValues
 // records it as a read that failed, which writes no line where that secret's reads were failing
 // already, and it counts as no check.
-var errCheckParked = fmt.Errorf("the check of the GitHub App and Cloud KMS key version this value names failed %d times in a row and is parked, and no try of it is due", appCheckFailures)
+var errCheckParked = fmt.Errorf("the check of the GitHub App and Cloud KMS key version this value names failed %d times in a row and is on hold, and no try of it is due", appCheckFailures)
 
 // readCause is what made a value read (readValues), which a parked check's try is due by
 // (mayCheck).

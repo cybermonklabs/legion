@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon's notices, refusals, errors and log lines no longer use a word for "out of the
+  workflow" that named no status. They now say what happened: a child moved to `backlog`, a tree out
+  of the workflow (`triage`, `backlog` or `icebox`), a launch or a GitHub read held until its turn,
+  or task ends a rollback set aside. Stored values, event names, metric names and identifiers did not
+  change.
+time: 2027-01-02T12:21:57Z
+custom:
+  Issue: INFRA-6331

@@ -107,7 +107,7 @@ func TestALaunchChainParksAFailedCredentialAfterFiveMoreSendsAndTriesItHourly(t 
 		t.Fatalf("the parked credential waits %s, want %s: until its hourly try", first.RetryAfter, want)
 	}
 	said := r.said.String()
-	for _, want := range []string{"controller: a GitHub read of the controller's launch is parked", launchCredential,
+	for _, want := range []string{"controller: a GitHub read of the controller's launch is held", launchCredential,
 		"GitHub App installation discovery failed (502)", "hourly try 1 of 24", "a new spawn request"} {
 		if !strings.Contains(said, want) {
 			t.Fatalf("the park was logged %q, want it to name %q", said, want)
@@ -118,7 +118,7 @@ func TestALaunchChainParksAFailedCredentialAfterFiveMoreSendsAndTriesItHourly(t 
 		r.reads.Relaunch()
 		r.parked("a relaunch inside the hour")
 	}
-	if reason := r.reads.Parked(); !strings.Contains(reason, "is parked") || !strings.Contains(reason, parkedAt.Add(time.Hour).Format(time.RFC3339)) {
+	if reason := r.reads.Parked(); !strings.Contains(reason, "is held") || !strings.Contains(reason, parkedAt.Add(time.Hour).Format(time.RFC3339)) {
 		t.Fatalf("the parked reason = %q, want the parked credential and its hourly try at %s", reason, parkedAt.Add(time.Hour).Format(time.RFC3339))
 	}
 	r.g.advance(parkedAt.Add(time.Hour).Sub(r.g.clock()))

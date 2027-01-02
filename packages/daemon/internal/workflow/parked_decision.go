@@ -26,14 +26,14 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	args := []any{"issue", key, "root", root.Key, "ask", ask, "decision", decision.Decision, "ref", decision.Ref, "actor", decision.Actor}
 	switch outcome {
 	case record.RelayKeptParked:
-		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree is kept for its tree's next start", args...)
+		e.logOnCommit(ctx, "workflow: a person's decision on a tree out of the workflow is kept for its tree's next start", args...)
 	case record.RelayKept:
 		e.logOnCommit(ctx, "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start", args...)
 	case record.RelayNoPerson:
 		if decision.Decision == record.DecisionAskReply {
-			e.logOnCommit(ctx, "workflow: a session's reply on a parked tree is not relayed", args...)
+			e.logOnCommit(ctx, "workflow: a session's reply on a tree out of the workflow is not relayed", args...)
 		} else {
-			e.logOnCommit(ctx, "workflow: a session's answer or resolution on a parked tree is not relayed", args...)
+			e.logOnCommit(ctx, "workflow: a session's answer or resolution on a tree out of the workflow is not relayed", args...)
 		}
 	case record.RelayNoPersonWaiting:
 		e.logOnCommit(ctx, "workflow: a session's decision on a tree waiting for its slot is not kept", args...)

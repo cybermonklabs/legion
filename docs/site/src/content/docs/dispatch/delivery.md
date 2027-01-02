@@ -23,8 +23,8 @@ Only a deploy run and a merge's row of this record need the settings, so without
 While the settings cannot be read, or the App has no access to the deploy repository, the reconcile stores the head of each kept pull request's event, and a merge waits for its row of this record.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
 If its head row cannot be stored either, the delivery goes back to NATS first.
-An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
-If the park fails, the delivery goes back too, however often it has come.
+An event that the merge window cannot apply is set aside, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is set aside.
+If setting it aside fails, the delivery goes back too, however often it has come.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.

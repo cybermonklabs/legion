@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	parkedTaskEndRestoredLine  = "legion daemon put back a task end that a rollback parked; it is queued once, in its own row, as it was parked"
-	parkedTaskEndUndecodedLine = "legion daemon put back a row that a rollback parked, which does not read as a task end; it is queued as it was parked, and the outbox runs it as it would have before the rollback"
+	parkedTaskEndRestoredLine  = "legion daemon put back a task end that a rollback set aside; it is queued once, in its own row, as it was when set aside"
+	parkedTaskEndUndecodedLine = "legion daemon put back a row that a rollback set aside, which does not read as a task end; it is queued as it was when set aside, and the outbox runs it as it would have before the rollback"
 )
 
 // restoreParkedTaskEnds is the boot step that puts back each task end of the daemon's project that
