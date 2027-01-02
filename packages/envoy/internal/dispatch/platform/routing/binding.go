@@ -34,8 +34,10 @@ import (
 // does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
 // typed handler returned as its error, which Huma writes itself, so that the server keeps the same
-// record of it as of one that its own writers write. LeaveOut takes members out of an answer at a
-// past time, for the function LeaveOut.
+// record of it as of one that its own writers write. DropAnswer lets go of the request's
+// Idempotency-Key, with no answer kept under it, where Huma refused the request before its handler
+// began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
+// LeaveOut.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -52,12 +54,18 @@ type Request struct {
 	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
 	Problem     func(ctx context.Context, operation string, err error) *Problem
 	Refused     func(refusal *Problem)
+	DropAnswer  func()
 	LeaveOut    func(members ...string)
 
-	writer   http.ResponseWriter
-	address  *url.URL
-	handling bool
+	writer            http.ResponseWriter
+	address           *url.URL
+	handling, refused bool
 }
+
+// MarkRefused notes that Huma refused the request. Huma asks the error constructor for the refusal of
+// a typed handler's error too, and that one is the handler's own answer: once the handler has begun,
+// MarkRefused does nothing.
+func (request *Request) MarkRefused() { request.refused = request.refused || !request.handling }
 
 // Writer is the writer that the chain gave the operation's handler, and nil for a value that
 // Compose did not put on its request. Huma asks for the refusal of a typed handler's error with the
@@ -373,7 +381,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
-		if value := layer.Request(r); value != nil {
+		value := layer.Request(r)
+		if value != nil {
 			value.writer, value.address = w, r.URL
 			if binding.reader != nil {
 				request := r
@@ -395,6 +404,9 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 		}
 		asked.Body = io.NopCloser(bytes.NewReader(raw))
 		answer(readContext{requestContext: humago.NewContext(operation, asked, w), query: r.URL.Query()})
+		if value != nil && value.refused && value.DropAnswer != nil {
+			value.DropAnswer()
+		}
 	})
 }
 

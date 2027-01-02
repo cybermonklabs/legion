@@ -277,7 +277,7 @@ type TaskSlot struct {
 	Cancellation           *TaskCancellation      `json:"cancellation,omitempty"`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
-	Child                  *TaskChild             `json:"child" nullable:"true"`
+	Child                  *TaskChild             `json:"child"`
 	ChildClosedSeq         *int64                 `json:"child_closed_seq,omitempty" description:"The sequence of the issue.closed event that closed the child to done, while the child is done. It names that one closure: a write that leaves the done child done keeps it, and a reopen and a second close give a new one. It is absent while the child is not done, and where no issue.closed event of the child is recorded."`
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
