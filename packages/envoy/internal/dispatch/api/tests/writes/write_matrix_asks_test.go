@@ -261,7 +261,7 @@ func fillWriteMatrixAsks(t *testing.T, fill writeMatrixFill) error {
 	if err := fill.database.Pool.QueryRow(fill.ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, matrixAskIssue(matrixAskHolder)).Scan(&holderSpec); err != nil {
 		return err
 	}
-	apitest.RequireTaken(t, "write the block ask", fill.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+holderSpec+"/edits", map[string]any{
+	apitest.RequireTaken(t, "write the block ask", fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+holderSpec+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#" + matrixAskBlockID + "}\nWhich block ask does the matrix resolve?\n\n- Yes: Settled\n- No: Open\n:::\n"}},
 	}), http.StatusOK)
 	testwait.Until(t, "the settlement to index the matrix's block ask", func() (int, bool) {
