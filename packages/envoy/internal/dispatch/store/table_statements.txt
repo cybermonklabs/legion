@@ -110,7 +110,6 @@ comment_deliveries delivery | each sending of a comment to a session or role, an
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
-comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
 comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until graph_tuples holds its rows, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
@@ -314,7 +313,6 @@ merge_window_repairs duty | the pull requests whose merge facts have to be read 
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
 merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
-moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read

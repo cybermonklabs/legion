@@ -1,0 +1,18 @@
+kind: Removed
+body: |-
+  Dispatch drops the last records of the copy that made a comment of each message: the tables
+  `moved_posts_copy` and `comment_parties_cursor`, the column
+  `server_build_announcements.reads_no_message_table`, and the row `moved_post_writers` of
+  `key_fills`. The server no longer compares messages with their comments, drops no message table,
+  and gives posts from before the copy no entries for the search by meaning.
+
+  Before you upgrade a database that a server has used, run the release directly before this one on
+  every live server, and wait until the log of one says `dispatch: the message tables are gone`. Otherwise
+  `envoy-dispatch migrate` of this version fails with `the records of the copy of the messages stay,
+  and nothing has changed`. Where a server has an embedder, also wait until
+  `select windows_cursor is null from moved_posts_copy;` gives `t`, which `migrate` does not check.
+  [Migrations](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/#migrations) has the
+  steps.
+time: 2027-01-02T06:20:00Z
+custom:
+  Issue: INFRA-10495

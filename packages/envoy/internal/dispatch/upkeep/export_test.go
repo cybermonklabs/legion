@@ -51,7 +51,7 @@ func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) erro
 	return err
 }
 
-func (w *TestWorker) ServeAs(commit string, embeds bool) { w.Commit, w.Embeds = commit, embeds }
+func (w *TestWorker) ServeAs(commit string) { w.Commit = commit }
 
 func (w *TestWorker) MessageBatchSize(n int) { w.messages.batchSize = n }
 

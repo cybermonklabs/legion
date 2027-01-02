@@ -153,7 +153,6 @@ func (state *startupState) configureWakes() {
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
-		messageDropMembership:  wakeFor(jobMessageDrop, processes.MembershipChannel),
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,

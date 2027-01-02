@@ -2880,7 +2880,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
   The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`), but not one written under it in the issue's tree.
   The request decides it, not the text, since the text of a post to one agent can name another.
-  Only the background step that drops the message tables reads one (`internal/dispatch/store/messagedrop`): it drops them once every live server runs this build and each message is whole in its comment.
   The store's README, "Every stored message is a comment with the same id", has its rules.
   An attempt that a build before release 1 began can hold a message-kind intent beside its comment-kind intent; only the first-committed intent sends, under its own key, and the other settles with its outcome.
   Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
