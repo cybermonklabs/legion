@@ -85,10 +85,11 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactCancelledClose: {
 		places: `k.place`, number: `c.seq`,
-		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
-			where not exists (
-				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
-			)`,
+		from: `listed k cross join lateral (
+				select e.seq, e.payload #>> '{close,disposition}' as disposition
+				from events e where e.issue_key = k.key and e.type = 'issue.closed'
+				order by e.seq desc limit 1
+			) c where c.disposition = 'cancelled'`,
 	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
