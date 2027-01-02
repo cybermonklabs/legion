@@ -454,7 +454,7 @@ func TestAPrivateProjectsDocumentsAreMissingAtEveryCutToAPersonItDoesNotList(t *
 	whilePrivate := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, whilePrivate.Time())
 	for when, cut := range map[string]asof.Cut{"while the project was public": whilePublic, "while the project was private": whilePrivate} {
-		for _, pattern := range []string{"/api/v2/artifacts/{id}", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts"} {
+		for _, pattern := range []string{"/api/v2/artifacts/{id}", "/api/v2/artifacts/{id}/asks", "/api/v2/issues/{key}/artifacts", "/api/v2/projects/{key}/artifacts"} {
 			target := testserver.WithAsOf(t, rig.Private.Path(pattern), cut)
 			for person, want := range map[string]int{apitest.BrokerTestPerson: http.StatusOK, apitest.UnlistedPerson: http.StatusNotFound} {
 				answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, person)

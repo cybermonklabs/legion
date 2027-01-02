@@ -34,6 +34,7 @@ type AskListV2 = askops.AskListV2
 
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
+	routing.AsOfQuery
 	routing.PageQuery
 	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`

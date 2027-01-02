@@ -112,7 +112,6 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
-`GET /api/v2/issues/{key}/asks` and `GET /api/v2/artifacts/{id}/asks` take no `as_of` (`400 QUERY_KEY_UNKNOWN`) and refuse a token that carries a cut (`403 AS_OF_TOKEN_NOT_SERVED`); their `/api/v1` routes answer both.
 
 ## Search at a cut
 

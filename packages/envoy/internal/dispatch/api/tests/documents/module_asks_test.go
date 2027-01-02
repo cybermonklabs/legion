@@ -49,6 +49,8 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 			texts: scopedAskItems, expect: scopedNames("aP", "bp1")},
 		{route: "/api/v2/artifacts/{id}/asks", form: "with threads", kinds: []string{"ask", "comment"},
 			target: scopedProjectV2("/asks?include=thread"), texts: scopedAskItems, expect: scopedNames("aP", "aPr", "bp1")},
+		{route: "/api/v2/artifacts/{id}/asks", form: "with threads at a cut", kinds: []string{"ask", "comment"},
+			target: scopedAtCut(scopedProjectV2("/asks?include=thread")), texts: scopedAskItems, expect: scopedNames("aP", "aPr"), asOf: true},
 		{route: "/api/v2/artifacts/{id}/asks", form: "a short id", kinds: []string{scopedReadDocument}, status: http.StatusConflict,
 			target: scopedFixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/asks"), texts: scopedDocumentCandidates,
 			expect: scopedSharedDocuments()},

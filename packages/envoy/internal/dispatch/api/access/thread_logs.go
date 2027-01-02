@@ -48,7 +48,7 @@ func QueueSeen(ctx context.Context, b *pgx.Batch, of core.ProjectPath, path core
 		switch {
 		case sees, past && found:
 			return nil
-		case past, access.SeesEveryRow(viewer):
+		case past && missing == nil, access.SeesEveryRow(viewer):
 			return missing
 		}
 		code, message := SightNotFound(of, nil)
