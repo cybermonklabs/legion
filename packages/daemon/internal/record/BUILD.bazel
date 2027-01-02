@@ -229,6 +229,7 @@ go_test(
         "fence_reads_test.go",
         "fence_test.go",
         "first_message_order_test.go",
+        "forget_dispatch_issue_test.go",
         "gate_basis_test.go",
         "gate_draft_publish_test.go",
         "gate_publish_test.go",
