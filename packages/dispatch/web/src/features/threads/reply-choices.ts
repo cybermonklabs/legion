@@ -1,7 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import { onRemoveReaderReads } from "../../api/query-client";
-import type { ComposerSend } from "../conversation/held-sends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { useWrites, writesOf } from "../writes/useWrites";
 import type { Write } from "../writes/write-rows";
@@ -34,7 +33,10 @@ const ASK_REPLY = /^(?:reply|clarification):(.+)$/;
 function repliedIn({ detail, subject }: Write): string | undefined {
   const ask = ASK_REPLY.exec(subject ?? "")?.[1];
   if (ask !== undefined) return ask;
-  const send = detail as Partial<ComposerSend> | null;
+  const send = detail as {
+    readonly mutationKey?: readonly unknown[];
+    readonly request?: { readonly edit?: unknown };
+  } | null;
   if (send?.mutationKey === undefined || send.request?.edit !== undefined) return undefined;
   return inboxThreadSentBy(send.mutationKey);
 }
