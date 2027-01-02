@@ -211,9 +211,17 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 		t.Fatalf("the original selected plan must owe the agreed check: %+v", closeBefore)
 	}
 	client, session := f.architectClient(team)
-	edit := f.callWith(client, "remove-last-authored-task", http.MethodPost, "/api/v1/artifacts/"+doc+"/edits", map[string]any{
-		"ops":   []map[string]string{{"op": "delete", "block": task}},
-		"actor": map[string]string{"kind": "session", "id": session},
+	var live struct {
+		Token string `json:"token"`
+	}
+	text := f.callWith(client, "read-authored-plan", http.MethodGet, "/api/v2/artifacts/"+doc+"?include=text", nil, http.StatusOK)
+	if err := json.Unmarshal(text, &live); err != nil || live.Token == "" {
+		t.Fatalf("the current architect's read of plan %s names no token: %s (%v)", doc, text, err)
+	}
+	edit := f.callWith(client, "remove-last-authored-task", http.MethodPost, "/api/v2/artifacts/"+doc+"/edits", map[string]any{
+		"ops":          []map[string]string{{"op": "delete", "block": task}},
+		"precondition": map[string]string{"document": live.Token},
+		"actor":        map[string]string{"kind": "session", "id": session},
 	}, http.StatusOK)
 	var saved struct {
 		Version struct {

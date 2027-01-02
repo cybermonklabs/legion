@@ -240,7 +240,7 @@ func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
 	if token := document.documentToken(issue.key, "verification.md"); token != "" {
 		upload["precondition"] = map[string]string{"document": token}
 	}
-	d.dispatch.user(http.MethodPost, "/api/v2/issues/"+issue.key+"/artifacts", upload, http.StatusCreated, nil)
+	d.dispatch.user(http.MethodPost, issueDocumentsPath(issue.key), upload, http.StatusCreated, nil)
 }
 
 type statesDoneIssueStatus struct {

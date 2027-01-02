@@ -201,7 +201,7 @@ func movedByPerson(t *testing.T, baseURL, key, status string) scratchIssue {
 func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 	t.Helper()
 	var events wholeList[scratchEvent]
-	dispatchCallAs(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/events", nil, &events, asSession)
+	dispatchCallAs(t, baseURL, http.MethodGet, issueEventsPath(key), nil, &events, asSession)
 	return events
 }
 
@@ -517,12 +517,12 @@ func (r *personHandoverRig) setStatus(key, status string) scratchIssue {
 
 func (r *personHandoverRig) comment(key, body string) {
 	r.t.Helper()
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/comments", map[string]any{"body": body}, nil)
+	dispatchCall(r.t, r.baseURL, http.MethodPost, issueCommentsPath(key), map[string]any{"body": body}, nil)
 }
 
 func (r *personHandoverRig) approveDocument(artifactID string, credential func(*http.Request)) (int, []byte, scratchReview) {
 	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
+	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, documentReviewsPath(artifactID),
 		map[string]any{"state": "approved"}, credential)
 	var review scratchReview
 	if status == http.StatusCreated {
@@ -564,7 +564,7 @@ func (r *personHandoverRig) mintPersonalToken(name string, scopes ...string) str
 func (r *personHandoverRig) reviews(artifactID string) []scratchReview {
 	r.t.Helper()
 	var listed wholeList[scratchReview]
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/reviews?limit=200", nil, &listed)
+	dispatchCall(r.t, r.baseURL, http.MethodGet, documentReviewsPath(artifactID, "limit=200"), nil, &listed)
 	return listed
 }
 
@@ -617,7 +617,7 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 	if token := r.documentToken(key, name); token != "" {
 		upload["precondition"] = map[string]string{"document": token}
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, &uploaded, asSession)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, issueDocumentsPath(key), upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
@@ -639,7 +639,7 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 	}
 	var last []byte
 	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
-		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", upload, asPerson)
+		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, issueDocumentsPath(key), upload, asPerson)
 		last = answer
 		switch {
 		case status == http.StatusOK || status == http.StatusCreated:
@@ -661,7 +661,7 @@ func (r *personHandoverRig) writeDocument(key, name, content string) string {
 
 func (r *personHandoverRig) documentToken(key, name string) string {
 	r.t.Helper()
-	path := "/api/v2/issues/" + key + "/artifacts?slug=" + url.QueryEscape(name) + "&include=text"
+	path := issueDocumentsPath(key, "slug="+url.QueryEscape(name), "include=text")
 	var documents wholeList[struct {
 		Token string `json:"token"`
 	}]
@@ -752,7 +752,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, issueDocumentsPath(key),
 		map[string]any{"name": "spec.md", "content": markdown, "precondition": map[string]string{"document": text.Token}}, &uploaded, asPerson)
 	if uploaded.Version.Number == 0 {
 		r.t.Fatalf("the upload of %s's document with its reading wrote no version", key)

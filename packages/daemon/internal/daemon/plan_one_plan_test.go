@@ -40,7 +40,7 @@ func (r *ownerStepsRig) upload(name, markdown, token string) stored {
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts", body, http.StatusCreated, &answer)
+	r.person(http.MethodPost, issueDocumentsPath(r.key), body, http.StatusCreated, &answer)
 	if answer.Artifact.ID == "" || answer.Version.Number == 0 {
 		r.t.Fatalf("Dispatch answered the upload of %s on %s with no document or no version: %+v", name, r.key, answer)
 	}
@@ -159,7 +159,7 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 			Orphaned   bool   `json:"orphaned"`
 		} `json:"anchor"`
 	}]
-	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/comments?limit=200&artifact="+artifact, nil, http.StatusOK, &comments)
+	r.person(http.MethodGet, issueCommentsPath(r.key, "limit=200", "artifact="+artifact), nil, http.StatusOK, &comments)
 	for _, comment := range comments {
 		if comment.Anchor != nil && comment.Anchor.ArtifactID == artifact {
 			read.comments = append(read.comments, comment.Body+" on "+strconv.Quote(comment.Anchor.Quote)+" orphaned "+strconv.FormatBool(comment.Anchor.Orphaned))
@@ -191,7 +191,7 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(spec), map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	r.worker(claim.RoleArchitect)
 	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, r.key, record.DesignStepSpec, spec, version); err != nil {
 		r.t.Fatal(err)

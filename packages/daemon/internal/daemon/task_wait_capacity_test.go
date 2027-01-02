@@ -284,7 +284,7 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 		rankedAfter.Admission.Rank == nil || *before.Admission.Rank >= *rankedAfter.Admission.Rank) {
 		t.Fatalf("the candidate must be eligible and rank before the competitor: %+v and %+v", before.Admission, rankedAfter.Admission)
 	}
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, board.base+"/api/v1/issues/"+candidate,
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, board.base+"/api/v2/issues/"+candidate,
 		strings.NewReader(fmt.Sprintf(`{"expected_sequence":%d,"check_admission":true}`, before.Revision)))
 	if err != nil {
 		t.Fatal(err)
@@ -412,7 +412,7 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 			return err == nil && current.Status == "in_progress"
 		})
 		setDispatchStatus(t, board.base, blocker, "in_progress")
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+candidate, map[string]any{"blocked_by": []string{blocker}}, nil)
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+candidate, map[string]any{"blocked_by": []string{blocker}}, nil)
 		if current := readTypedPlan(t, client, candidate); current.Status != "in_progress" || current.Admission.Eligible ||
 			!slices.Contains(current.Admission.BlockedBy, blocker) {
 			t.Fatalf("the held slot's active issue must be blocked from new admission: %+v", current.Admission)
@@ -504,12 +504,12 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 		map[string]string{"default_repository": "acme/widgets"}, nil)
 	create := func(title, parent, status string) string {
 		t.Helper()
-		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
+		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}, "force": true}
 		if parent != "" {
 			body["parent"] = parent
 		}
 		var made scratchIssue
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", body, &made)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues", body, &made)
 		setDispatchStatus(t, board.base, made.Key, status)
 		return made.Key
 	}
@@ -532,7 +532,7 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 		fresh = create("Fresh test task", root, "todo")
 	}
 	if rankCase == freshRankedHigher {
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+fresh,
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+fresh,
 			map[string]any{"rank": map[string]string{"before": returned}}, nil)
 	}
 	parked := create("Parked test task", root, "backlog")
@@ -755,8 +755,8 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 
 func onlyEligibilityMoved(t *testing.T, baseURL, issue, blocker string, revision int64) {
 	t.Helper()
-	var events []scratchEvent
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+issue+"/events", nil, &events)
+	var events wholeList[scratchEvent]
+	dispatchCall(t, baseURL, http.MethodGet, issueEventsPath(issue), nil, &events)
 	moved := slices.DeleteFunc(events, func(event scratchEvent) bool { return event.Seq != revision+1 })
 	var eligibility struct {
 		Key           string   `json:"key"`
@@ -783,7 +783,7 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 	var patchMu sync.Mutex
 	var intercepted bool
 	changeIssue := func(ctx context.Context) error {
-		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
+		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v2/issues/"+changeKey, strings.NewReader(edit))
 		if err != nil {
 			return err
 		}
@@ -874,8 +874,8 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
 		map[string]string{"default_repository": "acme/widgets"}, nil)
 	var issue scratchIssue
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": cfg.Project, "title": "Run independent checks", "labels": []string{"legion"}}, &issue)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"force": true, "project": cfg.Project, "title": "Run independent checks", "labels": []string{"legion"}}, &issue)
 
 	origin, err := url.Parse(board.base)
 	if err != nil {
@@ -1009,13 +1009,13 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	var competitor scratchIssue
 	var blocker scratchIssue
 	if terminalStatus == "backlog" {
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": cfg.Project, "title": "An unfinished ordinary issue dependency"}, &blocker)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+			map[string]any{"force": true, "project": cfg.Project, "title": "An unfinished ordinary issue dependency"}, &blocker)
 		setDispatchStatus(t, board.base, blocker.Key, "in_progress")
 	}
 	if !retained {
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": cfg.Project, "title": "Compete for the only slot", "labels": []string{"legion"}}, &competitor)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+			map[string]any{"force": true, "project": cfg.Project, "title": "Compete for the only slot", "labels": []string{"legion"}}, &competitor)
 		setDispatchStatus(t, board.base, competitor.Key, "todo")
 		view := readTypedPlan(t, client, competitor.Key)
 		if view.Status != "todo" || !view.Admission.Eligible {
@@ -1323,7 +1323,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 				t.Fatal(err)
 			}
 		}
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 			map[string]any{"blocked_by": []string{blocker.Key}}, nil)
 		view := readTypedPlan(t, client, issue.Key)
 		if !slices.Contains(view.Admission.BlockedBy, blocker.Key) ||
@@ -1343,7 +1343,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	}
 	assertWaitKeepsSlot("after restarting the daemon during the wait")
 	if blocker.Key != "" {
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 			map[string]any{"blocked_by": []string{}}, nil)
 	}
 	select {
