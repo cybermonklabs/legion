@@ -1610,6 +1610,7 @@ To watch it, read `select done, paused, kind, id, progress_at from meaning_vecto
 To stop the fill and the graph builds, for instance while storage is short, run `update meaning_vectors_fill set paused = true;`, and `paused = false` to go on.
 A sent concurrent index build runs on, and can still fail.
 A pause does not stop the partition and owner-repair passes.
+Two more columns can hold the fill back, and once the migrations have run nothing sets them: where `pause_before` names a kind, the fill pauses itself once before that kind and empties the column, and while `requires_backup` is true and `backup_ref` is empty, the table refuses `paused = false`.
 
 The fill takes the kinds in the order of `meaning_vectors_fill_order()`.
 A kind counts as copied from the batch that leaves it (`meaning_vectors_kind_filled`), and every later save writes its own copy.

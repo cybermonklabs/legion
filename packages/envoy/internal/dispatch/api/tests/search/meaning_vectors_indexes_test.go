@@ -125,7 +125,7 @@ func TestAGraphThatGivesWayHidesNoFailureOfItsPass(t *testing.T) {
 			ctx := testwait.Context(t)
 			for _, statement := range []string{
 				`insert into projects (key, name, default_assignee) values ('GWAY', 'GWAY', 'alice')`,
-				`update meaning_vectors_fill set done=true, paused=false`,
+				`update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`,
 			} {
 				if _, err := database.Pool.Exec(ctx, statement); err != nil {
 					t.Fatal(err)

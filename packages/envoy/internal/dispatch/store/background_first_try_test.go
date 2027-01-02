@@ -64,7 +64,7 @@ func TestAMeaningGraphsFirstTryIsItsFirstTurn(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false")
+	otherTaskExec(t, database, "update meaning_vectors_fill set done = true, paused = false, requires_backup = false")
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatal(err)
 	}

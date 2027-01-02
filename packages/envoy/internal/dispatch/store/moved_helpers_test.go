@@ -41,7 +41,7 @@ func awaiting(builds ...MeaningGraphBuild) func(context.Context, *pgx.Conn) ([]M
 
 func readyMeaningFill(t *testing.T, ctx context.Context, s *Store) {
 	t.Helper()
-	if _, err := s.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false`); err != nil {
+	if _, err := s.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
 		t.Fatal(err)
 	}
 }

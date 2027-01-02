@@ -149,7 +149,7 @@ func TestEachBuildReadsAPartialBuildAgainRightBeforeItsStatement(t *testing.T) {
 			if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.Pool.Exec(context.Background(), `update meaning_vectors_fill set done = true, paused = false`); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
 				t.Fatal(err)
 			}
 			return database

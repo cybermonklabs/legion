@@ -152,7 +152,7 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	migrateSQL(t, db, `update meaning_vectors_fill set done = true, paused = false`)
+	migrateSQL(t, db, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('MVIB', 'Meaning vector index build', 'alice@d.example')`)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)

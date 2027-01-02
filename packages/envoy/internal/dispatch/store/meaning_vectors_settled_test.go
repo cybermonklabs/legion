@@ -29,7 +29,7 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	exec(`update meaning_vectors_fill set done = true, paused = false`)
+	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	settled("LABL has no partition", false)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
@@ -37,9 +37,9 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 	settled("LABL's partition awaits its graph", false)
 	exec(`update meaning_vectors_fill set done = false`)
 	settled("the fill runs", false)
-	exec(`update meaning_vectors_fill set paused = true`)
+	exec(`update meaning_vectors_fill set paused = true, requires_backup = true`)
 	settled("the fill is paused", true)
-	exec(`update meaning_vectors_fill set done = true, paused = false`)
+	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	settled("the fill is done and the graph is not built", false)
 	if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)

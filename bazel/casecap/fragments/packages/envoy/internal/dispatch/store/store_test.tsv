@@ -29,7 +29,6 @@
 ["TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool"]	1800
 ["TestAManyRowWriteBumpsItsDocumentOnce"]	1800
 ["TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops"]	1800
-["TestAPausedMeaningVectorsFillCopiesNothingUntilItsResume"]	1800
 ["TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows"]	1800
 ["TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice"]	1800
 ["TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock"]	1800
@@ -165,6 +164,7 @@
 ["TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock"]	1800
 ["TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake"]	1800
 ["TestMeaningVectorWritesLockOnlyTheirOwnPartition"]	1800
+["TestMeaningVectorsFillRequiresBackup"]	1800
 ["TestMeaningVectorsFollowEmbeddingTruncate"]	1800
 ["TestMeaningVectorsTrackIssueEmbedding"]	1800
 ["TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk"]	1800

@@ -169,7 +169,7 @@ func TestTheItemVectorMigrationSetsTheFillInItsNewOrder(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
-			execFixture(t, ctx, db, "set the fill", `update meaning_vectors_fill set paused = false, `+test.fill)
+			execFixture(t, ctx, db, "set the fill", `update meaning_vectors_fill set paused = false, requires_backup = false, `+test.fill)
 			if err := db.migrate(ctx, migrationsThrough(t, meaningVectorsItemVectorVersion)); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
@@ -194,7 +194,7 @@ func TestTheItemVectorMigrationChangesEachTableOfAProject(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
-	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	attached := seedPartitionedProject(t, db, "MVATTACHED", 3)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
-	execFixture(t, ctx, db, "set the fill to the end of the asks", `update meaning_vectors_fill set kind = 'ask_part', id = 'zzzz', done = false, paused = false`)
+	execFixture(t, ctx, db, "set the fill to the end of the asks", `update meaning_vectors_fill set kind = 'ask_part', id = 'zzzz', done = false, paused = false, requires_backup = false`)
 	migration, err := migrationFiles.ReadFile("migrations/20270101053000_meaning_vectors_item_vector.up.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
 	facts.LoadHandWrittenRows(t, db.Pool)
 	seedTextRepeats(t, seedLabelProject(t, db))
-	execFixture(t, ctx, db, "set the fill to its start", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
+	execFixture(t, ctx, db, "set the fill to its start", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 	queued := repeatQueue(t, ctx, db)
 	if len(queued) == 0 {
 		t.Fatal("the repeat queue is empty before the migration")
@@ -346,10 +346,10 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 	}
 }
 
-// TestAKindCountsAsCopiedFromTheBatchThatLeavesIt: the fill copies the three kinds of item_vector first and goes
-// on to the comments and documents by itself. While somebody has it paused a save still writes its copy and
-// no graph is built.
-func TestAKindCountsAsCopiedFromTheBatchThatLeavesIt(t *testing.T) {
+// TestTheFillPausesOnceBeforeTheKindThatItsRowNames: the fill copies the three kinds of item_vector, and
+// stops before the comments until somebody resumes it. Each kind counts as copied from the batch that
+// leaves it. While it is paused a save still writes its copy and no graph is built.
+func TestTheFillPausesOnceBeforeTheKindThatItsRowNames(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openLabelTestStore(t)
@@ -358,17 +358,16 @@ func TestAKindCountsAsCopiedFromTheBatchThatLeavesIt(t *testing.T) {
 	}
 	owners := seedAVectorOfEachKind(t, ctx, db)
 	execFixture(t, ctx, db, "empty the copies", `truncate meaning_vectors`)
-	execFixture(t, ctx, db, "start the fill", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
+	execFixture(t, ctx, db, "start the fill", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false, pause_before = 'comment_block'`)
 	var steps []string
-	fill := func(until string) error {
+	fill := func() error {
 		t.Helper()
 		for range 20 {
 			batch, err := db.FillMeaningVectorsBatch(ctx)
-			now := kindsFilled(t, ctx, db)
-			if len(steps) == 0 || steps[len(steps)-1] != now {
+			if now := kindsFilled(t, ctx, db); len(steps) == 0 || steps[len(steps)-1] != now {
 				steps = append(steps, now)
 			}
-			if err != nil || batch.Done || now == until {
+			if err != nil || batch.Done {
 				return err
 			}
 		}
@@ -382,10 +381,9 @@ func TestAKindCountsAsCopiedFromTheBatchThatLeavesIt(t *testing.T) {
 		}
 		return kinds
 	}
-	if err := fill("ask_part issue message_block"); err != nil {
-		t.Fatalf("the fill to the comments: %v", err)
+	if err := fill(); !errors.Is(err, ErrMeaningVectorsFillPaused) {
+		t.Fatalf("the fill ended with %v, want its pause", err)
 	}
-	execFixture(t, ctx, db, "pause the fill", `update meaning_vectors_fill set paused = true`)
 	if got, want := copied(), "ask_part issue message_block"; got != want {
 		t.Fatalf("at the pause the copies are of %s, want %s", got, want)
 	}
@@ -419,7 +417,7 @@ func TestAKindCountsAsCopiedFromTheBatchThatLeavesIt(t *testing.T) {
 		t.Errorf("a batch before the resume: %v, want the pause", err)
 	}
 	execFixture(t, ctx, db, "resume the fill", `update meaning_vectors_fill set paused = false`)
-	if err := fill(""); err != nil {
+	if err := fill(); err != nil {
 		t.Fatalf("after the resume: %v", err)
 	}
 	if got, want := fmt.Sprint(copied(), "; ", kindsFilled(t, ctx, db)), "ask_part issue message_block comment_block document_block; ask_part issue message_block comment_block document_block"; got != want {

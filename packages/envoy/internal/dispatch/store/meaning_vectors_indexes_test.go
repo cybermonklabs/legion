@@ -58,7 +58,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	exec(`update meaning_vectors_fill set done = false, paused = true`)
+	exec(`update meaning_vectors_fill set done = false, paused = true, requires_backup = true`)
 	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != 0 {
 		t.Fatalf("before fill: built %v, error %v", built, err)
 	}
@@ -76,7 +76,7 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	if standing := standingGraphs(t, ctx, db, "meaning_vectors_p_labl"); len(standing) != 0 {
 		t.Fatalf("graphs while paused = %q, want none", standing)
 	}
-	exec(`update meaning_vectors_fill set paused = false, done = true`)
+	exec(`update meaning_vectors_fill set backup_ref = 'test backup', paused = false, done = true`)
 	issueGraph := MeaningGraphName("meaning_vectors_p_labl", "issue")
 	if _, err := db.Pool.Exec(ctx, `create unique index concurrently `+issueGraph+` on meaning_vectors_p_labl (author_kind)`); err == nil {
 		t.Fatal("control: duplicate user authors did not produce an invalid index")
@@ -198,7 +198,7 @@ func TestAPartitionsFirstGraphBuildFindsItsRepeatsMarked(t *testing.T) {
 	t.Parallel()
 	db := textRepeatFixture(t)
 	ctx := testwait.Context(t)
-	execFixture(t, ctx, db, "finish the fill", `update meaning_vectors_fill set done = true, paused = false`)
+	execFixture(t, ctx, db, "finish the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	execFixture(t, ctx, db, "record the marks each index build finds", `create table first_build_marks (index_build integer generated always as identity, marks bigint);
 		create function record_first_build_marks() returns event_trigger language plpgsql as $$
 		begin insert into first_build_marks (marks) select count(*) from meaning_vectors_p_labl where text_repeat; end $$;
@@ -239,7 +239,7 @@ func TestAGraphPassReadsNoPartitionWhileAnotherHoldsItsKey(t *testing.T) {
 	t.Parallel()
 	db := textRepeatFixture(t)
 	ctx := testwait.Context(t)
-	execFixture(t, ctx, db, "finish the fill", `update meaning_vectors_fill set done = true, paused = false`)
+	execFixture(t, ctx, db, "finish the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	release := holdSessionLock(t, ctx, db, fmt.Sprintf(`select pg_advisory_lock(%d)`, meaningVectorsIndexLockKey), false)
 	unreadable, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -279,7 +279,7 @@ func TestAMeaningVectorIndexBuildDefersToAPartialIndexBuild(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false`); err != nil {
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
 		t.Fatal(err)
 	}
 	fillScanned(t, db)
@@ -313,7 +313,7 @@ func TestASearchBuildDefersToTheMeaningVectorBuildsQueuedBuild(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false;
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false;
 		drop index search_items_kind_written_at`); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestAMeaningVectorIndexBuildDefersToAnEarlierReleasesQueuedSearchBuild(t *t
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false;
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false;
 		drop index search_items_kind_written_at`); err != nil {
 		t.Fatal(err)
 	}

@@ -46,11 +46,11 @@ func testRewriteOfTheVectors(t *testing.T, version int, laidOutSQL string) {
 		kept       int
 	}{
 		{"never run, paused for its backup", `kind = '', id = '', done = false, paused = true, requires_backup = true`, false, 0},
-		{"never run, not paused", `kind = '', id = '', done = false, paused = false`, false, 0},
-		{"at its first key", `kind = 'ask_part', id = 'ask/a#p1', done = false, paused = true`, false, 2},
-		{"at the start of a later kind", `kind = 'issue', id = '', done = false, paused = false`, false, 2},
-		{"done", `kind = '', id = '', done = true, paused = false`, false, 2},
-		{"its first batch open", `kind = '', id = '', done = false, paused = false`, true, 4},
+		{"never run, not paused", `kind = '', id = '', done = false, paused = false, requires_backup = false`, false, 0},
+		{"at its first key", `kind = 'ask_part', id = 'ask/a#p1', done = false, paused = true, requires_backup = false`, false, 2},
+		{"at the start of a later kind", `kind = 'issue', id = '', done = false, paused = false, requires_backup = false`, false, 2},
+		{"done", `kind = '', id = '', done = true, paused = false, requires_backup = false`, false, 2},
+		{"its first batch open", `kind = '', id = '', done = false, paused = false, requires_backup = false`, true, 4},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

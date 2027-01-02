@@ -498,7 +498,7 @@ func TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false; drop index search_items_kind_written_at`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'; drop index search_items_kind_written_at`); err != nil {
 		t.Fatal(err)
 	}
 	standing := func() (names []string) {

@@ -13,7 +13,7 @@ import (
 func TestAProjectIsReachedAsMovingWhileItsVectorsMove(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
-	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
+	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	p, beside := seedPartitionedProject(t, db, "MVREACH", 5), seedPartitionedProject(t, db, "MVBESIDE", 2)
 	p.attach(t)
 	reached := func(stage string, want MeaningReachState) {
@@ -74,7 +74,7 @@ func TestARepeatKeepsItsMarkWhileItsProjectMoves(t *testing.T) {
 	t.Parallel()
 	db := textRepeatFixture(t)
 	ctx := testwait.Context(t)
-	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	p := partitionedProject{db: db, key: "LABL", partition: "meaning_vectors_p_labl"}
 	p.jobs(t)
 	pass := func(stage string) {
@@ -125,7 +125,7 @@ func TestTheRepeatPassEmptiesTheQueueOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	db := textRepeatFixture(t)
 	ctx := testwait.Context(t)
-	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
+	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	p := partitionedProject{db: db, key: "LABL", partition: "meaning_vectors_p_labl"}
 	p.hide(t)
 	execFixture(t, ctx, db, "empty the queue", `delete from meaning_vectors_repeat_queue`)

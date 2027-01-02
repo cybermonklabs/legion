@@ -14,7 +14,7 @@ func TestMeaningVectorIndexPassWithNothingToBuildDialsNoConnection(t *testing.T)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = true`); err != nil {
+	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = true, requires_backup = false`); err != nil {
 		t.Fatal(err)
 	}
 	quiet := func(stage string) {

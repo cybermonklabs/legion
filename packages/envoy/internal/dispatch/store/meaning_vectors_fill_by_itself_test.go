@@ -1,11 +1,7 @@
 package store
 
 import (
-	"context"
-	"errors"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,43 +72,5 @@ func TestEachUnfinishedMeaningVectorsFillGoesOnByItself(t *testing.T) {
 				t.Errorf("after the batches %d copies stand and the fill is done: %t; want %d and done", copies, done, test.copies)
 			}
 		})
-	}
-}
-
-// TestTheDownFileOfTheFillByItselfBringsTheStopAndTheRuleBack: the release before finds its columns, its rule and its
-// stop again, and a fill that is under way goes on.
-func TestTheDownFileOfTheFillByItselfBringsTheStopAndTheRuleBack(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	db := openMigratedTestStore(t, meaningVectorsFillByItselfVersion)
-	execFixture(t, ctx, db, "set a fill under way", `update meaning_vectors_fill set kind = 'message_block', id = 'message/zzzz', done = false`)
-	down, err := migrationFiles.ReadFile("migrations/20270102020000_meaning_vectors_fill_runs_by_itself.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, string(down))
-		return err
-	}); err != nil {
-		t.Fatalf("run the down file: %v", err)
-	}
-	var row string
-	if err := db.Pool.QueryRow(ctx, `select kind || ', paused ' || paused || ', requires a backup ' || requires_backup from meaning_vectors_fill where backup_ref is null and pause_before is null`).Scan(&row); err != nil {
-		t.Fatal(err)
-	}
-	if want := "message_block, paused false, requires a backup false"; row != want {
-		t.Errorf("the fill reads %q, want %q", row, want)
-	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set requires_backup = true`); err == nil {
-		t.Error("a fill that runs took the rule of a backup without one, want the check's refusal")
-	}
-	execFixture(t, ctx, db, "set the stop", `update meaning_vectors_fill set pause_before = 'comment_block'`)
-	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
-		t.Errorf("the batch that leaves the messages ended with %v, want %v", err, ErrMeaningVectorsFillPaused)
 	}
 }
