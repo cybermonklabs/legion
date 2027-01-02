@@ -7,6 +7,7 @@ import type {
   ArtifactText,
   Ask,
   AskRead,
+  CommentRead,
   IssueAskRow,
   IssueCheckResults,
   IssueCoverage,
@@ -26,7 +27,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
@@ -79,6 +80,8 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { useFocusAfterPress } from "../../components/press-focus";
+import { RETRYING } from "../../components/QueryError";
 import { appKeymap } from "../../hooks/keymap";
 import { LAYER_INSET } from "../../hooks/useFootInset";
 import { thePageLeftItThere } from "../../lib/readers-place";
@@ -6682,6 +6685,88 @@ test("a comment whose read the service refuses leaves each tab drawn and says so
     restore();
   }
 });
+
+function PressFocus(): ReactNode {
+  const main = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    main.current = document.querySelector("main");
+  });
+  useFocusAfterPress(main);
+  return null;
+}
+
+test.each([
+  ["Dismiss", "Enter"],
+  ["Dismiss", "a click"],
+  ["Retry with an answer", "Enter"],
+  ["Retry with none, then with an answer", "Enter"],
+] as const)(
+  "%s by %s on the line of a failed read gives the focus to the nearest control before the line",
+  async (press, by) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage(issue);
+    const getInbox = answerThreadsTab();
+    answerTree([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })]);
+    const unanswered = new ApiError(503, { code: "UNAVAILABLE", error: "no answer" });
+    const getComment = spyOn(api, "getComment").mockRejectedValue(unanswered);
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage(
+      `/issues/CORE-1/spec?comment=${IDS.post}`,
+      undefined,
+      undefined,
+      queryClient
+    );
+    const shell = render(
+      <MemoryRouter>
+        <PressFocus />
+      </MemoryRouter>
+    );
+    const line = () => screen.queryByText("Couldn't load this comment.");
+    const readAgain = async (ending: "an answer" | "none") => {
+      const read = Promise.withResolvers<CommentRead>();
+      getComment.mockReturnValueOnce(read.promise);
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("button", { name: RETRYING })).toHaveFocus();
+      await act(async () => {
+        if (ending === "none") read.reject(unanswered);
+        else {
+          read.resolve({
+            comment: { ...itemComment, anchor: null, id: IDS.post },
+            replies: [],
+          });
+        }
+        await afterFrameAndTasks();
+      });
+    };
+    try {
+      await waitFor(() => expect(line()).not.toBeNull());
+      const name = press === "Dismiss" ? "Dismiss" : "Retry";
+      const control = screen.getByRole("button", { name });
+      if (by === "a click") await user.click(control);
+      else {
+        act(() => control.focus());
+        if (press === "Dismiss") await user.keyboard("{Enter}");
+      }
+      if (press === "Retry with none, then with an answer") {
+        await readAgain("none");
+        expect(control).toHaveFocus();
+      }
+      if (press !== "Dismiss") await readAgain("an answer");
+      await waitFor(() => expect(line()).toBeNull());
+      await act(afterFrameAndTasks);
+      expect(screen.getByRole("button", { name: "Referenced by" })).toHaveFocus();
+    } finally {
+      shell.unmount();
+      view.unmount();
+      queryClient.clear();
+      getComment.mockRestore();
+      getInbox.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("the line of a failed read stands clear of the notice of a new version, and Dismiss takes it away", async () => {
   const user = userEvent.setup();
