@@ -1,10 +1,16 @@
 import { Button, Kbd } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, type RefObject, useId, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 
 import { CONTROL } from "../../components/control-names";
 import { type FilterChip, filterChips } from "../../components/filter-chips";
-import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
-import type { FilterTriggerProps } from "../../components/list/ControlRow";
+import { type FilterTriggerProps, PanelChips } from "../../components/list/ControlRow";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useFitTextarea } from "../../hooks/useFitTextarea";
 import { surfaceMutedHoverBg, tableFilterActive } from "../../theme/classes";
@@ -24,25 +30,6 @@ const FILTER_WORD = "Filters";
 const NO_CHIPS: readonly FilterChip[] = [];
 
 const FILTER_LOOK = `inline-flex shrink-0 items-center rounded-md border px-2 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
-
-function PanelChips({ chips }: { readonly chips: readonly FilterChip[] }): ReactNode {
-  const list = useRef<HTMLDivElement>(null);
-  const noteFocus = useFocusPlace(
-    () => list.current,
-    () => null
-  );
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
-    <div
-      className="flex w-full flex-col items-start gap-2"
-      {...ARM_ON_PRESS}
-      onFocus={noteFocus}
-      ref={list}
-    >
-      {filterChips(chips, "compact")}
-    </div>
-  );
-}
 
 export interface BarBoxProps {
   readonly chips?: readonly FilterChip[];
@@ -76,19 +63,22 @@ export function BarBox({
   value,
 }: BarBoxProps): ReactNode {
   const scopeId = useId();
+  const frame = useRef<HTMLDivElement>(null);
   const toBox = () => inputRef.current?.focus();
   useFitTextarea(inputRef, value);
+  useEffect(() => {
+    const held = frame.current;
+    if (held === null) return;
+    const pressed = (event: MouseEvent) => {
+      if (event.target !== held) return;
+      event.preventDefault();
+      inputRef.current?.focus();
+    };
+    held.addEventListener("mousedown", pressed);
+    return () => held.removeEventListener("mousedown", pressed);
+  }, [inputRef]);
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: the frame only hands a press on its padding to the box; the box and the chips take the keys.
-    <div
-      className={BOX_FRAME}
-      data-control={CONTROL.controlRow}
-      onMouseDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        event.preventDefault();
-        toBox();
-      }}
-    >
+    <div className={BOX_FRAME} data-control={CONTROL.controlRow} ref={frame}>
       {scope === undefined && chips.length === 0 ? null : (
         <div className={`${BOX_SIDE} min-w-0 flex-wrap`}>
           {scope === undefined ? null : (
@@ -197,7 +187,7 @@ function FilterButton({
       >
         {(close) => (
           <>
-            {chips.length === 0 ? null : <PanelChips chips={chips} />}
+            {chips.length === 0 ? null : <PanelChips chips={chips} clearance="" size="compact" />}
             {fields(close)}
           </>
         )}
