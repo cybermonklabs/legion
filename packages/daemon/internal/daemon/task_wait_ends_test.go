@@ -310,9 +310,9 @@ func TestAWaitForItsOwnJobEndsWithTheAgent(t *testing.T) {
 	}{
 		"the agent died":        {ownJob: &yes, atOnce: true},
 		"the agent was stopped": {ownJob: &yes, stopped: true, atOnce: true},
-		"the agent died, and the daemon started again before it read the issue": {ownJob: &yes, restarts: true, atOnce: true},
-		"the agent died, and it waited for something else":                      {ownJob: &no},
-		"the agent died, and did not say what it is":                            {},
+		"the agent died and the daemon started again before it read the issue": {ownJob: &yes, restarts: true, atOnce: true},
+		"the agent died, and it waited for something else":                     {ownJob: &no},
+		"the agent died, and did not say what it is":                           {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
