@@ -2,7 +2,7 @@
 """floor.py <clone> <commit, 40 hex> <release tag> [--stand-in | --needs-only | --needs <number>,...]: set the rollback floor and the previous release, and each copy of them.
 
 It stops before it writes a file where the commit is not the one of a published release, lacks a change that one of the
-four removals needs, or is not what the clone stands on, and where a sentence is not the one it knows. --stand-in leaves
+four removals needs, or is not in what the clone stands on, and where a sentence is not the one it knows. --stand-in leaves
 out the checks of the commit. --needs-only says what the commit shows of each needed change, and writes nothing.
 --needs checks the named pull requests alone, for a removal that lands without the others. It writes the commit message to floor-message.txt beside itself.
 """
@@ -80,8 +80,8 @@ if chosen:
 merged = {}
 if not stand_in:
     faults = []
-    if git("rev-parse", "HEAD").stdout.strip() != commit:
-        faults.append(f"the clone does not stand on {commit}")
+    if git("merge-base", "--is-ancestor", commit, "HEAD", allow=(0, 1, 128)).returncode != 0:
+        faults.append(f"the clone stands on a commit that does not hold {commit}")
     tags = dict(line.split("\t")[::-1] for line in git("ls-remote", "--tags", REPOSITORY, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}").stdout.splitlines())
     if tags.get(f"refs/tags/{tag}^{{}}", tags.get(f"refs/tags/{tag}")) != commit:
         faults.append(f"the tag {tag} does not stand on {commit}")
@@ -139,7 +139,8 @@ edit("packages/dispatch/e2e/README.md", (f"The previous-release floor is `{was}`
 fixture = (root / "packages/envoy/scripts/newest-public-release.test.sh").read_text()
 assert "sed -i 's/^readonly release_floor=.*/" in fixture, "newest-public-release.test.sh reads the floor of the tree: its made-up releases have to move above the new one"
 
-why = "an older build reads or writes what this version has removed, and takes no lock on the delivery attempts that it sends"
+why = "an older build reads or writes what this version has removed" + (", and takes no lock on the delivery attempts that it sends" if 22246 in NEEDS else "")
+waits = 23300 in NEEDS
 guide = "docs/site/src/content/docs/dispatch/running-dispatch.md"
 edit(
     guide,
@@ -166,8 +167,8 @@ edit(
     (
         "take steps 5 and 6 again, whatever release its hint names.\n",
         "take steps 5 and 6 again, whatever release its hint names.\n"
-        "   Go on once the last query of step 5 answers no row again: that release adds indexes of `comment_deliveries`, and without them this version's sender reads the whole table each time.\n"
-        "\n8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.\n",
+        + "   Go on once the last query of step 5 answers no row again: that release adds indexes of `comment_deliveries`, and without them this version's sender reads the whole table each time.\n" * waits
+        + "\n8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.\n",
     ),
     (
         f"This version goes back to `{was}` with no step, and to nothing older: an older release writes events that reach nobody here, and one before `legion-envoy-v102.0.0` needs the backup from before the upgrade.\n",
@@ -219,14 +220,14 @@ edit(
     "packages/envoy/loadtest/README.md",
     (
         f"then `{was}` until step 6 there says to go on, and then a current build",
-        f"then `{was}` until step 6 there says to go on, then `{tag}` until step 7 there says so, and then a current build",
+        f"then `{was}` until step 6 there says to go on, then `{tag}`{' until step 7 there says so' * waits}, and then a current build",
     ),
 )
 edit(
     "packages/envoy/internal/dispatch/store/store.go",
     (
-        f"then {was} on every server until step 6 of those steps says to go on",
-        f"then {was} on every server until step 6 of those steps says to go on, then {tag} in the same way until step 7 says so",
+        f"is true, and step 6 runs {was} on every server until that step says to go on",
+        f"is true, step 6 runs {was} on every server until that step says to go on, and step 7 runs {tag} on every server{' until that step says to go on' * waits}",
     ),
 )
 
@@ -235,13 +236,20 @@ for path, text in edits.items():
 print(f"{len(edits)} files changed:", *edits, sep="\n  ")
 
 holds = "\n".join(f"- #{n} ({m[:12]}): {NEEDS[n][0]}" for n, m in merged.items()) or "- nothing was checked: this is a stand-in"
+who = (
+    """Two removals land together: #22534 and #22929. Each needs the release before
+it to stop using what it removes, so both take this one commit."""
+    if chosen
+    else """Four removals land in one release: #22534, #22929, #22995 and #23211. Each
+needs the release before it to stop using what it removes, so all four take
+this one commit."""
+)
 pathlib.Path(__file__).with_name("floor-message.txt").write_text(
     f"""ci(dispatch): the rollback floor is {tag} (INFRA-10517)
 
-Four removals land in one release: #22534, #22929, #22995 and #23211. Each
-needs the release before it to stop using what it removes, so all four take
-this one commit. {tag} ({short}) is the first published
-release that holds the changes they need:
+{who}
+{tag} ({short}) is a published release that holds the
+changes they need:
 
 {holds}
 
