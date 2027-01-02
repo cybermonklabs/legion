@@ -33,6 +33,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/issues/_test/task-progress-worker": {Target: "/api/v1/issues/_test/task-progress-worker",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v2/agents/{session_id}/artifacts": {Target: "/api/v2/agents/$session/artifacts", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
+	"GET /api/v2/artifacts":                     {Target: "/api/v2/artifacts?ids=$spec,$notes,$guide&include=text,blocks", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/artifacts/{id}/versions":       {Target: "/api/v2/artifacts/$notes/versions", Statement: apitest.StatementOf(`\bfrom\s+artifact_versions\s+v\s+where\b`)},
 	"GET /api/v2/issues/{key}/artifacts":        {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/projects/{key}/artifacts":      {Target: "/api/v2/projects/$project/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
@@ -75,6 +76,16 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
 		}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		const list = "/api/v2/artifacts?"
+		return []apitest.AsOfRead{
+			{Target: list + "issue=" + w.Parent}, {Target: list + "issue=" + w.Parent + "&include=blocks"},
+			{Target: list + "project=" + apitest.AsOfProject}, {Target: list + "project=" + apitest.AsOfProject + "&issue_specs=false&include_deleted=true"},
+			{Target: list + "project=" + apitest.AsOfProject + "&issue=none&slug=" + w.handbookSlug},
+			{Target: list + "agent=" + apitest.AsOfAgentSession + "&slug=" + w.uploadSlug},
+			{Target: list + "ids=" + w.notes + "," + w.handbook + "," + w.Removed},
+		}
+	}, Window: apitest.WholeListWindow},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
