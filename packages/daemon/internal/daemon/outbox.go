@@ -5796,6 +5796,20 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	byCommand := found && machine.TakesTasksByCommand() ||
 		!found && r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
 	if payload.News {
+		if payload.Role != claim.RoleArchitect {
+			var byTask bool
+			err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+				byTask, err = taskApprovalOwnsPhaseNews(ctx, tx, issue.Key, token)
+				return err
+			})
+			if err != nil {
+				return startNews{}, false, err
+			}
+			if byTask {
+				payload.Op = tellPhaseOpening
+				return startNews{}, true, r.queueStartWords(row, payload, token)
+			}
+		}
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
 			return startNews{}, false, err

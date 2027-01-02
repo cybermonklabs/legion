@@ -32,6 +32,10 @@
     "notice_key": {
       "type": "string"
     },
+    "previous_delivery_uncertain": {
+      "description": "The listener no longer retains enough history to tell whether the original notice arrived. A catch-up may repeat it.",
+      "type": "boolean"
+    },
     "retry_window_ended": {
       "description": "The failed notice can no longer be retried under this key.",
       "type": "boolean"

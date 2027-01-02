@@ -1,8 +1,13 @@
 kind: Fixed
 body: >-
-  A planner or implementer can receive design approval news without another
-  task prompt. If a worker takes another task in the same session, it does not
-  receive an approval the listener already stored for that session.
+  A worker receives design approval news for its current task without another
+  task prompt. The notice stays owed through a project pause or daemon restart.
+  A new task uses the approved versions unless it continues earlier work, whose
+  recorded versions carry forward even when the session changes. A stored
+  receipt prevents another notice for the same approval. After the retry window
+  ends, an eligible worker can catch up from the last confirmed version. The
+  catch-up warns the worker if the listener no longer has the original receipt.
+  The daemon logs receipt of a notice and why Dispatch refused one.
 time: 2027-01-02T04:21:59Z
 custom:
   Issue: INFRA-3570

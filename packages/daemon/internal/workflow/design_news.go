@@ -142,10 +142,14 @@ func holderNews(news News) []string {
 }
 
 // RenderTaskNews presents a newer approval as information for the current assignment, not a new task.
-func RenderTaskNews(tree, issue, task string, gates map[record.DesignStep]record.DesignGate, items []NewsChange) string {
+func RenderTaskNews(tree, issue, task string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, items []NewsChange, opening bool) string {
 	list := []string{fmt.Sprintf("The approved design of %s changed while you hold task %s of %s:", tree, task, issue)}
 	list = append(list, changedDocuments(tree, "your task", gates, items)...)
-	return strings.Join(list, "\n") + "\n\nRead the named sections and checks before you report. If the new version affects your work, address it in this task."
+	text := strings.Join(list, "\n")
+	if opening {
+		text += "\n\n" + gateAtSend(tree, steps, gates, false)
+	}
+	return text + "\n\nRead the named sections and checks before you report. If the new version affects your work, address it in this task."
 }
 
 func changedDocuments(tree, taker string, gates map[record.DesignStep]record.DesignGate, items []NewsChange) []string {

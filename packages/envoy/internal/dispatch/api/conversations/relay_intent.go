@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -842,10 +844,33 @@ func (s *Server) settlePastBoundIntent(
 ) (model.IntentOutcome, error) {
 	var failure string
 	var known rolesend.Account
-	if intent.LastError != nil && *intent.LastError != "" {
+	switch {
+	case !state.approvalRetryBy.IsZero() && !now.Before(state.approvalRetryBy):
+		failure = "the delivery window ended before the listener was contacted"
+		if state.approvalTried {
+			notice := attempt.(*CommentRelay)
+			if notice.Comment.IssueKey == nil {
+				return model.IntentOutcome{}, dispatchenvoy.ErrUnavailable
+			}
+			envelope, err := legionkit.ReadTaskLaunchNoticeReceipt(ctx, s.Deps.Store.Pool, s.Deps.Envoy, intent.EventID,
+				*notice.Comment.IssueKey, intent.Addressee, intent.DedupeID, notice.Comment.Body, nil)
+			switch {
+			case err == nil && envelope != "":
+				return s.SettleRelayIntent(ctx, intent, attempt, RelaySettle{
+					claim: state.claim, intentState: model.IntentSent, attemptState: model.DeliveryStateSent,
+					envelopeID: &envelope, duplicate: true, updateAttempt: true,
+					answered: &listenerAnswered{sessionID: &intent.Addressee},
+				}, fence)
+			case errors.Is(err, dispatchenvoy.ErrNotFound):
+				failure = legionkit.TaskLaunchNoticeReceiptAgedOut
+			default:
+				return model.IntentOutcome{}, fmt.Errorf("%s: %w", legionkit.TaskLaunchNoticeReplayExpired, cmp.Or(err, dispatchenvoy.ErrUnavailable))
+			}
+		}
+	case intent.LastError != nil && *intent.LastError != "":
 		failure = *intent.LastError
 		known = rolesend.Tell("", failure)
-	} else {
+	default:
 		created := attempt.createdAt()
 		bound := model.IntentSendWindow
 		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {

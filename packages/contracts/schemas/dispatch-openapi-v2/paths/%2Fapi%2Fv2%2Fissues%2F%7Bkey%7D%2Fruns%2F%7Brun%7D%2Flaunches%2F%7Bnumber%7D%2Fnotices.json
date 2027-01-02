@@ -170,7 +170,7 @@
     "x-write-scope": "project"
   },
   "post": {
-    "description": "Record approved design news for the exact launch. Send X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together. The notice key starts with design-news:\u003cbinding\u003e:. An exact repeat returns the original receipt even after retirement; only the current binding can retry a failed delivery before the key's retry window ends. After that window, catch-up requires a distinct key for the current binding. No worker reply is requested. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
+    "description": "Record approved design news for the exact launch. Send X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together. The notice key starts with design-news:\u003cbinding\u003e:. An exact repeat returns the original receipt even after retirement; only the current binding can retry a failed delivery before the key's retry window ends. After that window, Dispatch checks an earlier send's original listener receipt before allowing catch-up under a distinct key for the current binding. If the listener no longer retains a receipt, Dispatch marks that the earlier send may have reached the worker. No worker reply is requested. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "postApiV2IssuesByKeyRunsByRunLaunchesByNumberNotices",
     "parameters": [
       {
@@ -299,6 +299,7 @@
       "DECISION_BLOCK_IN_BODY": 400,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "ENVOY_UNAVAILABLE": 503,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
