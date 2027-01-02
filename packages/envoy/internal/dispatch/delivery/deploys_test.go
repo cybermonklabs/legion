@@ -3,6 +3,7 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -324,4 +325,51 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	if announced := deployEventsOf(t, ctx, pool); len(announced) != 0 {
 		t.Fatalf("control: deploy.recorded announced %v, want none, since no issue checks these programs live", announced)
 	}
+}
+
+func TestProductionDeploysAreStoredInPartsThatAStoppedPassKeeps(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	seedDeliveryProject(t, ctx, pool)
+	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	seed := func(from, to int64) {
+		t.Helper()
+		for run := from; run <= to; run++ {
+			seedDeployRun(t, ctx, pool, run, base, base.Add(time.Duration(run)*time.Minute), DeliveryJobConclusionSuccess)
+		}
+	}
+	run := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass := func(wantStored int, wantStopped bool, wantRows int, wantOwed ...int64) {
+		t.Helper()
+		stored, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
+		if stored != wantStored || (err != nil) != wantStopped {
+			t.Fatalf("the pass stored %d and ended with %v, want %d stored and a stop: %t", stored, err, wantStored, wantStopped)
+		}
+		var rows int
+		var owed []int64
+		if err := pool.QueryRow(ctx, `select count(*), coalesce(array_agg(run_id order by run_id) filter (where fanned_out_at is null), '{}')
+			from deploys`).Scan(&rows, &owed); err != nil {
+			t.Fatal(err)
+		}
+		if rows != wantRows || !slices.Equal(owed, wantOwed) {
+			t.Fatalf("after the pass %d deploys are stored and the runs %v owe a fan-out, want %d and %v", rows, owed, wantRows, wantOwed)
+		}
+	}
+	const part = productionDeploysOfAPart
+	seed(1, 1)
+	pass(1, false, 1)
+	seed(2, 2*part+2)
+	run(fmt.Sprintf(`alter table deploys add constraint stops_the_second_part check (run_id <> %d)`, part+2))
+	pass(part, true, part+1, part+1)
+	run(`alter table deploys drop constraint stops_the_second_part`)
+	pass(part+1, false, 2*part+2, part+1, 2*part+2)
+	run(`update deploys set fanned_out_at = now()`)
+	seed(2*part+3, 3*part+4)
+	pass(part+2, false, 3*part+4, 3*part+4)
 }

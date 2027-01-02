@@ -42,6 +42,27 @@
     "order": {
       "type": "integer"
     },
+    "status": {
+      "anyOf": [
+        {
+          "description": "The explicit milestone status. Give null to clear it.",
+          "enum": [
+            "not_started",
+            "under_way",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status_note": {
+      "description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
+      "maxLength": 200,
+      "type": "string"
+    },
     "tasks": {
       "items": {
         "type": "string"
