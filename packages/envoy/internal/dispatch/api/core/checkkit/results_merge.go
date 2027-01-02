@@ -541,6 +541,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 	}
 	deciding := at.crossed && at.walked == ""
 	var pulls []delivery.MergedPullRequest
+	var proved []ChildDelivery
 	for _, candidate := range candidates {
 		// The merge's row is looked up under the name its finalization holds, which is the new one
 		// for a merge in a renamed repository, and taken as at's walk takes a row: by GitHub's id
@@ -571,12 +572,25 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 		if carries {
 			pulls = append(pulls, pull)
+			if !deciding {
+				proved = append(proved, ChildDelivery{Pull: pull, Inputs: candidate.Inputs})
+			}
 		}
 	}
 	if len(pulls) != 0 && !deciding {
-		c.Used.Containing[core.ContainingRead{Issue: issue, Repository: repo, Crossed: at.crossed}] = candidates
+		key := core.ContainingRead{Issue: issue, Repository: repo, Crossed: at.crossed}
+		c.Used.Containing[key] = candidates
+		if c.ChildDeliveries == nil {
+			c.ChildDeliveries = make(map[core.ContainingRead][]ChildDelivery)
+		}
+		c.ChildDeliveries[key] = proved
 	}
 	return pulls, ""
+}
+
+type ChildDelivery struct {
+	Pull   delivery.MergedPullRequest
+	Inputs []workflowstore.TaskDependencyResult
 }
 
 type afterMergeStep struct {

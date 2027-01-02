@@ -108,6 +108,26 @@ func (read *personalDoneRead) confirm(ctx context.Context, q core.Queryer) error
 	return nil
 }
 
+func (read *verifiedCloseCheckRead) personalProductionChecks() map[string]model.CloseProductionCheck {
+	checks := make(map[string]model.CloseProductionCheck)
+	for _, check := range read.checks {
+		shown := check.PassStands.Deploy
+		if check.Subject != "production" || shown == nil {
+			continue
+		}
+		repo := cmp.Or(checkkit.CiRepoScope(check), check.Repo)
+		for _, deploy := range read.comparisons.Deploys[repo].Before {
+			if deploy.Program == shown.Program && deploy.Commit == shown.Commit && deploy.DeployedAt.Equal(shown.DeployedAt) {
+				checks[check.BlockID] = model.CloseProductionCheck{
+					Artifact: check.ArtifactID, Version: check.Version, Repo: deploy.Repo, Program: deploy.Program, Deploy: deploy.ID,
+				}
+				break
+			}
+		}
+	}
+	return checks
+}
+
 func (read *verifiedCloseCheckRead) mayAwaitProductionResult(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, subject *IssueCloseCheckDelivery) bool {
 	if read.personal == nil || stands.Reason != checkkit.NoResultFromDeploy {
 		return false

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -588,11 +589,19 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Session: core.SessionOf(actor), Actor: actor,
 		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
+	var afterPersonalDone int64
+	if !checkOpen && issueKey == check.IssueKey && result.Verdict == "fail" && result.CheckSubject == "production" {
+		afterPersonalDone, err = personalDoneFailure(ctx, tx, result)
+		if err != nil {
+			return recordedCheckResult{}, err
+		}
+	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
 		RequestID: result.RequestID, AttemptID: result.AttemptID, Ran: result.Ran,
+		AfterPersonalDone: afterPersonalDone,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -614,6 +623,23 @@ func (s *Server) recordResultUnderOwnerLocks(
 		check:       ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
 		role:        role,
 	}, nil
+}
+
+func personalDoneFailure(ctx context.Context, tx pgx.Tx, result displaymodel.CheckResult) (int64, error) {
+	closed, revision, err := core.ReadCommittedCloseMark(ctx, tx, result.CheckIssueKey)
+	if err != nil || closed.Disposition != model.IssueCloseOrdinary || !closed.ProductionResultsPending {
+		return 0, err
+	}
+	check, found := closed.ProductionChecks[result.CheckBlockID]
+	if !found || check.Artifact != result.CheckArtifactID || check.Version != result.CheckVersion ||
+		(result.CommitRepo != nil && !strings.EqualFold(*result.CommitRepo, check.Repo)) {
+		return 0, nil
+	}
+	current, err := delivery.CurrentProgramDeploy(ctx, tx, check.Repo, check.Program)
+	if err != nil || current.ID != check.Deploy || current.Commit != result.CommitSHA {
+		return 0, err
+	}
+	return revision, nil
 }
 
 func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, request string) (string, error) {

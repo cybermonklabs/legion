@@ -103,11 +103,18 @@ func (s *Server) proposedCloseBasis(ctx context.Context, q core.Queryer, key str
 	if err != nil {
 		return false, false, err
 	}
+	if len(before.Basis.Containing) != 0 && (movesParent || repo == nil || *repo != before.Basis.Repo) {
+		return true, true, nil
+	}
 	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.Links}, nil)
 	if err != nil {
 		return false, false, err
 	}
-	return hasMergedCloseHead(heads) && !before.Basis.Equal(closeCheckBasisOf(repo, heads)), true, nil
+	after := closeCheckBasisOf(repo, heads)
+	after.Containing = before.Basis.Containing
+	after.Deliveries = before.Basis.Deliveries
+	after.Merged = after.Merged || len(after.Containing) != 0
+	return after.Merged && !before.Basis.Equal(after), true, nil
 }
 
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
@@ -120,14 +127,33 @@ func (s *Server) readCloseCheckBasis(ctx context.Context, q core.Queryer, key st
 	if err != nil {
 		return basis, err
 	}
-	if !includeUnmerged && !hasMergedCloseHead(heads) {
-		return basis, nil
-	}
 	repo, err := refs.IssueRepository(ctx, q, key)
 	if err != nil {
 		return basis, err
 	}
-	return closeCheckBasisOf(repo, heads), nil
+	basis = closeCheckBasisOf(repo, heads)
+	if !basis.Merged && repo != nil {
+		basis.Containing, err = checkkit.ChildContainingMerges(ctx, q, key, *repo, false)
+		if err != nil {
+			return core.CloseCheckBasis{}, err
+		}
+		basis.Merged = len(basis.Containing) != 0
+	}
+	if !includeUnmerged && !basis.Merged {
+		return core.CloseCheckBasis{}, nil
+	}
+	if !includeUnmerged && len(basis.Containing) == 0 {
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, key)
+		if err != nil {
+			return core.CloseCheckBasis{}, err
+		}
+		for _, merge := range selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge) {
+			basis.Deliveries = append(basis.Deliveries, core.CloseCheckDeliveryBasis{
+				Repo: merge.repository, Branch: merge.branch, Merge: merge.commit, Pull: merge.pull,
+			})
+		}
+	}
+	return basis, nil
 }
 
 func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) core.CloseCheckBasis {
@@ -258,6 +284,29 @@ func (s *Server) readCloseChecksUnderSchema(
 		read.Refusal = err
 		return read, nil
 	}
+	var merges []closeCheckMerge
+	for _, delivery := range read.Inputs.Basis.Deliveries {
+		merges = append(merges, closeCheckMerge{repository: delivery.Repo, branch: delivery.Branch, commit: delivery.Merge, pull: delivery.Pull})
+	}
+	merges = appendContainingCloseMerges(merges, reader, key)
+	for i := range results.Checks {
+		check := &results.Checks[i]
+		if check.PassStands.Answer != model.PassStandsYes && !checkkit.MissingProductionResult(*check) {
+			continue
+		}
+		for _, merge := range mergesJudging(*check, merges) {
+			reader.ReadCloseDeliveryCoverage(ctx, *check, merge.repository, merge.commit)
+			if err := checkkit.CloseDeliveryCoverageError(*check, merge.repository, merge.commit, reader.HoldAnswers); err != nil {
+				check.PassStands.Answer, check.PassStands.Reason = model.PassStandsUnknown, model.PassStandsReasonReadFailed
+				break
+			}
+			stands := checkkit.ClosePassAtDelivery(*check, merge.repository, merge.branch, merge.commit, reader.HoldAnswers)
+			if stands.Answer != model.PassStandsYes && stands.Reason != checkkit.NoResultFromDeploy {
+				check.PassStands = stands
+				break
+			}
+		}
+	}
 	read.Comparisons = closeCheckComparisonsOf(reader, results.Checks)
 	read.Refusal = closeChecksRefusal(key, results)
 	if read.Refusal != nil && read.Inputs.ApprovedVersion != 0 {
@@ -266,6 +315,29 @@ func (s *Server) readCloseChecksUnderSchema(
 		})
 	}
 	return read, nil
+}
+
+func appendContainingCloseMerges(merges []closeCheckMerge, reader *checkkit.ComparisonReader, issue string) []closeCheckMerge {
+	if reader == nil {
+		return merges
+	}
+	start := len(merges)
+	for key, pulls := range reader.ChildDeliveries {
+		if key.Issue != issue {
+			continue
+		}
+		for _, proved := range pulls {
+			pull := proved.Pull
+			merge := closeCheckMerge{repository: pull.Repo, branch: pull.BaseRef, commit: pull.MergeCommitSHA, pull: pull.Number}
+			if !slices.ContainsFunc(merges, func(other closeCheckMerge) bool { return merge.key() == other.key() }) {
+				merges = append(merges, merge)
+			}
+		}
+	}
+	slices.SortFunc(merges[start:], func(a, b closeCheckMerge) int {
+		return cmp.Or(cmp.Compare(a.repository, b.repository), cmp.Compare(a.pull, b.pull), cmp.Compare(a.commit, b.commit))
+	})
+	return merges
 }
 
 func (s *Server) StartCloseCheckRead(ctx context.Context, q core.Queryer, key string, edit *core.CloseBasisEdit) (*core.CloseCheckRead, error) {
@@ -344,9 +416,7 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q core.Querye
 		if err != nil {
 			return err
 		}
-		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
-			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
-		}) {
+		if !slices.EqualFunc(before, now, workflowstore.ContainingMerge.Equal) {
 			return core.ErrStaleCloseChecks
 		}
 	}

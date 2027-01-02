@@ -23,23 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectAndTellsItsArchitectOnce
-// gives a child no pull request of its own: its accepted commit reaches main through its parent's
-// pull, which lands in the pull that merges into main. The child's after_merge check compares with
-// that merge. A failure at the merge is a defect of the child: its close state names it, a plan task
-// may name it in fixes_defect, and the child's architect receives one message for it, through a
-// refused close and a later pass. The control: a failure at the head of the merging pull, which is
-// not on main, sends nothing and is no defect.
-func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectAndTellsItsArchitectOnce(t *testing.T) {
-	t.Parallel()
-	child := testserver.NewCloseRig(t, "VCLCJ")
+func childDeliveredByParent(t *testing.T, project, verification string) (testserver.CloseRig, *apitest.AfterMergeGitHub, func()) {
+	t.Helper()
+	child, github := testserver.NewAfterMergeCloseRig(t, project)
 	parent := child
 	parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
 	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
 	apitest.WantStatus(t, "attach the original child", apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
 		map[string]string{"parent": parent.Issue}, "alice"), http.StatusOK)
 	apitest.PublishGatedSteps(t, child.Handler, child.Project, []string{model.GatedStepCriteria})
-	child.ApproveVerification(t, ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
+	child.ApproveVerification(t, verification)
 	childTasks := []any{apitest.CloseTask("work", map[string]any{"merges": false})}
 	apitest.WantStatus(t, "select the child's work without a separate pull", child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": childTasks}), http.StatusOK)
 	apitest.WantStatus(t, "select the parent's delegation and delivery", parent.PutPlan(t, uuid.NewString(), map[string]any{
@@ -78,16 +71,30 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	}
 	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
 	observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	return child, github, func() {
+		t.Helper()
+		observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+		apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
+			(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, childCommit)
+		github.Carry("main", apitest.MergeCommit, apitest.AfterMergeC0, apitest.AfterMergeC1, apitest.AfterMergeC2)
+		github.Hold(apitest.MergeCommit, apitest.AfterMergeC0, apitest.AfterMergeC1, apitest.AfterMergeC2)
+	}
+}
+
+func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectAndTellsItsArchitectOnce(t *testing.T) {
+	t.Parallel()
+	child, _, land := childDeliveredByParent(t, "VCLCJ", ":::check{#d1 when=\"after_merge\"}\nThe protected merge contains the child's work.\n:::\n")
 	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
 	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
-	apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
-		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, childCommit)
+	land()
 	apitest.WantBases(t, "the child's check uses the terminal pull's protected merge", apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"],
 		apitest.BranchBasis("main", apitest.MergeCommit))
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
+	apitest.RequireRefused(t, patchPersonalDone(t, child, testserver.TourPerson("alice")),
+		http.StatusConflict, apitest.CloseCheckNotPassing, "d1")
+	requirePersonalDoneOpen(t, child)
 
 	notices := func(t *testing.T, result string) []string {
 		t.Helper()
@@ -148,7 +155,48 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	told(t, "after a refused close")
 	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
 	told(t, "after a later pass at the merge")
-	childTasks = append(childTasks, apitest.CloseTask("fix", map[string]any{"merges": false, "fixes_defect": failed}))
+	childTasks := []any{
+		apitest.CloseTask("work", map[string]any{"merges": false}),
+		apitest.CloseTask("fix", map[string]any{"merges": false, "fixes_defect": failed}),
+	}
 	apitest.WantStatus(t, "plan the fix of the failure at the merge", child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": childTasks}), http.StatusOK)
 	told(t, "after the plan of its fix")
+}
+
+const parentProductionChecks = `:::check{#c-deploy-step when="after_merge" subject="production" program="dispatch"}
+The deployed build contains the child's accepted change.
+:::
+
+:::check{#c-real-live when="after_merge" subject="production" program="dispatch"}
+The service uses the child's change.
+:::
+`
+
+func TestPersonalDoneChecksTheChildsProtectedParentDelivery(t *testing.T) {
+	t.Parallel()
+	child, _, land := childDeliveredByParent(t, "PDCH", parentProductionChecks)
+	land()
+	recordPersonalDoneDeploy(t, child, apitest.AfterMergeC0, apitest.DatabaseClock(t, child.Database))
+	apitest.RequireRefused(t, patchPersonalDone(t, child, testserver.TourPerson("alice")),
+		http.StatusConflict, apitest.CloseCheckNotPassing, "c-deploy-step")
+	requirePersonalDoneOpen(t, child)
+	recordPersonalDonePrevious(t, child, "pass", "pass")
+	recordPersonalDoneCurrent(t, child)
+	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "c-real-live")
+	requireOrdinaryPersonalDone(t, child, patchPersonalDone(t, child, testserver.TourPerson("alice")))
+	older := testserver.RecordAfterMerge(t, child.Handler, child.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC1)
+	failed := testserver.RecordAfterMerge(t, child.Handler, child.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC2)
+	kept, err := core.RetainedCheckDefects(t.Context(), child.Database.Pool, child.Issue, []string{older, failed}, false)
+	if err != nil || len(kept) != 1 || kept[0].Key != failed {
+		t.Fatalf("retained child defects = %+v, %v; want only the current deployment's failure %s", kept, err, failed)
+	}
+	if child.Status(t) != "done" || child.Events(t, "issue.closed") != 1 || child.CloseRecords(t) != 0 {
+		t.Fatal("the late failure turned ordinary Done into another close or reopened the child")
+	}
+	apitest.WantStatus(t, "the person explicitly starts the next change",
+		apitest.DispatchRequest(t, child.Handler, http.MethodPatch, "/api/v1/issues/"+child.Issue,
+			map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "the next change can name the retained child defect",
+		child.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": failed})}}),
+		http.StatusOK)
 }

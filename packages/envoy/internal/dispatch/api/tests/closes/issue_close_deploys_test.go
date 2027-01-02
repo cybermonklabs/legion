@@ -1380,6 +1380,23 @@ func TestPersonalDoneDuringADeployKeepsTheEarlierFailureAndItsRepair(t *testing.
 
 func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
 	t.Parallel()
+	testPersonalDoneDeployWriteOrders(t, newPendingPersonalDoneRig)
+}
+
+func TestPersonalDoneChildChecksBothOrdersOfCompetingWrites(t *testing.T) {
+	t.Parallel()
+	testPersonalDoneDeployWriteOrders(t, func(t *testing.T) (testserver.CloseRig, *apitest.AfterMergeGitHub) {
+		t.Helper()
+		child, github, land := childDeliveredByParent(t, "PDRC", parentProductionChecks)
+		land()
+		recordPersonalDonePrevious(t, child, "pass", "pass")
+		recordPersonalDoneCurrent(t, child)
+		return child, github
+	})
+}
+
+func testPersonalDoneDeployWriteOrders(t *testing.T, pending func(*testing.T) (testserver.CloseRig, *apitest.AfterMergeGitHub)) {
+	t.Helper()
 	for _, row := range []struct {
 		name    string
 		request func(*testing.T, testserver.CloseRig) *http.Request
@@ -1399,7 +1416,7 @@ func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, _ := newPendingPersonalDoneRig(t)
+			rig, _ := pending(t)
 			read, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			t.Cleanup(release)
@@ -1428,7 +1445,7 @@ func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
 		})
 		t.Run("Done commits before "+row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, _ := newPendingPersonalDoneRig(t)
+			rig, _ := pending(t)
 			atCommit, resume := make(chan uint32, 1), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			defer release()

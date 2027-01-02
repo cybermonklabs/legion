@@ -75,6 +75,81 @@ func TestCommitIDFormsChildCloseTakesAFailureOnAWholeCommitOfEitherWidth(t *test
 	}
 }
 
+func TestPersonalDoneChildRoutesOnlyTheFailureOfItsCommittedClose(t *testing.T) {
+	t.Parallel()
+	actor := dispatch.Actor{Kind: "user", ID: "person"}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: "ACME-2", Project: "ACME", Revision: 17, Status: record.DoneStatus,
+		Parent: &dispatch.WorkflowTaskReference{Issue: "ACME-1", TaskKey: "default/work"},
+		People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+			Value: record.DoneStatus, IssueRevision: 17, Changed: &dispatch.WorkflowPeopleSource{
+				EventID: 115, Sequence: 15, At: cifiClosedAt, Actor: actor,
+			},
+		}},
+	}
+	closeEvent := `{"id":115,"seq":15,"type":"issue.closed","issue_key":"ACME-2","created_at":"2026-12-10T12:00:00Z","actor":{"kind":"user","id":"person","proven":true},"payload":{"key":"ACME-2","parent":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"ordinary","request_id":null,"production_results_pending":true}}}`
+	for _, tc := range []struct {
+		name  string
+		mark  int
+		seq   int
+		event string
+		want  bool
+	}{
+		{"matching late failure", 15, 16, closeEvent, true},
+		{"no production qualification", 0, 16, closeEvent, false},
+		{"another close", 14, 16, closeEvent, false},
+		{"failure before Done", 15, 14, closeEvent, false},
+		{"moved parent", 15, 16, strings.Replace(closeEvent, `"parent":"ACME-1"`, `"parent":"ACME-3"`, 1), false},
+		{"cancellation", 15, 16, strings.Replace(closeEvent, `"disposition":"ordinary"`, `"disposition":"cancelled"`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"id":116,"seq":%d,"type":"result.recorded","issue_key":"ACME-2","created_at":"2026-12-10T12:01:00Z","payload":{"verdict":"fail","result_id":%q,"check_block_id":"doc","commit_sha":%q,"check_issue":"ACME-2","issue":"ACME-2","after_personal_done":%d}}`,
+				tc.seq, cifiResultID, strings.Repeat("e", 40), tc.mark)
+			read := func(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
+				if id == 116 {
+					return json.RawMessage(raw), true, nil
+				}
+				return json.RawMessage(tc.event), id == 115, nil
+			}
+			fact, err := ReadTaskIssueFact(t.Context(), read, IssueHint{Issue: "ACME-2", Event: 116, Revision: int64(tc.seq), Kind: "result.recorded"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := fact.(DispatchResultChanged)
+			proof, err := ReadTaskChildClose(t.Context(), read, snapshot, cifiChild(16), result)
+			if err != nil || (proof != nil) != tc.want {
+				t.Fatalf("child late-failure proof = %+v, %v, want present=%t", proof, err, tc.want)
+			}
+			verified, err := ReadVerifiedTaskChildClosure(t.Context(), read, snapshot)
+			if err != nil || verified.Event != 0 {
+				t.Fatalf("ordinary Done became verified: %+v, %v", verified, err)
+			}
+			if !tc.want {
+				return
+			}
+			reopened := snapshot
+			reopened.Open, reopened.Status = true, "todo"
+			reopened.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+				Value: "todo", IssueRevision: 17, Changed: &dispatch.WorkflowPeopleSource{
+					EventID: 117, Sequence: 17, At: cifiClosedAt.Add(5 * time.Minute), Actor: actor,
+				},
+			}}
+			readTodo := func(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
+				return json.RawMessage(cifiReopen), id == 117, nil
+			}
+			pages := func(_ context.Context, _ string, _ int64) (dispatch.EventPage, error) {
+				return dispatch.EventPage{Events: []json.RawMessage{
+					json.RawMessage(closeEvent), json.RawMessage(raw), json.RawMessage(cifiReopen),
+				}, Last: 17}, nil
+			}
+			recovered, err := ReadTaskChildReopen(t.Context(), readTodo, pages, reopened, cifiChild(14))
+			if err != nil || recovered == nil || len(recovered.Failures) != 1 || recovered.Failures[0].Result().ResultID != cifiResultID {
+				t.Fatalf("the next authorized start lost the stored failure: %+v, %v", recovered, err)
+			}
+		})
+	}
+}
+
 // cifiChildReopen recovers the failures of the verified closed period before an authorized reopen;
 // the one failure in it was recorded at commit.
 func cifiChildReopen(t *testing.T, commit string) (*TaskChildReopen, error) {

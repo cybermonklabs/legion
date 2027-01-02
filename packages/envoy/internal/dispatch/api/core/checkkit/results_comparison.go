@@ -100,6 +100,7 @@ type ComparisonReader struct {
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	HeadCI            map[string]map[CiHeadKey]*model.CheckCI `json:"-" dispatch:"private"`
 	WholeReads        []delivery.CIWholeRead                  `json:"-" dispatch:"private"`
+	ChildDeliveries   map[core.ContainingRead][]ChildDelivery `json:"-" dispatch:"private"`
 	Deploys           map[string]CurrentDeploysAnswer         `json:"-" dispatch:"private"`
 	spellings         map[string]string
 	failedDiscoveries map[string]map[string]bool

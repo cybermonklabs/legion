@@ -397,11 +397,12 @@ func (e dispatchEvent) daemonActor() bool {
 }
 
 type issueCloseDisposition struct {
-	Disposition string          `json:"disposition"`
-	RequestID   json.RawMessage `json:"request_id"`
-	Reason      string          `json:"reason"`
-	FoldedInto  string          `json:"folded_into"`
-	Actor       dispatch.Actor  `json:"actor"`
+	Disposition              string          `json:"disposition"`
+	RequestID                json.RawMessage `json:"request_id"`
+	Reason                   string          `json:"reason"`
+	FoldedInto               string          `json:"folded_into"`
+	Actor                    dispatch.Actor  `json:"actor"`
+	ProductionResultsPending bool            `json:"production_results_pending"`
 }
 
 func (e dispatchEvent) cancelledCloseSeq(status string, close issueCloseDisposition) int64 {
@@ -582,6 +583,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
 			verifiedCloseAt = issue.ClosedAt
 		}
+		var personalDoneAt *time.Time
+		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && personActor != "" && event.Actor.Proven &&
+			issue.Close.Disposition == "ordinary" && issue.Close.requestID() == "" && issue.Close.ProductionResultsPending &&
+			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
+			personalDoneAt = issue.ClosedAt
+		}
 		cancelled := issue.CancelledCloseSeq
 		if event.Type == "issue.closed" {
 			cancelled = event.cancelledCloseSeq(issue.Status, issue.Close)
@@ -598,6 +605,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, Requester: requester, StatusRole: statusRole, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			StatusChanged: moved, StatusMoveSeq: moveSeq, VerifiedCloseAt: verifiedCloseAt, CancelledCloseSeq: cancelled,
+			PersonalDoneAt: personalDoneAt,
 			FoldedCloseSeq: event.foldedCloseSeq(issue.Status, issue.Close), LabelSetter: labelSetter, ControllerStatusMove: controllerMove,
 			ManagingParentPark: managingPark, ExplicitStop: explicitStop(event.Type, issue.Changed, issue.Status, issue.StatusRights, issue.LegionLabelChange)}, nil
 	}
@@ -807,14 +815,15 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchPullRequestFinalized{Key: event.IssueKey, Repository: pull.Repository, PullRequest: pull.Number, MergeCommit: pull.Merge}, nil
 	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
-			ResultID       string `json:"result_id"`
-			Check          string `json:"check_block_id"`
-			Verdict        string `json:"verdict"`
-			Commit         string `json:"commit_sha"`
-			CheckIssue     string `json:"check_issue"`
-			RecordingIssue string `json:"issue"`
-			Role           string `json:"role"`
-			When           string `json:"when"`
+			ResultID          string `json:"result_id"`
+			Check             string `json:"check_block_id"`
+			Verdict           string `json:"verdict"`
+			Commit            string `json:"commit_sha"`
+			CheckIssue        string `json:"check_issue"`
+			RecordingIssue    string `json:"issue"`
+			Role              string `json:"role"`
+			When              string `json:"when"`
+			AfterPersonalDone int64  `json:"after_personal_done"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -832,6 +841,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 				*unread = append(*unread, "result.recorded has no verdict")
 			}
 			changed.Verdict = result.Verdict
+			changed.AfterPersonalDone = result.AfterPersonalDone
 			changed.DirectVerification = event.Actor.Proven && event.Actor.Kind == "session" && result.Role == string(claim.RoleArchitect) &&
 				(result.When == dispatch.CheckAfterMerge || result.When == dispatch.CheckDefaultBranch)
 		}

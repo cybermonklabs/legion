@@ -60,6 +60,11 @@ func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (
 	return deploy, err
 }
 
+// CurrentProgramDeploy returns the deployment that governs new results for the repository and program.
+func CurrentProgramDeploy(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
+	return currentDeploy(ctx, q, repo, program)
+}
+
 type DeployNotNewest struct {
 	Current          model.Deploy
 	NewestGeneration *int64

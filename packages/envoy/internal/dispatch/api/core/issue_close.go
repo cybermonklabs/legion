@@ -332,15 +332,16 @@ func RetainedCheckDefects(ctx context.Context, q Queryer, issue string, named []
 					(event.type = 'issue.updated' and event.payload->'changed' ? 'closed_at'))
 			order by event.seq desc limit 1
 		) boundary on boundary.type = 'issue.closed' and boundary.payload->>'status' = 'done'
-			and boundary.payload->>'parent' is null
-			and ((boundary.payload#>>'{close,disposition}' = $3 and exists (
+			and ((boundary.payload->>'parent' is null and boundary.payload#>>'{close,disposition}' = $3 and exists (
 				select from issue_close_requests receipt where receipt.issue_key = result.check_issue_key
 					and receipt.revision = boundary.seq and receipt.request_id::text = boundary.payload#>>'{close,request_id}'
 					and receipt.outcome = $4))
 				or (boundary.payload#>>'{close,disposition}' = $6
 					and boundary.payload#>'{close,production_results_pending}' = 'true'::jsonb
 					and result.check_subject = 'production'
-					and recorded.payload->>'when' in ('after_merge', 'default_branch')))
+					and recorded.payload->>'when' in ('after_merge', 'default_branch')
+					and (boundary.payload->>'parent' is null
+						or recorded.payload->'after_personal_done' = to_jsonb(boundary.seq))))
 		where result.check_issue_key = $1 and result.verdict = 'fail'
 			and ($2::uuid[] is null or result.id = any($2::uuid[]))
 			and ($5 or not exists (select 1 from check_result_retractions where result_id = result.id))

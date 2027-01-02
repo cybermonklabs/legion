@@ -717,6 +717,11 @@ type ContainingMerge struct {
 	Inputs    []TaskDependencyResult
 }
 
+// Equal compares the finalization and every child input it claims to carry.
+func (m ContainingMerge) Equal(other ContainingMerge) bool {
+	return m.Pull == other.Pull && m.Head == other.Head && m.Finalized == other.Finalized && slices.Equal(m.Inputs, other.Inputs)
+}
+
 // ChildContainingMerges reads candidates without claiming Git containment.
 // The caller must prove each input revision belongs to the exact landed merge.
 // repositoryID is GitHub's id of repository that the child's project recorded, 0 where it recorded

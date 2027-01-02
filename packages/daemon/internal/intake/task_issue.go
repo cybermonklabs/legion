@@ -229,7 +229,7 @@ func taskCloseFactOf(event dispatchEvent) (Fact, error) {
 	return fact, err
 }
 
-// TaskChildClose proves a result belongs to the currently observed verified close of a bound child.
+// TaskChildClose proves a result belongs to the currently observed close of a bound child.
 type TaskChildClose struct {
 	result     DispatchResultChanged
 	project    string
@@ -262,12 +262,16 @@ func ReadTaskChildClose(ctx context.Context, read taskIssueEventReader, snapshot
 	if !close.Matches(local, result) {
 		return nil, nil
 	}
-	observed, err := ReadVerifiedTaskChildClosure(ctx, read, snapshot)
+	observed, err := readTaskChildClosure(ctx, read, snapshot, result.AfterPersonalDone)
 	if err != nil || observed.Event == 0 {
 		return nil, err
 	}
 	closed := observed.Fact.(DispatchIssue)
-	if result.RecordedAt.Before(*closed.VerifiedCloseAt) {
+	closedAt := closed.VerifiedCloseAt
+	if closedAt == nil {
+		closedAt = closed.PersonalDoneAt
+	}
+	if closedAt == nil || result.RecordedAt.Before(*closedAt) {
 		return nil, nil
 	}
 	return close, nil
@@ -275,6 +279,10 @@ func ReadTaskChildClose(ctx context.Context, read taskIssueEventReader, snapshot
 
 // ReadVerifiedTaskChildClosure verifies the event that established the current child status.
 func ReadVerifiedTaskChildClosure(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot) (TaskCloseObservation, error) {
+	return readTaskChildClosure(ctx, read, snapshot, 0)
+}
+
+func readTaskChildClosure(ctx context.Context, read taskIssueEventReader, snapshot dispatch.WorkflowSnapshot, afterPersonalDone int64) (TaskCloseObservation, error) {
 	parent := snapshot.Parent
 	if snapshot.Open || snapshot.Status != record.DoneStatus || parent == nil || parent.TaskKey == "" ||
 		parent.Issue == snapshot.Issue || !claim.KeyOfProject(snapshot.Project, parent.Issue) || snapshot.People == nil {
@@ -309,7 +317,8 @@ func ReadVerifiedTaskChildClosure(ctx context.Context, read taskIssueEventReader
 		return TaskCloseObservation{}, err
 	}
 	closed, ok := fact.(DispatchIssue)
-	if !ok || closed.VerifiedCloseAt == nil || closed.Parent != parent.Issue {
+	if !ok || closed.Parent != parent.Issue ||
+		(closed.VerifiedCloseAt == nil && (closed.PersonalDoneAt == nil || afterPersonalDone != event.Seq)) {
 		return TaskCloseObservation{}, nil
 	}
 	return TaskCloseObservation{Event: event.ID, Fact: closed}, nil
@@ -327,7 +336,7 @@ func (close *TaskChildClose) ReadRetraction(ctx context.Context, read func(conte
 	return readTaskResultRetraction(ctx, read, close.result, close.through, true)
 }
 
-// TaskChildReopen holds the current authorized todo and its preceding verified closed period.
+// TaskChildReopen holds the current authorized todo and the defects of its preceding closed period.
 type TaskChildReopen struct {
 	Hint        IssueHint
 	Issue       DispatchIssue
@@ -452,6 +461,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 	after int64,
 ) (bool, error) {
 	var closedAt *time.Time
+	var personalDoneSeq int64
 	var boundary bool
 	err := walkTaskIssueRange(ctx, pages, reopen.Issue.Key, after, reopen.through, func(event dispatchEvent) error {
 		switch event.Type {
@@ -469,13 +479,16 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 					return err
 				}
 				close := fact.(DispatchIssue)
-				boundary, closedAt = true, nil
+				boundary, closedAt, personalDoneSeq = true, nil, 0
 				reopen.Failures, reopen.Retractions = nil, nil
 				if event.Seq < reopen.Hint.Revision && close.Parent == reopen.Issue.Parent && event.Actor.Kind != "" && event.Actor.ID != "" {
 					closedAt = close.VerifiedCloseAt
+					if closedAt == nil && close.PersonalDoneAt != nil {
+						closedAt, personalDoneSeq = close.PersonalDoneAt, event.Seq
+					}
 				}
 			case "issue.reopened":
-				boundary, closedAt = true, nil
+				boundary, closedAt, personalDoneSeq = true, nil, 0
 				reopen.Failures, reopen.Retractions = nil, nil
 			case "issue.updated":
 				payload, err := taskLifecyclePayloadOf(event)
@@ -486,7 +499,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 				beforeReopen := event.Seq < reopen.Hint.Revision
 				if slices.Contains(payload.Changed, "parent") || slices.Contains(payload.Changed, "closed_at") ||
 					statusMoved && (beforeReopen && payload.Status != record.DoneStatus || !beforeReopen && payload.Status == "todo") {
-					boundary, closedAt = true, nil
+					boundary, closedAt, personalDoneSeq = true, nil, 0
 					reopen.Failures, reopen.Retractions = nil, nil
 				}
 			}
@@ -510,7 +523,8 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 						return retractsCheckResult(result, failure.result)
 					})
 				}
-			} else if result.Verdict == "fail" && event.Seq < reopen.Hint.Revision {
+			} else if result.Verdict == "fail" && event.Seq < reopen.Hint.Revision &&
+				(personalDoneSeq == 0 || result.AfterPersonalDone == personalDoneSeq) {
 				reopen.Failures = append(reopen.Failures, TaskChildClose{result: result, project: reopen.project,
 					parent: reopen.Issue.Parent, tree: reopen.tree, generation: reopen.generation, through: reopen.through})
 			}

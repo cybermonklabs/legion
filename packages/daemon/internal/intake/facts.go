@@ -114,6 +114,7 @@ type DispatchIssue struct {
 	StatusChanged     bool
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
+	PersonalDoneAt    *time.Time           `json:",omitempty"`
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
 	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
@@ -696,7 +697,8 @@ type DispatchResultChanged struct {
 	RecordedAt time.Time `json:",omitzero"`
 	Retracted  bool      `json:",omitempty"`
 
-	DirectVerification bool `json:",omitempty"`
+	DirectVerification bool  `json:",omitempty"`
+	AfterPersonalDone  int64 `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }

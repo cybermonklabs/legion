@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var ErrStaleCloseChecks = errors.New("close check inputs changed")
@@ -19,14 +20,22 @@ type CloseCheckHead struct {
 	MergedAt                                int64  `json:"-" dispatch:"private"`
 }
 
+type CloseCheckDeliveryBasis struct {
+	Repo, Branch, Merge string
+	Pull                int
+}
+
 type CloseCheckBasis struct {
-	Merged bool             `json:"-" dispatch:"private"`
-	Repo   string           `json:"-" dispatch:"private"`
-	Heads  []CloseCheckHead `json:"-" dispatch:"private"`
+	Merged     bool                            `json:"-" dispatch:"private"`
+	Repo       string                          `json:"-" dispatch:"private"`
+	Heads      []CloseCheckHead                `json:"-" dispatch:"private"`
+	Containing []workflowstore.ContainingMerge `json:"-" dispatch:"private"`
+	Deliveries []CloseCheckDeliveryBasis       `json:"-" dispatch:"private"`
 }
 
 func (a CloseCheckBasis) Equal(b CloseCheckBasis) bool {
-	return a.Merged == b.Merged && a.Repo == b.Repo && slices.Equal(a.Heads, b.Heads)
+	return a.Merged == b.Merged && a.Repo == b.Repo && slices.Equal(a.Heads, b.Heads) &&
+		slices.Equal(a.Deliveries, b.Deliveries) && slices.EqualFunc(a.Containing, b.Containing, workflowstore.ContainingMerge.Equal)
 }
 
 type CloseCheckInputs struct {
