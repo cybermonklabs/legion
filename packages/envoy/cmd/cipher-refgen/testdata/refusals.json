@@ -1396,6 +1396,11 @@
       ]
     },
     "POST /v1/nats/ends": {
+      "DATABASE_UNAVAILABLE": [
+        "code",
+        "confirms",
+        "error"
+      ],
       "bad_request": [
         "current",
         "error",
@@ -1404,11 +1409,9 @@
         "restore_gen"
       ],
       "cut_off": [
-        "current",
+        "confirms",
         "error",
-        "hold_id",
-        "message",
-        "restore_gen"
+        "message"
       ],
       "issuer_unavailable": [
         "current",

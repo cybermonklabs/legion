@@ -14,7 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/loginroutes"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+)
+
+type (
+	natsEndBody = loginroutes.EndBody
+	natsEnd     = loginroutes.End
+	endInPart   = loginroutes.EndInPart
+	endCutOff   = loginroutes.EndCutOff
 )
 
 // Each half of an end has a limit of its own, so that a database that stands still takes no time from the other
@@ -34,38 +42,6 @@ type NATSEnds struct {
 	Store   ends.Store
 	On      bool
 	Account func(text string) (account identity.Account, ofPods bool, err error)
-}
-
-// natsEndBody is POST /v1/nats/ends' body, which names a pod or an account and not both.
-type natsEndBody struct {
-	// The uid of the pod that ends, as Kubernetes writes it: a UUID in lower case.
-	PodUID string `json:"pod_uid,omitempty"`
-	// The account whose tokens end: a Google service account as google:<email>, or an AWS role as its whole
-	// ARN. Every task of the role then stays out until its token is newer than the end.
-	Account string `json:"account,omitempty"`
-	// Why the operator ends it.
-	Reason string `json:"reason"`
-}
-
-// natsEnd is POST /v1/nats/ends' answer.
-type natsEnd struct {
-	// The pod that ended; absent for an account.
-	PodUID string `json:"pod_uid,omitempty"`
-	// The address of the account whose tokens ended; absent for a pod.
-	Account string `json:"account,omitempty"`
-	// From when the end counts, by the database's clock, RFC 3339 in UTC: for a pod its first end, and for an
-	// account this one.
-	EndedAt string `json:"ended_at"`
-	// The number of this end among the connections to cut, which the log names with each one.
-	Cut int64 `json:"cut"`
-	// How many live machine logins this call ended.
-	MachineLoginsEnded int `json:"machine_logins_ended"`
-	// How many enrollments this call ended: those that run in the pod, or the sessions that the account's machine
-	// logins enrolled.
-	EnrollmentsEnded int `json:"enrollments_ended"`
-	// The session of each pane that the ended account registered and whose registration goes on, for up to 24
-	// hours, and an empty list where there is none; absent for a pod.
-	PanesThatGoOn []string `json:"panes_that_go_on,omitzero"`
 }
 
 const natsEndsRoute = "/v1/nats/ends"
@@ -131,7 +107,15 @@ func (s *server) endAtTheLogin(ctx context.Context, end serviceends.End) (ends.E
 	return hub.EndAccount(ctx, end.Record, end.Reason, end.By)
 }
 
-func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, atLogin error) {
+func writeEndInPart(w http.ResponseWriter, status int, code, message string, confirms []string) {
+	writeJSON(w, status, endInPart{Code: code, Error: message, Confirms: confirms})
+}
+
+func writeEndCutOff(w http.ResponseWriter, status int, code, message string, confirms []string) {
+	writeJSON(w, status, endCutOff{Error: code, Message: message, Confirms: confirms})
+}
+
+func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, confirms []string, atBroker, atLogin error) {
 	line := []any{"kind", end.Kind, "record", end.Record, "by", end.By}
 	told := "Neither is confirmed. Send the call again."
 	switch {
@@ -139,7 +123,7 @@ func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, a
 		told = "The routes refuse it already. The hub is not confirmed. Send the call again."
 		slog.Warn("broker: an end is confirmed for the routes and not for the hub", append(line, "error", atLogin)...)
 		if errors.Is(atLogin, errCutOff) {
-			writeHoldRefusal(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again, for an account only within two hours.", nil)
+			writeEndCutOff(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again, for an account only within two hours.", confirms)
 			return
 		}
 	case atLogin == nil:
@@ -148,7 +132,7 @@ func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, a
 	default:
 		logUnavailable("store the end of a pod or an account", errors.Join(atBroker, atLogin), line...)
 	}
-	writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", told)
+	writeEndInPart(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", told, confirms)
 }
 
 func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator string) {
@@ -182,13 +166,21 @@ func (s *server) endNATSService(w http.ResponseWriter, r *http.Request, operator
 	ctx := context.WithoutCancel(r.Context())
 	done, atBroker := s.endAtTheBroker(ctx, end)
 	stored, atLogin := s.endAtTheLogin(ctx, end)
-	if atBroker != nil || atLogin != nil {
-		writeEndUnconfirmed(w, end, atBroker, atLogin)
+	confirms, at := []string{}, loginroutes.Time(done.At)
+	if atBroker == nil {
+		confirms = append(confirms, loginroutes.HalfBroker)
+	}
+	if atLogin == nil {
+		confirms, at = append(confirms, loginroutes.HalfHub), loginroutes.Time(stored.At)
+	}
+	if len(confirms) > 0 {
+		slog.Info(operatorActMessage, "act", act, field, end.Record, "by", operator, "at", at, "confirms", confirms)
+	}
+	if len(confirms) < 2 {
+		writeEndUnconfirmed(w, end, confirms, atBroker, atLogin)
 		return
 	}
-	at := pathTime(stored.At)
-	slog.Info(operatorActMessage, "act", act, field, end.Record, "by", operator, "at", at)
-	answer := natsEnd{EndedAt: at, Cut: stored.Number, MachineLoginsEnded: done.Logins, EnrollmentsEnded: done.Enrollments, PanesThatGoOn: done.PanesThatGoOn}
+	answer := natsEnd{EndedAt: at, Confirms: confirms, Cut: &stored.Number, MachineLoginsEnded: &done.Logins, EnrollmentsEnded: &done.Enrollments, PanesThatGoOn: done.PanesThatGoOn}
 	if body.Account == "" {
 		answer.PodUID = end.Record
 	} else {

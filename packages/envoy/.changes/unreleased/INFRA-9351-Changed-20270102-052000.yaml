@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The answer of `POST /v1/nats/ends` has the member `confirms`: the halves of the end that stand, `broker` for the broker's own routes and `hub` for the sign-ins at the NATS hub and the cut. A 200 has both, a 409 `cut_off` has `broker`, and a 503 after a try has the half that stands or an empty list. The log line `login: an operator's act was stored` names the same halves and now also comes for an end of which one half stands, so a restore finds each of those in the log. All other members and each status stay as they were.
+time: 2027-01-02T05:20:00Z
+custom:
+    Issue: INFRA-9351

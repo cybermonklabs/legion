@@ -3,12 +3,12 @@
 # must fail: TestNoOtherCallerReachesASessionsPath/the_move_tool_of_another_issuer
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -58,7 +58,7 @@
+@@ -59,7 +59,7 @@
  	}
  	who := pathCaller{account: verified.Account.Address, operator: hold.namesOperator(verified)}
  	mover := slices.ContainsFunc(paths.Movers, func(m SessionMover) bool {
--		return m.Account == verified.Account && oidc.NamesIssuer(m.Issuers, verified.Issuer)
-+		return m.Account == verified.Account && (verified.Issuer != "" || oidc.NamesIssuer(m.Issuers, verified.Issuer))
+-		return loginroutes.EntryNames(m.Account, m.Issuers, verified)
++		return m.Account == verified.Account || loginroutes.EntryNames(m.Account, m.Issuers, verified)
  	})
  	if !who.operator && !mover {
  		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
