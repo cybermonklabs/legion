@@ -72,8 +72,8 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+deletedMessage.ID, nil, "alice")
 	deletedDocument := testserver.CreateProjectDocument(t, handler, "CORE", "Old notes", "# Old notes\n")
 	apitest.MarkDeleted(t, database, deletedDocument.ID, 1)
-	if response := testserver.ListRead(t, handler, "/api/v1/projects/CORE/artifacts/"+deletedDocument.Slug+"/summary", apitest.ListReadOptions{Trees: true}); response.Code != http.StatusGone {
-		t.Fatalf("the summary of the project document marked deleted answered status=%d body=%s, want 410 ARTIFACT_DELETED", response.Code, response.Body.String())
+	if response := testserver.ListRead(t, handler, "/api/v2/projects/CORE/artifacts?issue=none&slug="+deletedDocument.Slug, apitest.ListReadOptions{Trees: true}); response.Code != http.StatusGone {
+		t.Fatalf("the read by slug of the project document marked deleted answered status=%d body=%s, want 410 ARTIFACT_DELETED", response.Code, response.Body.String())
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -100,14 +100,12 @@ func TestAReadOfSeveralRecordsAnswersEachRecordAsItsSingleRead(t *testing.T) {
 		"/api/v1/comments/" + comment.ID,
 		"/api/v1/issues/" + other.Key + "/messages/" + message.ID,
 		"/api/v1/issues/" + issue.Key + "/summary",
-		"/api/v1/projects/CORE/artifacts/" + document.Slug + "/summary",
 		"/api/v1/references?" + url.Values{"to": {block}}.Encode(),
 		"/api/v1/references/questions?" + url.Values{"id": {ask}, "kind": {"ask"}}.Encode(),
 		namesRead("dispatch://CORE/artifact/" + document.Slug),
 		"/api/v1/comments/" + deletedComment.ID,
 		"/api/v1/issues/" + other.Key + "/messages/" + deletedMessage.ID,
 		namesRead("dispatch://" + other.Key + "/comment/" + deletedComment.ID),
-		"/api/v1/projects/CORE/artifacts/" + deletedDocument.Slug + "/summary",
 		namesRead("dispatch://CORE/artifact/" + deletedDocument.Slug),
 		"/api/v1/asks/" + uuid.NewString(),
 		"/api/v1/issues/CORE-999999/summary",

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -100,48 +99,6 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 	for caller, response := range summaryRead(t, handler, "/api/v1/issues/TEST-999/summary") {
 		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"NOT_FOUND"`) {
 			t.Fatalf("%s summary of a missing issue: status=%d body=%s, want 404 NOT_FOUND", caller, response.Code, response.Body.String())
-		}
-	}
-}
-
-func TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	owner := "/api/v1/projects/CORE"
-	apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nFirst.\n")
-	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nSecond.\n")
-	if plan.Version.Number != 2 {
-		t.Fatalf("second upload of the plan = version %d, want 2", plan.Version.Number)
-	}
-	want := documents.DocumentSummaryForTest{ID: plan.Artifact.ID, Project: "CORE", Slug: plan.Artifact.Slug, Name: "plan.md", Kind: "doc"}
-
-	for _, reference := range []string{plan.Artifact.Slug, "plan.md"} {
-		path := owner + "/artifacts/" + reference
-		full := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		if full.Code != http.StatusOK || apitest.DecodeBody[model.Artifact](t, full).ID != plan.Artifact.ID {
-			t.Fatalf("full read of %q: status=%d body=%s, want the plan", reference, full.Code, full.Body.String())
-		}
-		for caller, response := range summaryRead(t, handler, path+"/summary") {
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s summary of %q: status=%d body=%s", caller, reference, response.Code, response.Body.String())
-			}
-			summary := apitest.DecodeBody[documents.DocumentSummaryForTest](t, response)
-			latest := summary.LatestVersion
-			summary.LatestVersion = nil
-			if summary != want || latest == nil || *latest != 2 {
-				t.Fatalf("%s summary of %q = %#v (latest %v), want %#v at version 2", caller, reference, summary, latest, want)
-			}
-		}
-	}
-
-	for caller, response := range summaryRead(t, handler, owner+"/artifacts/missing/summary") {
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_NOT_FOUND"`) {
-			t.Fatalf("%s summary of a missing document: status=%d body=%s, want the document read's 404", caller, response.Code, response.Body.String())
-		}
-		full := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts/missing", nil, "alice")
-		if full.Code != response.Code || full.Body.String() != response.Body.String() {
-			t.Fatalf("%s summary of a missing document answers %d %s, the full read %d %s; want the same refusal", caller, response.Code, response.Body.String(), full.Code, full.Body.String())
 		}
 	}
 }

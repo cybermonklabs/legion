@@ -584,7 +584,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	issue, project := "/api/v1/issues/"+w.issue, "/api/v1/projects/"+w.project
 	add("the issue's documents", "GET /api/v1/issues/{key}/artifacts", issue+"/artifacts", false)
 	add("the project's documents", "GET /api/v1/projects/{key}/artifacts", project+"/artifacts", false)
-	add("the agent session's files", "GET /api/v1/agents/{session_id}/artifacts", "/api/v1/agents/"+w.session+"/artifacts", false)
 	add("the agent session's files", "GET /api/v2/agents/{session_id}/artifacts", "/api/v2/agents/"+w.session+"/artifacts", false)
 	add("the issue", "GET /api/v2/issues/{key}", "/api/v2/issues/"+w.issue, false)
 	add("the issue's documents with their text", "GET /api/v2/issues/{key}/artifacts", "/api/v2/issues/"+w.issue+"/artifacts?include=text", false)

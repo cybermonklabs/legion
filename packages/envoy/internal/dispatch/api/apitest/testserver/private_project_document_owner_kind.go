@@ -25,7 +25,7 @@ func (rig *PrivateDocumentRig) DocumentState(t *testing.T) string {
 	var state strings.Builder
 	for _, path := range []string{
 		rig.Private.Path("/api/v1/issues/{key}/artifacts/{slug}"), rig.Private.Path("/api/v1/issues/{key}/artifacts/{slug}/text"),
-		rig.Private.Path("/api/v1/projects/{key}/artifacts/{slug}"), rig.Private.Path("/api/v1/projects/{key}/artifacts/{slug}/text"),
+		rig.Private.Path("/api/v1/projects/{key}/artifacts/{slug}"), rig.Private.Path("/api/v2/artifacts/{id}?include=text"),
 	} {
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "read "+path, read, http.StatusOK)
@@ -47,7 +47,7 @@ func (rig *PrivateDocumentRig) DocumentState(t *testing.T) string {
 
 func (rig *PrivateDocumentRig) AwaitHandbookAskOpened(t *testing.T, place DocumentPlace) {
 	t.Helper()
-	path := place.Path("/api/v1/projects/{key}/artifacts/{slug}/text")
+	path := place.Path("/api/v2/artifacts/{id}?include=text")
 	testwait.Until(t, "the settlement that opens the ask of "+path, func() (string, bool) {
 		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, apitest.BrokerTestPerson)
 		apitest.RequireTaken(t, "read "+path, read, http.StatusOK)

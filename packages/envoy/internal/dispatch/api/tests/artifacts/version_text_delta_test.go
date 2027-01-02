@@ -428,7 +428,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	chain, handbook := w.chain, w.handbook
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
-	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
 	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
 	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
@@ -439,7 +438,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text?blocks=true", false, "")
 	add(chain.row, issue+"/artifacts/"+chain.slug+"/text", false, "")
-	add(handbook.row, project+"/artifacts/"+handbook.slug+"/text", false, "")
 	add(chain.row, issue+"/artifacts/"+chain.slug+"/blocks", false, "")
 	add(handbook.row, project+"/artifacts/"+handbook.slug+"/blocks", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/changes?from=3&to=9", false, "")

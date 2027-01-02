@@ -19,10 +19,10 @@ import (
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
-// summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap),
-// the reference graph's document nodes (refs/node_loaders.go) and the names of a deleted document's
-// blocks (refs/target_nodes.go). Both are nil for a post that stands, the time is answered in UTC as
+// (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey),
+// a question map's document (refs.QuestionMap), the reference graph's document nodes
+// (refs/node_loaders.go) and the names of a deleted document's blocks (refs/target_nodes.go). Both
+// are nil for a post that stands, the time is answered in UTC as
 // every other time a read answers is, and an author that deleted the post is read as the actor it
 // was stored as. A mark with no actor stored (deleted_by null, which no delete of this build writes)
 // is the time alone.

@@ -133,7 +133,7 @@ func TestProjectArtifactSlugRoutesMirrorIssueRoutes(t *testing.T) {
 	if details.Code != http.StatusOK || !strings.Contains(details.Body.String(), `"slug":"`+artifact.Slug+`"`) {
 		t.Fatalf("read project document: status=%d body=%s", details.Code, details.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"# Design notes\n"`) {
 		t.Fatalf("read project document text: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -151,7 +151,7 @@ func TestProjectArtifactSlugRoutesMirrorIssueRoutes(t *testing.T) {
 	if edited.Code != http.StatusOK || !strings.Contains(edited.Body.String(), `"applied":1`) {
 		t.Fatalf("edit project document: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	text = apitest.DispatchRequest(t, handler, http.MethodGet, base+"/text", nil, "alice")
+	text = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), "Design plan") {
 		t.Fatalf("read edited project document: status=%d body=%s", text.Code, text.Body.String())
 	}

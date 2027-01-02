@@ -234,7 +234,6 @@ const (
 )
 
 var NoTextAtPath = map[string]map[string]string{
-	"GET /api/v1/agents/{session_id}/artifacts":        {"[].approval.reason": noDocumentInAConversation},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {"approval.reason": noDocumentInAConversation},
 	"GET /api/v1/agents/{session_id}/messages":         {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/issues/{key}/messages": {

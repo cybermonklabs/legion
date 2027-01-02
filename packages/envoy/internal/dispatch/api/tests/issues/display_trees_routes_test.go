@@ -250,7 +250,6 @@ var plainTextFields = []plainTextField{
 	{displaymodel.IssueTreeParent{}, "FirstLine", "it names the parent, whose own row carries the tree of its text"},
 	{model.Artifact{}, "Name", plainDocumentName},
 	{documentkit.ArtifactV2ForTest{}, "Name", plainDocumentName},
-	{apidocuments.DocumentSummaryForTest{}, "Name", plainDocumentName},
 	{issues.IssueSummaryDocumentForTest{}, "Name", plainDocumentName},
 	{displaymodel.InboxDocument{}, "Name", plainDocumentName},
 	{model.OpenAskDocument{}, "Name", plainDocumentName},

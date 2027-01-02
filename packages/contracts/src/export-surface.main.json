@@ -253,7 +253,6 @@
     "DocumentAdvised": "type",
     "DocumentRead": "type",
     "DocumentReadInput": "type",
-    "DocumentReferenceSummary": "type",
     "DocumentRole": "type",
     "DocumentWriteAdvice": "type",
     "DuplicateCandidate": "type",

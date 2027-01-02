@@ -68,7 +68,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.ClaimAnswer{}):                   "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
 	reflect.TypeOf(apiaccess.CreateAgentTokenResponse{}): "CreatedAgentToken",
-	reflect.TypeOf(documents.DocumentSummary{}):          "DocumentReferenceSummary",
 	reflect.TypeOf(apiinbox.InboxAsk{}):                  "InboxRow",
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",

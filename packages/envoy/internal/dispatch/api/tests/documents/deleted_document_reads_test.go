@@ -369,8 +369,6 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"prevented_by": []any{}, "dry_run": true})),
 	"GET /api/v1/projects/{key}/artifacts/{slug}":                   bySlug(deletedProjectDocument, "", nil),
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            bySlug(deletedProjectDocument, "/blocks", nil),
-	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              bySlug(deletedProjectDocument, "/text", nil),
-	"GET /api/v1/projects/{key}/artifacts/{slug}/summary":           bySlug(deletedProjectDocument, "/summary", nil),
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": bySlug(deletedProjectDocument, "/versions/1", nil),
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            bySlug(deletedProjectDocument, "/edits", fixed(walkEdit)),
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         bySlug(deletedProjectDocument, "/versions", fixed(walkVersion)),
@@ -632,7 +630,6 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 		"/api/v1/issues/" + f.issue + "/artifacts/" + url.PathEscape(f.issueDoc.name),
 		"/api/v1/issues/" + f.issue + "/artifacts/" + url.PathEscape(f.issueDoc.name) + "/text",
 		"/api/v1/projects/" + f.project + "/artifacts/" + url.PathEscape(f.projDoc.name),
-		"/api/v1/projects/" + f.project + "/artifacts/" + url.PathEscape(f.projDoc.name) + "/summary",
 	} {
 		apitest.RequireDeletedAnswer(t, "GET "+target+" by the deleted document's filename",
 			apitest.DispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice"))

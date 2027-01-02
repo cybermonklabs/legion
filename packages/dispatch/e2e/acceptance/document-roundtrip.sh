@@ -52,8 +52,8 @@ held_slug="$(jq --raw-output --arg name "$name" \
 readonly held_slug
 if [[ -n "$held_slug" ]]; then
   curl --fail-with-body --silent --show-error --output "$work/text" "${headers[@]}" \
-    "$DISPATCH_URL/api/v1/projects/$project/artifacts/$held_slug/text"
-  base="$(jq --exit-status --raw-output '.token' <"$work/text")"
+    "$DISPATCH_URL/api/v2/projects/$project/artifacts?issue=none&slug=$held_slug&include=text"
+  base="$(jq --exit-status --raw-output '.items[0].token' <"$work/text")"
 else
   base=""
 fi

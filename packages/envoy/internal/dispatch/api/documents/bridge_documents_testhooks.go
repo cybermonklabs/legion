@@ -14,8 +14,6 @@ import (
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AgentArtifactsListMaxForTest = agentArtifactsListMax
-
 func CompareVersionsForTest(ctx context.Context, before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
 	return compareVersions(ctx, before, after, comparisonHooks{reads: reads})
 }

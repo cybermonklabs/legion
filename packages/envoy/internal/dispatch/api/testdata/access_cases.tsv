@@ -59,8 +59,6 @@ case	request	reader	verdict	slice
 13	GET /api/v1/issues/{key}/artifacts/{slug}/versions/1 (the issues form with the project's key)	bob	hidden	E1
 13	GET /api/v1/projects/{key}/artifacts/{slug} (the projects form with the issue's key)	bob	hidden	E1
 13	GET /api/v1/projects/{key}/artifacts/{slug}/blocks (the projects form with the issue's key)	bob	hidden	E1
-13	GET /api/v1/projects/{key}/artifacts/{slug}/summary (the projects form with the issue's key)	bob	hidden	E1
-13	GET /api/v1/projects/{key}/artifacts/{slug}/text (the projects form with the issue's key)	bob	hidden	E1
 13	GET /api/v1/projects/{key}/artifacts/{slug}/versions/1 (the projects form with the issue's key)	bob	hidden	E1
 13	POST /api/v1/issues/{key}/artifacts/{slug}/edits (the issues form with the project's key)	bob	hidden	E1
 13	POST /api/v1/issues/{key}/artifacts/{slug}/versions (the issues form with the project's key)	bob	hidden	E1

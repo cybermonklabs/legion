@@ -79,11 +79,6 @@ var referenceItems = map[string]func(t *testing.T, tour *RouteTour, named map[st
 		project, _ := tour.ArchitectureSource(t)
 		return project
 	},
-	"projects/{key}/artifacts/{slug}": func(t *testing.T, tour *RouteTour, named map[string]string) string {
-		document := CreateProjectDocument(t, tour.Handler, named["key"], "tour-notes.md", "# Notes\n\nA passage the tour reads.")
-		AwaitSettled(t, tour.Database, document.ID)
-		return document.Slug
-	},
 }
 
 var referenceQueries = map[string]func(t *testing.T, tour *RouteTour) url.Values{

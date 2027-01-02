@@ -141,7 +141,7 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 		}, false},
 	}
 	for _, pattern := range []string{"/api/v1/artifacts/{id}", "/api/v1/artifacts/{id}/text", "/api/v2/artifacts/{id}?include=text",
-		"/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v2/projects/{key}/artifacts"} {
+		"/api/v2/projects/{key}/artifacts"} {
 		for _, credential := range credentials {
 			if public := credential.send(rig.Public.Path(pattern)); public.Code != http.StatusOK {
 				t.Errorf("%s: %s reads the public project's document %d %s, want 200", pattern, credential.name, public.Code, public.Body.String())

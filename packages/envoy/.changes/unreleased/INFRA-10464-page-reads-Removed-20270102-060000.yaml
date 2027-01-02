@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `GET /api/v1/agents/{session_id}/artifacts`, `GET /api/v1/projects/{key}/artifacts/{slug}/summary` and `GET /api/v1/projects/{key}/artifacts/{slug}/text` are removed, and a call of one of them answers `410 API_V1_ENDED`. `GET /api/v2/artifacts` reads the same files and documents, by `agent`, or by `project` with `issue=none` and `slug`.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10464
