@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const timelineFactsStatement = "transaction_timestamp() from issues where key"
@@ -170,7 +171,7 @@ func TestATimelineReadEndsAtTheOldRoutesBoundAndAPlainReadNeverWaitsForIt(t *tes
 
 func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
 	var object func(from any, path ...string) map[string]any
 	object = func(from any, path ...string) map[string]any {
