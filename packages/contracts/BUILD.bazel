@@ -541,18 +541,6 @@ filegroup(
 
 # keep
 exports_files(
-    [
-        "fixtures/codex-phase/hook-context.json",
-        "fixtures/codex-phase/observed-wait-7",
-        "fixtures/codex-phase/relay-consumption.json",
-        "fixtures/codex-phase/relay-consumption-zero.json",
-        "fixtures/codex-phase/wait-declaration-sequence",
-    ],
-    visibility = ["//packages/daemon/internal/codexbridge:__pkg__"],
-)
-
-# keep
-exports_files(
     ["fixtures/dispatch-event-body.json"],
     visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )

@@ -489,9 +489,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
-  A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
-  The state word of an operator claim answer, and whether it holds `inTurn`, follow only the contract its request states: a request that states none, or an invalid one, is answered the stored state and no `inTurn`, as before the claim words, because a `legion claims` of that time states none and refuses a key it does not know.
-  The current `legion` states its own contract on every request to an operator route, so it is answered the claim word and `inTurn`, the form the mirror declares.
+  An answer has one form, whatever release asks.
+  `DaemonAPIVersion` (`internal/api/version.go`) is the number of that form, and an update round replaces a pod made below `DaemonAPIFloor`.
   The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
   Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
@@ -764,15 +763,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the earlier daemon already stopped a role and recorded that the pause owes it a launch, Resume keeps the exact claim generation and releases the owed launch.
   This includes a launch recorded after Resume when an earlier stop cut the worker's start short.
   For a task worker, the roster reads the queued claim before starting the owed launch.
-
-- A phase worker between turns can ask for its task through its plugin (`POST /legion/v1/claims/task`).
-  The daemon answers with the task delivery the claim holds, the phase's resume task or an acceptance owner's owed task.
-  A phase worker, or a tree root's own architect, behind the entry it stands on is answered no task; its ask queues it that entry's start, which comes as a delivery.
-  So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
-  At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-  Silence alone sends no task.
-  An `owner-step` notice is an Envoy notice and carries no floor.
 
 - A declared wait belongs to the current task attempt and names what the worker waits for and when it wants to wake.
   The daemon checks the claim's session and secret and accepts a wake time up to 24 hours after it records the wait.
@@ -1414,8 +1404,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
 
-A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads the two fault files; a release build ignores both variables.
-`LEGION_STAGE_FAULTS_FILE` names a JSON file (`internal/stagefault`) whose faults withhold the text of a task's first prompt, lose a send of a task on its way to the session, or pin the plugin pair that a launch installs.
+A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads `OWNER_FAULTS_FILE`.
 `OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged.
 The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.

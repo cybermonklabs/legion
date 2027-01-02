@@ -1,7 +1,6 @@
 """Collect the Go test executables of the skill-scenario rig.
 
-By hand, label-texts.sh makes them with go test -c -tags e2e. The daemon's program then carries no order
-of the API contract entries, which the one collected here does (rig_binary, internal/daemon/BUILD.bazel)."""
+By hand, label-texts.sh makes them with go test -c -tags e2e."""
 
 load("@rules_go//go:def.bzl", "GoArchive")
 

@@ -241,16 +241,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change under `dispatch/` adds its fragment to `packages/envoy`, whose release ships Dispatch.
   It takes only those added since the release before, so an edit of a fragment that an earlier release has reaches no notes: say the change in a new fragment.
 
-- A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
-  `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
-  Then `go test ./internal/api -update`, run in `packages/daemon`, writes the entry's fixture, `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+- The daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) has one number, `DaemonAPIVersion` in `internal/api/version.go`.
+  Raise it by one in a change after which a `legion` of an older release can no longer talk to the daemon, and no other change edits it.
+  `DaemonAPIFloor` beside it is the least number of a pod that the daemon can serve: an update round replaces a pod below it.
+  A change to an answer runs `go test ./internal/api -update` in `packages/daemon`, which writes the answer's fixture under `packages/contracts/fixtures/daemon-api/`.
   Run this one command in your checkout, because the daemon Go build Job cannot pass `-update` to the test and writes no file into your checkout.
   Run the tests of `./internal/api` with the Job.
-  A build's contract number is 275 plus its count of entries, and an entry's number is 275 plus its place in the order in which `main` merged the entries, an order the release and worker-image builds write into `legion`.
-  `legion version --contracts` prints each entry's number in the build it runs from.
-  So a pull request, a document or a changelog fragment names a new entry by its id, and the contract check refuses a numbered entry added to `internal/api/version.go`.
-  A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
-  An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
 
 - Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.

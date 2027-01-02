@@ -2132,81 +2132,25 @@ func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.
 	}
 }
 
-func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAssignments(t *testing.T) {
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	fields := func(key, group, mode string) string {
-		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"implementing","status":"in_progress"` +
-			`,"memoryGroup":"` + group + `","memoryDrawMode":"` + mode + `","memoryDrawnAt":"2026-10-25T10:00:00Z"}`
-	}
-	undrawn := `"LEGION-500":{"key":"LEGION-500","generation":1,"phase":"implementing","status":"in_progress"}`
-	rolledBack := `{` + fields("LEGION-208", "memory", "on") + `,` + fields("LEGION-209", "memory", "random") + `,` +
-		fields("LEGION-210", "memory", "random") + `,` + fields("LEGION-300", "none", "off") + `,` +
-		fields("LEGION-301", "none", "random") + `,` + undrawn + `}`
-	both := `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress"` +
-		`,"memoryGroup":"memory","memoryDrawMode":"random","memoryDrawnAt":"2026-10-25T10:00:00Z"` +
-		`,"assignments":[{"experiment":"memory","variant":"memory","mode":"random","drawnAt":"2026-10-25T10:00:00Z"}]}}`
-	for _, tc := range []struct {
-		name, issues, settings, want string
-	}{
-		{
-			name:     "a daemon at contract 94",
-			issues:   rolledBack,
-			settings: `,"settings":{"projects":{"LEGION":{"memory":{"mode":"random","config_files":[]},"deploys":[]}}}`,
-			want:     "memory: 5 issues — 1 memory (on), 2 memory (random), 1 none (off), 1 none (random)\n",
-		},
-		{
-			name:   "a daemon that serves no settings",
-			issues: rolledBack,
-			want:   "memory: 5 issues — 1 memory (on), 2 memory (random), 1 none (off), 1 none (random)\n",
-		},
-		{
-			name:     "an issue that carries both",
-			issues:   both,
-			settings: `,"settings":{"projects":{"LEGION":{"memory":{"mode":"random","config_files":[]},"experiments":[]}}}`,
-			want:     "memory: 1 issue — 1 memory (random)\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + tc.issues + tc.settings + "}"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
-			}
-		})
-	}
-}
-
 func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	waiting := `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +
-		`"architect":{"session":"ses_legion-208_architect","state":"ready","pluginContract":48},` +
-		`"workers":{"implementer":{"claim":{"session":"","state":"queued","pluginContract":0,"wake":{"kind":"launch","dueAt":"2026-09-23T00:00:08Z"}}}}},` +
+		`"architect":{"session":"ses_legion-208_architect","state":"ready"},` +
+		`"workers":{"implementer":{"claim":{"session":"","state":"queued","wake":{"kind":"launch","dueAt":"2026-09-23T00:00:08Z"}}}}},` +
 		`"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"reviewing","status":"needs_review","tree":"LEGION-210",` +
-		`"architect":{"session":"ses_legion-210_architect","state":"ready","pluginContract":48},` +
-		`"workers":{"reviewer":{"claim":{"session":"ses_legion-210_reviewer","state":"idle","pluginContract":48,"wake":{"kind":"plugin-refresh","dueAt":"2026-09-23T00:00:15Z"}}}}}}`
+		`"architect":{"session":"ses_legion-210_architect","state":"ready"},` +
+		`"workers":{"reviewer":{"claim":{"session":"ses_legion-210_reviewer","state":"idle","wake":{"kind":"catch-up","dueAt":"2026-09-23T00:00:15Z"}}}}}}`
 	for _, tc := range []struct {
 		name, issues, wakes, want string
 	}{
 		{
-			name:   "a launch and a stale-plugin relaunch",
+			name:   "a launch and a catch-up",
 			issues: waiting,
 			wakes: `[{"claim":"legion-legion-legion-208-implementer","issue":"LEGION-208","role":"implementer","kind":"launch","dueAt":"2026-09-23T00:00:08Z"},` +
-				`{"claim":"legion-legion-legion-210-reviewer","issue":"LEGION-210","role":"reviewer","kind":"plugin-refresh","dueAt":"2026-09-23T00:00:15Z"}]`,
+				`{"claim":"legion-legion-legion-210-reviewer","issue":"LEGION-210","role":"reviewer","kind":"catch-up","dueAt":"2026-09-23T00:00:15Z"}]`,
 			want: "wakes waiting: 2 — legion-legion-legion-208-implementer launch due 2026-09-23T00:00:08Z; " +
-				"legion-legion-legion-210-reviewer plugin-refresh due 2026-09-23T00:00:15Z\n",
+				"legion-legion-legion-210-reviewer catch-up due 2026-09-23T00:00:15Z\n",
 		},
 		{name: "none", issues: `{}`, wakes: `[]`, want: ""},
 	} {

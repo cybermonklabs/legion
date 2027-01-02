@@ -20,7 +20,7 @@
 
   - If the design changes the repository's design principles, require an update to the root `ARCHITECTURE.md` in the spec.
 
-- **Daemon API change** (`packages/daemon/internal/api`): Name the required contract entry by ID in the spec (`CONTRIBUTING.md`).
+- **Daemon API change** (`packages/daemon/internal/api`): Say in the spec whether a `legion` of an older release can still talk to the daemon (`CONTRIBUTING.md`).
   Give it a task in the plan.
 
 - **CI evidence:** When CI proves a check, set `ci_check` to the pull request check's name, not its run ID.
