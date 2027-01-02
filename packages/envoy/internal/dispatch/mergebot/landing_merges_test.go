@@ -330,8 +330,9 @@ func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
 		}
 		r.landSteps(t, g, 4)
 		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 2 {
-			t.Fatalf("the landing did not send its merge again once the first call could no longer land and MergeCallWait passed: merges=%v failure=%q journal=\n%s",
-				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+			logs := r.logs.String()
+			t.Fatalf("the landing did not send its merge again once the first call could no longer land and MergeCallWait passed: merges=%v failure=%q wait=%+v journal=\n%s\nlogs=\n%s",
+				got, landingFailure(t, r), r.first(t).LandingWait, strings.Join(journal(t, r), "\n"), logs[max(0, len(logs)-6000):])
 		}
 	})
 	t.Run("the row of the first call still stands at the success post", func(t *testing.T) {
