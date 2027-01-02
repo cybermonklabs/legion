@@ -1,10 +1,12 @@
 package bus
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,6 +84,45 @@ func TestNoEffectIsStoredUnderASealAfterItsPermitResolves(t *testing.T) {
 	underSeal(late.Header, permitSubject, sealed.Sequence)
 	if _, err := client.writeDeliveryPart(ctx, watch, late); !errors.Is(err, ErrDeliveryPermitLost) {
 		t.Fatalf("a write under the seal after the resolve = %v; want the stream's refusal", err)
+	}
+	if stored, err := client.LastStoredMessage(ctx, target); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("the effect's subject holds %+v, %v; want nothing", stored, err)
+	}
+}
+
+// TestAnEffectTheStreamRefusesComesBackAsTheRefusal holds that the stream's refusal of an effect
+// under its seal is the commit's answer, with no doubt about the outcome, so that a caller can send
+// a smaller stand-in; the permit then resolves canceled.
+func TestAnEffectTheStreamRefusesComesBackAsTheRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	client := singleWritePermitClient(t)
+	js, err := jetstream.New(client.Connection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(ctx, Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := stream.CachedInfo().Config
+	config.MaxMsgSize = 2048
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	permit, err := client.PrepareDeliveryPermit(ctx, "refused-effect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := contracts.LegacyAgentSubject("ses_refused_effect")
+	_, err = client.CommitDeliveryPermit(ctx, permit, nats.Msg{Subject: target, Data: bytes.Repeat([]byte("p"), 4096)})
+	var refusal *nats.APIError
+	if errors.Is(err, ErrUnacknowledged) || !errors.As(err, &refusal) ||
+		refusal.ErrorCode != nats.ErrorCode(jetstream.JSErrCodeStreamMessageExceedsMaximum) {
+		t.Fatalf("a commit of an effect past the stream's max message size = %v; want the stream's refusal, with no doubt", err)
+	}
+	if result, err := client.ResolveDeliveryPermit(ctx, permit); err != nil || result != DeliveryPermitCanceled {
+		t.Fatalf("resolve the permit of the refused effect = %s, %v; want canceled", result, err)
 	}
 	if stored, err := client.LastStoredMessage(ctx, target); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("the effect's subject holds %+v, %v; want nothing", stored, err)
