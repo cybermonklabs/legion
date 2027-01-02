@@ -24,7 +24,7 @@ func (s *Server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	var events core.Page[model.Event]
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		err = pgx.BeginFunc(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) error {
 			ctx, err := apiaccess.SeenDocumentV2(r.Context(), tx, r)
 			if err != nil {
 				return err

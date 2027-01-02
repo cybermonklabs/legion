@@ -102,7 +102,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listIssueEventsAtTheCut(w http.ResponseWriter, r *http.Request, cut asof.Cut, query core.OwnerEventsV2Query) {
 	key := r.PathValue("key")
 	var events core.Page[model.Event]
-	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) error {
 		ctx, err := apiaccess.SeenIssueV2(r.Context(), tx, r)
 		if err != nil {
 			return err

@@ -68,7 +68,7 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var events []model.Event
 	if atCut {
-		err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+		err = pgx.BeginFunc(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) error {
 			ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 			if err != nil {
 				return err
