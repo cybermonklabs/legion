@@ -119,7 +119,7 @@ func (q *meaningQueue) merge() {
 			continue
 		}
 		exact := nearestExact(rows.exact)
-		walk := q.nearestWalked(arm, rows)
+		walk := q.nearestWalked(arm, rows, rows.exact)
 		if len(walk)+len(exact) == 0 {
 			continue
 		}
@@ -134,13 +134,13 @@ func nearestExact(rows []meaningRow) []meaningRow {
 	return exact[:min(len(exact), searchWindowCandidates)]
 }
 
-func (q *meaningQueue) nearestWalked(arm *meaningVectorArmKind, rows *meaningArmRows) []meaningRow {
+func (q *meaningQueue) nearestWalked(arm *meaningVectorArmKind, rows *meaningArmRows, taken []meaningRow) []meaningRow {
 	var walk []meaningRow
 	for _, walked := range rows.walks {
 		walk = append(walk, walked...)
 	}
 	slices.SortFunc(walk, meaningRowOrder)
-	walk = meaningRowsOnce(walk, rows.exact)
+	walk = meaningRowsOnce(walk, taken)
 	depth := q.mergeDepth(arm)
 	if q.scoresSigns(arm) {
 		depth = min(depth, q.parameters.ExactRows)

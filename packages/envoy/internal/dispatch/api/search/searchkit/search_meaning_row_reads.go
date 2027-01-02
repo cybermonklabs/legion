@@ -28,12 +28,14 @@ func (q *meaningQueue) cutsFirst(arm *meaningVectorArmKind) bool {
 }
 
 func (k *meaningVectorArmKind) rowsSQL(param func(int) string, tests string) (body, answer string) {
+	// The cut can move after a part is read, so a part shows each of its rows and shownOf takes the nearest of an item.
+	projection := strings.Replace(k.projection, "distinct on ("+k.name+"_candidates.id) ", "", 1)
 	return k.name + `_candidates as (
   select ` + k.selection + `, coalesce(v.distance, (select ` + meaningVectorRead(k.kind, "c") + ` <=> $9::vector::halfvec(1536) from meaning_vectors c
            where c.project_key = v.project_key and c.project_key = any(` + param(4) + `::text[]) and c.kind = '` + k.kind + `' and c.id = v.id)) as distance, v.n
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[], ` + param(3) + `::float8[]) with ordinality as v(project_key, id, owner_id, distance, n)` + k.reads + tests + `
 ),
-` + k.projection, `select true, jsonb_build_object('passed', (select jsonb_agg(jsonb_build_array(n, distance)) from ` + k.name + `_candidates),
+` + projection, `select true, jsonb_build_object('passed', (select jsonb_agg(jsonb_build_array(n, distance)) from ` + k.name + `_candidates),
   'shown', (select jsonb_agg(to_jsonb(a)) from ` + k.name + ` a(` + meaningArmColumnNames + `)))::text`
 }
 
@@ -106,7 +108,7 @@ func (q *meaningQueue) mergeCutFirst(arm *meaningVectorArmKind, rows *meaningArm
 	if q.walkAgain(arm, rows) || q.readExactAgain(arm, rows) {
 		return false
 	}
-	walk := q.nearestWalked(arm, rows)
+	walk := q.nearestWalked(arm, rows, nil)
 	for index, row := range walk {
 		walk[index].Exact = cmp.Or(row.Exact, rows.read[row.stored()])
 	}
