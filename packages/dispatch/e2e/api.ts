@@ -514,8 +514,13 @@ export function retractCheckResult(
   return post("/api/v1/results/{id}/retract", { body: input, params: { id } }, options);
 }
 
-export function getIssueResults(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/results", { params: { key: issue } }, options);
+export async function getIssueResults(issue: string, options: ApiOptions = {}) {
+  const { items, ...around } = await get(
+    "/api/v2/issues/{key}/checks",
+    { params: { key: issue }, query: EVERY_ROW },
+    options
+  );
+  return { ...around, checks: items };
 }
 
 export function setNewIssueSettings(

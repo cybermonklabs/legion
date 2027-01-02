@@ -1,4 +1,4 @@
-import type { CheckBlock } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { useLocation } from "react-router-dom";
@@ -73,7 +73,7 @@ export function ViewVerificationSlot({
 }
 
 export function useVerificationReads(issueKey: string): {
-  checks: readonly CheckBlock[];
+  checks: readonly CheckV2[];
   documentId: string | undefined;
   reads: VerificationReads;
 } {
