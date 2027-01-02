@@ -117,8 +117,18 @@ func (copy staleWorkspace) keepTree(commit string, steps Steps) error {
 			return fmt.Errorf("read current workspace %s: jj log gave no single full commit ID", copy.ws.Dir)
 		}
 		diff, err := copy.read("diff", "--summary", "--from", before, "--to", byCommitID(current))
-		if err != nil || diff == "" {
+		if err != nil {
 			return err
+		}
+		if diff == "" {
+			parents, err := copy.read("log", "--no-graph", "-r", before, "-T", `if(parents.len() > 1, parents.map(|p| p.commit_id()).join(" "))`)
+			if err != nil || parents == "" {
+				return err
+			}
+			currentParents, err := copy.read("log", "--no-graph", "-r", byCommitID(current), "-T", `parents.map(|p| p.commit_id()).join(" ")`)
+			if err != nil || parents == currentParents {
+				return err
+			}
 		}
 	}
 	steps.Begin("keep-revision")
