@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
@@ -53,9 +55,29 @@ func (e *Executor) coverLost(ctx context.Context, r command.EndProcesses, wait s
 		e.cfg.Logf("executor: incarnation %s stays owing: this executor has no delegated subtree", out.Incarnation)
 		return out, nil
 	}
+	if wait.Evidence != EvidenceReaper {
+		// Only an incarnation that registered reaper evidence placed its sessions in leaves of a
+		// delegated subtree of their own. Any other instance it recorded is the cgroup that
+		// executor itself was in, shared with work no stop asked about, and that stays so even
+		// when the cgroup now sits under this executor's delegated root.
+		e.cfg.Logf("executor: incarnation %s stays owing: it registered %q evidence, so no instance it recorded is a session's own", out.Incarnation, wait.Evidence)
+		return out, nil
+	}
 	reporter, err := e.credential()
 	if err != nil {
 		return out, err
+	}
+	// A cgroup's kernel identity is unique only within one running kernel: another machine, or
+	// this one after a reboot, can give the same number to an unrelated cgroup. The instance is
+	// acted on only when the lost incarnation registered this very host and boot, which a host
+	// reference names and a pod reference does not.
+	own, err := e.cfg.Log.IncarnationPlacement(ctx, reporter.ExecutorID, reporter.Incarnation)
+	if err != nil {
+		return out, fmt.Errorf("executor: read where this incarnation registered: %w", err)
+	}
+	if !strings.HasPrefix(wait.HostRef, "host:") || wait.HostRef != own.HostRef {
+		e.cfg.Logf("executor: incarnation %s stays owing: it registered on %q, this incarnation on %q", out.Incarnation, wait.HostRef, own.HostRef)
+		return out, nil
 	}
 	head, err := e.cfg.Log.Head(ctx, r.Session)
 	if err != nil {
@@ -98,12 +120,18 @@ func recordedInstances(head sessionlog.Head, wait sessionlog.EvidenceWait) []uin
 	return out
 }
 
+// recordedInstance is the cgroup instance the log recorded for the generation wait names, 0 for
+// none. It is the identity the log checks a generation's report against.
+func recordedInstance(head sessionlog.Head, wait sessionlog.EvidenceWait) uint64 {
+	return head.Reapers[wait.Incarnation.ExecutorID+"/"+wait.Incarnation.Incarnation.String()].CgroupIDs[wait.Generation]
+}
+
 func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, reporter sessionlog.ExecutorCredential, wait sessionlog.EvidenceWait, instance uint64) error {
 	pinned, err := e.pinRecorded(instance)
 	if err != nil {
 		return err
 	}
-	defer pinned.Close()
+	defer func() { _ = pinned.Close() }()
 
 	lost, err := event.New(event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{
 		Incarnation: wait.Incarnation,
@@ -143,9 +171,13 @@ func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, re
 	if err := pinned.Kill(); err != nil {
 		return fmt.Errorf("kill instance %d: %w", instance, err)
 	}
-	// And the emptiness is read here, from the pinned descriptor, rather than assumed from the
-	// kill answering nil. The kill returns when the signals are sent, not when the processes are
-	// gone, and a held or stopped child is exactly the case that distinguishes the two.
+	// The kill returns when the signals are sent, not when the processes are gone, so the
+	// instance is given a bounded time to empty. The emptiness that counts is then read here,
+	// from the pinned descriptor under the challenge, rather than assumed from the kill or the
+	// wait: a held or stopped child is exactly the case that distinguishes the two.
+	if err := waitEmpty(ctx, pinned, emptyWithin); err != nil {
+		return fmt.Errorf("instance %d: %w", instance, err)
+	}
 	seen, err := pinned.Observe(reaper.Challenge{
 		DrainID:    drain.DrainID.String(),
 		Cutoff:     drain.Cutoff,
@@ -177,6 +209,34 @@ func (e *Executor) coverInstance(ctx context.Context, r command.EndProcesses, re
 	return nil
 }
 
+// emptyWithin bounds how long a killed instance may take to empty before the incarnation is left
+// owing. SIGKILL is delivered at once, but the exit of every process in the instance is not.
+const emptyWithin = 5 * time.Second
+
+// waitEmpty polls the pinned instance's population until it reads empty, the bound passes, or the
+// request is cancelled. It establishes nothing by itself; it only keeps a slow exit from being read
+// as a survivor.
+func waitEmpty(ctx context.Context, pinned *reaper.Instance, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		empty, err := pinned.Empty()
+		if err != nil {
+			return err
+		}
+		if empty {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("still populated %s after its group kill", within)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // scopeSessionCgroup names evidence collected by this executor about a whole session instance,
 // rather than by a reaper about its own generation's calls. The log holds it to the stricter
 // rules: a pending stop, a retirement of that exact instance, and the head that retirement kept.
@@ -186,6 +246,10 @@ const scopeSessionCgroup = "session_cgroup"
 // executor's delegated root, and pins it. The identity is the kernel's, never the path: a path
 // that looks like a session's may name a cgroup made since, and retiring or killing that would
 // end work no stop asked about.
+//
+// A recovered instance's directory is left in place once its evidence is in. An overlapping
+// request may still be working from an older reading of the log, and a directory removed under
+// it could never be pinned again, leaving an obligation nothing can discharge.
 func (e *Executor) pinRecorded(instance uint64) (*reaper.Instance, error) {
 	entries, err := os.ReadDir(e.cfg.CgroupRoot)
 	if err != nil {

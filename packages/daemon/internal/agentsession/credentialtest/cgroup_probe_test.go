@@ -13,6 +13,7 @@ func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 // It must run on a disposable runner's isolated test Docker: WithCgroups grants
 // full privilege in the container, not a security boundary against that runner.
 func TestCgroupProbe(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"cgroups", "systemd"} {
 		t.Run(name, func(t *testing.T) {
 			opts := []Option{WithCgroups()}
@@ -24,7 +25,7 @@ func TestCgroupProbe(t *testing.T) {
 					}
 					t.Skip("run the Bazel cgroup_probe_test target")
 				}
-				t.Setenv("LEGION_TEST_CREDENTIAL_IMAGE", image)
+				opts = append(opts, WithImage(image))
 				opts = append(opts, WithSystemdInit())
 			}
 			var env []string
@@ -43,7 +44,7 @@ func TestCgroupProbe(t *testing.T) {
 				Env:       "LEGION_TEST_TOOLREAP",
 				Mode:      0o755,
 			}}
-			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap", "stop", "survivor"}, files, env, opts...)
+			Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), []string{"kernel", "leaf", "swap", "stop", "survivor", "own"}, files, env, opts...)
 		})
 	}
 }

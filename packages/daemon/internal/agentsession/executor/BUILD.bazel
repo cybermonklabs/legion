@@ -98,6 +98,32 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
+# The executor's recovery of a lost incarnation needs a delegated cgroup v2 subtree, which only a
+# privileged container with a private cgroup namespace gives here (credentialtest.WithCgroups).
+# keep
+go_test(
+    name = "executor_lost_recovery_test",
+    size = "small",
+    srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestLostIncarnationRecovery"]),
+    ],
+    data = [
+        ":executor_credential_guest",
+        TOOLREAP,
+        TOOLWRAP,
+    ],
+    deadline = 60,
+    embed = ["//packages/daemon/internal/agentsession/credentialtest"],
+    env = TOOLWRAP_ENV | CREDENTIAL_ENV | {
+        "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)",
+    },
+    images = CREDENTIAL_IMAGES,
+    services = ["postgres"],
+    tags = ["requires-docker"],
+)
+
 # keep
 go_test(
     name = "executor_core_test",
@@ -107,6 +133,7 @@ go_test(
         "-test.skip",
         anchored([
             "TestToolIdentity",
+            "TestLostIncarnationRecovery",
             BURST_TEST,
         ] + RECOVERY_TESTS),
     ],

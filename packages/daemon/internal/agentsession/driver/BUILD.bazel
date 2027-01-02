@@ -46,6 +46,7 @@ go_library(
 # keep
 EXECUTOR_TESTS = [
     "TestAFailedReconcileIsTriedAgainAtTheNextRenewal",
+    "TestAReconcileAfterAFailedRunEndsTheCallWithItsKeptProof",
     "TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal",
     "TestARenewalReconcilesCallsOfARestartedExecutor",
     "TestARenewalSettlementErrorStopsTheSession",
@@ -53,6 +54,7 @@ EXECUTOR_TESTS = [
     "TestARestartAtTheSameAddressIsReconciledOnce",
     "TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor",
     "TestHungExecutorDoesNotBlockTheLoop",
+    "TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence",
 ]
 
 # keep

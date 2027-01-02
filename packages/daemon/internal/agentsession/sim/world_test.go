@@ -60,6 +60,11 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// toolwrapEOF names the directory, beside the simulated toolwrap, where the replay controls when a
+// held toolwrap reads the end of its gate. "<call>.eof" ends the gate now. "<call>.held" marks a
+// toolwrap the model holds across an executor crash: the executor's end of the gate closes as the
+// executor closes, as a crashed process's would, but the model's toolwrap reads that end only at
+// its toolwrapGateClosed, so this toolwrap waits for "<call>.eof" instead.
 const toolwrapEOF = "eof"
 
 func TestMain(m *testing.M) {
@@ -73,10 +78,11 @@ func TestMain(m *testing.M) {
 }
 
 type toolwrapStdin struct {
-	dir  string
-	line []byte
-	call string
-	data chan []byte
+	dir    string
+	line   []byte
+	call   string
+	data   chan []byte
+	closed bool
 }
 
 func (r *toolwrapStdin) Read(p []byte) (int, error) {
@@ -109,9 +115,17 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		data := r.data
+		if r.closed {
+			data = nil
+		}
 		select {
-		case b, ok := <-r.data:
+		case b, ok := <-data:
 			if !ok {
+				if r.dir != "" && r.marked("held") {
+					r.closed = true
+					continue
+				}
 				return 0, io.EOF
 			}
 			return copy(p, b), nil
@@ -119,11 +133,16 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 			if r.dir == "" {
 				continue
 			}
-			if _, err := os.Stat(filepath.Join(r.dir, strings.TrimSuffix(r.call, "?")+".eof")); err == nil {
+			if r.marked("eof") {
 				return 0, io.EOF
 			}
 		}
 	}
+}
+
+func (r *toolwrapStdin) marked(kind string) bool {
+	_, err := os.Stat(filepath.Join(r.dir, strings.TrimSuffix(r.call, "?")+"."+kind))
+	return err == nil
 }
 
 var errCrash = errors.New("sim: the process that made this call died")
@@ -411,6 +430,27 @@ func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.
 	return seqs, nil
 }
 
+// EndNotStarted is the fenced door for a not_started result, held like AppendResult: under
+// "result/<call>" before it commits and under "forget/<call>" after.
+func (l *execLog) EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error) {
+	call := callOf(result)
+	if key := "result/" + call; l.held(key) {
+		if err := l.gate.wait(ctx, key); err != nil {
+			return 0, false, err
+		}
+	}
+	seq, inserted, err := l.log.EndNotStarted(ctx, sid, reporter, epoch, dir, attempt, result)
+	if err != nil {
+		return 0, false, err
+	}
+	if key := "forget/" + call; l.held(key) {
+		if err := l.gate.wait(ctx, key); err != nil {
+			return 0, false, err
+		}
+	}
+	return seq, inserted, nil
+}
+
 // FullChunks counts the call's chunks of size bytes that the log holds, as the log itself does: a
 // follower that starts again after the executor restarts reads on after them.
 func (l *execLog) FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error) {
@@ -423,6 +463,10 @@ func (l *execLog) Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, err
 
 func (l *execLog) CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error) {
 	return l.log.CanStopToolSession(ctx, sid, epoch)
+}
+
+func (l *execLog) IncarnationPlacement(ctx context.Context, executorID string, incarnation uuid.UUID) (sessionlog.Placement, error) {
+	return l.log.IncarnationPlacement(ctx, executorID, incarnation)
 }
 
 // The four launch-ticket calls go straight to the executor's own login. They carry no hold of
@@ -590,22 +634,31 @@ func reaperBinary(t *testing.T) string {
 func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
+	// The delegated subtree a hosted guest is given. Empty, the executor names its own cgroup by
+	// the kernel's ID as a shared scope, holds no descriptor to it, and EndProcesses refuses with
+	// ErrSharedCgroup, which is right for a host where that cgroup holds everything else too: a
+	// stop schedule cannot complete there.
+	root := os.Getenv("LEGION_TEST_CGROUP_ROOT")
 	ex, err := executor.New(executor.Config{
 		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
-		// The delegated subtree a hosted guest is given. Empty, the executor names its own cgroup
-		// by the kernel's ID as a shared scope, holds no descriptor to it, and EndProcesses refuses
-		// with ErrSharedCgroup, which is right for a host where that cgroup holds everything else
-		// too: a stop schedule cannot complete there.
-		CgroupRoot: os.Getenv("LEGION_TEST_CGROUP_ROOT"), TrustReadOnlyUnmapped: true,
+		CgroupRoot: root, TrustReadOnlyUnmapped: true,
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	// The registration says what this executor can give, as a deployed one's does: group evidence
+	// only with a delegated subtree. A replacement decides by it whether an earlier incarnation's
+	// cgroup was a session's own, so claiming reaper evidence for a shared scope would let a
+	// restart treat the shared cgroup as a session's.
+	evidence, reasons := executor.EvidenceReaper, []string(nil)
+	if root == "" {
+		evidence, reasons = executor.EvidenceFenceOnly, []string{"the simulation has no delegated cgroup v2 subtree"}
+	}
 	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Registration{
 		Executor: sessionlog.Executor{ID: executorID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
-		HostRef:  "host:sim:boot", Evidence: "reaper", RecordDirID: uuid.New(),
+		HostRef:  "host:sim:boot", Evidence: evidence, EvidenceReasons: reasons, RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		_ = ex.Close()

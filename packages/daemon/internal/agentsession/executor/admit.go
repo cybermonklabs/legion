@@ -137,11 +137,20 @@ func (e *Executor) sessionState(session uuid.UUID) *sessionState {
 // credential is this executor's current registration, which the log authenticates on every
 // admission. It is not valid before BindRegistration.
 func (e *Executor) credential() (sessionlog.ExecutorCredential, error) {
-	incarnation, err := uuid.Parse(e.incarnation)
+	bound := e.incarnationID()
+	incarnation, err := uuid.Parse(bound)
 	if err != nil || incarnation == uuid.Nil {
-		return sessionlog.ExecutorCredential{}, fmt.Errorf("executor: this process has no registry incarnation: %q", e.incarnation)
+		return sessionlog.ExecutorCredential{}, fmt.Errorf("executor: this process has no registry incarnation: %q", bound)
 	}
 	return sessionlog.ExecutorCredential{ExecutorID: e.cfg.ID, Incarnation: incarnation, Token: e.cfg.Token}, nil
+}
+
+// incarnationID is the registry incarnation BindRegistration installed, or "" before it. Work that
+// New starts in the background reads it, so it is read under incarnationMu.
+func (e *Executor) incarnationID() string {
+	e.incarnationMu.Lock()
+	defer e.incarnationMu.Unlock()
+	return e.incarnation
 }
 
 // openGeneration makes sure this session has an open reaper generation on this incarnation, and
@@ -164,13 +173,13 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	if err != nil {
 		return nil, err
 	}
-	instance, cgroupID, scope, err := e.pinInstance(session)
-	if err != nil {
-		return nil, err
-	}
 	// Generation numbering is the log's rule, not ours: the first on an incarnation is 1 and each
 	// later one is the next consecutive. We never guess a higher number to get past a refusal.
 	const first = int64(1)
+	instance, cgroupID, scope, err := e.pinInstance(session, reporter.Incarnation, first)
+	if err != nil {
+		return nil, err
+	}
 	launch := launchScope{
 		session: session, incarnation: reporter.Incarnation, generation: first,
 		kind: "reaper", instance: cgroupID,
@@ -207,7 +216,7 @@ func (e *Executor) openGeneration(ctx context.Context, s *sessionState, session 
 	// the cgroup this executor itself sits in: the reaper must not make call leaves under it,
 	// and must never treat it as a group to end. Such an executor launches without leaves, which
 	// is exactly the weaker evidence it registered as fence_only.
-	cmd, launcher, err := e.startReaper(session, first, cgroupID, delegatedPath(instance, scope))
+	cmd, launcher, err := e.startReaper(session, reporter.Incarnation, first, cgroupID, delegatedPath(instance, scope))
 	if err != nil {
 		if abortErr := e.cfg.Log.AbortLaunchTicket(ctx, session, reporter, request.AttemptID, request.LauncherID, "the reaper did not start"); abortErr != nil {
 			e.cfg.Logf("executor: abort the unstarted reaper's right: %v", abortErr)
@@ -253,9 +262,10 @@ func forkerOf(child reaper.Child) sessionlog.Forker {
 // returns the ticket's launcher, so the caller can close the right against what became of it.
 //
 // Nothing forks before this returns: the reservation is checked against the stop, hold, ancestor
-// and fence rules, and the right is consumed exactly once, recording the identity of the process
-// that will do the forking so a later reconciliation can prove that exact process is gone.
-func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int64, call string, gen *generation) (uuid.UUID, uuid.UUID, error) {
+// and fence rules and against the session's workspace directory, which must be dir, and the
+// right is consumed exactly once, recording the identity of the process that will do the forking
+// so a later reconciliation can prove that exact process is gone.
+func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int64, call, dir string, gen *generation) (uuid.UUID, uuid.UUID, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
@@ -266,12 +276,13 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 	}
 	attempt, launcher := scope.attempt(), scope.launcher()
 	request := sessionlog.LaunchRequest{
-		AttemptID:  attempt,
-		LaunchKind: "call",
-		CallID:     call,
-		Generation: gen.number,
-		CgroupID:   gen.cgroupID,
-		LauncherID: launcher,
+		AttemptID:    attempt,
+		LaunchKind:   "call",
+		CallID:       call,
+		Generation:   gen.number,
+		CgroupID:     gen.cgroupID,
+		LauncherID:   launcher,
+		WorkspaceDir: dir,
 	}
 	if _, err := e.cfg.Log.ReserveToolAttempt(ctx, session, reporter, epoch, request); err != nil {
 		if errors.Is(err, sessionlog.ErrStaleGeneration) {
@@ -284,13 +295,14 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 	// the process the record would then be describing.
 	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, gen.forker)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, err
+		// The attempt stands reserved, so the caller names it in whatever it writes for the call.
+		return attempt, launcher, err
 	}
 	if !granted {
 		// The reservation stands and the right is gone, so a fork for this attempt already
 		// happened: this call was started. A stop or a seal refuses the reservation above
 		// instead, and a replaced reporter cannot reach here with a current credential.
-		return uuid.Nil, uuid.Nil, fmt.Errorf("%w: the fork right for %s was already taken", sessionlog.ErrStarted, call)
+		return attempt, launcher, fmt.Errorf("%w: the fork right for %s was already taken", sessionlog.ErrStarted, call)
 	}
 	return attempt, launcher, nil
 }

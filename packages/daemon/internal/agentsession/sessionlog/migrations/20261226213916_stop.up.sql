@@ -825,7 +825,28 @@ declare
     prior_raw bytea;
     prior_batch_length integer;
     holder text;
+    door_owner name;
 begin
+    -- Go reads a tool_result's keys ignoring case, where this log reads status and call_id by
+    -- their exact keys. A body that spells either another way is refused, so both readers agree on
+    -- what the result says and which call it ends. chr(383), the long s, folds to s in Go.
+    if event_kind = 'tool_result' and jsonb_typeof(event_body) = 'object' then
+        if exists (select 1 from jsonb_object_keys(event_body) k where k not in ('status', 'call_id')
+            and lower(translate(k, chr(383), 's')) in ('status', 'call_id')) then
+            raise sqlstate 'P1001' using message = 'a tool_result names its status and its call only as status and call_id';
+        end if;
+    end if;
+    -- A not_started result closes a call the live lease holder may still run, so it is written only
+    -- through agentsession_end_not_started, which runs as its owner and calls this function. Any
+    -- other caller runs this function as itself and is refused here, before a result already in
+    -- the log could answer it as a repeat. events_guard_not_started refuses a plain insert.
+    if event_kind = 'tool_result' and event_body ->> 'status' = 'not_started' then
+        select pg_get_userbyid(proowner) into door_owner from pg_proc
+        where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
+        if current_user is distinct from door_owner then
+            raise sqlstate 'P1001' using message = 'a not_started result is written only through agentsession_end_not_started';
+        end if;
+    end if;
     if event_kind = 'model_reply' and coalesce(event_body ->> 'attempt_id', '') <> '' then
         select kind, seq, body, raw, batch_length into prior_kind, prior_seq, prior_body, prior_raw, prior_batch_length
         from public.events where session_id = sid and kind in ('model_reply', 'model_charge')
@@ -1162,7 +1183,7 @@ grant select on public.launch_tickets, public.stop_drains
 
 create function public.agentsession_reserve_tool_attempt(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_epoch bigint, p_attempt uuid,
-    p_kind text, p_call text, p_generation bigint, p_cgroup bigint, p_launcher uuid
+    p_kind text, p_call text, p_generation bigint, p_cgroup bigint, p_launcher uuid, p_dir text
 ) returns bigint language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     head bigint;
@@ -1188,6 +1209,14 @@ begin
     into head, live, workdir from public.sessions where id = p_sid for no key update;
     if not found then
         raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    -- A call runs only in the directory the session's workspace holds now. A Run that names any
+    -- other is refused before anything is reserved: no right of the call is then taken under a
+    -- directory where the fenced not_started door could never close it, and nothing forks there.
+    -- An exact retry of a reserved attempt is checked the same way, since the directory is not
+    -- part of the attempt's identity.
+    if p_kind = 'call' and (workdir = '' or p_dir is distinct from workdir) then
+        raise sqlstate 'P1027' using message = 'the workspace changed before the tool could start';
     end if;
     select coalesce(max(e.seq), 0) into workclaim from public.events e
         where e.session_id = p_sid and e.kind = 'workspace_set';
@@ -1226,6 +1255,14 @@ begin
             and (body ->> 'turn')::integer = planned_turn) then
             raise sqlstate 'P1005' using message = format('call %s of turn %s', p_call, planned_turn);
         end if;
+        -- A call has one unresolved attempt at a time. An earlier attempt that is still open, or
+        -- that became a child which neither started nor ended, may yet open its gate, so a new
+        -- attempt under another epoch, generation or incarnation waits until that one is settled.
+        if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
+            and t.launch_kind = 'call' and t.call_id = p_call
+            and (t.state <> 'closed' or t.closed_reason = 'handoff')) then
+            raise sqlstate 'P1026' using message = format('an earlier attempt of call %s is not resolved', p_call);
+        end if;
     end if;
     payload := json_strip_nulls(json_build_object(
         'attempt_id', p_attempt, 'executor_id', p_id, 'incarnation', p_reporter,
@@ -1249,8 +1286,8 @@ begin
     return head + 1;
 end
 $$;
-revoke execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid) from public;
-grant execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid) to agentsession_executor;
+revoke execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid, text) from public;
+grant execute on function public.agentsession_reserve_tool_attempt(uuid, text, uuid, text, bigint, uuid, text, text, bigint, bigint, uuid, text) to agentsession_executor;
 
 create function public.agentsession_consume_launch_ticket(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_attempt uuid, p_launcher uuid,
@@ -1521,6 +1558,153 @@ $$;
 revoke execute on function public.agentsession_revoke_launch_tickets(uuid, bigint) from public;
 grant execute on function public.agentsession_revoke_launch_tickets(uuid, bigint)
     to agentsession_gateway, agentsession_driver;
+
+-- The executor's not_started result, fenced. A result saying a tool never ran closes the call, so
+-- it is written on the session lock that lease changes, starts and results also take, only by the
+-- executor the call is placed on, in its workspace, and only while no attempt of the call but the
+-- one named can still start. A call that did start takes one only for the attempt its recorded
+-- start names: the results of a started call belong to that start, and need no lease.
+--
+-- For a call that never started, the live lease decides, except for an attempt whose right became
+-- a child: consumed, or handed off to that child. Without an attempt, the result answers a refusal
+-- made before anything was reserved; with a right never consumed, a refusal made before the fork.
+-- Either is written only under the live lease, because the live holder may still run the call.
+-- A consumed right's attempt comes with the executor's proof, read from toolwrap's own record once
+-- toolwrap had ended, that its gate stayed shut. No other attempt of the call can start while that
+-- right is open, so the live holder cannot run the call past it; its not_started, which a follower
+-- may write after a restart and under no lease, is the call's end whoever holds the lease.
+--
+-- The attempt is this executor's attempt of the call, reserved under the reporter's incarnation or
+-- an earlier incarnation of the same executor on the same host, whose records the reporter read;
+-- that proof needs no reaper evidence, so a fence-only executor's restart gives it too. A right
+-- never consumed is closed in the same transaction, as no_fork: nothing forked under it, and the
+-- close keeps anything from forking after the result. closed_for names the incarnation whose
+-- obligations that close may discharge. A consumed right is left consumed, whichever incarnation
+-- took it: its attempt became a child, and the gate proof is the executor's reading of toolwrap's
+-- record file, not the reaper's account of that child. Such a right is closed only by the
+-- reaper-backed abort or a handoff; until then its incarnation owes evidence, and only a fence
+-- ends that. A call that already has a result answers that result and writes nothing, but still
+-- closes a reserved right it is told of, which needs no lease, since nothing forked under it.
+create function public.agentsession_end_not_started(
+    p_sid uuid, p_id text, p_reporter uuid, p_token text, p_epoch bigint, p_call text, p_dir text,
+    p_attempt uuid, p_launcher uuid, p_proof text, p_body jsonb, p_raw bytea, p_row_epoch bigint
+) returns table(seq bigint, inserted boolean, closed_for uuid) language plpgsql security definer
+set search_path = public, pg_temp as $$
+declare
+    head bigint;
+    live boolean;
+    claimed jsonb;
+    placement text;
+    started boolean;
+    start_attempt text;
+    result_seq bigint;
+    held public.launch_tickets%rowtype;
+    closing uuid;
+begin
+    if coalesce(p_call, '') = '' or p_body ->> 'call_id' is distinct from p_call
+        or p_body ->> 'status' is distinct from 'not_started'
+        or (p_attempt is null) <> (p_launcher is null)
+        or (p_attempt is not null and coalesce(p_proof, '') = '') then
+        raise sqlstate 'P1001' using message = 'a not_started result names its call, and an attempt carries its proof';
+    end if;
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_reporter) then
+        raise sqlstate 'P1007' using message = 'executor credential is not current';
+    end if;
+    select s.head_seq, s.lease_epoch = p_epoch and s.lease_expires_at > clock_timestamp(), s.workspace
+    into head, live, claimed from public.sessions s where s.id = p_sid for no key update;
+    if not found then
+        raise sqlstate 'P1012' using message = 'no such session';
+    end if;
+    select max(case when e.kind = 'tool_planned' then coalesce(e.body ->> 'placement', '') end),
+           coalesce(bool_or(e.kind = 'tool_started'), false),
+           max(e.body ->> 'attempt_id') filter (where e.kind = 'tool_started' and e.author = 'executor'),
+           max(e.seq) filter (where e.kind = 'tool_result')
+    into placement, started, start_attempt, result_seq
+    from public.events e where e.session_id = p_sid and e.call_id = p_call;
+    if coalesce(placement, '') = '' then
+        raise sqlstate 'P1002' using message = format('call %s', p_call);
+    end if;
+    if placement <> 'executor' or claimed ->> 'executor_id' is distinct from p_id
+        or claimed ->> 'dir' is distinct from p_dir then
+        raise sqlstate 'P1001' using message = format('call %s is not placed in this executor''s workspace', p_call);
+    end if;
+    if started and (p_attempt is null or start_attempt is distinct from p_attempt::text) then
+        raise sqlstate 'P1003' using message = format('call %s', p_call);
+    end if;
+    if p_attempt is not null then
+        select * into held from public.launch_tickets t where t.attempt_id = p_attempt for update;
+        if not found or held.session_id <> p_sid or held.executor_id <> p_id
+            or held.launch_kind <> 'call' or held.call_id is distinct from p_call or held.launcher_id <> p_launcher
+            or (held.incarnation <> p_reporter and not exists (
+                select 1 from public.executor_incarnations old
+                join public.executor_incarnations cur using (executor_id, host_ref)
+                where old.incarnation = held.incarnation and cur.incarnation = p_reporter
+                    and old.host_ref not like 'legacy:%')) then
+            raise sqlstate 'P1026' using message = format('the attempt is not this executor''s attempt of call %s', p_call);
+        end if;
+        if held.state = 'reserved' then
+            update public.launch_tickets set state = 'closed', closed_reason = 'no_fork', closed_detail = p_proof
+            where attempt_id = p_attempt;
+            closing := held.incarnation;
+        end if;
+    end if;
+    if result_seq is not null then
+        return query select result_seq, false, closing;
+        return;
+    end if;
+    if not started then
+        -- Every term is two-valued: a reserved right's closed_reason is NULL, and a NULL here would
+        -- let a stale lease through.
+        if live is not true and not coalesce(p_attempt is not null
+            and (held.state = 'consumed' or held.closed_reason is not distinct from 'handoff'), false) then
+            raise sqlstate 'P1007' using message = 'the lease epoch is not the session''s live lease';
+        end if;
+        if exists (select 1 from public.launch_tickets t where t.session_id = p_sid
+            and t.launch_kind = 'call' and t.call_id = p_call and t.attempt_id is distinct from p_attempt
+            and (t.state <> 'closed' or t.closed_reason = 'handoff')) then
+            raise sqlstate 'P1026' using message = format('another attempt of call %s can still start', p_call);
+        end if;
+    end if;
+    -- The row is the executor's result as the unfenced door wrote it, with the epoch the
+    -- executor gave it: the fence is the lock and the checks above, not the row's epoch.
+    perform public.agentsession_append_event_v2(p_sid, head + 1, 'tool_result', 'executor', p_row_epoch,
+        p_body, p_raw, p_call, 'agentsession');
+    return query select head + 1, true, closing;
+end
+$$;
+revoke execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) from public;
+grant execute on function public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint) to agentsession_executor;
+
+-- The same rules for a plain insert, which the driver, gateway and executor roles may make. A
+-- tool_result names its status and its call only by their exact keys, as agentsession_append_event_v2
+-- requires. Only agentsession_end_not_started writes a not_started row: it runs as its owner, and
+-- so does the append it calls, while any other insert runs as the role that makes it.
+create function public.agentsession_guard_not_started() returns trigger
+language plpgsql set search_path = pg_catalog, public as $$
+declare
+    door_owner name;
+begin
+    if jsonb_typeof(new.body) = 'object' then
+        if exists (select 1 from jsonb_object_keys(new.body) k where k not in ('status', 'call_id')
+            and lower(translate(k, chr(383), 's')) in ('status', 'call_id')) then
+            raise sqlstate 'P1001' using message = 'a tool_result names its status and its call only as status and call_id';
+        end if;
+    end if;
+    if new.body ->> 'status' is distinct from 'not_started' then
+        return new;
+    end if;
+    select pg_get_userbyid(proowner) into door_owner from pg_proc
+    where oid = 'public.agentsession_end_not_started(uuid, text, uuid, text, bigint, text, text, uuid, uuid, text, jsonb, bytea, bigint)'::regprocedure;
+    if current_user is distinct from door_owner then
+        raise sqlstate 'P1001' using message = 'a not_started result is written only through agentsession_end_not_started';
+    end if;
+    return new;
+end
+$$;
+revoke execute on function public.agentsession_guard_not_started() from public;
+create trigger events_guard_not_started before insert or update on public.events
+    for each row when (new.kind = 'tool_result')
+    execute function public.agentsession_guard_not_started();
 
 -- The cutoff this raises is derived here, never supplied, so a caller cannot clear an
 -- obligation the log still holds. It answers the sequence it covered, or 0 when work is owed.

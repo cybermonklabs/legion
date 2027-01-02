@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -547,5 +549,206 @@ func TestStopClearsOnlyItsInputs(t *testing.T) {
 	r.await(sid, "the next turn to end", turnEnded(2))
 	if !slices.Equal(start.InputSeqs, []int64{later}) || calls.Load() != 2 {
 		t.Fatalf("next turn inputs %v and %d model calls; want only %d and two calls", start.InputSeqs, calls.Load(), later)
+	}
+}
+
+// refusedNotStarted is the executor's log with every tool_started refused, as a log that briefly
+// fails refuses it, and with each not_started write refused while refuse is set or failures
+// remain, so the executor keeps the proof that the call's gate stayed shut. ended counts the
+// not_started writes the executor asked for.
+type refusedNotStarted struct {
+	executor.Log
+	refuse   atomic.Bool
+	failures atomic.Int32
+	ended    atomic.Int32
+}
+
+func (l *refusedNotStarted) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if len(evs) == 1 && evs[0].Kind == event.KindToolStarted {
+		return nil, errors.New("injected: the log refused the tool_started")
+	}
+	return l.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func (l *refusedNotStarted) EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error) {
+	l.ended.Add(1)
+	if l.refuse.Load() || l.failures.Add(-1) >= 0 {
+		return 0, false, errors.New("injected: the not_started write failed")
+	}
+	return l.Log.EndNotStarted(ctx, sid, reporter, epoch, dir, attempt, result)
+}
+
+// reopenExecutorWith replaces the rig's executor, before any registration, with one on the same
+// directory that reaches the log through log, and registers it on the rig's host.
+func (r *rig) reopenExecutorWith(log executor.Log) {
+	r.t.Helper()
+	_ = r.exec.Close()
+	r.execCfg.Log = log
+	r.openExecutor()
+	r.registerExecutor("http://127.0.0.1:1", execToken)
+}
+
+// recordLost answers every call it is asked about missing, as an executor that lost the call's
+// record would, so the driver records may_have_run for it. Everything else reaches the executor.
+type recordLost struct{ command.Commander }
+
+func (l recordLost) Reconcile(ctx context.Context, rec command.Reconcile) (command.Reconciliation, error) {
+	if len(rec.Calls) == 0 {
+		return l.Commander.Reconcile(ctx, rec)
+	}
+	return command.Reconciliation{Live: []string{}, Exited: []string{}, Missing: rec.Calls}, nil
+}
+
+// onlyToolResult answers the session's one tool_result, and fails if the session holds another or
+// a tool_started: the call's tool never ran in these cases.
+func onlyToolResult(t *testing.T, r *rig, sid uuid.UUID) (event.Event, event.ToolResult) {
+	t.Helper()
+	var results []event.Event
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			t.Fatalf("seq %d: a tool_started for a call whose tool never ran", ev.Seq)
+		case event.KindToolResult:
+			results = append(results, ev)
+		}
+	}
+	if len(results) != 1 {
+		t.Fatalf("the session holds %d tool results; want one", len(results))
+	}
+	return results[0], decode[event.ToolResult](t, results[0])
+}
+
+func runOneCall(r *rig) {
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"printf ran > ran"}`}), nil
+	}
+}
+
+// A Run whose not_started write fails answers the driver with an error that is not a refusal, so
+// the driver asks the executor where the call stands. The executor ends the call with the proof it
+// kept that the gate stayed shut, through the fenced door, and answers the call exited: the call's
+// one result is the executor's not_started, the driver adds no may_have_run, and the attempt's
+// consumed right stays consumed, since a not_started does not close a consumed right. Controls:
+// the reconcile after the failed Run is counted, and the executor asked for a second not_started
+// write after the first failed.
+func TestAReconcileAfterAFailedRunEndsTheCallWithItsKeptProof(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second, deferRegistration: true})
+	log := &refusedNotStarted{Log: r.log}
+	log.failures.Store(1)
+	r.reopenExecutorWith(log)
+	runOneCall(r)
+	counted := &countedReconcile{Commander: r.exec}
+	r.start("driver", func(c *Config) {
+		c.Executor = func(context.Context, string) (command.Commander, error) { return counted, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return counted, nil }
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+
+	ev, result := onlyToolResult(t, r, sid)
+	if result.Status != event.StatusNotStarted || ev.Author != event.AuthorExecutor {
+		t.Fatalf("the call ended %s by %s; want the executor's not_started", result.Status, ev.Author)
+	}
+	if counted.open.Load() == 0 || log.ended.Load() < 2 {
+		t.Fatalf("the driver reconciled %d times and the executor asked for %d not_started writes; want a reconcile after the failed write",
+			counted.open.Load(), log.ended.Load())
+	}
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), sid, result.CallID); !slices.Equal(rights, []string{"consumed"}) {
+		t.Fatalf("the call's rights are %v; want its consumed right still consumed", rights)
+	}
+}
+
+// The driver records may_have_run for a call its executor could not account for, which leaves the
+// attempt's consumed right open under that result, though the executor kept the proof that the
+// gate stayed shut. While that proof cannot be written, a stop stays pending with the incarnation
+// owing evidence, the right stays open, and no stop_complete is written. Once the log takes writes
+// again, the stop path's EndProcesses settles the kept proof: the driver's result stays the call's
+// one result, and the right stays consumed, since only the reaper-backed abort or a handoff
+// closes a consumed right. This rig's incarnation is fence_only, so the stop then completes at the
+// fence of the old boot, once, with the right still consumed. The log's side of a consumed right
+// under a pending stop is checked by TestAProvenNotStartedLeavesTheRightAPendingStopWaitsOn.
+func TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second, evidence: "fence_only", deferRegistration: true})
+	ctx := testwait.Context(t)
+	log := &refusedNotStarted{Log: r.log}
+	log.refuse.Store(true)
+	r.reopenExecutorWith(log)
+	incarnation := r.incarnation
+	runOneCall(r)
+	lost := recordLost{Commander: r.exec}
+	r.start("driver", func(c *Config) {
+		c.Executor = func(context.Context, string) (command.Commander, error) { return lost, nil }
+		c.CurrentExecutor = func(context.Context, string) (command.Commander, error) { return lost, nil }
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	_, result := onlyToolResult(t, r, sid)
+	if result.Status != event.StatusMayHaveRun {
+		t.Fatalf("the call ended %s; want the driver's may_have_run", result.Status)
+	}
+	rights := func() []string { return r.log.LaunchTicketsForTest(t, ctx, sid, result.CallID) }
+	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
+		t.Fatalf("the call's rights are %v; want its consumed right open under may_have_run", got)
+	}
+
+	request, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindStopRequested,
+		event.AuthorGateway, event.StopRequested{DeliveryID: "stop"}), sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+	status, err := r.log.StopStatus(ctx, sid)
+	if err != nil || len(status.Pending) != 1 || len(status.AwaitingEvidence) == 0 {
+		t.Fatalf("stop status %+v, %v; want the stop pending and an incarnation owing evidence", status, err)
+	}
+	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
+		t.Fatalf("the call's rights are %v while its proof could not be written; want the right still open", got)
+	}
+	if slices.ContainsFunc(r.events(sid), kind(event.KindStopComplete)) {
+		t.Fatal("the stop completed while the right was open and the evidence owed")
+	}
+
+	asked := log.ended.Load()
+	log.refuse.Store(false)
+	if _, err := r.exec.EndProcesses(ctx, command.EndProcesses{Session: sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
+		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a fence_only incarnation", err)
+	}
+	if log.ended.Load() <= asked {
+		t.Fatal("no not_started write was asked for once the log took writes again; the stop path did not settle the kept proof")
+	}
+	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
+		t.Fatalf("after the stop path the call's rights are %v; want its consumed right still consumed", got)
+	}
+	if _, again := onlyToolResult(t, r, sid); again.Status != event.StatusMayHaveRun {
+		t.Fatalf("the call's one result is now %s; want the driver's may_have_run to stay", again.Status)
+	}
+
+	fencer := sessionlog.OpenLoginForTest(t, ctx, r.log, r.dsn, "agentsession_executor")
+	r.registerExecutorOn("http://127.0.0.1:1", execToken, "host:"+strings.ReplaceAll(t.Name(), "/", "-")+":boot-2")
+	fence := sessionlog.Fence{ExecutorID: r.ws.ExecutorID, Incarnation: incarnation,
+		HostRef: r.hostRef, Method: "host_rebooted", Proof: execToken}
+	if fenced, sessions, err := fencer.FenceExecutor(ctx, fence); err != nil || fenced == 0 || !slices.Contains(sessions, sid) {
+		t.Fatalf("the fence after a new boot answered %d, %v, %v; want this session fenced", fenced, sessions, err)
+	}
+	r.await(sid, "the stop to complete", kind(event.KindStopComplete))
+	completions := 0
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindStopComplete {
+			completions++
+		}
+	}
+	if completions != 1 {
+		t.Fatalf("the log holds %d stop completions; want one", completions)
+	}
+	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
+		t.Fatalf("after the fence completed the stop the call's rights are %v; want its consumed right still consumed", got)
 	}
 }

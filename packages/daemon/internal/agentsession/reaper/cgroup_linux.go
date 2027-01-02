@@ -213,16 +213,19 @@ func (i *Instance) bound(c Challenge, generation, requestSeq int64) error {
 	return i.Check()
 }
 
-func (i *Instance) open(name string) (*os.File, error) {
-	fd, err := unix.Openat(int(i.dir.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, fmt.Errorf("reaper: open %s of the pinned cgroup: %w", name, err)
-	}
-	return os.NewFile(uintptr(fd), name), nil
-}
+func (i *Instance) open(name string) (*os.File, error) { return i.openIn(name, unix.O_RDONLY) }
 
-func (i *Instance) openWrite(name string) (*os.File, error) {
-	fd, err := unix.Openat(int(i.dir.Fd()), name, unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+func (i *Instance) openWrite(name string) (*os.File, error) { return i.openIn(name, unix.O_WRONLY) }
+
+// openIn opens one of the pinned cgroup's own control files through the pinned descriptor. The
+// file must be that directory's own: no symlink, nothing outside it, and no mount crossed, so a
+// file bind-mounted over cgroup.kill or cgroup.events cannot redirect a kill to another cgroup or
+// lend it another cgroup's population.
+func (i *Instance) openIn(name string, mode int) (*os.File, error) {
+	fd, err := unix.Openat2(int(i.dir.Fd()), name, &unix.OpenHow{
+		Flags:   uint64(mode | unix.O_CLOEXEC),
+		Resolve: unix.RESOLVE_NO_XDEV | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_BENEATH,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reaper: open %s of the pinned cgroup: %w", name, err)
 	}

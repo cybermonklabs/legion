@@ -390,7 +390,15 @@ func (o *output) send(chunks []event.Event, with ...event.Event) error {
 	return nil
 }
 
+// append writes results and output through the log's unfenced executor door. A not_started
+// result never goes this way: it could close a call the live lease holder may still run, so it is
+// written only through the fenced door, endRecordedNotStarted for a follower.
 func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
+	for _, ev := range evs {
+		if isNotStarted(ev) {
+			return fmt.Errorf("executor: a not_started result of session %s is written only through the fenced door: %w", sid, sessionlog.ErrWriter)
+		}
+	}
 	return e.retryAppend(sid, len(evs), func() error {
 		_, err := e.cfg.Log.AppendResult(e.ctx, sid, evs...)
 		return err
@@ -407,7 +415,8 @@ func (e *Executor) retryAppend(sid uuid.UUID, count int, appendEvents func() err
 		if e.ctx.Err() != nil {
 			return e.ctx.Err()
 		}
-		if errors.Is(err, sessionlog.ErrNoSession) || errors.Is(err, sessionlog.ErrNotPlanned) || errors.Is(err, sessionlog.ErrWriter) {
+		if errors.Is(err, sessionlog.ErrNoSession) || errors.Is(err, sessionlog.ErrNotPlanned) || errors.Is(err, sessionlog.ErrWriter) ||
+			errors.Is(err, errLeftForDriver) {
 			return err
 		}
 		e.cfg.Logf("executor: append %d events of session %s, again in %s: %v", count, sid, wait, err)
@@ -498,6 +507,28 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		return err
 	}
 	ev.Epoch = rec.Epoch
+	if status == event.StatusNotStarted {
+		// The record says the gate never opened. Only the fenced door writes that, under the
+		// newest lease this executor knows; a not_started it cannot settle is left to the driver.
+		if err := o.send(o.held); err != nil {
+			return err
+		}
+		err := o.e.endRecordedNotStarted(o.sid, o.call, rec, ev)
+		if err != nil && !errors.Is(err, errLeftForDriver) {
+			return err
+		}
+		if err != nil {
+			o.e.cfg.Logf("executor: %s/%s: %v", o.sid, o.call, err)
+		}
+		appended = err == nil
+		s := o.e.lockFollowerSession(o.sid)
+		if s == nil {
+			return o.e.ctx.Err()
+		}
+		defer s.unlock()
+		o.e.removeCall(o.sid, o.call, rec.Output)
+		return nil
+	}
 	var receipt int64
 	fileResult := rec.File && status == event.StatusOK
 	single := false
@@ -553,6 +584,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		}
 	}
 	o.e.removeCall(o.sid, o.call, rec.Output)
+	o.e.dropAttempt(o.sid, o.call)
 	return nil
 }
 
@@ -572,6 +604,7 @@ func (o *output) awaitRetained(rec *toolwrap.Record) error {
 	}
 	defer s.unlock()
 	o.e.removeCall(o.sid, o.call, rec.Output)
+	o.e.dropAttempt(o.sid, o.call)
 	return nil
 }
 

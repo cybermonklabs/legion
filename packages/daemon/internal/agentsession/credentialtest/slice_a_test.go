@@ -57,3 +57,24 @@ func TestToolIdentity(t *testing.T) {
 		Source: os.Getenv("LEGION_TEST_TOOLWRAP"), GuestPath: "/legion-toolwrap", Env: "LEGION_TEST_TOOLWRAP", Mode: 0o755,
 	}}, []string{postgres + "=" + os.Getenv(postgres)})
 }
+
+// TestLostIncarnationRecovery runs the executor's recovery of a lost incarnation against a real
+// delegated cgroup v2 subtree: the container's private cgroup namespace. Its guest kills and
+// removes only cgroups it makes itself, so WithCgroups' privilege stays inside the disposable
+// runner's test Docker.
+func TestLostIncarnationRecovery(t *testing.T) {
+	t.Parallel()
+	leaves := []string{
+		"a_shared_prior_whose_reaper_is_gone_is_refused",
+		"a_shared_prior_whose_reaper_answers_is_refused",
+		"a_prior_of_unknown_evidence_is_refused",
+		"a_prior_from_another_host_or_boot_is_refused",
+		"a_delegated_prior_whose_reaper_answers_is_ended_through_it",
+		"a_delegated_prior_is_recovered_and_the_stop_owes_its_open_call_right",
+	}
+	Run(t, os.Getenv("LEGION_TEST_CREDENTIAL_GUEST"), leaves, []File{{
+		Source: os.Getenv("LEGION_TEST_TOOLREAP"), GuestPath: "/legion-toolreap", Env: "LEGION_TEST_TOOLREAP", Mode: 0o755,
+	}, {
+		Source: os.Getenv("LEGION_TEST_TOOLWRAP"), GuestPath: "/legion-toolwrap", Env: "LEGION_TEST_TOOLWRAP", Mode: 0o755,
+	}}, []string{postgres + "=" + os.Getenv(postgres), "LEGION_REQUIRE_CGROUP2=1"}, WithCgroups())
+}

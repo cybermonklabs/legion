@@ -94,6 +94,10 @@ type modelState struct {
 	DupLaunch                []process
 	DrainIssued              []drain
 	BadLaunch, BadDrain      bool
+	// Cancelled holds the calls whose planned turn the model cancelled (cancelled(turnOf(c))), so
+	// a replayed refusal of a Run can be held to the model's reason. Traces from pins without
+	// the variables leave it empty.
+	Cancelled map[string]bool
 }
 
 func readModel(vars modelreplay.Record) (s modelState, err error) {
@@ -160,6 +164,18 @@ func readModel(vars modelreplay.Record) (s modelState, err error) {
 	for _, v := range list(need(vars, "startList")) {
 		r := record(v)
 		s.Starts = append(s.Starts, start{Call: str(r["call"]), Epoch: num(r["epoch"])})
+	}
+	s.Cancelled = map[string]bool{}
+	if turns, ok := vars[protocolVar+"cancelledTurns"]; ok {
+		cancelled := map[int64]bool{}
+		for _, t := range set(turns) {
+			cancelled[num(t)] = true
+		}
+		for c, t := range strMap(need(vars, protocolVar+"planTurn")) {
+			if turn := num(t); turn > 0 && cancelled[turn] {
+				s.Cancelled[c] = true
+			}
+		}
 	}
 	return s, nil
 }
