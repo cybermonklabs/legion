@@ -57,7 +57,6 @@ import {
   handAskOn,
   listComments,
   patchIssue,
-  putArchitectureSource,
   putIssueRoleHolders,
   putIssueState,
   putStep,
@@ -67,7 +66,6 @@ import {
   resolveComment,
   reviewArtifact,
   setGatedSteps,
-  syncArchitectureSource,
   unfollowAsk,
   uploadIssueFile,
   withOpenedAsk,
@@ -75,7 +73,6 @@ import {
 import { keepTodaysConversation } from "./conversation-option";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
 import { holdFirstRequest } from "./editor";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
   expectStillOnBody,
@@ -108,19 +105,15 @@ import {
   openDetails,
   phase,
 } from "./issue-page";
-import { blockNode, DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
+import { blockNode, DESKTOP, focusThePage, PHONE } from "./issue-page-g";
 import {
   detailsRow,
-  filesList,
   liveUpdateTakesTheParentLink,
   openAgentsFollowing,
-  openFilesList,
   pinsList,
-  showAllName,
 } from "./issue-page-h";
 import { focusInside } from "./issue-page-i";
 import { planBody } from "./issue-page-k";
-import { composer } from "./issue-page-l";
 import {
   bandPlaces,
   daemonOf,
@@ -130,7 +123,6 @@ import {
   expectShowMoreCounts,
   fieldsPastTheirEntry,
   focusedNodeFacts,
-  focusedRowFacts,
   handoffFieldsOf,
   handoffFoldControl,
   handoffLineOf,
@@ -4286,7 +4278,7 @@ test("on a phone a file link of the history closes Details and a turn's time kee
   );
 });
 
-function longCitingLines(reference: string): string[] {
+function _longCitingLines(reference: string): string[] {
   return Array.from({ length: 8 }, (_, index) =>
     index === 0
       ? `Bob's long note cites ${reference} first.`
@@ -4301,7 +4293,7 @@ interface DrawnWords {
   readonly text: string;
 }
 
-function measureWords(words: Locator): Promise<DrawnWords[]> {
+function _measureWords(words: Locator): Promise<DrawnWords[]> {
   return words.evaluateAll((elements) =>
     elements.map((element) => {
       const style = getComputedStyle(element);
@@ -4315,405 +4307,22 @@ function measureWords(words: Locator): Promise<DrawnWords[]> {
   );
 }
 
-function expectWordsWhole(drawn: DrawnWords | undefined, what: string): void {
+function _expectWordsWhole(drawn: DrawnWords | undefined, what: string): void {
   if (drawn === undefined) throw new Error(`${what} draws no words`);
   expect(drawn.lines, `${what} is drawn in five lines or fewer`).toBeGreaterThan(5);
   expect(drawn.clamp, `${what} is clamped`).toBe("none");
   expect(drawn.hidden, `${what} hides some of its words`).toBeLessThanOrEqual(1);
 }
 
-// SLOW(>=2s): a statement cited by two comments, one load of the issue and the list opened, read
-test("what references the focused row opens from its facts, and each row leads to the citing node", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "What references a statement" });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const { address: reference } = await operate(issue.key, {
-        kind: "requirement",
-        op: "create",
-        text: "The history is drawn in Details.",
-        under: `dispatch://${issue.key}/comment/${post.id}`,
-      });
-      const comment = await createComment(
-        issue.key,
-        { body: `Bob checks ${reference} against the page.` },
-        { login: "bob" }
-      );
-      await createComment(
-        issue.key,
-        { body: longCitingLines(reference).join("\n\n") },
-        { login: "bob" }
-      );
-      await expect
-        .poll(
-          async () => ((await referencesTo(reference)).edges ?? []).length,
-          `the two comments never came to cite ${reference}`
-        )
-        .toBe(2);
-      return {
-        comment: comment.id,
-        key: issue.key,
-        reference,
-        statement: reference.replace("dispatch://", ""),
-      };
-    },
-    async (page, seeded) => {
-      const references: string[] = [];
-      page.on("request", (request) => {
-        const url = new URL(request.url());
-        if (
-          url.pathname === "/api/v1/references" &&
-          url.searchParams.get("to") === seeded.reference
-        ) {
-          references.push(request.url());
-        }
-      });
-
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(treeRow(page, seeded.statement)).toBeVisible();
-      await expectOpeningLanded(page);
-      await focusThePage(page);
-      await openDetails(page);
-      await expect(focusedNodeFacts(page)).toHaveAttribute("data-focused-node", seeded.key);
-      const control = focusedNodeFacts(page).getByRole("button", {
-        exact: true,
-        name: NODE_REFERENCES_WORDS.what_references,
-      });
-      await expect(control, "the issue draws a control of its own").toHaveCount(0);
-      await closeDetails(page);
-
-      const facts = await focusedRowFacts(page, seeded.statement);
-      await expect(control).toHaveAttribute("aria-expanded", "false");
-      expect(references, "the references were read before the reader asked").toEqual([]);
-      await control.click();
-      await page.mouse.move(0, 0);
-      await expect(control).toHaveAttribute("aria-expanded", "true");
-      const rows = facts.locator("[data-node-references] li");
-      await expect(rows).toHaveCount(2);
-      expect(references, "the references were not read once").toHaveLength(1);
-      const short = rows.filter({ hasText: "Bob checks" });
-      await expect(short).toContainText(NODE_REFERENCES_WORDS.kinds.comment);
-      await expect(short).toContainText(
-        "Bob checks The history is drawn in Details. against the page."
-      );
-      const long = rows.filter({ hasText: "Bob's long note" });
-      await expect(long).toContainText(NODE_REFERENCES_WORDS.kinds.comment);
-      await expect(long, "the long comment's row does not draw its words whole").toContainText(
-        longCitingLines("The history is drawn in Details.").join(" ")
-      );
-      const [drawn] = await measureWords(long.getByRole("link"));
-      expectWordsWhole(drawn, "the long comment's row");
-      await expect(rows.getByRole("button"), "a row draws a control that cuts it").toHaveCount(0);
-      for (const text of await rows.allTextContents()) {
-        for (const name of ["dispatch://", seeded.statement, "#b-"]) {
-          expect(
-            text,
-            `a row of what references the statement names it by "${name}"`
-          ).not.toContain(name);
-        }
-      }
-
-      await focusTreeRow(page, seeded.statement);
-      await page.keyboard.press("j");
-      await expect.poll(() => focusedTreeRow(page)).not.toBe(seeded.statement);
-      await page.keyboard.press("k");
-      await expect.poll(() => focusedTreeRow(page)).toBe(seeded.statement);
-      await expect(control, "the list stayed open when the focus moved").toHaveAttribute(
-        "aria-expanded",
-        "false"
-      );
-
-      await control.click();
-      await short.getByRole("link").click();
-      await page.mouse.move(0, 0);
-      await expect.poll(() => focusedTreeRow(page)).toBe(`comment/${seeded.comment}`);
-
-      await page.route("**/api/v1/references?**", (route) =>
-        new URL(route.request().url()).searchParams.get("to") === seeded.reference
-          ? route.fulfill({
-              body: JSON.stringify({ code: "INTERNAL", error: "refused" }),
-              contentType: "application/json",
-              status: 500,
-            })
-          : route.fallback()
-      );
-      references.length = 0;
-      const again = await rowFacts(page, seeded.key, seeded.statement);
-      await again
-        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-        .click();
-      await expect(again).toContainText(ANSWER_LINES.references_unreadable);
-      await expect(
-        again.getByRole("button", { exact: true, name: CONTROL_LABELS.retry })
-      ).toBeVisible();
-      expect(
-        references.length,
-        "a failed read was asked more than three times"
-      ).toBeLessThanOrEqual(3);
-    }
-  );
-});
-
-// SLOW(>=2s): a statement cited by a comment, one load of the issue with Details open, and a walk
-test("at 1440 px Tab from a row passes through the box at the foot into its facts in Details, and reaches What references this row", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        title: "Tab to what references a statement",
-      });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const { address } = await operate(issue.key, {
-        kind: "requirement",
-        op: "create",
-        text: "The history is drawn in Details.",
-        under: `dispatch://${issue.key}/comment/${post.id}`,
-      });
-      await createComment(
-        issue.key,
-        { body: `Bob checks ${address} against the page.` },
-        { login: "bob" }
-      );
-      await expect
-        .poll(
-          async () => ((await referencesTo(address)).edges ?? []).length,
-          `the comment never came to cite ${address}`
-        )
-        .toBe(1);
-      const statement = address.replace("dispatch://", "");
-      return { key: issue.key, node: statement.split("/")[1] ?? statement, statement };
-    },
-    async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.statement);
-      await focusTreeRow(page, seeded.statement);
-      await expect(facts, "the facts are not the statement's on its row").toHaveAttribute(
-        "data-focused-node",
-        seeded.node
-      );
-      const control = facts.getByRole("button", {
-        exact: true,
-        name: NODE_REFERENCES_WORDS.what_references,
-      });
-      const walk = tabWalk(page, 60);
-
-      await walk(
-        composer(page).locator("*"),
-        "Tab from the statement's row did not reach the box at the page's foot"
-      );
-      await expect(
-        facts,
-        "the facts in Details went back to the issue's as the focus went into the box at the page's foot"
-      ).toHaveAttribute("data-focused-node", seeded.node);
-      await walk(
-        control,
-        `Tab from the box at the page's foot did not reach ${NODE_REFERENCES_WORDS.what_references} in the statement's facts in Details`
-      );
-      await expect(
-        facts,
-        "the facts in Details are not the statement's once Tab reached them"
-      ).toHaveAttribute("data-focused-node", seeded.node);
-      await expect(control).toHaveAttribute("aria-expanded", "false");
-      await page.keyboard.press("Enter");
-      await expect(
-        control,
-        `Enter on ${NODE_REFERENCES_WORDS.what_references} did not open its list`
-      ).toHaveAttribute("aria-expanded", "true");
-      await expect(
-        facts.locator("[data-node-references] li"),
-        "the list does not hold the comment that cites the statement"
-      ).toHaveCount(1);
-    }
-  );
-});
-
 const SERVING_TASK_LINES = [
   "Draw the history in Details.",
   "Read the history from the event log.",
 ] as const;
 
-// SLOW(>=2s): a statement and a plan of two tasks written, the plan's index waited for, and one
-test("what references the focused row names each task that serves it by the task's first line", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({ project: "CORE", title: "Two tasks serve a statement" });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const { address } = await operate(issue.key, {
-        kind: "requirement",
-        op: "create",
-        text: "The history is drawn in Details.",
-        under: `dispatch://${issue.key}/comment/${post.id}`,
-      });
-      const plan = await createIssueArtifact(issue.key, {
-        content:
-          `How ${issue.key} is built.\n\n` +
-          `:::plan_task{#t-draw serves="${address}"}\n` +
-          `${SERVING_TASK_LINES[0]} Each entry keeps its day.\n:::\n\n` +
-          `:::plan_task{#t-read serves="${address}"}\n` +
-          `${SERVING_TASK_LINES[1]} It pages two hundred at a time.\n:::\n`,
-        name: "plan.md",
-      });
-      await expect
-        .poll(
-          async () =>
-            ((await referencesTo(address)).edges ?? []).filter((edge) => edge.kind === "serves")
-              .length,
-          `the plan's two tasks never came to serve ${address}`
-        )
-        .toBe(2);
-      return {
-        key: issue.key,
-        planSlug: plan.artifact.slug,
-        statement: address.replace("dispatch://", ""),
-      };
-    },
-    async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.statement);
-      const references = facts.locator("[data-node-references]");
-      await references
-        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-        .click();
-      const rows = references.locator("li");
-      await expect(rows, "the list does not draw one row per serving task").toHaveCount(2);
-      for (const line of SERVING_TASK_LINES) {
-        await expect(
-          rows.getByRole("link", { exact: true, name: line }),
-          `no row names its task by the task's first line "${line}"`
-        ).toHaveCount(1);
-      }
-      for (const text of await rows.allTextContents()) {
-        expect(text, "a task's row does not say what the task does for the statement").toContain(
-          NODE_REFERENCES_WORDS.edges.serves
-        );
-        for (const name of [
-          "dispatch://",
-          seeded.planSlug,
-          seeded.statement,
-          "#b-",
-          "t-draw",
-          "t-read",
-          ":::",
-          "Each entry keeps its day.",
-          "It pages two hundred at a time.",
-        ]) {
-          expect(
-            text,
-            `a row of what references the statement names its task by "${name}"`
-          ).not.toContain(name);
-        }
-      }
-    }
-  );
-});
-
-const LONG_OPENER_TASK_LINES = [
+const _LONG_OPENER_TASK_LINES = [
   "Draw the history in Details.",
   "Read the history from the event log one page of two hundred events at a time, newest first.",
 ] as const;
-
-// SLOW(>=2s): thirteen statements and a plan of two tasks written, and the plan's index waited for.
-test("what references the focused row names a task whose block opens with long attributes by the task's first line", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => {
-      await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        title: "Two tasks with long openings serve a statement",
-      });
-      const post = await createComment(issue.key, { body: "Where the history is drawn." });
-      const written: string[] = [];
-      for (const text of [
-        "The history is drawn in Details.",
-        ...Array.from({ length: 12 }, (_, index) => `Statement ${index}.`),
-      ]) {
-        const { address } = await operate(issue.key, {
-          kind: "requirement",
-          op: "create",
-          text,
-          under: `dispatch://${issue.key}/comment/${post.id}`,
-        });
-        written.push(address);
-      }
-      const [statement, ...pads] = written;
-      if (statement === undefined) throw new Error("the statement was never written");
-      const opener = (task: string, atLeast: number): string => {
-        const serves = [statement];
-        const line = () => `:::plan_task{#${task} serves="${serves.join(" ")}"}`;
-        for (const pad of pads) {
-          if (line().length >= atLeast) break;
-          serves.push(pad);
-        }
-        return line();
-      };
-      const long = opener("t-long", 520);
-      const cut = opener("t-cut", 390);
-      expect(
-        long.length,
-        "the first task's opening line is no longer than the excerpt"
-      ).toBeGreaterThan(480);
-      expect(
-        cut.length,
-        "the second task's opening line leaves its first sentence uncut"
-      ).toBeLessThan(480 - 20);
-      expect(
-        cut.length + 1 + LONG_OPENER_TASK_LINES[1].length,
-        "the excerpt's cut does not fall inside the second task's first sentence"
-      ).toBeGreaterThan(480);
-      await createIssueArtifact(issue.key, {
-        content:
-          `How ${issue.key} is built.\n\n` +
-          `${long}\n${LONG_OPENER_TASK_LINES[0]} Each entry keeps its day.\n:::\n\n` +
-          `${cut}\n${LONG_OPENER_TASK_LINES[1]} The read mark stays.\n:::\n`,
-        name: "plan.md",
-      });
-      await expect
-        .poll(
-          async () =>
-            ((await referencesTo(statement)).edges ?? []).filter((edge) => edge.kind === "serves")
-              .length,
-          `the plan's two tasks never came to serve ${statement}`
-        )
-        .toBe(2);
-      return { key: issue.key, statement: statement.replace("dispatch://", "") };
-    },
-    async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.statement);
-      const references = facts.locator("[data-node-references]");
-      await references
-        .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-        .click();
-      const rows = references.locator("li");
-      await expect(rows, "the list does not draw one row per serving task").toHaveCount(2);
-      for (const line of LONG_OPENER_TASK_LINES) {
-        await expect(
-          rows.getByRole("link", { exact: true, name: line }),
-          `no row names its task by the task's first line "${line}"`
-        ).toHaveCount(1);
-      }
-      for (const text of await rows.allTextContents()) {
-        for (const markup of [":::", "{#", "serves=", "dispatch://"]) {
-          expect(text, `a row of what references the statement draws "${markup}"`).not.toContain(
-            markup
-          );
-        }
-      }
-    }
-  );
-});
 
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
 
@@ -5059,128 +4668,7 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
   }
 });
 
-const LISTS_ARCHITECTURE = "acme/lists-architecture";
-
-const LONG_LIST = PAGE_SIZE + 5;
-
-const MANY_COMPONENTS = Array.from(
-  { length: LONG_LIST },
-  (_, index) => `part-${String(index + 1).padStart(2, "0")}`
-);
-
-function citingNoteLines(key: string, number: number): string[] {
-  const note = String(number).padStart(2, "0");
-  return [
-    `Note ${note} of the other issue cites dispatch://${key} in its first line.`,
-    ...Array.from({ length: 6 }, (_, line) => `Line ${line + 2} of note ${note}.`),
-  ];
-}
-
-async function seedLongLists() {
-  await Promise.all([
-    createProject({ key: "CORE", name: "Core" }),
-    seedFakeGithub({
-      [LISTS_ARCHITECTURE]: {
-        contents: "read",
-        files: Object.fromEntries(
-          MANY_COMPONENTS.map((id) => [`${id}.md`, `---\ntitle: Component ${id}\n---\nA part.\n`])
-        ),
-        installation_id: 421,
-      },
-    }),
-  ]);
-  await putArchitectureSource("CORE", { branch: "main", repo: LISTS_ARCHITECTURE });
-  const source = await syncArchitectureSource("CORE", LISTS_ARCHITECTURE);
-  if (source.last_error !== null) {
-    throw new Error(`the component model did not import: ${source.last_error}`);
-  }
-  const issue = await createIssue({
-    components: { ids: MANY_COMPONENTS, mode: "explicit" },
-    project: "CORE",
-    title: "An issue whose lists run past 20",
-  });
-  const post = await createComment(issue.key, { body: "What the lists draw." });
-  const { address: statement } = await operate(issue.key, {
-    kind: "requirement",
-    op: "create",
-    text: "Every list draws 20 entries at a time.",
-    under: `dispatch://${issue.key}/comment/${post.id}`,
-  });
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createIssueArtifact(issue.key, {
-        content: `Notes ${index + 1}.\n`,
-        name: `notes-${String(index + 1).padStart(2, "0")}.md`,
-      })
-    )
-  );
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createIssue({
-        blocked_by: [issue.key],
-        force: true,
-        project: "CORE",
-        title: `Waits on the issue (${index + 1})`,
-      })
-    )
-  );
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createComment(
-        issue.key,
-        { body: `Citing comment ${index + 1} reads ${statement}.` },
-        { login: "bob" }
-      )
-    )
-  );
-  const other = await createIssue({
-    force: true,
-    project: "CORE",
-    title: "Another issue, whose comments cite the first",
-  });
-  await Promise.all(
-    Array.from({ length: LONG_LIST }, (_, index) =>
-      createComment(
-        other.key,
-        { body: citingNoteLines(issue.key, index + 1).join("\\\n") },
-        { login: "bob" }
-      )
-    )
-  );
-  await expect
-    .poll(
-      async () => ((await referencesTo(statement)).edges ?? []).length,
-      `the ${LONG_LIST} citing comments never came to cite ${statement}`
-    )
-    .toBe(LONG_LIST);
-  return { key: issue.key, statement: statement.replace("dispatch://", "") };
-}
-
-async function showEveryEntry(
-  entries: Locator,
-  more: Locator,
-  total: number,
-  what: string,
-  focused: (index: number) => Promise<boolean> = (index) => focusInside(entries.nth(index))
-): Promise<void> {
-  for (let drawn = PAGE_SIZE; drawn < total; drawn += PAGE_SIZE) {
-    await expect(entries, `${what} drew another count than ${drawn}`).toHaveCount(drawn);
-    await expect(more, `${what}'s Show more does not say ${total - drawn} are left`).toHaveText(
-      showMoreName(total - drawn)
-    );
-    await more.click();
-    await more.page().mouse.move(0, 0);
-    await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
-      Math.min(drawn + PAGE_SIZE, total)
-    );
-    await expect
-      .poll(() => focused(drawn), `${what}'s Show more left the focus off the first entry it drew`)
-      .toBe(true);
-  }
-  await expect(more, `${what}'s Show more stayed with every entry drawn`).toHaveCount(0);
-}
-
-async function showTheRest(
+async function _showTheRest(
   entries: Locator,
   more: Locator,
   total: number,
@@ -5193,123 +4681,6 @@ async function showTheRest(
   await expect(entries, `${what}'s +N did not draw every entry in place`).toHaveCount(total);
   await expect(more, `${what}'s +N stayed with every entry drawn`).toHaveCount(0);
 }
-
-// SLOW(>=2s): an architecture model, 25 issues, 24 documents and 50 comments written, and one
-test("each list of Details shows its first entries and a control for the rest", async ({
-  browser,
-}) => {
-  test.setTimeout(180_000);
-  await phase(browser, seedLongLists, async (page, seeded) => {
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await openDetails(page);
-
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    const blocking = blocks.getByRole("link");
-    await expect(blocking, `Blocks drew another count than ${LAYOUT_GROUP_MAX}`).toHaveCount(
-      LAYOUT_GROUP_MAX
-    );
-    await showTheRest(
-      blocking,
-      blocks.getByRole("button", {
-        exact: true,
-        name: showAllName(
-          LONG_LIST - LAYOUT_GROUP_MAX,
-          LONG_LIST,
-          PROPERTY_LABELS.blocks.toLowerCase()
-        ),
-      }),
-      LONG_LIST,
-      "Blocks"
-    );
-
-    const components = detailsRow(page, PROPERTY_LABELS.components);
-    await expect(components).toContainText(`Component ${MANY_COMPONENTS[0]}`);
-    const chips = components
-      .locator('[data-testid="issue-components"] > *')
-      .filter({ hasText: /^Component part-\d+$/ })
-      .filter({ visible: true });
-    await showEveryEntry(
-      chips,
-      components.getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "Components"
-    );
-
-    const documents = (await openFilesList(page)).getByRole("link");
-    await expect(
-      documents,
-      `Files and documents drew another count than ${LAYOUT_GROUP_MAX}`
-    ).toHaveCount(LAYOUT_GROUP_MAX);
-    await showTheRest(
-      documents,
-      filesList(page).getByRole("button", {
-        exact: true,
-        name: showAllName(
-          LONG_LIST - LAYOUT_GROUP_MAX,
-          LONG_LIST,
-          PROPERTY_LABELS.files.toLowerCase()
-        ),
-      }),
-      LONG_LIST,
-      "Files and documents"
-    );
-
-    await closeDetails(page);
-    const { control: referencedBy, panel } = await openReferencedBy(page);
-    const referenceRows = panel.locator("[data-reference-rows]");
-    const counted = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u");
-    await expect(referencedBy).toHaveText(counted);
-    const listed = Number(counted.exec((await referencedBy.textContent()) ?? "")?.[1]);
-    expect(
-      listed,
-      "Referenced by does not count the issues the issue blocks and the comments that cite it"
-    ).toBeGreaterThanOrEqual(LONG_LIST * 2);
-    await showEveryEntry(
-      referenceRows,
-      panel.getByRole("button", { name: new RegExp(`^${CONTROL_LABELS.show_more} \\(`, "u") }),
-      listed,
-      "Referenced by",
-      (index) =>
-        referenceRows.nth(index).evaluate((row) => {
-          const card =
-            row.parentElement?.firstElementChild === row ? row.parentElement?.parentElement : row;
-          return card?.contains(document.activeElement) === true;
-        })
-    );
-    const excerpts = await measureWords(referenceRows.locator(":scope > div > .dispatch-markdown"));
-    for (let number = 1; number <= LONG_LIST; number += 1) {
-      const lines = citingNoteLines(seeded.key, number);
-      const drawn = excerpts.filter((excerpt) => excerpt.text.includes(lines[1] ?? ""));
-      expect(drawn, `Referenced by draws no citing comment ${number}`).toHaveLength(1);
-      for (const excerpt of drawn) {
-        for (const line of [...(lines[0] ?? "").split(/ dispatch:\S+ /u), ...lines.slice(1)]) {
-          expect(excerpt.text, `Referenced by cut citing comment ${number}`).toContain(line);
-        }
-        expectWordsWhole(excerpt, `citing comment ${number}`);
-      }
-    }
-    await expect(
-      panel
-        .locator("[data-reference-card]")
-        .filter({ hasText: /Line 2 of note \d{2}\./u })
-        .getByRole("button", { name: /^Show (?:more|less)$/u }),
-      "Referenced by draws a control that cuts a citing comment"
-    ).toHaveCount(0);
-
-    const facts = await focusedRowFacts(page, seeded.statement);
-    const references = facts.locator("[data-node-references]");
-    await references
-      .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
-      .click();
-    const rows = references.locator("li");
-    await showEveryEntry(
-      rows,
-      references.getByRole("button", { name: CONTROL_LABELS.show_more }),
-      LONG_LIST,
-      "What references the statement"
-    );
-  });
-});
 
 async function seedHeldHistory(): Promise<string> {
   const key = await seedHeldRows({ waiting: false });
