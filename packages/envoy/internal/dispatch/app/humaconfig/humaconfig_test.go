@@ -229,8 +229,8 @@ func panicOf(call func()) (said string) {
 	return ""
 }
 
+//nolint:paralleltest // it takes away the error constructor of the whole process until it ends
 func TestAnAPIWithNoErrorConstructorIsRefused(t *testing.T) {
-	t.Parallel()
 	held := constructor
 	constructor = nil
 	defer func() { constructor = held }()

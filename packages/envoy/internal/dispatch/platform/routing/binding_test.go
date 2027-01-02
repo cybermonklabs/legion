@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -100,6 +101,8 @@ func compose(t *testing.T, chain chainOf, request func(*http.Request) *Request, 
 	config := huma.DefaultConfig("routing test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil
+	// Huma hands out one map of formats to every configuration of the process.
+	config.Formats = maps.Clone(config.Formats)
 	config.Formats["application/x-other"] = huma.Format{
 		Marshal:   func(w io.Writer, _ any) error { _, err := io.WriteString(w, "other"); return err },
 		Unmarshal: json.Unmarshal,
