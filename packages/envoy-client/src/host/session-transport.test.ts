@@ -1546,6 +1546,46 @@ describe("a session whose way back to the relay no move has led", () => {
     ]);
   });
 
+  test("reads it on native once the number is saved, also where native opened before that", async () => {
+    const isOpen = Promise.withResolvers<void>();
+    const world = new World();
+    const desk = new Desk(world, {
+      async save(payload) {
+        if (payload.pathAnswer?.path === "native") await isOpen.promise;
+        world.seed(named(payload));
+      },
+    });
+    desk.path = "legacy";
+    desk.place = 2;
+    await desk.start();
+    desk.place = 1;
+    await desk.moveTo("native");
+    expect(desk.libraries).toHaveLength(1);
+    expect(told(world)).toEqual([]);
+    isOpen.resolve();
+    await world.settle();
+    expect(told(world)).toHaveLength(1);
+    await desk.transport.close();
+  });
+
+  test("reads it where only a saved list says that it was on native", async () => {
+    const saved = {
+      topics: ["alerts"],
+      leavesOut: [],
+      at: { logId: "log-a", listSeq: "5", write: "a" },
+    };
+    const world = new World(named({ list: saved }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toHaveLength(1);
+  });
+
+  test("hears nothing of a session that it replaced where it stood on the relay before", async () => {
+    const pathAnswer = { path: "relay", place: 3 } as const;
+    const world = new World(named({ pathAnswer, replaces: [earlier] }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toEqual([]);
+  });
+
   test("leaves the word to the session that replaces it, where it ends before the line shows", async () => {
     const world = await wasOnNative();
     expect(replacedChain(await world.view(), "relay")[0]?.owesNoLoss).toBeUndefined();
