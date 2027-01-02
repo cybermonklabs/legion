@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	apicontext "context"
+
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -81,7 +83,7 @@ func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTre
 	return &IssueTreeTextSource{Trees: f.Trees}
 }
 
-type IssueTreeQueryForTest = IssueTreeQuery
+type IssueTreeQueryForTest = issueops.TreeQuery
 
 var LayoutIssueMapForTest = layoutIssueMap
 

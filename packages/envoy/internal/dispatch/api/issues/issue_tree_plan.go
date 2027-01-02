@@ -1,38 +1,33 @@
 package issues
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func (s *Server) WriteIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query TreeQuery, tx store.Queryer) {
-	answer, err := s.issuePlanPage(r, source, key, query, tx)
+// IssuePlan is a page of the issue's Plan as source reads it, each task with its texts as trees where trees
+// says so.
+func (s *Server) IssuePlan(ctx context.Context, key string, source *issuetree.StoreSource, query TreeQuery, tx store.Queryer, trees bool) (displaymodel.IssueTreeRead, error) {
+	answer, err := s.issuePlanPage(ctx, source, key, query, tx, trees)
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
 		refusal := core.Errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
 		refusal.RetryAfter = core.BlockIndexOwedRetryAfter
 		err = refusal
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, err
 }
 
-func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query TreeQuery, tx store.Queryer) (displaymodel.IssueTreeRead, error) {
-	ctx := r.Context()
+func (s *Server) issuePlanPage(ctx context.Context, source *issuetree.StoreSource, key string, query TreeQuery, tx store.Queryer, trees bool) (displaymodel.IssueTreeRead, error) {
 	plan, err := source.Plan(ctx)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
@@ -67,7 +62,7 @@ func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	}
 	used := len(frame) + 1
 	var digits [20]byte
-	textSource := IssueTreeTextSource{Query: tx, Trees: texttrees.Wanted(r)}
+	textSource := IssueTreeTextSource{Query: tx, Trees: trees}
 	for i := start; i < end; i++ {
 		node := &plan.Nodes[i]
 		links := plan.Pointers[node.ID]

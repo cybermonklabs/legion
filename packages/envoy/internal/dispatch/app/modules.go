@@ -61,6 +61,7 @@ var modules = []Module{
 	{Name: "priorities", Build: priorities, Served: []string{
 		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
 	}},
+	{Name: "issues", Build: issueOperations, Served: []string{"GET /issues/{key}/tree"}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

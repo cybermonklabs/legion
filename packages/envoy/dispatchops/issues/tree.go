@@ -1,20 +1,19 @@
-package api
+package issues
 
 import (
 	"net/http"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+var Tree = routing.Declare(Operations, routing.Operation[TreeInput, TreeAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodGet,
+		Path:   "/issues/{key}/tree",
 		Description: "Read an issue's visible tree. The root is the issue's node. branch names a visible node " +
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +
 			"and each node names its visible child_count and a children_cursor where more remain. " +
@@ -66,16 +65,39 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
-		Handler:  (&server{Server: s}).getIssueTreeV2,
-		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query: apiissues.IssueTreeQuery{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
-		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
+	},
+	Policy: routing.Policy{
+		Kind:   routing.KindItem,
+		Key:    "{key}",
+		Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:  routing.SightPath,
+		Read:   routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Refusals: []apicode.Refusal{
+			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.TreeQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-		}...),
-	}
+			{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent},
+			{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema},
+			{Condition: apicode.DocumentPointerBroken, Code: apicode.InvalidMarkdown},
+		},
+	},
 })
+
+type TreeInput struct {
+	routing.Chain
+	Key string `path:"key"`
+	TreeQuery
+}
+
+// TreeQuery is what a read of the tree asks for.
+type TreeQuery struct {
+	Branch         string `query:"branch"`
+	Kind           string `query:"kind" enum:"issue"`
+	Cursor         string `query:"cursor"`
+	CommentsBefore string `query:"comments_before"`
+	View           string `query:"view" enum:"plan,conversation"`
+}
+
+type TreeAnswer struct{ Body displaymodel.IssueTreeRead }

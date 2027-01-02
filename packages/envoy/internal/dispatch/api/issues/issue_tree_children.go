@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -15,14 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TreeProjectScope(r *http.Request) string {
-	viewer, _ := core.ViewerFrom(r.Context())
+func TreeProjectScope(ctx context.Context) string {
+	viewer, _ := core.ViewerFrom(ctx)
 	return string(access.VisibilityArgument(viewer))
 }
 
@@ -60,17 +57,9 @@ func visibleTreeBlockers(ctx context.Context, q core.Queryer, blockers []string,
 	return visible, err
 }
 
-func (s *Server) WriteIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked TreeQuery) {
-	answer, err := s.issueChildBranch(r, who, key, asked)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, asked TreeQuery) (displaymodel.IssueTreeRead, error) {
-	ctx := r.Context()
+// IssueChildBranch is a page of the child issues of the branch that asked names, each with its texts as
+// trees where trees says so.
+func (s *Server) IssueChildBranch(ctx context.Context, who model.Actor, key string, asked TreeQuery, trees bool) (displaymodel.IssueTreeRead, error) {
 	branch := asked.Branch
 	if branch == "" {
 		branch = key
@@ -151,7 +140,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	used := len(frame) + 1
-	preparer := IssueTreeTextSource{Query: tx, Trees: texttrees.Wanted(r)}
+	preparer := IssueTreeTextSource{Query: tx, Trees: trees}
 	for i := range children {
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })

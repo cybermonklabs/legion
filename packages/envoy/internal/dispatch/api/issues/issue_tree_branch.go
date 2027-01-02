@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	issueops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -19,14 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
-
-type IssueTreeQuery struct {
-	Branch         string `query:"branch"`
-	Kind           string `query:"kind" enum:"issue"`
-	Cursor         string `query:"cursor"`
-	CommentsBefore string `query:"comments_before"`
-	View           string `query:"view" enum:"plan,conversation"`
-}
 
 type TreeQuery struct {
 	Branch, Kind, View, Reader string               `json:"-" dispatch:"private"`
@@ -73,7 +66,7 @@ func (c TreeCursor) MatchesBranch(branch string) bool {
 	return c.Branch == branch
 }
 
-func ParseIssueTreeQuery(query IssueTreeQuery, who model.Actor, projectScope string) (TreeQuery, error) {
+func ParseIssueTreeQuery(query issueops.TreeQuery, who model.Actor, projectScope string) (TreeQuery, error) {
 	asked := TreeQuery{Branch: query.Branch, Kind: query.Kind, View: query.View}
 	credential, _ := graphstore.ActingCredentialBytes(who)
 	identity, err := json.Marshal(credential)
