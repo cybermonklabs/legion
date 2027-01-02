@@ -1092,7 +1092,7 @@ interface PageDialog {
 
 const PAGE_DIALOGS: readonly PageDialog[] = [
   {
-    field: "Label",
+    field: "Name",
     name: "New token",
     opener: async (page) => {
       await expect(page.getByText("No agent tokens yet.")).toBeVisible();
@@ -1356,7 +1356,7 @@ for (const { by, hasTouch, press } of presses) {
       const opener = page.getByRole("button", { exact: true, name: "New token" });
       const dialog = page.getByRole("dialog", { exact: true, name: "New token" });
       await press(page, opener);
-      await expect(dialog.getByLabel("Label", { exact: true })).toBeFocused();
+      await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
       await expect(opener, "a screen reader still reads the page behind").toHaveCount(0);
       const { height } = page.viewportSize() ?? { height: 0 };
       await (hasTouch ? page.touchscreen.tap(4, height - 4) : page.mouse.click(4, height - 4));

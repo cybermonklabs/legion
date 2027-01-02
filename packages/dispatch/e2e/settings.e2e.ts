@@ -907,7 +907,7 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
   await page.goto("/settings");
   await page.getByRole("button", { name: "New token" }).click();
   const newToken = page.getByRole("dialog", { name: "New token" });
-  await newToken.getByLabel("Label", { exact: true }).fill("Scoped");
+  await newToken.getByLabel("Name", { exact: true }).fill("Scoped");
   await newToken.getByRole("button", { name: "Create token" }).click();
   await expect(newToken).toHaveCount(0);
   const editScoped = page.getByRole("button", { exact: true, name: "Edit Scoped" });

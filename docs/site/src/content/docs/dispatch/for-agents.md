@@ -70,7 +70,7 @@ On a laptop, a small computer or any other machine with no identity of its own, 
 AGENT_SECRETS_URL=<broker> dispatch login --device --person <you> --scope person
 ```
 
-This works only where the deployment serves Dispatch sign-ins: its secrets broker turns them on (`BROKER_DISPATCH_SIGNIN`), and Settings → Agent tokens then shows **Sign in a session or tool**.
+This works only where the deployment serves Dispatch sign-ins: its secrets broker turns them on (`BROKER_DISPATCH_SIGNIN`), and Settings → Agent tokens then shows **Sign in an agent or tool**.
 A broker whose `BROKER_DISPATCH_SIGNIN` is off refuses the command in its own words, "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off".
 A broker that predates sign-ins knows no such refusal, and the command prints its own sentence: "this broker serves no Dispatch sign-in: it predates them, or BROKER_DISPATCH_SIGNIN is off".
 
@@ -95,8 +95,10 @@ The person ends a sign-in in the list on the same page.
 Where neither sign-in serves the work, a person mints a personal token:
 
 1. A person signs in to Dispatch and opens **Settings → Agent tokens**.
-2. They choose **New token**, which opens a dialog: they type a label, keep or change the scopes, pick when the token expires (90 days by default; 7, 30 or 366 days, or a date), and choose **Create token**. The token is shown once; copy it then. Each personal token expires: 90 days after its mint by default, or at an `expires_at` time the mint names (after now and at most 366 days after it; otherwise `400 AGENT_TOKEN_INPUT`). A token is never extended: from its expiry on, Dispatch refuses it `401 TOKEN_EXPIRED` naming the expiry (a revoked token stays `401 TOKEN_REVOKED`), and its owner mints a new one. Every answer to a request made with a live personal token carries the `Dispatch-Token-Expires` header (RFC 3339 in UTC), and in the token's last 7 days each run of the `dispatch` command prints one warning on standard error naming the expiry and telling the agent to ask its owner for a new token.
+2. They choose **New token**, which opens a dialog: they type a name, keep or change the permissions, pick when the token expires (90 days by default; 7, 30 or 366 days, or a date), and choose **Create token**. The token is shown once; copy it then. Each personal token expires: 90 days after its mint by default, or at an `expires_at` time the mint names (after now and at most 366 days after it; otherwise `400 AGENT_TOKEN_INPUT`). A token is never extended: from its expiry on, Dispatch refuses it `401 TOKEN_EXPIRED` naming the expiry (a revoked token stays `401 TOKEN_REVOKED`), and its owner mints a new one. Every answer to a request made with a live personal token carries the `Dispatch-Token-Expires` header (RFC 3339 in UTC), and in the token's last 7 days each run of the `dispatch` command prints one warning on standard error naming the expiry and telling the agent to ask its owner for a new token.
    To change settings, tick **Change settings** in the dialog; it is not ticked by default.
+   The table shows the live tokens, and **Ended** shows the expired and revoked ones.
+   **Edit** changes what a token may do, and **Revoke** ends it once they confirm.
 3. They give it to the agent in the `dispatch` section of its `envoy.json`:
 
    ```json

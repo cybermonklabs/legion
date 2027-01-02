@@ -271,7 +271,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await page.goto("/settings");
     await page.getByRole("button", { name: "New token" }).click();
     const newToken = page.getByRole("dialog", { name: "New token" });
-    await newToken.getByLabel("Label", { exact: true }).fill("Inbox reader");
+    await newToken.getByLabel("Name", { exact: true }).fill("Inbox reader");
     await newToken.getByRole("button", { name: "Create token" }).click();
     const token = await page.getByRole("status").locator("code").first().textContent();
     if (token === null) throw new Error("Settings minted no agent token");
@@ -402,10 +402,11 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(newToken.getByLabel("Act as you (new token)")).toBeChecked();
     await expect(newToken.getByLabel("Approve and control credentials (new token)")).toBeChecked();
     await newToken.getByRole("button", { name: "Cancel" }).click();
-    const tokenScopes = page
-      .getByRole("list", { exact: true, name: "Scopes of Inbox reader" })
-      .getByRole("listitem");
-    await expect(tokenScopes).toHaveText(["Act as you", "Approve"]);
+    const permissions = page
+      .getByRole("row", { exact: true, name: "Inbox reader" })
+      .getByRole("cell")
+      .nth(2);
+    await expect(permissions).toHaveText("Act as you, Approve");
     const editToken = page.getByRole("button", { exact: true, name: "Edit Inbox reader" });
     const edit = page.getByRole("dialog", { name: "Edit Inbox reader" });
     const tokenApprove = edit.getByLabel("Approve and control credentials (Inbox reader)");
@@ -416,7 +417,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(edit.getByLabel("Act as you (Inbox reader)")).toBeChecked();
     await edit.getByRole("button", { name: "Save" }).click();
     await expect(edit).toHaveCount(0);
-    await expect(tokenScopes).toHaveText(["Act as you"]);
+    await expect(permissions).toHaveText("Act as you");
 
     const approvalBody = { expected_edited_at: null, selected: ["Approve"] };
     const refused = await withToken(
@@ -432,14 +433,14 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     expect((await getAsk(seeded.approvalAsk, { login: "alice" })).ask.state).toBe("open");
 
     await page.reload();
-    await expect(tokenScopes).toHaveText(["Act as you"]);
+    await expect(permissions).toHaveText("Act as you");
     await editToken.click();
     await expect(tokenApprove).not.toBeChecked();
     await tokenApprove.click();
     await expect(tokenApprove).toBeChecked();
     await edit.getByRole("button", { name: "Save" }).click();
     await expect(edit).toHaveCount(0);
-    await expect(tokenScopes).toHaveText(["Act as you", "Approve"]);
+    await expect(permissions).toHaveText("Act as you, Approve");
     const approvedNow = await withToken(
       `/api/v1/asks/${seeded.approvalAsk}/answer`,
       token,
