@@ -19,8 +19,18 @@ _PARTS = {
         "TestEverySendHasOneOutcome",
         "TestTheLargestMessageCanBeRead",
     ],
+    "rolescenarios_two_sets_clock_test": ["TestTheClockOfOneSetIsOff"],
+    "rolescenarios_two_sets_cut_test": [
+        "TestAClaimEndsWithTheConnectionOfItsGroup",
+        "TestAPageEndsWithTheConnectionOfItsPrivateProjects",
+    ],
     "rolescenarios_two_sets_log_test": ["TestTodaysServersStop"],
     "rolescenarios_two_sets_native_test": ["TestTheNewServersStop"],
+    "rolescenarios_two_sets_start_test": [
+        "TestALossOnTodaysServersIsNotToldOfTheNewOnes",
+        "TestAReplicaWithoutTheSecondAddressDoesNotStart",
+        "TestTwoSetsServeOneRole",
+    ],
 }
 
 go_test(
@@ -59,6 +69,7 @@ go_test(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",

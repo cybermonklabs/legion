@@ -4702,7 +4702,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
   It gives no group another side and moves no role between the two groups: only a move carries the unread mail and holds back a late write of the former side.
 
-- The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` alone says on which set a store stands.
+- The stores of the role service can stand on two sets of NATS servers that have no link, and `topology.ServersOf` says on which set a store stands.
+  `rolestore.OpenLog` and `rolestore.OpenNative` each open the stores of one set, and a test compares them with that table.
   The leases, the links, the outcomes and the role mail stand on the servers of `NATIVE_NATS_URLS`, where the agents read them.
   The servers of `NATS_URLS` hold the log, the presences, the list of private projects and both stores of the groups' records.
   No act needs one write on both sets: each act writes its records one after the other, and each of these writes can already fail alone, so a crash between the sets leaves what a repeat or the minute pass finishes.
