@@ -91,6 +91,7 @@ func TestKeptDecisionsLeaveAKeyFillThatRuns(t *testing.T) {
 			if !migrated {
 				t.Fatalf("the key fill never stood %s", moment.name)
 			}
+			migrateAbove(t, database, keptDecisionsLeavesVersion, latestVersion)
 			requireKeyFillEnded(t, database, "after the key fill of the release before")
 			requireKeysOfAgreements(t, database, "after the key fill of the release before", "PP", "PP", moment.keys)
 
