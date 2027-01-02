@@ -49,6 +49,27 @@ func TestTheCopyChoosesTheSmallestWholeMultipleAtWhichEveryKindReachesItsFloor(t
 	}
 }
 
+func TestAScrubbedCopyTakesTheSmallestMultipleAtItsFloors(t *testing.T) {
+	t.Parallel()
+	opts := copyOptions{Baselines: copyBaselines{Documents: 25000, Comments: 300000, Asks: 6000}, MaxMultiple: 9}
+	rec := &copyRecord{CopyID: "scrubbed", MultipleRule: copyMultipleRule{Rule: copyRuleNoMultiple, SourceCounts: copyTestSourceCounts()}}
+	if err := rec.requireMultiple(copyOptions{}); err == nil || !strings.Contains(err.Error(), "-multiple N") {
+		t.Errorf("a run with neither a multiple nor the baselines answered %v; want a refusal that asks for one", err)
+	}
+	if err := rec.requireMultiple(opts); err != nil {
+		t.Fatalf("a run with the three baselines: %v", err)
+	}
+	if err := rec.multiplyScrubbed(opts, copyTargetInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Multiple != 7 || rec.MultipleRule.Rule != copyRuleSmallestMultiple || rec.ScrubStartedAt == nil {
+		t.Errorf("the multiply took %d by the rule %q, scrub start %v; want 7, the smallest at the floors, and the scrub's own start", rec.Multiple, rec.MultipleRule.Rule, rec.ScrubStartedAt)
+	}
+	if err := rec.requireMultiple(opts); err != nil {
+		t.Errorf("the same run again, after it chose 7: %v", err)
+	}
+}
+
 func TestTheCopyRefusesAFloorItCannotReach(t *testing.T) {
 	t.Parallel()
 	floors := copyFloors(copyBaselines{Documents: 25000, Comments: 300000, Asks: 6000})
