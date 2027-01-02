@@ -2,6 +2,14 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
+_CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "calloutd",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+    }],
+})}
+
 go_library(
     name = "logmove",
     srcs = [
@@ -12,6 +20,7 @@ go_library(
         "hold.go",
         "move.go",
         "readers.go",
+        "stores.go",
         "world.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/logmove",
@@ -45,19 +54,22 @@ go_test(
         "scenes_live_test.go",
         "world_live_test.go",
     ],
+    data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":logmove"],
+    env = _CALLOUTD_ENV,  # keep
     shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@io_k8s_api//apps/v1:apps",
         "@io_k8s_api//core/v1:core",
@@ -88,6 +100,7 @@ go_tagged_test(
         anchored(_EACH_DEATH),
     ],
     deadline = 240,
+    shards = 3,
     tag = "natslive",
 )
 

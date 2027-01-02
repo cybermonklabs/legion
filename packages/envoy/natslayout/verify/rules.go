@@ -80,7 +80,6 @@ var (
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
-	roleMailPurge         = jsAPI + "STREAM.PURGE." + native.RoleMailboxStream
 )
 
 func reaches(pattern string, f reviewed.Family) bool {
@@ -111,6 +110,10 @@ func (j *judge) capturedFamilies(account string) []reviewed.Family {
 	}
 	j.captured[account] = out
 	return out
+}
+
+func (j *judge) movesTheLog(o occupant) bool {
+	return j.onNewServers() && o.Kind == natsgrant.KindLogMove && len(natslayout.LogMoveStores()[o.account]) > 0
 }
 
 func (j *judge) onNewServers() bool { return j.l.Step == natslayout.StepNative }
@@ -178,7 +181,7 @@ func placementAccount(j *judge) {
 func storeOccupant(j *judge) {
 	for _, o := range j.occupants() {
 		backup := j.onNewServers() && o.Kind == natslayout.KindBackup && o.User == natscred.BackupUserPrefix+natslayout.AccountWord(o.account)
-		if j.jetStream(o.account) && (o.Kind != natsgrant.KindOperator || o.User != natslayout.OperatorUser(o.account)) && !backup {
+		if j.jetStream(o.account) && ((o.Kind != natsgrant.KindOperator && !j.movesTheLog(o)) || o.User != natslayout.OperatorUser(o.account)) && !backup {
 			j.refuse(RuleStoreOccupant, o.account, occupantName(o.Occupant), "a store account holds only its operator user %s", natslayout.OperatorUser(o.account))
 		}
 	}
@@ -444,16 +447,17 @@ func clickHouseAccount(j *judge) {
 }
 
 func deleteImport(j *judge) {
+	type deletion struct{ subject, taker string }
+	deletions := []deletion{{mailboxMsgDelete, ""}, {notificationMsgDelete, ""}}
+	for n := range topology.RoleMailStreams {
+		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), natslayout.RoleAccount})
+	}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if j.firstHoldAPI(a.Name, i) {
 				continue
 			}
-			for _, d := range []struct{ subject, taker string }{
-				{mailboxMsgDelete, ""},
-				{roleMailPurge, natslayout.RoleAccount},
-				{notificationMsgDelete, ""},
-			} {
+			for _, d := range deletions {
 				if a.Name != d.taker && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d.subject, a.Name)
 				}
@@ -640,7 +644,7 @@ func (j *judge) creators(account, s string) []creator {
 		}
 	}
 	for _, o := range j.placed(account) {
-		if o.hasGrant && createsOn(o.grant, s) {
+		if o.hasGrant && !j.movesTheLog(o) && createsOn(o.grant, s) {
 			out = append(out, creator{occupantName(o.Occupant), o.grant})
 		}
 	}
@@ -688,6 +692,9 @@ func fiveTokenCreate(j *judge) {
 		return
 	}
 	for _, o := range j.occupants() {
+		if j.movesTheLog(o) {
+			continue
+		}
 		for _, allow := range o.grant.Publish {
 			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
 			if publishes(allowed, jsAPI+"CONSUMER.CREATE.*") || publishes(allowed, jsAPI+"CONSUMER.DURABLE.CREATE.>") {

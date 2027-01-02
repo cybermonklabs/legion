@@ -492,18 +492,20 @@ user and the session user are named by their inputs in the same refusals, as
 as the listener's user repeating it, as `listener "<h>": name repeats users[<index>]`, naming
 `users`, since that entry is the one to rename.
 
-Last, a hub refuses a user whose publish rules admit either stream barrier,
-`notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, which only the
-held operator publishes, or either flow-control form of the retired store `envoy_context_records`,
+Last, a hub refuses a user whose publish rules admit a stream barrier,
+`notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` or, for `<n>` from 0
+to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which only the held operator publishes, or
+either flow-control form of the retired store `envoy_context_records`,
 `$JS.FC.KV_envoy_context_records.>` and `$JS.FC._.*.KV_envoy_context_records.>`, as
-`users[1]: its publish rules admit notifications.envoy.hold.barrier, notifications.envoy.mailbox.hold.barrier, $JS.FC.KV_envoy_context_records.>, $JS.FC._.*.KV_envoy_context_records.>, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
-naming the listener's input or `sessionUser` for those two users. An allow that overlaps one of
-them passes beside an explicit deny of each it admits, judged by nats-server's own matcher: a deny
-that covers only part of a subject leaves the rest of it admitted. Every user the hub builds from a
-kind passes; a `permissions` user that publishes `>` needs all four denies (the example in
-[A NATS hub, in YAML](#a-nats-hub-in-yaml)). So every render a hub applies, and the one a refused
-reload leaves a server on, refuses all four to every static user. No hub refuses a user over the
-three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
+`users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+naming each subject that they admit, and the listener's input or `sessionUser` for those two users.
+An allow that overlaps one of them passes beside an explicit deny of each it admits, judged by
+nats-server's own matcher: a deny that covers only part of a subject leaves the rest of it admitted.
+Every user the hub builds from a kind passes; a `permissions` user that publishes `>` needs a deny of
+each (the example in [A NATS hub, in YAML](#a-nats-hub-in-yaml)), where
+`notifications.envoy.mailbox.role.*.hold.barrier` covers the barriers of role mail. So every render a
+hub applies, and the one a refused reload leaves a server on, refuses each of them to every static
+user. No hub refuses a user over the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
 (`envoy-infra barrier-read` and `step-read`).
@@ -620,7 +622,8 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
-whole, and of the logins that the auth service answers, only it and the operator can create or update
+whole, and of the logins that the auth service answers, only it, the operator and, while its entry stands,
+[the command that moves the log](#moving-the-log-to-the-new-servers) can create or update
 a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
 which it can update and not create. It can delete `ENVOY_CI_REVISIONS` and no other stream. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
@@ -642,11 +645,11 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for six stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the stream
-`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
+make them. The same holds for nine stores of the role service: the buckets `envoy_role_leases`,
+`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the streams
+`ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`. Before you set the two settings to `true`, the hub must hold every store that
 a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's six is missing later:
+service's nine is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -668,7 +671,7 @@ No program's start makes `envoy_session_consumers`, with the settings on or off:
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
 
-Nor does a program's start make the role service's six stores, and no grant in this repository holds
+Nor does a program's start make the role service's nine stores, and no grant in this repository holds
 their create, the operator's while the hold is held included. So make them with a login of your
 deployment that may, before the role service starts
 ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
@@ -687,6 +690,12 @@ Before that run, each auth service that answers the hub's sign-ins runs a releas
 An older one that answers refuses the Job, and the run fails with the refused call in its error.
 At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
 With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
+
+Without `--set native` the Job also makes `KV_envoy_transfers`, the records of the sessions' moves ([Moving a session to the native path](../../deploy/session-move.md)).
+Here too, each auth service that answers the hub's sign-ins first runs a release that declares the store.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+Each server needs room for 1,181,116,007 more bytes within its `maxFileStoreGb`: the store's limit of 1 GiB and a tenth of it.
+To make this store alone, run `envoy-infra topology apply` with `--stores KV_envoy_transfers` and without `--set`.
 
 Where the Job makes fan-out's readers of `ENVOY_NOTIFICATIONS`, it also turns on two settings of that stream, `deny_delete` and `deny_purge`.
 Nothing is to be set on the Job for that.
@@ -1392,9 +1401,22 @@ take nothing, and each sender sends again. Use it once every session is on the p
   API as `$JS.OLD.API`, in each account that gets a store, and the old servers deliver there on
   `MIRROR.<stream>`.
 - **A Service of the type `ExternalName`** whose name every program uses for the log. The command turns it.
-- **One token** that the auth service accepts for these logins: `service` and `connection-cut` on the old
-  servers, and the operator of each account on the new ones. `natsgrant.LogMoveSource` and
-  `natsgrant.LogMoveTarget` are what the command calls on each side, and a test runs it with no more.
+- **One token,** that of a Kubernetes service account which runs nothing but this command.
+  Two entries of `BROKER_NATS_SERVICES` name that account: `log-move/-/*=<account>` and `connection-cut/-/*=<account>`.
+  With the first the command may do what `natsgrant.LogMoveSource` permits on the old servers, and what `natsgrant.LogMoveTarget` permits in each account on the new ones.
+  That includes deleting the log, so add both entries for the move and take them out after it.
+  The operator's login gets none of these rights, and hears no answer to the command: these come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names.
+  The promise of [the login level](#the-login-level) does not cover this login: on the new servers it may make the reader of each program and set its place.
+  A login that is in keeps its grant until it ends, after 15 minutes at most.
+  So take no answer of `envoy-infra barrier-read` about such a call as proof until the last copy of the broker with the entry has been gone for 15 minutes, or until the command's connections have ended.
+
+  Before you add them:
+
+  - Every program that reads the list must run a release that knows `log-move`.
+    An older one refuses the whole list and does not start.
+
+  - The broker must already cut connections on this stack ([The cut of a connection](#the-cut-of-a-connection)): without `BROKER_NATS_SERVER_NAMES` it does not start with a `connection-cut` entry.
+    Take the command's entry out before you switch the cut off.
 - **In Kubernetes,** `get` and `patch` on the Deployment of the webhook listener and on that Service.
 - **Room on the new servers:** they count each store's byte limit as taken. `--max-bytes` gives a store
   another limit there.
@@ -1406,11 +1428,17 @@ take nothing, and each sender sends again. Use it once every session is on the p
    behind for good. Make `KV_envoy_dpop_proofs` last. Its messages live for 3 minutes, so its mirror can
    stop for good when the link is away for longer. `copy --again KV_envoy_dpop_proofs` makes it anew.
 2. `compare` reads both sides and compares every message, on each of the new servers.
-3. Tell whoever watches the alerts. At the switch, `dispatch-ci-intake-gap` fires once, with the reason
-   `stream_recreated`. That is expected: Dispatch takes the moved `ENVOY_CI_COPIES` for a new stream, and its
-   reader goes on where it stood. A line with another reason, or a second one, is a real gap.
+3. Tell whoever watches the alerts. Two are expected at the switch:
+   - **An alert on a gap in Dispatch's CI events** fires once. Dispatch takes the moved `ENVOY_CI_COPIES` for a
+     new stream, so it writes "messages left the stream before Dispatch read them" with the reason
+     `stream_recreated`. Its reader goes on where it stood. A line with another reason, or a second one, is a
+     real gap.
+   - **An alert on a full store** can open, since a store that is held refuses what programs send. Do not raise
+     its limit, and do not run the topology. Keep this alert from waking anybody until the switch is over, and
+     turn it on again right after.
 4. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
-   changed. It stops the webhook listener, and holds the old stores: with the limits of one message and
+   changed. It stops the webhook listener, and waits until ClickHouse has read `ENVOY_CI_EVENTS` to its end,
+   since that stream does not go over. Then it holds the old stores: with the limits of one message and
    one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
    mirrors have everything, it makes them stores of their own, sets each reader to its place, opens them,
    turns the name, starts the listener and ends the connections to the old servers for a minute.
@@ -1419,15 +1447,23 @@ take nothing, and each sender sends again. Use it once every session is on the p
 
 **When it does not go through:** before the first new store opens, each failure takes the switch back by
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
-the command says to start it again. `back` goes back by hand, until a new store has taken a message.
+the command says to start it again. `back` goes back by hand, until a new store has taken a message. Where
+one takes its first while the old stores open again, `back` ends all the same. It keeps that store, names
+the message and fails. Send the message to the old servers, unless its sender has done so, then
+run `copy --again <store>`.
 
-**When it names messages at its end:** a write can be on its way for longer than the three seconds that the
-switch waits. The old servers then store it after the switch has looked at them last, its sender has an
-answer, and no program reads it. The switch does everything else, names each such message with its store,
-number and subject, and fails. Read it from the old servers and send it to the new ones.
+**When it names messages at its end:** a write can be on its way for longer than the eleven seconds that the
+switch waits after the hold. The old servers then store it after the last look, and no program reads it
+there. No program waits longer than ten seconds for an answer, so its sender has given up by then and sends
+it again, to the new servers. Three do not send again: the MCP bridge, a listener that hands on a role's
+message (it publishes `delivery_failed`), and a command that a person runs. They lose a message in the same
+way while the stores take nothing. For all others there is nothing to do.
 
-**When the command dies,** start it again: `switch` goes on and `back` goes back. A `switch` that died on its
-own way back ends that first, and then needs a new copy. What it needs to know
+**When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
+`back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the
+command starts the same one again at once. Code 3 is the command's own word for that, and 2 is a crash. With
+code 1 nothing stands in the middle: the command refused or went back, or `back` has kept a store.
+A `switch` that died on its own way back ends that first, and then needs a new copy. What it needs to know
 stands in the stores' metadata, under `envoy_log_move`, and for the number of the listener's pods in the
 annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with
 that entry as it is, and says so. Run two of these commands never at once, and change the listener's
@@ -2237,8 +2273,9 @@ A user that needs the bare create keeps that reach.
 
 ### The stream barriers' release
 
-The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
-So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit a stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of these subjects, such as one that publishes `>`, an explicit deny of each.
+The release that lays role mail into four streams adds the barriers of role mail, so such a user whose allow covers one of those needs an explicit deny of `notifications.envoy.mailbox.role.*.hold.barrier` too.
 The upgrade:
 
 - replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
@@ -2539,7 +2576,7 @@ tailnet auth key from a secret config value. `example-hub`, `example-project`, t
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener the module's YAML example
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
-those its seven denies name: the two stream barriers and both flow-control forms of `envoy_context_records`, each of which
+those its eight denies name: the stream barriers, where one deny covers those of role mail, and both flow-control forms of `envoy_context_records`, each of which
 the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
 which `envoy-infra barrier-read --role-lease-keys` holds every static user to; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
@@ -2595,6 +2632,7 @@ resources:
               deny:
                 - "notifications.envoy.hold.barrier"
                 - "notifications.envoy.mailbox.hold.barrier"
+                - "notifications.envoy.mailbox.role.*.hold.barrier"
                 - "$JS.FC.KV_envoy_context_records.>"
                 - "$JS.FC._.*.KV_envoy_context_records.>"
                 - "$KV.envoy_role_leases.dropped.rebuilt.>"
@@ -2889,7 +2927,7 @@ A step refuses the hub's own session listener, given by `listener` or `tailnet` 
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 It refuses in the same way a static user whose publish rules admit one of the operator's three calls to the read service, `envoy.catchup.v1.report.operator`, `envoy.catchup.v1.give_again.operator` and `envoy.catchup.v1.set_place.operator`, which only the operator's login may publish on, or a subject under `envoy.catchup.v1.move_end.>`, which only the move tool's may.
-So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
+So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
 A hub that has a step already needs these denies before it takes a release that asks for them.
 A step also refuses a static user whose publish rules, less their denies, admit a call that changes what fan-out keeps or takes a message from it.
 What fan-out keeps is its two stores, `envoy_fanout` and `envoy_fanout_liveness`, and its 24 readers: `fanout-rows-<slice>` on `KV_envoy_fanout`, and `fanout-log-<slice>` and `fanout-oldlog-<slice>` on `ENVOY_NOTIFICATIONS`, with the slices 0 to 7.
@@ -2930,10 +2968,12 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
+Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
-Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+On a hub without a role service those four streams do not exist: `MAILBOXES` answers so, and a listener needs that answer.
 A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
+While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login on a store (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds that store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -3014,8 +3054,6 @@ Four accounts have stores, and no program stands in them:
 | `STORE` | `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_session_records`, `KV_envoy_role_outcomes` |
 
 Role mail stands in the four numbered streams alone.
-The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
-Do not run the role service on such servers before that right names the four.
 
 Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
 
@@ -3526,7 +3564,8 @@ So change both together.
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
 level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
-in at that level can publish on a subject of the list, except one with an exempt grant.
+in at that level can publish on a subject of the list, except one with an exempt grant, and
+[the command that moves the log](#moving-the-log-to-the-new-servers) while its entry stands.
 `packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers, unless
 [the judge's queue](#the-judges-queue) is on.

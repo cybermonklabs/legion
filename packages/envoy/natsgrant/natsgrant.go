@@ -186,6 +186,12 @@ func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -952,7 +958,7 @@ func StepDown() Permissions {
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
 	}
-	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	streams := []string{native.MailboxStream}
 	for n := range topology.RoleMailStreams {
 		streams = append(streams, n.Name())
 	}
@@ -1286,8 +1292,9 @@ var streamConfigurationCalls = []string{
 // $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
 // nats-server applies after the allow list. One exception: the two audit drills keep the delete of
 // audit/drill, a stream that cannot exist, with no deny for it, since a deny wins over an allow.
-// internal/cipher/natscallout answers every connection but the operator's and the topology
-// service's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core
+// internal/cipher/natscallout answers every connection but the operator's, the topology service's
+// and that of the login that moves the log (LogMoveSource and LogMoveTarget), which a deployment lists for the move alone,
+// through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core
 // renders every static user beside a callout through it once the hub's streamsOperatorMade input is
 // true (core.Authorization.StreamsOperatorMade), so no other client can make, change or remove a
 // stream: a create or an update carries a configuration of the caller's choosing, and a source or a

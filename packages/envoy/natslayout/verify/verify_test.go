@@ -102,6 +102,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
 			grant = natsgrant.RoleStorage()
+		case natsgrant.KindLogMove:
+			grant, _ = l.LogMove(p.User)
 		case natsgrant.KindSessionMove:
 			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
@@ -377,7 +379,8 @@ var (
 	signKeys            = "$KV.envoy_fanout.sign.*"
 	signKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"
 	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
-	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
+	notificationsPurge  = "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"
+	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"
 	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
 	firstHold           = natslayout.StepFirstHold
 	containment         = natslayout.StepContainment
@@ -397,9 +400,9 @@ func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
 		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
 		for _, grants := range []Grants{in.Grants, in.CutWriters} {
 			for occupant, grant := range grants {
-				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
-					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
-				}
+				require.False(t, publishes(grant, notificationsDelete), "%s at %s holds %s", occupantName(occupant), step, notificationsDelete)
+				mover := step == natslayout.StepNative && occupant == natslayout.Occupant{Kind: natsgrant.KindLogMove, User: natslayout.OperatorUser(natslayout.JetStreamAccount)}
+				require.Equal(t, mover, publishes(grant, notificationsPurge), "%s at %s, %s", occupantName(occupant), step, notificationsPurge)
 			}
 		}
 	}
@@ -585,9 +588,9 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, bus.MailboxHoldBarrier)
 		}, RuleRouteExclusion, bus.MailboxHoldBarrier, false},
 		{"role-mail-crossed-with-its-barrier", containment, func(t *testing.T, in *Input) {
-			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, "notifications.envoy.mailbox.role.*.*.*")
-			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.>")
-		}, RuleClassification, bus.RoleMailboxHoldBarrier, false},
+			dropServiceImport(t, &in.Layout, natslayout.RoleAccount, "notifications.envoy.mailbox.role.1.*.*.*")
+			importService(t, &in.Layout, natslayout.RoleAccount, natslayout.MailboxesAccount, "notifications.envoy.mailbox.role.1.>")
+		}, RuleClassification, "notifications.envoy.mailbox.role.1.hold.barrier", false},
 		{"map-authority-pass", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.JetStreamAccount, natslayout.ClientsAccount, "ordinary.x", natslayout.MapTo("notifications.envoy.authority.pass"))
 		}, RuleProtectedStreamImport, "notifications.envoy.authority.pass", false},
@@ -897,8 +900,8 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.>", false},
 		{"relay-of-part-of-an-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1.c1")
-		}, RuleServiceRelay, "notifications.envoy.mailbox.role.p1.r1.c1", false},
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.1.p1.r1.c1")
+		}, RuleServiceRelay, "notifications.envoy.mailbox.role.1.p1.r1.c1", false},
 		{"relay-by-a-wider-export", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.>")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.>", false},

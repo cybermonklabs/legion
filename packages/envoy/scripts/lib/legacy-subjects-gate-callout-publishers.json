@@ -19,6 +19,7 @@
     "intake-receiver": false,
     "jsread": false,
     "listener": true,
+    "log-move": false,
     "measure": false,
     "operator": true,
     "ossv-find": false,

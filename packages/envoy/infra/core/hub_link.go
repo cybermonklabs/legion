@@ -44,7 +44,7 @@ func (a Authorization) linked(l natslayout.Layout) (natslayout.Layout, error) {
 	if a.Link == nil {
 		return l, nil
 	}
-	linked, err := l.Linked(natslayout.MovedStores())
+	linked, err := l.Linked(natslayout.LogMoveStores())
 	if err != nil {
 		return natslayout.Layout{}, InputErrorf(hubLinkInput, "hubLink: %w", err)
 	}

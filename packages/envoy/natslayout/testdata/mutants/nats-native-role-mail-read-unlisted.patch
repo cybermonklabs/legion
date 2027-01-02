@@ -1,13 +1,16 @@
-# nats-native-role-mail-read-unlisted: the role service reads a stream of its mail, and the list by hand still says that the right is missing.
+# nats-native-role-mail-read-unlisted: no crossing lets the role service read the state of the first stream of its mail.
 # package: ./natslayout/
 # must fail: TestTheRoleServiceReadsItsMailAtNative
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -177,6 +177,7 @@
+@@ -174,7 +174,9 @@
+ 	n.clients()
+ 	n.right(ClientsAccount, OperatorAtNative().Publish)
+ 	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
+-	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
++	n.right(RoleAccount, slices.DeleteFunc(natsgrant.RoleStorage().Publish, func(right string) bool {
++		return right == jsAPI+"STREAM.INFO."+topology.RoleMailStream(0).Name()
++	}))
+ 	n.right(TopologyAccount, natsgrant.Topology().Publish)
+ 	n.right(StepDownAccount, AtNative(natsgrant.KindStepDown, natsgrant.StepDown()).Publish)
  	n.right(FanoutAccount, natsgrant.Fanout().Publish)
- 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
- 	n.right(DaemonAccount, natsgrant.Daemon().Publish)
-+	n.right(RoleAccount, []string{jsAPI + "STREAM.INFO." + topology.RoleMailStream(0).Name()})
- 	n.service(JetStreamAccount, DaemonAccount, jsAPI+"CONSUMER.DELETE."+bus.Stream+".*", Response{})
- 	n.right(ClickHouseAccount, natsgrant.ClickHouse().Publish)
- 	n.right(AuditDrillAccount, natsgrant.AuditDrill().Publish[:1])

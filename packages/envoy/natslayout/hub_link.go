@@ -2,11 +2,8 @@ package natslayout
 
 import (
 	"fmt"
+	"maps"
 	"slices"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -36,51 +33,33 @@ func HubLinkVariables() map[string]ConfVariable {
 // MirrorDelivery is the prefix of the subjects on which the old servers send stream to its mirror.
 func MirrorDelivery(stream string) string { return "MIRROR." + stream }
 
-// MovedStores are the stores that move from the old servers to the new ones (envoy-infra log-move).
-func MovedStores() []string {
-	return []string{
-		bus.Stream, topology.CIReceiptsStream, topology.CICopiesStream,
-		kvStream + bus.CIStateBucket, kvStream + bus.PrivateProjectsBucket, kvStream + bus.DPoPProofBucket, kvStream + bus.LegionAgentBucket,
-		kvStream + native.PresenceBucket, kvStream + native.TransfersBucket,
-	}
-}
-
-// AccountOf is the account that holds stream, and "" where the layout has none for it.
-func (l Layout) AccountOf(stream string) string {
-	for _, a := range l.StoreAccounts() {
-		if slices.Contains(a.JetStream.Streams, stream) {
-			return a.Name
-		}
-	}
-	return ""
-}
-
-// Linked is the layout with HubLinkAccount and, for each of streams, the crossings between it and the account that
-// holds the stream: the calls with which the stream's mirror makes and ends its reader on the old servers, the
+// Linked is the layout with HubLinkAccount and, for each stream of stores, the crossings between it and the account
+// that holds the stream, by which stores names it: the calls with which the stream's mirror makes and ends its reader on the old servers, the
 // mirror's answers to that reader's flow control, and what the reader delivers. Nothing else crosses.
-func (l Layout) Linked(streams []string) (Layout, error) {
+func (l Layout) Linked(stores map[string][]string) (Layout, error) {
 	linked := l
 	linked.Accounts = make([]Account, len(l.Accounts))
 	for i, a := range l.Accounts {
 		linked.Accounts[i] = a.clone()
 	}
 	link := Account{Name: HubLinkAccount, Why: "The connections of the old servers, while their stores move to these. No user sits here."}
-	for _, stream := range streams {
-		holder := l.AccountOf(stream)
+	for _, holder := range slices.Sorted(maps.Keys(stores)) {
 		i := slices.IndexFunc(linked.Accounts, func(a Account) bool { return a.Name == holder })
 		if i < 0 {
-			return Layout{}, fmt.Errorf("natslayout: %s has no account for %s, which moves to these servers", l.Step, stream)
+			return Layout{}, fmt.Errorf("natslayout: %s has no account %s, to which %v move", l.Step, holder, stores[holder])
 		}
 		to := &linked.Accounts[i]
-		for _, call := range []string{
-			OldHubAPI + ".CONSUMER.CREATE." + stream, OldHubAPI + ".CONSUMER.DELETE." + stream + ".*", jsFlow + stream + ".*.*",
-		} {
-			link.ServiceExports = append(link.ServiceExports, ServiceExport{Subject: call, To: []string{holder}})
-			to.ServiceImports = append(to.ServiceImports, ServiceImport{Subject: call, From: HubLinkAccount})
+		for _, stream := range stores[holder] {
+			for _, call := range []string{
+				OldHubAPI + ".CONSUMER.CREATE." + stream, OldHubAPI + ".CONSUMER.DELETE." + stream + ".*", jsFlow + stream + ".*.*",
+			} {
+				link.ServiceExports = append(link.ServiceExports, ServiceExport{Subject: call, To: []string{holder}})
+				to.ServiceImports = append(to.ServiceImports, ServiceImport{Subject: call, From: HubLinkAccount})
+			}
+			delivered := MirrorDelivery(stream) + ".>"
+			link.StreamExports = append(link.StreamExports, StreamExport{Subject: delivered, To: []string{holder}})
+			to.StreamImports = append(to.StreamImports, StreamImport{Subject: delivered, From: HubLinkAccount, Local: SameName()})
 		}
-		delivered := MirrorDelivery(stream) + ".>"
-		link.StreamExports = append(link.StreamExports, StreamExport{Subject: delivered, To: []string{holder}})
-		to.StreamImports = append(to.StreamImports, StreamImport{Subject: delivered, From: HubLinkAccount, Local: SameName()})
 	}
 	linked.Accounts = append(linked.Accounts, link)
 	return linked, nil

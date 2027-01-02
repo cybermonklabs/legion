@@ -160,14 +160,12 @@ func TestTheMirrorsFillThroughTheHubLink(t *testing.T) {
 	oldJS := rigJetStream(t, oldAdmin.Conn)
 
 	newHub := linkHub(t, natslayout.StepNative, &core.HubLink{Key: key})
-	layout := newHub.layout(t, nil)
 	streams := []*movedStream{
-		{stream: bus.Stream, subject: "notifications.dispatch.moved"},
-		{stream: topology.CIReceiptsStream, subject: "envoy.ci.receipts.moved"},
+		{account: natslayout.JetStreamAccount, stream: bus.Stream, subject: "notifications.dispatch.moved"},
+		{account: natslayout.StoreAccount, stream: topology.CIReceiptsStream, subject: "envoy.ci.receipts.moved"},
 	}
 	var sides []*rigStatic
 	for _, m := range streams {
-		m.account = layout.AccountOf(m.stream)
 		sides = append(sides, &rigStatic{name: "new-" + m.account, account: m.account, grant: everything})
 	}
 	newServer := startLinkServer(t, "new-hub", withStatic(t, newHub.render(t), sides...))

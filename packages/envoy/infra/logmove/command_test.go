@@ -20,17 +20,19 @@ func TestACommandThatCannotRunNamesWhatIsWrong(t *testing.T) {
 		want string
 		code int
 	}{
-		{nil, "the command is copy, compare, switch or back", 2},
-		{[]string{"move"}, "the command is copy, compare, switch or back", 2},
-		{[]string{"copy"}, "is required", 2},
-		{append([]string{"switch"}, servers...), "is required", 2},
-		{slices.Concat([]string{"switch"}, servers, deployment, []string{"--limit", "0s"}), "--limit must be above 0", 2},
-		{slices.Concat([]string{"copy"}, servers, []string{"--stores", "ENVOY_MAILBOXES"}), `"ENVOY_MAILBOXES", which is no store of the move`, 2},
-		{slices.Concat([]string{"copy"}, servers, []string{"--again", "ENVOY_MAILBOXES"}), "--again names ENVOY_MAILBOXES", 2},
-		{slices.Concat([]string{"copy"}, servers, []string{"--max-bytes", "ENVOY_CI_COPIES"}), "want <store>=<bytes>", 2},
-		{slices.Concat([]string{"compare"}, servers, []string{"--limit", "1m"}), "not defined: -limit", 2},
-		{slices.Concat([]string{"copy"}, servers, []string{"now"}), "no words after its flags", 2},
+		{nil, "the command is copy, compare, switch or back", 1},
+		{[]string{"move"}, "the command is copy, compare, switch or back", 1},
+		{[]string{"copy"}, "is required", 1},
+		{append([]string{"switch"}, servers...), "is required", 1},
+		{slices.Concat([]string{"switch"}, servers, deployment, []string{"--limit", "0s"}), "--limit must be above 0", 1},
+		{slices.Concat([]string{"copy"}, servers, []string{"--stores", "ENVOY_MAILBOXES"}), `"ENVOY_MAILBOXES", which is no store of the move`, 1},
+		{slices.Concat([]string{"copy"}, servers, []string{"--again", "ENVOY_MAILBOXES"}), "--again names ENVOY_MAILBOXES", 1},
+		{slices.Concat([]string{"copy"}, servers, []string{"--max-bytes", "ENVOY_CI_COPIES"}), "want <store>=<bytes>", 1},
+		{slices.Concat([]string{"compare"}, servers, []string{"--limit", "1m"}), "not defined: -limit", 1},
+		{slices.Concat([]string{"copy"}, servers, []string{"now"}), "no words after its flags", 1},
 		{slices.Concat([]string{"copy"}, servers, []string{"--max-bytes", "ENVOY_CI_COPIES=5"}), "--token-file", 1},
+		{slices.Concat([]string{"switch"}, servers, deployment), "--token-file", 3},
+		{slices.Concat([]string{"back"}, servers, deployment), "--token-file", 3},
 	} {
 		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
 			t.Parallel()

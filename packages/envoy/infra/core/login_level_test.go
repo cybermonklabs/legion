@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -69,6 +70,28 @@ func loginLevelHub(t *testing.T) core.Authorization {
 type levelRender struct {
 	name string
 	a    core.Authorization
+}
+
+type levelText struct {
+	render, level   string
+	judge, isQueued bool
+}
+
+var levelTexts sync.Map
+
+func (r levelRender) text(t *testing.T, level levelMarks, judge, isQueued bool) string {
+	t.Helper()
+	once, _ := levelTexts.LoadOrStore(levelText{r.name, level.name, judge, isQueued}, sync.OnceValues(func() (string, error) {
+		a := r.a
+		a.LoginLevel, a.LoginJudge = level.level, judge
+		if isQueued {
+			a = declaringQueued(a)
+		}
+		return a.Render(hubHeader)
+	}))
+	text, err := once.(func() (string, error))()
+	require.NoError(t, err)
+	return text
 }
 
 func loginLevelRenders(t *testing.T) []levelRender {
@@ -168,22 +191,13 @@ func TestLoginLevelRender(t *testing.T) {
 		for _, render := range loginLevelRenders(t) {
 			t.Run(render.name+"/"+level.name, func(t *testing.T) {
 				t.Parallel()
-				want, err := render.a.Render(hubHeader)
-				require.NoError(t, err)
+				want, text := render.text(t, loginLevels()[0], false, false), render.text(t, level, false, false)
 				if level.level != nil {
 					want = withLevelMarks(t, want, level)
+					requireSameText(t, text, render.text(t, level, false, true))
 				}
-				a := render.a
-				a.LoginLevel = level.level
-				text, err := a.Render(hubHeader)
-				require.NoError(t, err)
 				requireSameText(t, want, text)
 				requireServerReadsLevel(t, text, level)
-				if level.level != nil {
-					queued, err := declaringQueued(a).Render(hubHeader)
-					require.NoError(t, err)
-					requireSameText(t, text, queued)
-				}
 			})
 		}
 	}
@@ -196,15 +210,11 @@ func judgedLevels() []levelMarks {
 
 func TestLoginJudgeRender(t *testing.T) {
 	t.Parallel()
-	requireRendered := func(t *testing.T, want string, a core.Authorization, level levelMarks) string {
+	requireRendered := func(t *testing.T, want string, render levelRender, level levelMarks) string {
 		t.Helper()
-		a.LoginLevel, a.LoginJudge = level.level, true
-		text, err := a.Render(hubHeader)
-		require.NoError(t, err)
+		text := render.text(t, level, true, false)
 		requireSameText(t, want, text)
-		queued, err := declaringQueued(a).Render(hubHeader)
-		require.NoError(t, err)
-		requireSameText(t, text, queued)
+		requireSameText(t, text, render.text(t, level, true, true))
 
 		opts := parsedHubOptions(t, text)
 		at := slices.IndexFunc(opts.Nkeys, func(u *natsserver.NkeyUser) bool { return u.Nkey == authServiceKey })
@@ -217,7 +227,7 @@ func TestLoginJudgeRender(t *testing.T) {
 	for _, level := range judgedLevels() {
 		t.Run("golden/"+level.name, func(t *testing.T) {
 			t.Parallel()
-			text := requireRendered(t, withJudgeMarks(t, golden(t, "authorization-login-level-"+level.name+".golden"), level), loginLevelHub(t), level)
+			text := requireRendered(t, withJudgeMarks(t, golden(t, "authorization-login-level-"+level.name+".golden"), level), levelRender{"golden", loginLevelHub(t)}, level)
 			name := "authorization-login-level-" + level.name + "-judge.golden"
 			if *updateStepGoldens {
 				require.NoError(t, os.WriteFile(filepath.Join("testdata", name), []byte(text), 0o644))
@@ -227,11 +237,7 @@ func TestLoginJudgeRender(t *testing.T) {
 		for _, render := range loginLevelRenders(t) {
 			t.Run(render.name+"/"+level.name, func(t *testing.T) {
 				t.Parallel()
-				a := render.a
-				a.LoginLevel = level.level
-				without, err := a.Render(hubHeader)
-				require.NoError(t, err)
-				requireRendered(t, withJudgeMarks(t, without, level), a, level)
+				requireRendered(t, withJudgeMarks(t, render.text(t, level, false, false), level), render, level)
 			})
 		}
 	}
@@ -381,16 +387,8 @@ func TestLoginLevelOf(t *testing.T) {
 		for _, render := range loginLevelRenders(t) {
 			t.Run(render.name+"/"+level.name, func(t *testing.T) {
 				t.Parallel()
-				a := render.a
-				a.LoginLevel = level.level
-				text, err := a.Render(hubHeader)
-				require.NoError(t, err)
-				requireLevel(t, text, level)
-
-				a.LoginJudge = true
-				text, err = a.Render(hubHeader)
-				require.NoError(t, err)
-				requireLevel(t, text, level)
+				requireLevel(t, render.text(t, level, false, false), level)
+				requireLevel(t, render.text(t, level, true, false), level)
 			})
 		}
 	}
@@ -590,10 +588,7 @@ func TestLoginLevelOfACalloutInAnotherAccount(t *testing.T) {
 		}
 		t.Run(render.name, func(t *testing.T) {
 			t.Parallel()
-			a := render.a
-			a.LoginLevel = level.level
-			text, err := a.Render(hubHeader)
-			require.NoError(t, err)
+			text := render.text(t, level, false, false)
 			line := "    account: \"" + natslayout.ClientsAccount + "\"\n"
 			for _, other := range []string{"", "    account: \"STORE\"\n"} {
 				_, set, err := core.LoginLevelOf([]byte(replacedOnce(t, text, line, other)))

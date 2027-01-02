@@ -1,0 +1,14 @@
+# nats-log-move-deletes-readers-of-others: the login that moves the log may delete a reader that belongs to another program.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -413,7 +413,7 @@
+ 			return consumerReaderCalls
+ 		}
+ 	case ownerLogMove:
+-		return consumerCreate | consumerReset
++		return consumerCreate | consumerReset | consumerDelete
+ 	}
+ 	return 0
+ }

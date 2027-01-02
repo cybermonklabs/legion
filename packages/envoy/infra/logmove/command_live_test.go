@@ -21,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The command moves every store that it knows, each made as the topology declares it, with logins that may do
-// what natsgrant.LogMoveSource and natsgrant.LogMoveTarget permit and no more.
+// The command moves every store that it knows, each made as the topology declares it. It signs in through the auth
+// service with the token of one service account, which the entries log-move and connection-cut name.
 func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	h := startHubs(t)
+	h.startAuthServices(t)
 	log := bus.StreamConfig()
 	log.Replicas = 3
 	declared := map[string]nats.StreamConfig{bus.Stream: log}
@@ -78,7 +78,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	}
 
 	token := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(token, []byte(natscred.ServiceUser), 0o600))
+	require.NoError(t, os.WriteFile(token, []byte(jobToken), 0o600))
 	var health []string
 	for _, server := range h.new.Servers {
 		health = append(health, server.MonitorURL()+"/healthz")
@@ -99,7 +99,25 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	for _, word := range []string{"switch", "back"} {
 		require.ErrorContains(t, run(word, "--stores", bus.Stream), "--stores leaves out ENVOY_CI_COPIES", word)
 	}
-	for _, word := range []string{"copy", "compare", "switch", "switch", "compare"} {
+	require.NoError(t, run("copy"))
+	require.NoError(t, run("compare"))
+	events := declared[topology.CIEventsStream]
+	raw, err := json.Marshal(events)
+	require.NoError(t, err)
+	var made settings
+	require.NoError(t, json.Unmarshal(raw, &made))
+	require.NoError(t, createStream(t.Context(), h.oldAt, made))
+	for _, consumer := range consumers[topology.CIEventsStream] {
+		require.NoError(t, call(t.Context(), h.oldAt, "CONSUMER.CREATE."+events.Name+"."+consumer.Config.Durable, map[string]any{"stream_name": events.Name, "config": consumer.Config}, nil))
+	}
+	_, err = h.oldAt.Request(strings.Replace(events.Subjects[0], ">", "one", 1), []byte("an event"), askWait)
+	require.NoError(t, err)
+	require.ErrorContains(t, run("switch", "--limit", "1s"), "the switch went back: the wait passed its limit of 1s: the reader clickhouse-ci of ENVOY_CI_EVENTS stands at number 0 of 1")
+	read, err := h.oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+events.Name+"."+topology.ClickHouseCIDurable, []byte(`{"batch":1,"expires":4000000000}`), 1)
+	require.NoError(t, err)
+	require.Len(t, read, 1)
+	require.NoError(t, read[0].AckSync())
+	for _, word := range []string{"switch", "back", "copy", "switch", "switch", "compare"} {
 		require.NoError(t, run(word), word)
 	}
 	testwait.Until(t, "the programs to lose the old servers", func() (string, bool) {
@@ -110,7 +128,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	require.Equal(t, "new", service.Spec.ExternalName)
 
 	for _, name := range streams {
-		at := connect(t, h.new, nativeLayout(t).AccountOf(name), "")
+		at := connect(t, h.new, accountOf(name), "")
 		after, err := readStream(t.Context(), at, name)
 		require.NoError(t, err)
 		require.NotNil(t, after, name)

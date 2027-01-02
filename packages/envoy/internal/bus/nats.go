@@ -2469,6 +2469,22 @@ func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item co
 	return ack.Duplicate, err
 }
 
+// PublishFirstCopy stores item's first copy on subject under msgID. It refuses what FirstCopyTooLarge would,
+// also under the limit of the connection that the copy goes out on.
+func (c *Client) PublishFirstCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	if err := c.FirstCopyTooLarge(item, msgID, Keep{}); err != nil {
+		return StoredAck{}, err
+	}
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	room := int64(0)
+	if needsOriginRoom(item) {
+		room = native.OriginHeaderRoomBytes
+	}
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, nil, nil, nil, room)
+}
+
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.WriterCopy, keep.header(), keep.OriginDropped)
 }

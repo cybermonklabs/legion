@@ -11,6 +11,7 @@ go_library(
         "graph_digest.go",
         "hub_link.go",
         "layout.go",
+        "log_move.go",
         "native.go",
         "native_rights.go",
         "prepare_conf.go",
