@@ -312,7 +312,7 @@ ${rig}`);
 const daemon = `kit=/kit omp_home=/omp profile=fixture state=/state realbin=/realbin rig_path=/usr/bin
 airlock_bundle=$work/airlock-bundle.pem app_key_unsets=() session_unsets=(-u PI_SESSION_FILE)
 dispatch_broker_daemon_env=(AGENT_SECRETS_URL=http://127.0.0.1:9/fake-broker AGENT_SECRETS_MACHINE_IDENTITY=kubernetes)
-legion_path() { printf '/legion-path'; }
+legion_path() { printf '%s/bin:%s' "$1" "$2"; }
 start_kept() { printf '%s\\0' "$@"; }
 ${functions("launch_daemon")}
 launch_daemon`;
@@ -398,6 +398,19 @@ test("the pinned role fixtures launch without the inherited Oh My Pi wrapper", (
   }
   expect(argv(bash(`github_route=proxy scenario=two-merges\n${daemon}`))).not.toContain(
     "LEGION_OMP_PATH"
+  );
+});
+
+test("the pinned role fixture keeps the Git wrappers ahead of the native review Git", () => {
+  for (const scenario of ["v-own-work", "v-forward-judge"]) {
+    const args = argv(
+      bash(`github_route=proxy scenario=${scenario} review_git_dir=/usr/lib/git-core\n${daemon}`)
+    );
+    expect(args).toContain("PATH=/state/bin:/realbin:/usr/bin:/usr/lib/git-core");
+    expect(args).not.toContain("LEGION_GIT_PATH=/usr/lib/git-core/git");
+  }
+  expect(argv(bash(`github_route=proxy scenario=two-merges\n${daemon}`))).toContain(
+    "PATH=/state/bin:/realbin:/usr/bin"
   );
 });
 

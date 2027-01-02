@@ -111,6 +111,7 @@ daemon_keeper_pid=
 relay_pid=
 model_proxy_pid=
 model_proxy_url=
+review_git_dir=
 github_route=
 verdict_app_id=
 airlock_bundle="$work/airlock-bundle.pem"
@@ -760,8 +761,12 @@ start_daemon() {
 launch_daemon() {
   local -a daemon=("${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml")
   local -a omp_unsets=()
+  local daemon_path=$realbin:$rig_path
   case ${scenario:-} in
-    v-forward-judge | v-own-work) omp_unsets=(-u LEGION_OMP_PATH) ;;
+    v-forward-judge | v-own-work)
+      omp_unsets=(-u LEGION_OMP_PATH)
+      daemon_path+=${review_git_dir:+:$review_git_dir}
+      ;;
   esac
   if github_uses_airlock; then
     airlock_daemon_run "single-node acceptance runs its Legion daemon as the implement App on $repo through the airlock proxy"
@@ -770,7 +775,7 @@ launch_daemon() {
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" "${omp_unsets[@]}" -u ANTHROPIC_API_KEY \
-    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$daemon_path")" \
     "${daemon[@]}"
 }
 
@@ -880,10 +885,16 @@ role_evidence_capture() {
     done <"$dir/pr-$number-commits.txt"
   done <"$dir/pull-numbers.txt"
   project_sessions=$(realpath -e "$profile_agent/sessions") || return
-  jq -r -s --arg issue "$issue" '
-    (.[0].claims[] | select(.issue == $issue) | [.session, .sessionFile]),
-    (.[1].attempts[].launches[] | [.session, null])
-    | select((.[0] // "") | test("^[a-zA-Z0-9_-]+$"))
+  jq -r -s --arg issue "$issue" --arg scenario "$scenario" '
+    .[0].claims as $claims |
+    ((.[1].attempts[] |
+        select(if $scenario == "v-own-work" then .task == "check"
+          else .definition.role == "merger" or .definition.role == "retro" end) |
+        .launches[].session),
+      ($claims[] | select($scenario == "v-own-work" and .issue == $issue and .role == "tester") |
+        .session)) |
+    select(type == "string" and test("^[a-zA-Z0-9_-]+$")) | . as $session |
+    [$session, first($claims[] | select(.issue == $issue and .session == $session) | .sessionFile)]
     | @tsv' "$dir/claims.json" "$dir/workflow.json" | sort -u >"$dir/sessions.tsv" || return
   while IFS=$'\t' read -r session file; do
     [ ! -e "$dir/role-turns/$session.jsonl" ] || continue
@@ -1388,6 +1399,19 @@ fi
 if [ "$scenario" != relay-control ]; then
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+  case $scenario in
+    v-forward-judge | v-own-work)
+      if ! review_git=$(first_native git); then
+        git_exec_dir=$(git --exec-path) || fail "Git could not name its executable directory"
+        [[ $git_exec_dir = /* && -x $git_exec_dir/git ]] ||
+          fail "Git's executable directory does not contain an executable git: $git_exec_dir"
+        review_git=$(native_program "$git_exec_dir/git") ||
+          fail "could not find compiled Git for fixture review: $review_git"
+        review_git_dir=$git_exec_dir
+      fi
+      note "the role fixture makes compiled Git available for review at $review_git"
+      ;;
+  esac
   require_proof_human
   if [ "$scenario" = v-own-work ] &&
     { [ "$proof_human" = "$implement_app_login" ] || [ "$proof_human" = "$review_app_login" ]; }; then
