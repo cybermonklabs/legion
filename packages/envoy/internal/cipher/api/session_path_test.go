@@ -296,7 +296,7 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 	}{
 		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, `{"error":"invalid","message":"an example reason"}`},
 		{"not_operator", "not_operator", sessionpath.Changed{}, http.StatusForbidden,
-			`{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`},
+			`{"error":"not_operator","message":"\"from\": \"any\" without an \"after\" is the operator's alone"}`},
 		{"no_path", "no_path", sessionpath.Changed{Path: "none"}, http.StatusNotFound,
 			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none"}`},
 		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
@@ -433,11 +433,10 @@ func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 		"request":                  pathRestore,
 		"request at the place 0":   `{"transfer":"` + pathTransfer + `","from":"any","to":"native","place":0}`,
 		"request with no transfer": `{"transfer":"","from":"any","to":"native"}`,
-		"request for a new link":   pathNewLink,
 		"request with no after":    `{"from":"any","to":"native","after":""}`,
 	} {
 		answeredExactly(t, "the move tool's "+name, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
-			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
+			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" without an \"after\" is the operator's alone"}`)
 	}
 }
 
@@ -695,7 +694,7 @@ func pathCallsOfAStranger() map[string]pathCall {
 	calls := pathCalls()
 	calls["an invalid body"] = pathCall{http.MethodPut, pathRoute, `{"force":true}`}
 	calls["the operator's own request"] = pathCall{http.MethodPut, pathRoute, pathRestore}
-	calls["the operator's request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
+	calls["a request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
 	calls["an invalid session"] = pathCall{http.MethodGet, "/v1/nats/sessions/ses%2A/path", ""}
 	calls["an invalid query"] = pathCall{http.MethodGet, "/v1/nats/sessions", ""}
 	return calls

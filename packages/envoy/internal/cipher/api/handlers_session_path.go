@@ -244,8 +244,8 @@ type sessionPathBody struct {
 	// is there where the change is recorded as that move's.
 	Transfer *string `json:"transfer,omitempty"`
 	// The path that the caller expects: legacy or native; none, for the operator's step that stores a
-	// path where there is none; or any, for the operator's new link of the path and, without an after,
-	// for its request after a restore of the sessions' paths.
+	// path where there is none; or any, for a new link of the path and, without an after, for the
+	// operator's request after a restore of the sessions' paths.
 	From string `json:"from"`
 	// The path that the caller wants: legacy or native; legacy alone with from none, and the present
 	// path for a new link.
@@ -323,7 +323,7 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 	case sessionpath.RefusedInvalid:
 		writePathRefusal(w, http.StatusBadRequest, sessionpath.RefusedInvalid, refused.Why, refused.Changed)
 	case sessionpath.RefusedNotOperator:
-		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" is the operator's alone`, refused.Changed)
+		writePathRefusal(w, http.StatusForbidden, sessionpath.RefusedNotOperator, `"from": "any" without an "after" is the operator's alone`, refused.Changed)
 	case sessionpath.RefusedNoPath:
 		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:

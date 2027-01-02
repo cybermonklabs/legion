@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The tool that moves sessions can give a session's mail path a new link, with
+  `PUT /v1/nats/sessions/{session}/path` and `{"from": "any", "to": "<the present path>", "after": "<the
+  present link>"}`. Before, only the operator could, and the tool got `403 not_operator`. So one account
+  is enough for a session whose record of a move is damaged. Without an `after` the request stays the
+  operator's alone: it sets the path whatever is stored, after a restore.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-8537

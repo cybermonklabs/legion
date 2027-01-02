@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +36,43 @@ func TestTheMoveToolMovesASessionThereAndBackWithItsOwnToken(t *testing.T) {
 		s.moveAs(t, s.platformToken(t, pathMover), p.name, asked)
 		p.requireAdmittedOn(t, asked.To)
 	}
+}
+
+func TestTheMoveToolGivesAPathANewLinkWithItsOwnToken(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	p := s.session(t, "ses_linked")
+	p.requireAdmittedOn(t, "legacy")
+	before := s.readPath(t, s.brokers[0], p.name)
+	link, _ := before["link"].(string)
+
+	for _, refused := range []struct {
+		asked  pathAsked
+		status int
+		code   string
+	}{
+		{pathAsked{From: "any", To: "native"}, http.StatusForbidden, "not_operator"},
+		{pathAsked{From: "any", To: "native", After: link}, http.StatusConflict, "other_path"},
+	} {
+		if status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name, refused.asked); status != refused.status || answer["error"] != refused.code {
+			t.Errorf("the move tool's %+v = %d %v, want %d %s", refused.asked, status, answer, refused.status, refused.code)
+		}
+	}
+	if now := s.readPath(t, s.brokers[1], p.name); !reflect.DeepEqual(now, before) {
+		t.Errorf("after the refusals the path is %v, want %v", now, before)
+	}
+
+	present := pathAsked{From: "any", To: "legacy", After: link}
+	status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name, present)
+	before["link"] = answer["link"]
+	if now := s.readPath(t, s.brokers[1], p.name); status != http.StatusOK || answer["link"] == link || !reflect.DeepEqual(now, before) {
+		t.Fatalf("the move tool's request for a new link = %d %v, and then the path is %v, want %v", status, answer, now, before)
+	}
+	if status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, pathMover), p.name, present); status != http.StatusConflict || answer["error"] != "other_path" {
+		t.Errorf("the same request again = %d %v, want 409 other_path", status, answer)
+	}
+	p.requireAdmittedOn(t, "legacy")
 }
 
 func presented(t *testing.T, token string, key *ecdsa.PrivateKey) *http.Request {
