@@ -201,12 +201,14 @@ func TestThePlannerOffersTheSessionThatItsPersonNamesBeyondTheFirstTwoHundred(t 
 }
 
 type rosterPlan struct {
-	w       testserver.CommandWitness
-	run     going.GoingRunWithPlanForTest
-	calls   int
-	last    int
-	atParts int
-	asked   []string
+	w        testserver.CommandWitness
+	run      going.GoingRunWithPlanForTest
+	calls    int
+	last     int
+	atParts  int
+	asked    []string
+	failed   []string
+	answered []string
 }
 
 func planOnRoster(t *testing.T, sessions int, level string, picks map[string]string, faultOn string, spent int) rosterPlan {
@@ -243,7 +245,15 @@ func planOnRoster(t *testing.T, sessions int, level string, picks map[string]str
 			if asked.Questions["value:target#1"] != nil && plan.atParts == 0 {
 				plan.atParts = calls
 			}
-			plan.asked = append(plan.asked, fmt.Sprintf("%d: %s", calls, strings.Join(slices.Sorted(maps.Keys(asked.Questions)), " ")))
+			ids := slices.Sorted(maps.Keys(asked.Questions))
+			for _, question := range ids {
+				if faultOn != "" && strings.Contains(string(body), faultOn) {
+					plan.failed = append(plan.failed, fmt.Sprintf("%d %s", calls, question))
+				} else {
+					plan.answered = append(plan.answered, fmt.Sprintf("%d %s", calls, question))
+				}
+			}
+			plan.asked = append(plan.asked, fmt.Sprintf("%d: %s", calls, strings.Join(ids, " ")))
 		},
 	}, `{"body":"Check the timetable again."}`)
 	plan.run = w.Settled(t, path)
@@ -334,8 +344,19 @@ func TestALastQuestionAfterThePartsIsACallOfItsOwn(t *testing.T) {
 
 func TestAPartThatStaysFailedGivesNoChoiceOfTheOtherParts(t *testing.T) {
 	t.Parallel()
-	plan := planOnRoster(t, 1001, "standard", map[string]string{"value:target": "ses-120"}, `"ses-900":`, 0)
+	plan := planOnRoster(t, 3000, "standard", map[string]string{"value:target": "ses-120"}, `"ses-2900":`, 0)
+	call := ""
+	for _, asked := range plan.failed {
+		at, question, _ := strings.Cut(asked, " ")
+		if !strings.HasPrefix(question, "value:target#") {
+			t.Fatalf("the request that failed asked %v, want parts of the roster alone", plan.failed)
+		}
+		call = at
+	}
+	if call == "" || !slices.Contains(plan.answered, call+" path:key") || !slices.ContainsFunc(plan.answered, func(asked string) bool { return strings.HasPrefix(asked, call+" value:target#") }) {
+		t.Fatalf("the requests that failed asked %v and the answered ones %v, want a part of the roster failed beside the answered issue and other parts of its call", plan.failed, plan.answered)
+	}
 	if target := messageTarget(plan.run); target != "" || plan.last != 0 {
-		t.Errorf("with the part of ses-900 failing, the run is %s with target %q after %d last questions, want no session chosen", plan.run.State, target, plan.last)
+		t.Errorf("with the part of ses-2900 failing, the run is %s with target %q after %d last questions, want no session chosen", plan.run.State, target, plan.last)
 	}
 }
