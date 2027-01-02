@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,13 +39,21 @@ var (
 )
 
 // The variables that point TestMessageTurnRepliesAtTheOrigin at a real Dispatch instead of its
-// recording one: the base URL, a file that holds the recipient's bearer, the answer origin as JSON
-// ({"recipient","delivery","route","origin"}), and the delivery attempt (1 when unset).
+// recording one:
+//   - envDispatchURL: the base URL, the one Dispatch serves under, which each DPoP proof names.
+//   - envDispatchToken and envDispatchKeyDir: the replying session's broker token, in the token
+//     file that a session runtime keeps ({"access_token","token_type":"DPoP","expires_at",
+//     "session"}), and the directory of key.pem, the PKCS#8 P-256 key that the token is bound to.
+//     With no token file, the credential is the one that this process's own broker environment
+//     names (AGENT_SECRETS_*, answerreply.BrokerClient), as a role pod holds it.
+//   - envAnswerOrigin: the answer origin as JSON ({"recipient","delivery","route","origin"}).
+//   - envAnswerAttempt: the delivery attempt (1 when unset).
 const (
-	envDispatchURL   = "LEGION_MESSAGE_TURN_DISPATCH_URL"
-	envDispatchToken = "LEGION_MESSAGE_TURN_DISPATCH_TOKEN_FILE"
-	envAnswerOrigin  = "LEGION_MESSAGE_TURN_ANSWER_ORIGIN"
-	envAnswerAttempt = "LEGION_MESSAGE_TURN_ANSWER_ATTEMPT"
+	envDispatchURL    = "LEGION_MESSAGE_TURN_DISPATCH_URL"
+	envDispatchToken  = "LEGION_MESSAGE_TURN_DISPATCH_TOKEN_FILE"
+	envDispatchKeyDir = "LEGION_MESSAGE_TURN_DISPATCH_KEY_DIR"
+	envAnswerOrigin   = "LEGION_MESSAGE_TURN_ANSWER_ORIGIN"
+	envAnswerAttempt  = "LEGION_MESSAGE_TURN_ANSWER_ATTEMPT"
 )
 
 // gatewayClient calls an in-process gateway over its stdio transport, as Envoy's relay or the
@@ -200,104 +207,6 @@ func (t *recordingTransport) sent() []replyPost {
 	return append([]replyPost(nil), t.posts...)
 }
 
-// fakeDispatch answers keyed replies as Dispatch's reply routes do: it recomputes the key from
-// answer_recipient, answer_delivery and the route and origin that the path names, refuses a
-// mismatch, and answers a repeated key with the first post and Dispatch-Answer-Replayed.
-func fakeDispatch(t *testing.T, token string) *httptest.Server {
-	var mu sync.Mutex
-	posted := map[string]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.Header.Get("Authorization") != "Bearer "+token {
-			http.Error(w, `{"code":"REPLY_FORBIDDEN"}`, http.StatusForbidden)
-			return
-		}
-		rest, ok := strings.CutPrefix(req.URL.Path, "/api/v1/")
-		kind, rest, _ := strings.Cut(rest, "/")
-		origin, tail, _ := strings.Cut(rest, "/")
-		route := map[string]string{"messages": listenerwire.AnswerMessageReply, "comments": listenerwire.AnswerCommentReply}[kind]
-		var body answerreply.Body
-		if !ok || tail != "reply" || route == "" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Attempt < 1 {
-			http.Error(w, `{"code":"INVALID"}`, http.StatusBadRequest)
-			return
-		}
-		if body.AnswerKey != listenerwire.AnswerKey(body.AnswerRecipient, body.AnswerDelivery, route, origin) {
-			http.Error(w, `{"code":"ANSWER_KEY_MISMATCH"}`, http.StatusUnprocessableEntity)
-			return
-		}
-		mu.Lock()
-		id, replay := posted[body.AnswerKey]
-		if !replay {
-			id = "post-" + strconv.Itoa(len(posted)+1)
-			posted[body.AnswerKey] = id
-		}
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if replay {
-			w.Header().Set(answerreply.ReplayedHeader, "?1")
-			w.WriteHeader(http.StatusOK)
-		} else {
-			w.WriteHeader(http.StatusCreated)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// bearerCredential presents a bearer token. It is the recording fake's credential until the
-// fake checks a DPoP presentation.
-type bearerCredential string
-
-func (b bearerCredential) Transport(base http.RoundTripper) http.RoundTripper {
-	return roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		req = req.Clone(req.Context())
-		req.Header.Set("Authorization", "Bearer "+string(b))
-		return base.RoundTrip(req)
-	})
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
-// sessionCredential gives every session the same credential.
-type sessionCredential struct{ cred answerreply.Credential }
-
-func (s sessionCredential) DispatchCredential(context.Context, uuid.UUID) (answerreply.Credential, error) {
-	return s.cred, nil
-}
-
-// replyTarget is the Dispatch that the entry-point test replies to: a real one when the
-// LEGION_MESSAGE_TURN_* variables name it, else a recording fake.
-func replyTarget(t *testing.T) (base string, cred answerreply.Credential, origin listenerwire.AnswerOrigin, attempt int, real bool) {
-	t.Helper()
-	attempt = 1
-	if url := os.Getenv(envDispatchURL); url != "" {
-		if err := json.Unmarshal([]byte(os.Getenv(envAnswerOrigin)), &origin); err != nil || !origin.Valid() {
-			t.Fatalf("%s=%q is not a valid answer origin: %v", envAnswerOrigin, os.Getenv(envAnswerOrigin), err)
-		}
-		if text := os.Getenv(envAnswerAttempt); text != "" {
-			n, err := strconv.Atoi(text)
-			if err != nil || n < 1 {
-				t.Fatalf("%s=%q is not a delivery attempt", envAnswerAttempt, text)
-			}
-			attempt = n
-		}
-		file := os.Getenv(envDispatchToken)
-		if file == "" {
-			t.Fatalf("%s needs %s", envDispatchURL, envDispatchToken)
-		}
-		token, err := os.ReadFile(file)
-		if err != nil || strings.TrimSpace(string(token)) == "" {
-			t.Fatalf("read the Dispatch token file %s: %v", file, err)
-		}
-		return url, bearerCredential(strings.TrimSpace(string(token))), origin, attempt, true
-	}
-	const token = "recipient-token"
-	origin = listenerwire.AnswerOrigin{Recipient: "role:reviewer", Delivery: "delivery-1", Route: listenerwire.AnswerMessageReply, Origin: "msg-1"}
-	return fakeDispatch(t, token).URL, bearerCredential(token), origin, attempt, false
-}
-
 // TestMessageTurnRepliesAtTheOrigin is the successor's entry point: the relay submits a Dispatch
 // message with its answer origin, the role session's message turn replies, and the reply reaches
 // Dispatch at the origin with the original recipient's answer key. The turn calls reply twice,
@@ -306,7 +215,8 @@ func replyTarget(t *testing.T) (base string, cred answerreply.Credential, origin
 func TestMessageTurnRepliesAtTheOrigin(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("role", "You answer the messages you get.")
-	base, cred, origin, attempt, real := replyTarget(t)
+	target := newReplyTarget(t)
+	origin, attempt, real := target.origin, target.attempt, target.fake == nil
 	const answer = "The original recipient's answer."
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		switch len(req.results()) {
@@ -318,10 +228,16 @@ func TestMessageTurnRepliesAtTheOrigin(t *testing.T) {
 		return say("answered"), nil
 	}
 	transport := &recordingTransport{next: http.DefaultTransport}
-	replies := DispatchReplies{Client: answerreply.Client{BaseURL: base, HTTP: &http.Client{Transport: transport, Timeout: 30 * time.Second}},
-		Credentials: sessionCredential{cred}}
+	credentials := &sessionCredentials{}
+	replies := DispatchReplies{Client: answerreply.Client{BaseURL: target.base, HTTP: &http.Client{Transport: transport, Timeout: 30 * time.Second}},
+		Credentials: credentials}
 	d, _ := r.start("message-turns", nil, WithMessageTurns(MessageTurns{Relay: testRelay, RoleOwner: testRoleOwner, Replies: replies}))
 	sid := r.roleSession("role")
+	cred, token := target.credential(t, sid)
+	credentials.hold(sid, cred)
+	if target.fake != nil {
+		target.fake.refusesOtherPresentations(t, token, answerreply.Reply{Origin: origin, Attempt: attempt, Body: answer})
+	}
 	relay := r.caller(testRelay)
 
 	first, err := relay.submit(message(sid, origin, attempt, "Please look at this and answer."))
@@ -361,6 +277,11 @@ func TestMessageTurnRepliesAtTheOrigin(t *testing.T) {
 	}
 	if posts[1].status != http.StatusOK || !posts[1].replayed {
 		t.Fatalf("Dispatch answered the retry %d replayed=%t; want 200 with %s", posts[1].status, posts[1].replayed, answerreply.ReplayedHeader)
+	}
+	if target.fake != nil {
+		if sessions := target.fake.answeredSessions(); len(sessions) != 2 || sessions[0] != sid.String() || sessions[1] != sid.String() {
+			t.Fatalf("Dispatch answered the replies under the credentials of sessions %v; want both under the replying session %s", sessions, sid)
+		}
 	}
 
 	again, err := relay.submit(message(sid, origin, attempt+1, "Please look at this and answer."))

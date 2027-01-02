@@ -199,6 +199,7 @@ go_test(
         "memory_test.go",
         "message_turn_test.go",
         "quarantine_test.go",
+        "reply_target_test.go",
         "rig_test.go",
         "size_test.go",
         "startbudget_test.go",
@@ -241,6 +242,9 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/requestcheck",
         "//packages/envoy/answerreply",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/legionacp",
         "//packages/envoy/listenerwire",
@@ -378,6 +382,7 @@ _MESSAGE_TURN_CONTROLS = [
     ("delivery-id-not-derived", "//packages/daemon/internal/agentsession/gateway", "TestARepeatedDeliveryStartsOneTurn", "the repeated delivery answered"),
     ("assignment-from-any-caller", "//packages/daemon/internal/agentsession/gateway", "TestOnlyTheOwnerAssignsWork", "an assignment from service:envoy was accepted; only service:legion-harness may assign work"),
     ("own-post-admitted", "//packages/daemon/internal/agentsession/gateway", "TestOwnPostsStartNoTurn", "the session's own post"),
+    ("bearer-credential", "//packages/envoy/answerreply", "TestMessageTurnRepliesAtTheOrigin", "Dispatch answered the first reply 403"),
 ]
 
 # keep
