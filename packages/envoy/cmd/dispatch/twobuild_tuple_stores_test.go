@@ -470,6 +470,26 @@ func (s *tupleStore) requireAHiddenPlacementIsReadForItsBlock(t *testing.T) {
 	}
 }
 
+// tupleEdgePlans reuses the plan for the same reference statement while the
+// comparison still executes every read and checks its result.
+type tupleEdgePlans struct {
+	refs.BatchQueryer
+}
+
+func (q tupleEdgePlans) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	planned := &pgx.Batch{}
+	for _, query := range batch.QueuedQueries {
+		if strings.HasPrefix(query.SQL, "select "+refs.EdgesTag+" ") {
+			restore := store.QueuePlanCacheMode(planned, "force_generic_plan")
+			planned.QueuedQueries = append(planned.QueuedQueries, query)
+			restore()
+		} else {
+			planned.QueuedQueries = append(planned.QueuedQueries, query)
+		}
+	}
+	return q.BatchQueryer.SendBatch(ctx, planned)
+}
+
 func (s *tupleStore) edges(t *testing.T, labels tupleLabels) []string {
 	t.Helper()
 	type linkRead struct {
@@ -491,7 +511,7 @@ func (s *tupleStore) edges(t *testing.T, labels tupleLabels) []string {
 		}})
 		links := func(what string, query refs.Query) {
 			reads = append(reads, linkRead{what + " for " + who.ID, func(ctx context.Context) (any, error) {
-				return refs.Edges(ctx, s.builds.database.Pool, who, query)
+				return refs.Edges(ctx, tupleEdgePlans{s.builds.database.Pool}, who, query)
 			}})
 		}
 		for _, document := range s.documents {
