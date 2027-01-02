@@ -144,6 +144,9 @@ func newTermFixture(t *testing.T, project string) termFixture {
 	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFull {
 		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFull)
 	}
+	if items := readStoredTermCounts(t, database, project).items; items != 5 {
+		t.Fatalf("the first pass counted %d items, want the issue, the document, the comment, the ask and the message, each once", items)
+	}
 	return fixture
 }
 
@@ -231,7 +234,7 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 			}
 		}},
 		{"the message deleted", func(t *testing.T) {
-			if _, err := database.Pool.Exec(context.Background(), `delete from messages where id = $1`, message); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, message); err != nil {
 				t.Fatalf("delete the message: %v", err)
 			}
 		}},
