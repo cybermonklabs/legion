@@ -171,12 +171,14 @@ func outboxRows(t *testing.T, pool *pgxpool.Pool) int {
 	return rows
 }
 
+// requireNothingKept fails unless the dropped event left no intake record and queued no outbox row
+// beyond the queued rows there before it.
 func requireNothingKept(t *testing.T, pool *pgxpool.Pool, queued int) {
 	t.Helper()
 	if records := intakeRecords(t, pool); len(records) != 0 {
-		t.Errorf("the GitHub event left the intake records %+v, want none", records)
+		t.Errorf("the dropped event left the intake records %+v, want none", records)
 	}
 	if rows := outboxRows(t, pool); rows != queued {
-		t.Errorf("the GitHub event queued %d outbox rows, want none", rows-queued)
+		t.Errorf("the dropped event queued %d outbox rows, want none", rows-queued)
 	}
 }
