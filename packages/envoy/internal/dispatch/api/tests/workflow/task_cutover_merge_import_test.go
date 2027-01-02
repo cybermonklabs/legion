@@ -186,27 +186,31 @@ func TestImportedAttesterDoesNotOweDeliveryForItsReportedPull(t *testing.T) {
 func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, edge, sourceResult, retroResult                              string
-		planGeneration, workGeneration                                     int
-		oldAlias, hasRetroRecord, protectedPull, hasRetroReport, priorPass bool
-		want                                                               int
+		name, edge, sourceResult, retroResult                                         string
+		planGeneration, workGeneration                                                int
+		oldAlias, hasRetroRecord, protectedPull, hasRetroReport, priorPass, newerWork bool
+		want                                                                          int
 	}{
-		{"valid source without a pull", "work", "pass", "", 1, 1, false, true, false, false, false, http.StatusOK},
-		{"retained earlier generation", "work", "pass", "", 2, 1, false, true, true, false, false, http.StatusOK},
-		{"same name in the wrong generation", "work", "pass", "", 2, 2, false, true, true, false, false, http.StatusConflict},
-		{"missing source edge", "", "pass", "", 1, 1, false, true, false, false, false, http.StatusConflict},
-		{"other source", "other", "pass", "", 1, 1, false, true, false, false, false, http.StatusConflict},
-		{"failed source", "work", "fail", "", 1, 1, false, true, false, false, false, http.StatusConflict},
-		{"unpassed source", "work", "", "", 1, 1, false, true, false, false, false, http.StatusConflict},
-		{"sealed earlier legacy alias", "", "pass", "", 2, 1, true, true, true, false, false, http.StatusOK},
-		{"legacy alias after a second pass", "", "pass", "", 2, 1, true, true, true, false, true, http.StatusOK},
-		{"sealed earlier legacy alias already reported", "", "pass", "passed", 2, 1, true, true, true, true, false, http.StatusOK},
-		{"legacy alias without a qualifying run", "", "", "", 1, 1, true, true, false, false, false, http.StatusOK},
-		{"fabricated legacy alias", "", "pass", "", 1, 1, true, false, true, false, false, http.StatusOK},
-		{"fabricated generated duty", "work", "pass", "", 1, 1, false, false, false, false, false, http.StatusConflict},
-		{"stopped legacy alias", "", "pass", "stopped", 2, 1, true, true, true, false, false, http.StatusOK},
-		{"stopped legacy alias with a claimed pass", "", "pass", "stopped", 2, 1, true, true, true, true, false, http.StatusConflict},
-		{"stopped generated duty", "work", "pass", "stopped", 2, 1, false, true, true, false, false, http.StatusConflict},
+		{"valid source without a pull", "work", "pass", "", 1, 1, false, true, false, false, false, false, http.StatusOK},
+		{"retained earlier generation", "work", "pass", "", 2, 1, false, true, true, false, false, false, http.StatusOK},
+		{"same name in the wrong generation", "work", "pass", "", 2, 2, false, true, true, false, false, false, http.StatusConflict},
+		{"missing source edge", "", "pass", "", 1, 1, false, true, false, false, false, false, http.StatusConflict},
+		{"other source", "other", "pass", "", 1, 1, false, true, false, false, false, false, http.StatusConflict},
+		{"failed source", "work", "fail", "", 1, 1, false, true, false, false, false, false, http.StatusConflict},
+		{"unpassed source", "work", "", "", 1, 1, false, true, false, false, false, false, http.StatusConflict},
+		{"sealed earlier legacy alias", "", "pass", "", 2, 1, true, true, true, false, false, false, http.StatusOK},
+		{"legacy alias after a second pass", "", "pass", "", 2, 1, true, true, true, false, true, false, http.StatusOK},
+		{"sealed earlier legacy alias already reported", "", "pass", "passed", 2, 1, true, true, true, true, false, false, http.StatusOK},
+		{"legacy alias beside newer work without pull IDs", "", "pass", "", 2, 1, true, true, true, false, false, true, http.StatusOK},
+		{"canonical import beside newer work without pull IDs", "work", "pass", "", 2, 1, false, true, true, false, false, true, http.StatusOK},
+		{"legacy alias without a qualifying run", "", "", "", 1, 1, true, true, false, false, false, false, http.StatusOK},
+		{"fabricated legacy alias", "", "pass", "", 1, 1, true, false, true, false, false, false, http.StatusOK},
+		{"fabricated generated duty", "work", "pass", "", 1, 1, false, false, false, false, false, false, http.StatusConflict},
+		{"stopped legacy alias", "", "pass", "stopped", 2, 1, true, true, true, false, false, false, http.StatusOK},
+		{"stopped legacy alias with a claimed pass", "", "pass", "stopped", 2, 1, true, true, true, true, false, false, http.StatusConflict},
+		{"stopped generated duty", "work", "pass", "stopped", 2, 1, false, true, true, false, false, false, http.StatusConflict},
+		{"stopped legacy alias beside newer work without pull IDs", "", "pass", "stopped", 2, 1, true, true, true, false, false, true, http.StatusOK},
+		{"stopped canonical import beside newer work without pull IDs", "work", "pass", "stopped", 2, 1, false, true, true, false, false, true, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,7 +240,9 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 					apitest.SettlementRepo, apitest.SettlementPull, issue)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
 				placement["repository"], placement["pull_request"] = apitest.SettlementRepo, apitest.SettlementPull
-				placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+				if !tc.newerWork {
+					placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+				}
 			}
 			worker := rig.Worker(t, "session-before-retro")
 			const rating, ratingReason = 4, "The plan named the queue's owner."
@@ -315,6 +321,16 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 						"status": "applied", "verdict": "pass", "commit": oldHead},
 				}, source, duty)
 			}
+			if tc.newerWork {
+				newer := uuid.NewString()
+				rig.WriteStep(t, rig.Issue, newer, map[string]any{
+					"task": "work", "step": 1, "kind": "step", "role": "implementer", "type": "implementation",
+					"generation": tc.planGeneration, "agent": "legion-worker", "started_at": apitest.At(4),
+				})
+				attempts = append(attempts, map[string]any{
+					"id": newer, "task": "work", "team_run": team, "current": true, "legacy_task": "work", "legacy_place": 1,
+				})
+			}
 			switch tc.edge {
 			case "work":
 				duty["inputs"] = []map[string]any{{"attempt": work}}
@@ -353,7 +369,7 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 				if legacy.LaunchReady || legacy.Serves != nil {
 					t.Fatalf("an unproved alias gained a retrospective duty: %+v", legacy)
 				}
-				if tc.protectedPull {
+				if tc.protectedPull && !tc.newerWork {
 					next := fmt.Sprintf("generated/retro/%d/default/work", tc.planGeneration)
 					slot := apitest.TaskSlotIn(t, view, next)
 					if !slot.Ready {
@@ -369,7 +385,17 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 			if kept.Serves == nil || *kept.Serves != "default/work" || kept.LaunchReady == tc.hasRetroReport {
 				t.Fatalf("the retained attempt does not hold the original work: %+v", kept)
 			}
-			if tc.protectedPull && !apitest.TaskAttemptIn(t, view, work).Delivered {
+			if tc.newerWork {
+				if original := apitest.TaskAttemptIn(t, view, work); original.Delivered || original.PassStands {
+					t.Fatalf("expected only the original positional evidence to stand beside newer work: %+v", original)
+				}
+				apitest.WantStatus(t, "confirm the original retrospective launch beside newer work", f.Call(t,
+					http.MethodPut, "/runs/"+retro+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+						TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(), AgentKey: worker.Token,
+						Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+						ReadinessRevision: f.LaunchRevision(t, retro),
+					}), http.StatusOK)
+			} else if tc.protectedPull && !apitest.TaskAttemptIn(t, view, work).Delivered {
 				t.Fatal("the fixture has not established protected delivery")
 			}
 			next := fmt.Sprintf("generated/retro/%d/default/work", tc.planGeneration)
@@ -381,6 +407,72 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 			apitest.WantStatus(t, "refuse another retrospective take for the same merge",
 				f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(next)+"/take", f.Daemon,
 					apitest.TakeTaskBody(f.Team, uuid.NewString(), revision)), http.StatusConflict)
+		})
+	}
+}
+
+func TestConvertedRetroEndSettlesHeldCI(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"report", "retire"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t)
+			checks := checkedSettlement(t, f)
+			issue, head := f.Issue.Key, apitest.TaskWorkflowHead
+			importID, planID, work, retro := uuid.New(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			worker, teller := f.Worker(t, "session-work"), f.Worker(t, "session-retro")
+			placement := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": head,
+				"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull}
+			placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+			f.WriteStep(t, f.Issue, work, map[string]any{"task": "work", "step": 1, "kind": "step", "role": "implementer", "type": "implementation",
+				"generation": 1, "agent": "legion-worker", "session": worker.Token, "started_at": apitest.At(0), "ended_at": apitest.At(1), "result": "passed"})
+			apitest.WantStatus(t, "record the positional producer's commit", f.Send(t,
+				f.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
+				testserver.StepWriteOf(f.Issue, work, map[string]any{"end_commit": head}), ""), http.StatusOK)
+			f.WriteStep(t, f.Issue, retro, map[string]any{"task": "work", "step": 0, "kind": "retro", "role": "implementer",
+				"generation": 1, "agent": "legion-worker", "started_at": apitest.At(2)})
+			key := "converted-" + uuid.NewSHA1(importID, []byte("retro/work")).String()
+			binding := uuid.NewString()
+			apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, map[string]any{
+				"import_id": importID.String(), "team_run": f.Team,
+				"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+					{"id": "work", "role": "implementer"},
+					{"id": key, "role": "retro", "merges": false},
+				}},
+				"attempts": []map[string]any{
+					{"id": work, "task": "work", "team_run": f.Team, "current": true, "decision": "pass", "legacy_task": "work", "legacy_place": 1,
+						"launches": []map[string]any{{"number": 1, "session": worker.Token, "retired": true, "binding_id": uuid.NewString(), "placement": placement}},
+						"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": worker.Token,
+							"status": "applied", "verdict": "pass", "commit": head,
+							"pull_request": map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}}},
+					{"id": retro, "task": key, "team_run": f.Team, "current": true, "legacy_task": "work",
+						"launches": []map[string]any{{"number": 1, "session": teller.Token, "binding_id": binding, "agent_key": teller.Token, "placement": placement}}},
+				},
+			}), importID.String(), planID, 1)
+			checks.publish("yes", "", "success")
+			checks.publish("no", "fail", "failure")
+			if got := f.Workflow(t).CIFailures; len(got) != 0 {
+				t.Fatalf("the running retrospective did not hold CI: %+v", got)
+			}
+			if end == "report" {
+				rating, reason := 4, "The plan named the queue's owner."
+				apitest.WantStatus(t, "report the converted retrospective", f.Serve(f.ReportRequest(t, retro, teller, report.Submission{
+					Launch: 1, BindingID: binding, Facts: report.Facts{Summary: "Done.", Rating: &rating, RatingReason: &reason},
+				}, uuid.NewString())), http.StatusOK)
+			} else {
+				apitest.WantStatus(t, "retire the converted retrospective", f.Call(t, http.MethodDelete,
+					"/runs/"+retro+"/launches/1", f.Daemon, nil), http.StatusOK)
+			}
+			assertReleased := func() {
+				t.Helper()
+				got := f.Workflow(t).CIFailures
+				if len(got) != 1 || got[0].Source != work || got[0].Fix != "" {
+					t.Fatalf("want one pending CI failure for the original producer, got %+v", got)
+				}
+			}
+			assertReleased()
+			checks.publish("no", "fail", "failure")
+			assertReleased()
 		})
 	}
 }

@@ -246,13 +246,19 @@ func (w *TaskWorkflow) RevokedByFold(a *TaskAttempt) bool {
 	return a != nil && w.byAttempt[a.ID].revokedByFold
 }
 
-// HeldRetro allows a current generated retro to finish through a non-cancelling close.
+// HeldRetro allows a current retrospective to finish through a non-cancelling close.
 func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 	if w.cancelledClose || attempt == nil || !attempt.Current || w.RevokedByFold(attempt) {
 		return false
 	}
 	_, source := w.retroOrigin(attempt)
-	return source != nil && (source.Delivered || source.PassStands)
+	return source != nil && (source.Delivered || source.PassStands || w.byAttempt[attempt.ID].imported)
+}
+
+// HasRetroOrigin reports whether an attempt names the work its retrospective can hold.
+func (w *TaskWorkflow) HasRetroOrigin(attempt *TaskAttempt) bool {
+	_, source := w.retroOrigin(attempt)
+	return source != nil
 }
 
 // ProductionMerge gives the pull request a generated production attempt checks and the one merge it
@@ -335,23 +341,12 @@ func (w *TaskWorkflow) retroOrigin(a *TaskAttempt) (generatedTask, *TaskAttempt)
 
 func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	_, source := w.retroOrigin(a)
-	state := w.byAttempt[a.ID]
-	if !state.imported {
-		latest := a.LatestLaunch()
-		return a.Definition.PullRequest == 0 || latest != nil && !latest.Retired || source != nil &&
-			(source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report))
+	if w.byAttempt[a.ID].imported {
+		return source != nil && source.Report != nil
 	}
-	if source == nil || source.Report == nil || !source.PassStands && !source.Delivered {
-		return false
-	}
-	if source.Delivered || state.retainedRetro != nil {
-		return true
-	}
-	if ResultPullRequest(source) == nil {
-		return source.Definition.Merges != nil && *source.Definition.Merges
-	}
-	pull := w.ReportedPull(source)
-	return pull != nil && pull.State == "open" && w.pullHoldsReport(pull, source.Report)
+	latest := a.LatestLaunch()
+	return a.Definition.PullRequest == 0 || latest != nil && !latest.Retired || source != nil &&
+		(source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report))
 }
 
 func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
