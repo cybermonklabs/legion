@@ -23,6 +23,15 @@ type queued struct {
 	State    string `json:"state,omitempty"`
 }
 
+// split makes number of issue read a passing check k1 at checkAt and the assignee's acceptance at
+// acceptAt.
+func (r *writerReader) split(issue string, number int, checkAt, acceptAt string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.checks[pullKey(issue, number)] = []Check{agentPass("k1", checkAt)}
+	r.accept(issue, number, acceptAt)
+}
+
 // recordGroup stores a live merge group commit as the merge window records it.
 func (r *writerRig) recordGroup(head string) {
 	r.t.Helper()
@@ -162,10 +171,11 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 	}
 }
 
-// The G1 control of a substituted commit: the member's result and acceptance recorded at the group
-// commit, or at the commit that merged it on the protected branch, are no result of the member at
-// its queued head, and a decision stored at either commit is no decision of the member. The group
-// does not pass until the member passes at its queued head.
+// The G1 control of a substituted commit: the member's check result, or its acceptance, recorded at
+// the group commit or at the commit that merged it on the protected branch is no result of the
+// member at its queued head, each with the other at the queued head; and a decision stored at either
+// commit is no decision of the member. The group does not pass until the member passes at its
+// queued head.
 func TestAResultAtAnotherCommitPassesNoMember(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(7, head1, issue1)
@@ -181,11 +191,16 @@ func TestAResultAtAnotherCommitPassesNoMember(t *testing.T) {
 		t.Fatalf("a decision at the group commit or the merged commit gave the group a run %q, want none", conclusion)
 	}
 	for _, other := range []string{groupOne, mainHead} {
-		r.reader.pass(issue1, 7, other)
-		r.owe(issue1)
-		r.drain()
-		if conclusion := r.conclusion(groupOne); conclusion != "failure" {
-			t.Fatalf("with #7's result and acceptance at %s, the group's run = %q, want failure", short(other), conclusion)
+		for _, at := range []struct{ name, check, acceptance string }{
+			{"its check result", other, head1},
+			{"its acceptance", head1, other},
+		} {
+			r.reader.split(issue1, 7, at.check, at.acceptance)
+			r.owe(issue1)
+			r.drain()
+			if conclusion := r.conclusion(groupOne); conclusion != "failure" {
+				t.Fatalf("with #7's %s at %s and the rest at its queued head, the group's run = %q, want failure", at.name, short(other), conclusion)
+			}
 		}
 	}
 	r.reader.pass(issue1, 7, head1)
@@ -249,5 +264,69 @@ func TestTheCatchUpMarksEachLiveGroupWithNoRunOfItsNewestDecision(t *testing.T) 
 	r.catchUp(r.writer)
 	if !marked(groupOne) {
 		t.Fatal("the catch-up left group one unmarked, whose newest decision no run carries")
+	}
+}
+
+// A member whose pull request loses its only issue after its group passed fails that group: the
+// writer decides the group again when it decides the issue that owned the member.
+func TestAMemberThatLosesItsIssueFailsItsGroup(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	if conclusion := r.conclusion(groupOne); conclusion != "success" {
+		t.Fatalf("group one = %q, want success", conclusion)
+	}
+	r.exec(`update pull_request_heads set issue_key = null where lower(repo) = lower($1) and number = 7`, wRepo)
+	r.drain()
+	conclusion, title, summary := r.run(groupOne)
+	if conclusion != "failure" || title != "#7 of this merge group does not pass" || !strings.Contains(summary, "#7 has no issue") {
+		t.Fatalf("group one after #7 lost its issue = %q %q\n%s\nwant a failure that says #7 has no issue", conclusion, title, summary)
+	}
+}
+
+// The group commit's run names no issue of a private project and no detail of its missing items.
+func TestAPrivateMembersIssueIsNotNamedOnTheGroupCommit(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, hidden)
+	r.reader.pass(hidden, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.drain()
+	conclusion, title, summary := r.run(groupOne)
+	if conclusion != "success" || strings.Contains(title+summary, hidden) || !strings.Contains(summary, "an issue of a private project") {
+		t.Fatalf("group one = %q %q\n%s\nwant a success that names no private issue", conclusion, title, summary)
+	}
+	r.reader.failCheck(hidden, 7, head1)
+	r.owe(hidden)
+	r.drain()
+	conclusion, title, summary = r.run(groupOne)
+	if conclusion != "failure" || strings.Contains(title+summary, hidden) || strings.Contains(summary, "k1") {
+		t.Fatalf("group one = %q %q\n%s\nwant a failure that names no private issue or detail", conclusion, title, summary)
+	}
+}
+
+// A live group that the release before recorded with its queue read, with no binding and no mark,
+// is bound from the stored read and decided once the writer catches up at boot.
+func TestTheCatchUpBindsAGroupThatNoReadBound(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(7, head1, issue1)
+	r.reader.pass(issue1, 7, head1)
+	r.drain()
+	r.recordGroup(groupOne)
+	r.readQueue(queued{Number: 7, Head: head1, Group: groupOne, Position: 1, State: "QUEUED"})
+	r.exec(`delete from verification_group_members`)
+	r.exec(`delete from verification_owed_groups`)
+	r.catchUp(r.writer)
+	r.drain()
+	if got, want := r.members(groupOne), "#7@1111111111"; got != want {
+		t.Fatalf("group one merges %q after the catch-up, want %q", got, want)
+	}
+	if conclusion := r.conclusion(groupOne); conclusion != "success" {
+		t.Fatalf("group one after the catch-up = %q, want success", conclusion)
 	}
 }

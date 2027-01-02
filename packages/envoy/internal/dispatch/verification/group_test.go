@@ -1,8 +1,12 @@
 package verification
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 const (
@@ -134,5 +138,57 @@ func TestAGroupFailsAMemberThatNoIssueOwns(t *testing.T) {
 	}
 	if got := d.Title(); got != "#8 of this merge group does not pass" {
 		t.Fatalf("title = %q", got)
+	}
+}
+
+// The group commit's run is public: a member whose issue is of a private project shows neither
+// the issue's key nor the details of its missing items, as the pull request's own run does not.
+func TestAGroupNamesNoIssueOrDetailOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	secret := "the private plan names k9"
+	passed := passing("PRIV-1", 11)
+	passed.Private = true
+	failed := failing("PRIV-2", 12, secret)
+	failed.Private = true
+	d := DecideGroup(group(
+		GroupMember{Number: 7, Head: headA, Position: 1, Current: headA, Decisions: []MemberDecision{passed}},
+		GroupMember{Number: 8, Head: headB, Position: 2, Current: headB, Decisions: []MemberDecision{failed}},
+	))
+	if d.Outcome != GroupDecided || d.Pass || d.Title() != "#8 of this merge group does not pass" {
+		t.Fatalf("decision = %+v, title %q, want a failure that names #8", d, d.Title())
+	}
+	text := d.Title() + "\n" + d.Summary()
+	for _, hidden := range []string{"PRIV-1", "PRIV-2", secret} {
+		if strings.Contains(text, hidden) {
+			t.Fatalf("the public run shows %q:\n%s", hidden, text)
+		}
+	}
+	for _, want := range []string{"- #7 at `" + headA + "`: passes (an issue of a private project, decision 11)",
+		"#8 does not pass at " + short(headB) + " for an issue of a private project (decision 12): 1 missing items"} {
+		if !strings.Contains(d.Summary(), want) {
+			t.Fatalf("summary lacks %q:\n%s", want, d.Summary())
+		}
+	}
+}
+
+// A summary stays within the publisher's bound, in valid UTF-8, and says that lines are left out,
+// however many members fail and however long their details are.
+func TestAGroupSummaryStaysWithinTheBound(t *testing.T) {
+	t.Parallel()
+	var members []GroupMember
+	for n := range 30 {
+		d := MemberDecision{Issue: issue, Revision: int64(n + 1)}
+		for k := range 3 {
+			d.Missing = append(d.Missing, Missing{Kind: KindCheck, Detail: fmt.Sprintf("k%d ", k) + strings.Repeat("界", 800)})
+		}
+		members = append(members, GroupMember{Number: n + 1, Head: headA, Position: n + 1, Current: headA, Decisions: []MemberDecision{d}})
+	}
+	d := DecideGroup(group(members...))
+	summary := d.Summary()
+	if len(summary) > mergewindow.MaxSummaryBytes || !utf8.ValidString(summary) {
+		t.Fatalf("the summary holds %d bytes (valid UTF-8: %t), want at most %d", len(summary), utf8.ValidString(summary), mergewindow.MaxSummaryBytes)
+	}
+	if !strings.Contains(summary, "are left out: a summary holds") {
+		t.Fatalf("the summary does not say that lines are left out:\n%s", summary[len(summary)-300:])
 	}
 }

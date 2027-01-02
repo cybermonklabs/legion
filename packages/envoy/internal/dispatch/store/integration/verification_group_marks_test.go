@@ -247,6 +247,35 @@ func TestAGroupsMembersFollowTheQueuePositions(t *testing.T) {
 	wantMembers(t, g.members(groupOne), member(7, head1), member(8, head2))
 }
 
+// Where an entry of the read has no position, the read's own order is the queue's order: an
+// entry before the group's last one stays a member, wherever its position would sort.
+func TestAQueueReadWithAMissingPositionKeepsTheReadsOrder(t *testing.T) {
+	g := newGroupMarks(t)
+	g.recordGroup(groupOne)
+	g.readQueue(
+		queued{Number: 7, Head: head1, State: "QUEUED"},
+		queued{Number: 8, Head: head2, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne), member(7, head1), member(8, head2))
+}
+
+// A read binds a member only at the head Dispatch stores for its pull request: a read that lists
+// another head, as one can while GitHub has not yet dropped a pushed pull request from its queue,
+// binds nothing. Once Dispatch stores the listed head, the group binds from the stored read with no
+// new read. A pull request Dispatch stores no head for binds at the listed head.
+func TestAGroupBindsAMemberOnlyAtTheHeadDispatchStores(t *testing.T) {
+	g := newGroupMarks(t)
+	g.moveHead(7, head1)
+	g.recordGroup(groupOne)
+	g.readQueue(
+		queued{Number: 7, Head: head2, Group: groupOne, Position: 1, State: "QUEUED"},
+		queued{Number: 8, Head: head3, Group: groupOne, Position: 2, State: "QUEUED"},
+	)
+	wantMembers(t, g.members(groupOne))
+	g.moveHead(7, head2)
+	wantMembers(t, g.members(groupOne), member(7, head2), member(8, head3))
+}
+
 // A destroyed group ends its mark and keeps no new one; a group the window's retention deletes takes
 // its members and decisions with it.
 func TestADestroyedGroupEndsItsMarkAndADeletedOneItsRows(t *testing.T) {

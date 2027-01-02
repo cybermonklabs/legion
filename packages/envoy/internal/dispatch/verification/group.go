@@ -29,7 +29,10 @@ type GroupMember struct {
 // MemberDecision is one stored decision of a member at its queued head: the issue that decided it,
 // the decision's revision and its answer.
 type MemberDecision struct {
-	Issue    string    `json:"issue"`
+	Issue string `json:"issue"`
+	// Private holds where the issue's project is private: the public run names neither the issue
+	// nor the details of its missing items.
+	Private  bool      `json:"private,omitempty"`
 	Revision int64     `json:"revision"`
 	Pass     bool      `json:"pass"`
 	Missing  []Missing `json:"missing"`
