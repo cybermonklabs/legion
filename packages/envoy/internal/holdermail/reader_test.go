@@ -270,6 +270,26 @@ func TestACopyIsGivenOutWhileItsHolderHoldsTheRoleAndItStands(t *testing.T) {
 	})
 }
 
+func TestACopyOfARoleThatTheServiceServesNoMoreIsPassedOverAndStoredAgainIfTheRoleComesBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		service.Does(func() { service.Unsettled = true })
+		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a", 1))
+		r.Left(holder, reviewer, "a", 1)
+
+		service.Does(func() {
+			service.Unsettled, service.Copies = false, []native.RoleMailCopy{{Copy: "a", Seq: 2, Body: bodyOf("a", "")}}
+		})
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, append(stored(7, "a"), stored(7, "a")...), h.heard())
+	})
+}
+
 func TestACopyWaitsWhileTheRecordOfItsSessionCannotBeRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)

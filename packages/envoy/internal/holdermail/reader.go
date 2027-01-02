@@ -540,6 +540,18 @@ func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole
 	return Wait
 }
 
+// Left tells the reader that a stored copy is passed over because a listener serves its role again: each message that was
+// unread at the service has gone there. If the role comes back to the service, a receipt that is still owed goes out
+// first, and a copy that then stands in the mailbox is stored again.
+func (r *Reader) Left(session string, held native.HeldRole, copyID string, at uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.boxes[roleOf{session, held.Project, held.Role}]; b != nil && b.epoch == held.HolderEpoch {
+		delete(b.taken, copyID)
+		b.passed[copyID] = at
+	}
+}
+
 func (r *Reader) boxOf(session string, held native.HeldRole) (b *mailbox, ours bool) {
 	by, ours := r.host.Caller(session)
 	r.mu.Lock()
