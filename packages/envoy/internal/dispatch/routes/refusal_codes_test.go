@@ -23,7 +23,7 @@ type codedRefusal struct {
 	Hint  string `json:"hint"`
 }
 
-func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) codedRefusal {
+func requireCodedRefusal(t testing.TB, what string, response *httptest.ResponseRecorder, status int, code string) codedRefusal {
 	t.Helper()
 	var body codedRefusal
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != status || body.Code != code || body.Error == "" {
