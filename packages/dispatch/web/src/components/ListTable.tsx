@@ -279,7 +279,7 @@ export function NameCell({
     ) : (
       <Link
         aria-label={name}
-        className={`min-w-0 flex-1 any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:min-h-11 any-pointer-coarse:py-2 any-pointer-coarse:pl-2 ${linkHoverText}`}
+        className={`flex! min-w-0 flex-1 flex-col items-stretch! any-pointer-coarse:-my-2 any-pointer-coarse:-ml-2 any-pointer-coarse:min-h-11 any-pointer-coarse:py-2 any-pointer-coarse:pl-2 ${linkHoverText}`}
         to={to}
         {...link}
       >
