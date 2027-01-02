@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	ops "github.com/sjawhar/envoy/dispatchops/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,7 +22,7 @@ func IssueOperations(server func() *core.Server) []routing.Binding {
 	change := func(ctx context.Context, in *ops.ChangeInput) (*ops.ChangeAnswer, error) {
 		answer, err := at().changeIssue(ctx, in)
 		if err != nil {
-			return nil, err
+			return nil, changeError(ctx, err)
 		}
 		return &ops.ChangeAnswer{Body: answer}, nil
 	}
@@ -33,7 +32,7 @@ func IssueOperations(server func() *core.Server) []routing.Binding {
 			return core.IssueProject(ctx, server().Database(), path.PathValue("key"))
 		},
 		AuthorizeRequestKey: func(ctx context.Context, request *routing.Request) error {
-			if body, ok := request.Body.(PatchIssueV2Input); !ok || body.WriteID == nil || access.HidesIssue(ctx, request.PathValue("key")) {
+			if body, ok := request.Body.(PatchIssueV2Input); !ok || body.WriteID == nil {
 				return nil
 			}
 			return refuseLimitedMarker(ctx)

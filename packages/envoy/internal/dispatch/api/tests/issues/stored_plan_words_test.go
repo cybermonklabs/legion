@@ -24,6 +24,7 @@ import (
 const (
 	storedPlanPointerFault = ":::plan_task{#default serves=\"bad\"}\nReview the check.\n:::\n"
 	storedPlanWithoutWords = "A stored plan could not be read."
+	storedPlanNoDocument   = "A document that the checks of this issue rest on is no valid document. "
 	storedPlanRead         = "from artifact_versions v\n\t\t where v.artifact_id = $1::uuid and v.number = $2"
 )
 
@@ -60,16 +61,26 @@ func (plan storedPlan) setText(t *testing.T, text string) {
 
 func (plan storedPlan) setNewerSchema(t *testing.T) {
 	t.Helper()
-	apitest.SeedExec(t, plan.database, "the newer schema of the stored plan", `
+	plan.setSchema(t, pmdoc.SchemaVersion()+1)
+}
+
+func (plan storedPlan) setSchema(t *testing.T, version int) {
+	t.Helper()
+	apitest.SeedExec(t, plan.database, "the schema of the stored plan", `
 		insert into artifact_version_forms (version_id, schema_version)
 		select id, $2::integer from artifact_versions where artifact_id = $1::uuid and number = 1
-		on conflict (version_id) do update set schema_version = excluded.schema_version`, plan.id, pmdoc.SchemaVersion()+1)
+		on conflict (version_id) do update set schema_version = excluded.schema_version`, plan.id, version)
 }
 
 func (plan storedPlan) selectAbsentVersion(t *testing.T) {
 	t.Helper()
-	apitest.SeedExec(t, plan.database, "the selected plan names a version that is not there", `
-		update workflow_nodes set attributes = jsonb_set(attributes, '{version}', '9') where kind = 'plan' and attributes->>'artifact_id' = $1`, plan.id)
+	plan.selectVersion(t, 9)
+}
+
+func (plan storedPlan) selectVersion(t *testing.T, version int) {
+	t.Helper()
+	apitest.SeedExec(t, plan.database, "the version that the selected plan names", `
+		update workflow_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($2::integer)) where kind = 'plan' and attributes->>'artifact_id' = $1`, plan.id, version)
 }
 
 func (plan storedPlan) requireCauseUntold(t *testing.T, response *httptest.ResponseRecorder, also ...string) {
@@ -140,23 +151,29 @@ func TestAKeptRefusalOfAStoredPlanKeepsItsCauseUntold(t *testing.T) {
 	t.Parallel()
 	stored := newStoredPlanRig(t, apitest.SightHidden, "pass")
 	apitest.WriteKnownMergeOnBase(t, stored.database, "acme/widgets", 31, apitest.HeadCommit, stored.issue, "main", apitest.MergeCommit)
+	apitest.WantStatus(t, "close the plan's issue", stored.send(t, http.MethodPatch, "/api/v1/issues/"+stored.recorder, "alice", map[string]any{"status": "done"}), http.StatusOK)
 	stored.setText(t, storedPlanPointerFault)
 	v1, v2 := "/api/v1/issues/"+stored.issue, "/api/v2/issues/"+stored.issue
 	writes := []struct {
 		method, path, member, key string
+		runsAgain                 bool
 	}{
-		{http.MethodPatch, v1, "status", uuid.NewString()},
-		{http.MethodPost, apitest.LegionStatusChangePath(stored.issue), "status", uuid.NewString()},
-		{http.MethodPatch, v2, "status", uuid.NewString()},
-		{http.MethodPut, v2 + "/state", "state", uuid.NewString()},
+		{http.MethodPatch, v1, "status", uuid.NewString(), false},
+		{http.MethodPost, apitest.LegionStatusChangePath(stored.issue), "status", uuid.NewString(), false},
+		{http.MethodPatch, v2, "status", uuid.NewString(), true},
+		{http.MethodPut, v2 + "/state", "state", uuid.NewString(), false},
 	}
 	send := func(n int) *httptest.ResponseRecorder {
 		write := writes[n]
 		return apitest.KeyedRequest(t, stored.Rig.Handler, write.method, write.path, map[string]any{write.member: "done"}, apitest.SightControl, write.key)
 	}
 	for n, write := range writes {
-		if refusal := apitest.RequireRefused(t, send(n), http.StatusBadRequest, "INVALID_MARKDOWN"); refusal.Error != storedPlanWords(stored.recorder, 1) {
-			t.Errorf("%s %s: the refusal is %q, want %q", write.method, write.path, refusal.Error, storedPlanWords(stored.recorder, 1))
+		status, code, words := http.StatusBadRequest, "INVALID_MARKDOWN", storedPlanWords(stored.recorder, 1)
+		if write.runsAgain {
+			status, code, words = http.StatusConflict, "DOC_SCHEMA", storedPlanNoDocument+words
+		}
+		if refusal := apitest.RequireRefused(t, send(n), status, code); refusal.Error != words {
+			t.Errorf("%s %s: the refusal is %q, want %q", write.method, write.path, refusal.Error, words)
 		}
 	}
 	stored.setText(t, ":::plan_task{#default steps=\"implementer reviewer acceptance:owner\"}\nReview the check.\n:::\n")
@@ -166,6 +183,15 @@ func TestAKeptRefusalOfAStoredPlanKeepsItsCauseUntold(t *testing.T) {
 	})
 	for n, write := range writes {
 		repeat := send(n)
+		if write.runsAgain {
+			apitest.WantStatus(t, "the repeat under the key that the refusal left free", repeat, http.StatusOK)
+			for _, untold := range []string{stored.recorder, stored.id, "planted77title", "planted78plan"} {
+				if strings.Contains(repeat.Body.String(), untold) {
+					t.Errorf("%s %s: the repeat names %q: %s", write.method, write.path, untold, repeat.Body.String())
+				}
+			}
+			continue
+		}
 		if repeat.Code != http.StatusBadRequest || repeat.Header().Get("Idempotency-Replayed") != "?1" {
 			t.Errorf("%s %s: the repeat answers %d, replayed %q, want the kept 400: %s", write.method, write.path, repeat.Code, repeat.Header().Get("Idempotency-Replayed"), repeat.Body.String())
 		}
@@ -205,6 +231,16 @@ func TestAStoredPlanThatIsNoValidDocumentKeepsItsDetailsOutOfAnIssuesChecks(t *t
 	done := func(member string) func() any { return func() any { return map[string]any{member: "done"} } }
 	nothing := func() any { return nil }
 	v1, v2 := "/api/v1/issues/"+stored.issue, "/api/v2/issues/"+stored.issue
+	verifiedClose := func(member, value string) func() any {
+		return func() any {
+			body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, stored.database, stored.issue)}
+			if member != "" {
+				body[member] = value
+			}
+			return body
+		}
+	}
+	const final = "v2 patch"
 	routes := []struct {
 		name, method, path string
 		body               func() any
@@ -215,14 +251,14 @@ func TestAStoredPlanThatIsNoValidDocumentKeepsItsDetailsOutOfAnIssuesChecks(t *t
 		{"v2 close", http.MethodGet, v2 + "/close", nothing},
 		{"v1 patch to done", http.MethodPatch, v1, done("status")},
 		{"v1 status change", http.MethodPost, apitest.LegionStatusChangePath(stored.issue), done("status")},
-		{"v2 patch to done", http.MethodPatch, v2, done("status")},
+		{final + " to done", http.MethodPatch, v2, done("status")},
+		{final + " of the state to done", http.MethodPatch, v2, done("state")},
+		{final + " to a verified close", http.MethodPatch, v2, verifiedClose("state", "done")},
 		{"v2 status write", http.MethodPost, v2 + "/status-writes", func() any {
 			return map[string]any{"status": "done", "write_id": uuid.NewString(), "expected_sequence": apitest.IssueLastSeq(t, stored.database, stored.issue)}
 		}},
 		{"v2 state done", http.MethodPut, v2 + "/state", done("state")},
-		{"v2 verified close", http.MethodPost, v2 + "/close", func() any {
-			return map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, stored.database, stored.issue)}
-		}},
+		{"v2 verified close", http.MethodPost, v2 + "/close", verifiedClose("", "")},
 	}
 	for _, route := range routes {
 		if route.method == http.MethodGet {
@@ -235,6 +271,10 @@ func TestAStoredPlanThatIsNoValidDocumentKeepsItsDetailsOutOfAnIssuesChecks(t *t
 	stored.setText(t, storedPlanPointerFault)
 	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
+			status, code, begins := http.StatusBadRequest, "INVALID_MARKDOWN", ""
+			if strings.HasPrefix(route.name, final) {
+				status, code, begins = http.StatusConflict, "DOC_SCHEMA", storedPlanNoDocument
+			}
 			for _, reader := range []struct {
 				login, words string
 				also         []string
@@ -243,8 +283,8 @@ func TestAStoredPlanThatIsNoValidDocumentKeepsItsDetailsOutOfAnIssuesChecks(t *t
 				{apitest.SightControl, storedPlanWords(stored.recorder, 1), []string{"planted77title"}},
 			} {
 				response := stored.send(t, route.method, route.path, reader.login, route.body())
-				if refusal := apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_MARKDOWN"); refusal.Error != reader.words {
-					t.Errorf("%s: the refusal is %q, want %q", reader.login, refusal.Error, reader.words)
+				if refusal := apitest.RequireRefused(t, response, status, code); refusal.Error != begins+reader.words {
+					t.Errorf("%s: the refusal is %q, want %q", reader.login, refusal.Error, begins+reader.words)
 				}
 				stored.requireCauseUntold(t, response, reader.also...)
 			}

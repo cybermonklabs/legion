@@ -12,6 +12,7 @@ import (
 	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	wire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
@@ -128,6 +129,18 @@ type statusChangeRefused struct {
 }
 
 func (refused *statusChangeRefused) Error() string { return refused.err.Error() }
+
+func changeError(ctx context.Context, err error) error {
+	if refused, ok := errors.AsType[*statusChangeRefused](err); ok {
+		return &statusChangeRefused{err: finalDocumentError(refused.err), changed: refused.changed}
+	}
+	_, plan := checkkit.StoredPlanWords(err)
+	_, document := errors.AsType[*core.DocumentReadError](err)
+	if plan || document {
+		core.DropKeyedAnswer(ctx)
+	}
+	return finalDocumentError(err)
+}
 
 type closeRefused struct{ record core.IssueCloseRecord }
 

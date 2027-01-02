@@ -141,7 +141,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAn
 		},
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals: apicode.DocumentRefusals(append(apicode.SelectedPlanRefusals(FieldRefusals(
+		Refusals: apicode.FinalDocumentRefusals(append(FieldRefusals(
 			apicode.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle},
 			apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle},
@@ -151,6 +151,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAn
 			apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout},
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
+			apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.VersionNotFound},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
 			apicode.Refusal{Condition: apicode.IssueCloseBasisMoves, Code: apicode.IssueCloseBasisChanged},
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},
@@ -170,7 +171,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAn
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
-		)...), slices.Concat(partRefusals(), stateRefusals())...)...),
+		), slices.Concat(partRefusals(), stateRefusals())...)...),
 	},
 	Answers: routing.AnswerForm{
 		Advice: displaymodel.WriteAdvice{},
@@ -256,6 +257,9 @@ const stateText = " state sets the state, with reason (stored as a comment of th
 	"the event of the issue's own change carries it, and a second write of it is 409 WRITE_ID_TAKEN. It goes with actor at " +
 	"most. A member that does not go with the others is 400 INVALID_INPUT, which names it, and the request writes nothing. " +
 	"changed lists the other issues that a change of status or state moved, without one that the caller may not see. " +
+	"A change to done whose checks rest on a document that Dispatch cannot read is 409 DOC_SCHEMA, 409 DOC_NEWER_CONTENT or " +
+	"404 VERSION_NOT_FOUND. It writes nothing and its Idempotency-Key stays free, but a change of status with include_children, " +
+	"unlink_children or include_parent keeps the steps before it, which changed lists, and that refusal under its key. " +
 	"close stands in the answer to each body that asks for done: it is what GET /api/v2/issues/{key}/close answers when " +
 	"the answer is made, on a repeat under an Idempotency-Key too, and it is left out where that read failed after the write. "
 

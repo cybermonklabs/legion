@@ -4,7 +4,10 @@ body: |-
   `reason`), closes an issue once for a `request_id` (`state` `done` with `request_id` and
   `expected_revision`; `reason` is then the closer's words, which Dispatch posts as a comment with
   the close), and marks the event of a status write with `write_id`. One request makes
-  one of these writes. A request that mixes two of them is refused and changes nothing.
+  one of these writes. A request that mixes two of them is refused and changes nothing. A change to
+  done whose checks rest on a stored document that Dispatch cannot read answers 409 `DOC_SCHEMA`,
+  409 `DOC_NEWER_CONTENT` or 404 `VERSION_NOT_FOUND`, where it answered 400 `INVALID_MARKDOWN`,
+  500 `INTERNAL` or 404 `NOT_FOUND`.
 time: 2027-01-02T06:40:00Z
 custom:
   Issue: INFRA-10468

@@ -11,8 +11,6 @@ DECISION_BLOCK_IN_BODY decision block in a body
 DUE_DATE_INPUT due_date invalid
 INVALID_BODY a part of an issue written beside another member
 INVALID_ISSUE issue input invalid
-INVALID_MARKDOWN document's block pointer breaks a rule
-INVALID_MARKDOWN the selected plan version is no valid document
 INVALID_MESSAGE message input invalid
 INVALID_PRIORITY priority invalid
 INVALID_STATUS issue status invalid
@@ -20,7 +18,6 @@ INVALID_URL external url invalid
 ISSUE_CHANGED issue sequence moved
 MESSAGE_INPUT message target or delivery refused
 NEEDS_INPUT needs invalid
-NOT_FOUND the selected plan version has no row
 PARENT_INPUT parent invalid
 RANK_INPUT rank invalid
 RESTRICTED_MEMBER marked status write by a restricted member
