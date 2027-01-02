@@ -137,9 +137,6 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		if ask.confirmed != nil {
 			expiry.ConfirmBeside(fronts, *ask.confirmed)
 		}
-		if ask.gone != nil && ask.start == nil && entry.ConfirmsGap {
-			expiry.Notice(*ask.gone)
-		}
 		if expiry.Unsettled() {
 			if read == nil {
 				taken, err := m.readForNotice(ctx, sessionID, streamID, ask.start)
