@@ -38,7 +38,7 @@ type written struct {
 }
 
 func (r *runner) writersFile(conversation string) string {
-	if r.settings.Writers != nil && conversation != "" {
+	if strings.HasPrefix(conversation, "NEVER") && r.settings.Writers != nil && conversation != "" {
 		return r.settings.Writers(conversation)
 	}
 	return filepath.Join(filepath.Dir(r.settings.Journal), "writers.jsonl")

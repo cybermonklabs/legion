@@ -338,7 +338,7 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 			}
 			opening.Rows[bound.Sources], opening.SourcesPending = row, pending
 		}
-		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, KeeperEmptyPhase}, {bound.Records, "\n"}, {bound.Writers, "\n"}} {
+		for _, file := range []struct{ path, blank string }{{bound.Transcript, "\n"}, {bound.Phase, KeeperEmptyPhase}, {bound.Records, "\n"}} {
 			if file.path == "" {
 				continue
 			}

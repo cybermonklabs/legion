@@ -598,7 +598,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k.fence == nil && k.transcript.path == "" {
 		return nil
 	}
-	for _, f := range [...]*keptFile{k.sources, k.transcript, k.record, k.hostRecords, k.writers} {
+	for _, f := range [...]*keptFile{k.sources, k.transcript, k.record, k.hostRecords} {
 		if f.path == "" {
 			continue
 		}
