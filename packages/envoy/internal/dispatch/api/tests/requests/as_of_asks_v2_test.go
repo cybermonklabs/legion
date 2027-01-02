@@ -34,6 +34,7 @@ type pastAsks struct {
 	issue, document                                                                              string
 	issueThen, repliedThen                                                                       map[string]any
 	answered, edited, replied, anchored, closedBefore, resolvedBefore, resolved, late, onProject string
+	closedOnProject, resolvedOnProject                                                           string
 }
 
 func newPastAsks(t *testing.T, project string) *pastAsks {
@@ -61,6 +62,8 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, "plan.md", "# Plan\n\nThe plan.\n")
 	w.document = document.ID
 	w.onProject = open("/api/v1/artifacts/"+document.ID, map[string]any{"question": "Is the plan right?"})
+	w.closedOnProject = open("/api/v1/artifacts/"+document.ID, map[string]any{"question": "Is the plan whole?"})
+	w.resolvedOnProject = open("/api/v1/artifacts/"+document.ID, map[string]any{"question": "Is the plan needed?"})
 	reply := func(ask, body string) model.Comment {
 		t.Helper()
 		return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, issue+"/comments", map[string]any{"body": body, "ask_id": ask}, "alice"))
@@ -70,7 +73,10 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 		"created_at": reply(w.replied, "Written before the cut.").CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	w.answer(t, w.closedBefore, map[string]any{"selected": []string{"Monday"}})
-	w.resolve(t, w.resolvedBefore, "Settled before the cut.")
+	w.answer(t, w.closedOnProject, map[string]any{"text": "It is."})
+	for _, ask := range []string{w.resolvedBefore, w.resolvedOnProject} {
+		w.resolve(t, ask, "Settled before the cut.")
+	}
 	w.edit(t, w.edited, "Do we ship this month?")
 	w.edit(t, w.replied, "Who of us reviews it?")
 
@@ -117,24 +123,6 @@ func idsOf(asks []any) []string {
 	return ids
 }
 
-func requireSameMembers(t *testing.T, what string, was, is map[string]any, added []string) {
-	t.Helper()
-	for member, value := range was {
-		now, held := is[member]
-		switch {
-		case !held:
-			t.Errorf("%s: the new answer has no %s, which the old one gives as %s", what, member, apitest.AbbreviateValue(value))
-		case !reflect.DeepEqual(value, now):
-			t.Errorf("%s: %s is %s, want %s as the old route answers", what, member, apitest.AbbreviateValue(now), apitest.AbbreviateValue(value))
-		}
-	}
-	for member, value := range is {
-		if _, held := was[member]; !held && !slices.Contains(added, member) {
-			t.Errorf("%s: the new answer has %s as well: %s", what, member, apitest.AbbreviateValue(value))
-		}
-	}
-}
-
 func requireSameLeftOut(t *testing.T, what string, was, is []string, moved func(string) string) {
 	t.Helper()
 	want := make([]string, len(was))
@@ -147,8 +135,6 @@ func requireSameLeftOut(t *testing.T, what string, was, is []string, moved func(
 		t.Errorf("%s leaves out %v, want %v as the old route does", what, left, want)
 	}
 }
-
-var addedToAskRows = []string{"opened_event_id", "ref", "issue", "document", "priority", "resolved_priority", "priority_from", "last_reply", "scope_artifact_id"}
 
 func (w *pastAsks) requireOwnerThen(t *testing.T, ask string, is map[string]any) {
 	t.Helper()
@@ -202,9 +188,9 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 				thread, _ := is["thread"].(map[string]any)
 				delete(was, "ask")
 				delete(is, "thread")
-				requireSameMembers(t, "the ask", row, is, addedToAskRows)
+				apitest.RequireSameMembers(t, "the ask", row, is, apitest.AddedToAskRows)
 				w.requireOwnerThen(t, ask, is)
-				requireSameMembers(t, "its thread", was, thread, nil)
+				apitest.RequireSameMembers(t, "its thread", was, thread, nil)
 				requireSameLeftOut(t, "the ask", leftOld, left, func(pointer string) string {
 					if rest, ofAsk := strings.CutPrefix(pointer, "/ask/"); ofAsk {
 						return "/" + rest
@@ -226,6 +212,79 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 				t.Errorf("the ask's mark at the cut is %s and it leaves out %v, want /mark/snoozed_until among them, which no event records", apitest.AbbreviateValue(mark), leftMarked)
 			}
 		})
+	}
+}
+
+// TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers: in each state the asks of an issue
+// and those of a project's document at a past time are the ones that their old list holds in that
+// state, in its order and with its members, and the pages and the total are of that time. The old list
+// takes no state=resolved, so those asks are compared with the resolved ones among all that it holds.
+func TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVI")
+	for name, list := range map[string]struct {
+		owner, old, now string
+		want            map[string][]string
+		added           []string
+	}{
+		"an issue": {
+			owner: "issues/" + w.issue, old: "thread=1&", now: "include=thread&",
+			want: map[string][]string{
+				"all":      {w.answered, w.edited, w.replied, w.anchored, w.closedBefore, w.resolvedBefore, w.resolved},
+				"open":     {w.answered, w.edited, w.replied, w.anchored, w.resolved},
+				"answered": {w.closedBefore}, "resolved": {w.resolvedBefore},
+			},
+			added: slices.DeleteFunc(slices.Clone(apitest.AddedToAskRows), func(member string) bool { return member == "last_reply" }),
+		},
+		"a document": {
+			owner: "artifacts/" + w.document,
+			want: map[string][]string{
+				"all":  {w.onProject, w.closedOnProject, w.resolvedOnProject},
+				"open": {w.onProject}, "answered": {w.closedOnProject}, "resolved": {w.resolvedOnProject},
+			},
+			added: apitest.AddedToAskRows,
+		},
+	} {
+		for state, want := range list.want {
+			t.Run(name+", "+state, func(t *testing.T) {
+				target := "/api/v2/" + list.owner + "/asks?" + list.now + "state=" + state
+				read, _ := w.ReadAt(t, target, w.cut)
+				page := read.(map[string]any)
+				items, _ := page["items"].([]any)
+				if ids := idsOf(items); !slices.Equal(ids, want) || page["total"] != number(len(want)) {
+					t.Fatalf("the asks at the cut are %v of %v, want %v and their number", ids, page["total"], want)
+				}
+				held := state
+				if state == "resolved" {
+					held = "all"
+				}
+				for _, trees := range []bool{true, false} {
+					_, old, leftOld := answerAtCut(t, w.Handler, "/api/v1/"+list.owner+"/asks?"+list.old+"state="+held, w.cut, trees)
+					_, now, left := answerAtCut(t, w.Handler, target, w.cut, trees)
+					was := slices.DeleteFunc(old.([]any), func(ask any) bool { return state != "all" && ask.(map[string]any)["state"] != state })
+					is, _ := now.(map[string]any)["items"].([]any)
+					if !slices.Equal(idsOf(was), want) || !slices.Equal(idsOf(is), want) {
+						t.Fatalf("the old list holds the asks %v at the cut and the new one %v, want %v", idsOf(was), idsOf(is), want)
+					}
+					for index := range was {
+						apitest.RequireSameMembers(t, "ask "+want[index], was[index].(map[string]any), is[index].(map[string]any), list.added)
+					}
+					if state == held {
+						requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
+					}
+				}
+				w.requirePages(t, target, items, len(want))
+			})
+		}
+	}
+	for _, owner := range []string{"issues/" + w.issue, "artifacts/" + w.document} {
+		read, left := w.ReadAt(t, "/api/v2/"+owner+"/asks?include=mark", w.cut)
+		for _, row := range read.(map[string]any)["items"].([]any) {
+			ask := row.(map[string]any)
+			if mark, _ := ask["mark"].(map[string]any); mark["id"] != ask["id"] || !slices.Contains(left, "/items/*/mark/snoozed_until") {
+				t.Errorf("%s: the mark of ask %s at the cut is %s and the list leaves out %v, want /items/*/mark/snoozed_until among them", owner, ask["id"], apitest.AbbreviateValue(mark), left)
+			}
+		}
 	}
 }
 
@@ -269,7 +328,7 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 				owner, _ := was["owner"].(map[string]any)
 				for kind, held := range owner {
 					stands, _ := is[kind].(map[string]any)
-					requireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, []string{"status"})
+					apitest.RequireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, []string{"status"})
 				}
 				delete(was, "ref")
 				if reply, replied := was["last_reply"].(map[string]any); replied {
@@ -434,18 +493,24 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 	}
 }
 
-// TestAnAskMadeAfterTheCutIsMissingOnV2: an ask opened after the cut is the refusal of an ask that is
-// not there.
-func TestAnAskMadeAfterTheCutIsMissingOnV2(t *testing.T) {
+// TestWhatWasMadeAfterTheCutIsMissingOnV2: an ask opened after the cut, and the asks of an issue and of
+// a document made after it, are the refusals of an ask, an issue and a document that are not there.
+func TestWhatWasMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVM")
+	issue := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": "ASVM", "title": "Made after the cut"}).Key
+	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/ASVM", "late.md", "# Late\n").ID
 	for target, want := range map[string]struct {
 		status int
 		code   string
 	}{
-		"/api/v2/asks/" + w.late:                     {http.StatusNotFound, "ASK_NOT_FOUND"},
-		"/api/v2/asks/" + w.late + "?include=mark":   {http.StatusNotFound, "ASK_NOT_FOUND"},
-		"/api/v2/issues/" + w.issue + "/ask-threads": {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		"/api/v2/asks/" + w.late:                               {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/asks/" + w.late + "?include=mark":             {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/issues/" + issue + "/asks":                    {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		"/api/v2/artifacts/" + document + "/asks":              {http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+		"/api/v2/issues/" + issue + "/asks?include=mark":       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		"/api/v2/artifacts/" + document + "/asks?include=mark": {http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+		"/api/v2/issues/" + w.issue + "/ask-threads":           {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 	} {
 		if now := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice"); now.Code != http.StatusOK {
 			t.Errorf("GET %s now answers %d %s, want 200", target, now.Code, now.Body.String())
@@ -487,6 +552,7 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 	}
 	for target, hidden := range map[string]int{
 		"/api/v2/asks/" + w.edited:                  http.StatusNotFound,
+		"/api/v2/issues/" + w.issue + "/asks":       http.StatusNotFound,
 		"/api/v2/asks?sort=created_at&project=ASVP": http.StatusOK,
 		"/api/v2/asks?sort=created_at&author_session=" + apitest.SessionActor()["id"].(string): http.StatusOK,
 	} {
@@ -576,12 +642,12 @@ func (w *inheritedAsks) reads(atACut bool) map[string][]string {
 		"/api/v2/asks?state=open&sort=created_at&include=thread,mark&project=" + w.project: every,
 		"/api/v2/asks?state=open&sort=created_at&author_session=" + session:                every,
 		"/api/v2/issues/" + w.raised + "?include=open_asks":                                {w.ofRaised, w.inSpec},
+		"/api/v2/issues/" + w.raised + "/asks?include=thread,mark":                         {w.ofRaised, w.inSpec},
+		"/api/v2/issues/" + w.moved + "/asks":                                              {w.ofMoved},
+		"/api/v2/artifacts/" + w.document + "/asks":                                        {w.onProject},
 	}
 	if !atACut {
 		reads["/api/v2/asks?project="+w.project] = every
-		reads["/api/v2/issues/"+w.raised+"/asks?include=thread,mark"] = []string{w.ofRaised, w.inSpec}
-		reads["/api/v2/issues/"+w.moved+"/asks"] = []string{w.ofMoved}
-		reads["/api/v2/artifacts/"+w.document+"/asks"] = []string{w.onProject}
 		reads["/api/v2/issues/"+w.raised+"/decisions?include=open_questions"] = []string{w.inSpec}
 		reads["/api/v2/issues/"+w.raised+"/ask-threads?include=thread"] = []string{w.ofRaised, w.inSpec}
 		reads["/api/v2/issues/"+w.moved+"/ask-threads"] = []string{w.ofMoved}

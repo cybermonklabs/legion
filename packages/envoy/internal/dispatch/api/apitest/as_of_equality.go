@@ -538,6 +538,26 @@ func OrRoot(path string) string {
 	return path
 }
 
+var AddedToAskRows = []string{"opened_event_id", "ref", "issue", "document", "priority", "resolved_priority", "priority_from", "last_reply", "scope_artifact_id"}
+
+func RequireSameMembers(t *testing.T, what string, was, is map[string]any, added []string) {
+	t.Helper()
+	for member, value := range was {
+		now, held := is[member]
+		switch {
+		case !held:
+			t.Errorf("%s: the new answer has no %s, which the old one gives as %s", what, member, AbbreviateValue(value))
+		case !reflect.DeepEqual(value, now):
+			t.Errorf("%s: %s is %s, want %s as the old route answers", what, member, AbbreviateValue(now), AbbreviateValue(value))
+		}
+	}
+	for member, value := range is {
+		if _, held := was[member]; !held && !slices.Contains(added, member) {
+			t.Errorf("%s: the new answer has %s as well: %s", what, member, AbbreviateValue(value))
+		}
+	}
+}
+
 func AbbreviateValue(value any) string {
 	encoded, err := json.Marshal(value)
 	if err != nil {

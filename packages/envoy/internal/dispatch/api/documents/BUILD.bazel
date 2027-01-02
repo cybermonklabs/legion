@@ -245,6 +245,7 @@ go_library(
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/ownhistory",
         "//packages/envoy/internal/dispatch/platform/routing",

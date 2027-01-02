@@ -245,14 +245,8 @@ func SearchFields() []Field {
 	}
 }
 
-// AskV2Fields is UnmarkedAskV2Fields for a read that answers include=mark at a past time.
+// AskV2Fields are the members of the ask at place that an answer on /api/v2 can leave out at a past time.
 func AskV2Fields(place string) []Field {
-	return append(UnmarkedAskV2Fields(place), Field{Pointer: place + "/mark/snoozed_until", Reason: ReasonNoEvent})
-}
-
-// UnmarkedAskV2Fields are the members of the ask at place that an answer on /api/v2 can leave out at a
-// past time.
-func UnmarkedAskV2Fields(place string) []Field {
 	thread := place + "/thread"
 	reply := thread + "/replies/*"
 	return slices.Concat(
@@ -262,5 +256,6 @@ func UnmarkedAskV2Fields(place string) []Field {
 			reply+"/body", reply+"/reply_block/text", reply+"/reply_block/removed", reply+"/anchor/orphaned", reply+"/anchor/block_id",
 			reply+"/deliveries/*/state", reply+"/deliveries/*/reply_id", reply+"/deliveries/*/envelope_id", reply+"/deliveries/*/resolve_error",
 			reply+"/deliveries/*/created_at", reply+"/deliveries/*/delivery", reply+"/deliveries/*/session_id"),
+		[]Field{{Pointer: place + "/mark/snoozed_until", Reason: ReasonNoEvent}},
 	)
 }
