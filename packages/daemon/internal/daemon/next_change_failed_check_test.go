@@ -25,28 +25,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestTheNextChangeAfterAFailedCheckOnMergedWorkWaitsForTheOtherMerge runs two independent
+// TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds runs two independent
 // implementations, p and q, each merged by its own merge task, against a scratch Dispatch and the
-// daemon's controlled runtime. p merges while q's implementer still runs; then a failure of merged p
-// is recorded, Dispatch sends it to the issue's architect session, and q goes on to its own merge on
-// the same attempt and session. In the first case the architect's fix, x, is held while q runs and
-// starts once, after q's merge, with the defect still recorded. In the second a check task of p runs
-// at p's merge commit, with no pull request, and the passing check settles its same attempt; it gets
-// no merge task and no fix starts. In the third a reviewer of p fails it, the fix is added and then
-// withdrawn with a reason, and the fix never starts, before or after q's merge.
-func TestTheNextChangeAfterAFailedCheckOnMergedWorkWaitsForTheOtherMerge(t *testing.T) {
+// daemon's controlled runtime. p's tester passes and p merges while q's implementer still runs; then
+// the check at p's head fails, Dispatch records the defect of merged p and stores its notice for the
+// issue architect's session, and q goes on to its own merge on the same attempt and session. The
+// architect's fix, x, is held while q runs and starts once, after q's merge, with the defect still
+// recorded.
+func TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{failedCheckFix, failedCheckRecheck, failedCheckWithdraw} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			proveFailedCheckOnMergedWork(t, name)
-		})
-	}
+	proveFailedCheckOnMergedWork(t, failedCheckFix)
+}
+
+// TestACheckTaskOfMergedWorkPassesWithoutAMergeOrANextChange follows the same failure of merged p
+// with a check task of p added by the architect: it runs at p's delivered head with no pull request,
+// the passing check settles its same attempt, no merge task serves it, and no fix starts, before or
+// after q's merge.
+func TestACheckTaskOfMergedWorkPassesWithoutAMergeOrANextChange(t *testing.T) {
+	t.Parallel()
+	proveFailedCheckOnMergedWork(t, failedCheckRecheck)
+}
+
+// TestAWithdrawnFixOfMergedWorkNeverStarts has a reviewer of merged p fail it while q runs. The
+// architect adds the fix and then withdraws it with a reason: the reason stays on the issue's task
+// and the fix never starts, before or after q's merge.
+func TestAWithdrawnFixOfMergedWorkNeverStarts(t *testing.T) {
+	t.Parallel()
+	proveFailedCheckOnMergedWork(t, failedCheckWithdraw)
 }
 
 const (
 	failedCheckFix      = "the fix starts once after q merges"
-	failedCheckRecheck  = "a check task passes at p's merge commit"
+	failedCheckRecheck  = "a check task passes at p's delivered head"
 	failedCheckWithdraw = "the owner withdraws the fix with a reason"
 )
 
@@ -93,14 +103,19 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 		r.person(http.MethodPost, "/api/v1/results/"+f.passResult+"/retract",
 			map[string]string{"reason": "The check of p's head is run again after the merge."}, http.StatusCreated, nil)
 		failResult = recordAttestationCheck(r, f.pHead, "fail")
-		awaitAttestationCheck(r, client, f.pHead, "no", "fail")
 		failed = f.pTested
 	}
 	f.logf("a failure of merged p is recorded by report %s", failed.ID)
 	defect := dispatch.WorkflowDefect{Attempt: f.p.start.Run, Receipt: failed.ID}
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the defect of merged p", func() bool {
-		return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect)
-	})
+	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool { return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect) }) {
+		view := readTypedPlan(t, client, r.key)
+		for _, set := range view.Checks {
+			if set.Head == f.pHead {
+				t.Logf("checks at p's head: %+v", set)
+			}
+		}
+		t.Fatalf("Dispatch recorded defects %+v, want %+v; the failed report's attempt is %+v", view.Defects, defect, attestationAttempt(t, view, failed.Run))
+	}
 	notice := f.awaitDefectNotice(architect.session, "p", failed.ID)
 	match := defectNoticeReport.FindStringSubmatch(notice)
 	if match == nil || match[1] != failed.ID {

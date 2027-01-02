@@ -145,9 +145,11 @@ _ATTESTATION = {
     "daemon_custom_repository_roles_test": "TestSelectedCustomRepositoryRolesAttestTheImplementation",
     "daemon_dependency_swap_x_test": "TestDependencySwapKeepsAttestationTargetsWhenXNeedsTheReport",
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
+    "daemon_failed_check_fix_test": "TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds",
+    "daemon_failed_check_recheck_test": "TestACheckTaskOfMergedWorkPassesWithoutAMergeOrANextChange",
+    "daemon_failed_check_withdraw_test": "TestAWithdrawnFixOfMergedWorkNeverStarts",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
-    "daemon_next_change_failed_check_test": "TestTheNextChangeAfterAFailedCheckOnMergedWorkWaitsForTheOtherMerge",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
