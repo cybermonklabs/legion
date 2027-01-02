@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/registry"
@@ -111,32 +110,13 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	dir := testtmp.Dir(t, control.SocketName)
 	t.Setenv("PATH", workerbin.LauncherDir(dir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	home := t.TempDir()
-	profile := filepath.Dir(testbin.WriteOMPProfile(t, home, "", ""))
-	plugins := filepath.Join(profile, "plugins", "node_modules", "@sjawhar")
-	pluginRel, err := filepath.Rel(home, plugins)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, plugin := range []string{"pi-legion", "pi-envoy"} {
-		p := filepath.Join(plugins, plugin)
-		if err := os.MkdirAll(p, 0700); err != nil {
-			t.Fatal(err)
-		}
-		manifest := fmt.Sprintf(`{"name":"@sjawhar/%s","version":"1.0.0","legion":{"daemonApiVersion":%d}}`, plugin, api.DaemonAPIVersion)
-		if err := os.WriteFile(filepath.Join(p, "package.json"), []byte(manifest), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testbin.WriteOMPProfile(t, home, "", "")
 	omp := filepath.Join(home, "omp")
 	script := "#!/bin/sh\nif [ \"$1\" = --help ]; then\n" +
 		"echo '      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file'\n" +
 		"echo '      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it'\n" +
 		"exit 0\nfi\nif [ \"$1\" = models ]; then\n" +
-		"echo LEGION_PLUGIN_LOADED=yes >&2\n" +
-		fmt.Sprintf("echo \"LEGION_PLUGIN_LOADED_FROM=file://$HOME/%s/pi-legion/dist/legion.js\" >&2\n", pluginRel) +
-		"echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2\n" +
-		"echo LEGION_ENVOY_INTERFACE=1 >&2\n" +
-		fmt.Sprintf("echo \"LEGION_ENVOY_LOADED_FROM=file://$HOME/%s/pi-envoy/dist/envoy.js\" >&2\n", pluginRel) +
+		"echo LEGION_LAUNCH_PROBE=loaded >&2\n" +
 		"[ -z \"$LEGION_PROMPT_AGENTS\" ] || echo LEGION_PROMPT_AGENTS=resolved >&2\n" +
 		"[ -z \"$LEGION_PROMPT_AGENTS\" ] || echo LEGION_AGENT_MODELS=resolved >&2\n" +
 		"[ -z \"$LEGION_PROMPT_SKILLS\" ] || echo LEGION_PROMPT_SKILLS=resolved >&2\nexit 0\nfi\nexit 1\n"

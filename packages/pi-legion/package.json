@@ -8,11 +8,6 @@
       "extensions/legion.ts"
     ]
   },
-  "legion": {
-    "skills": [
-      "dist/skills"
-    ]
-  },
   "repository": {
     "type": "git",
     "url": "https://github.com/cybermonklabs/legion"

@@ -223,9 +223,6 @@
         "agent_secrets": {
           "$ref": "#/definitions/ApiAgentSecretsSettings"
         },
-        "capture_session_evidence": {
-          "type": "boolean"
-        },
         "image": {
           "type": "string"
         },
@@ -237,9 +234,6 @@
         },
         "namespace": {
           "type": "string"
-        },
-        "plugins": {
-          "$ref": "#/definitions/ApiPluginsSettings"
         },
         "repository_cache": {
           "$ref": "#/definitions/ApiRepositoryCacheSettings"
@@ -392,22 +386,6 @@
           "type": "string"
         },
         "storage_class": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiPluginsSettings": {
-      "required": [
-        "pi_legion",
-        "pi_envoy"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "pi_envoy": {
-          "type": "string"
-        },
-        "pi_legion": {
           "type": "string"
         }
       },
@@ -678,9 +656,6 @@
         "bind": {
           "type": "string"
         },
-        "blocker_merge_ends_wait": {
-          "const": true
-        },
         "capabilities": {
           "$ref": "#/definitions/ApiCapabilitiesSettings"
         },
@@ -830,9 +805,6 @@
             "array",
             "null"
           ]
-        },
-        "review_round_cap": {
-          "const": 3
         },
         "role_config_files": {
           "additionalProperties": {

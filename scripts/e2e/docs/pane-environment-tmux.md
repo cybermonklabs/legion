@@ -12,5 +12,5 @@ There, Python 3 and curl are the runner's.
 
 Run by hand, the host tools are Go, Python 3, jq, tmux, psql, curl and git, and jj in a jj checkout, whose revision [`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh) reads with jj.
 The run's `legion.yaml` names no project, so the daemon's boot resolves no git, jj or gh of the host's.
-The rig uses jq through `scripts/daemon-contract.sh` and Python for its own JSON reads.
+The rig reads JSON with Python.
 Environment reads use `process-tree.sh`'s `env_of`, `env_has` and `environ_laid_out`: an unreadable or empty environment fails the proof, and an empty-valued variable still counts as present.

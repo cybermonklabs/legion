@@ -725,7 +725,6 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/daemon-api/plan-rating-cases.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [

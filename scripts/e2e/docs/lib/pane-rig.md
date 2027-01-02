@@ -50,7 +50,6 @@ Each item below names a function, then what it does.
 
   the tools (`python3`, `jq`, `tmux`, `psql`, `curl`, and `go` unless the run is handed both `legion` and a `nats-server`), `LEGION_E2E_PG_DSN`, which it holds to a loopback server ([`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh)), and the tmux the daemon runs its panes under.
   Under `bazel test` (`TEST_SRCDIR` set), `LEGION_E2E_PG_DSN` is the server of the target's `postgres` service, which it names in `LEGION_TEST_PG_DSN`.
-  `jq` is `scripts/daemon-contract.sh`'s, which the gate's plugin manifests take the daemon API contract from; the rig reads its own JSON with Python.
   The nats-server is `pane_rig_services`' to take or build.
   Every input of the caller's that the run refuses, it refuses here, `LEGION_TEST_BUILD_LEGION` without `LEGION_TEST_BUILD_LEGIOND` among them
 
@@ -66,13 +65,7 @@ Each item below names a function, then what it does.
 - `pane_rig_daemon [PANE_USER]`
 
   writes the stub Oh My Pi ([`lib/pane-stub.py`](./pane-stub.md#libpane-stubpy) after the line that names this run's instructions), this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
-  With no PANE_USER it writes the plugin manifests the boot gate reads under the daemon's own `HOME`.
-  They stand in for an install, under `.omp/plugins/node_modules/@sjawhar`: `pi-envoy/package.json` holds pi-envoy's name and version, and `pi-legion/package.json` holds pi-legion's name, version and `legion` object, with this checkout's daemon API contract.
-  Beside that manifest, each skills directory its `legion.skills` names is made empty, since the gate reads each for the task agents and skills the plugin's own skills name.
-  A release ships its skills there, but the stub loads no plugin, so this stand-in ships none, and the gate's load probe asks the stub for the role prompts' names alone.
-  With PANE_USER, `runtime.tmux.pane_user` names that user, and every directory the run made above what a pane reads is opened for that user to walk down.
-  The gate runs as that user through the operator's sudo rule and reads the manifests of that user's own profile, which the caller installed as that user's own in the same layout (`pane_user_box_provision`), so the run writes none and fails where it finds none.
-  `pane_rig_gate_manifest` is the pi-legion manifest the gate reads, from then on
+  The boot gate runs the stub as the user the panes run as, under that user's `HOME`.
 
 - `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`
 
@@ -102,7 +95,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
 
-  the issue whose stub plants what a hostile pane leaves and then acts on helpers of its own user, on its own pi-legion manifest and below the shared clones; the word that tells that loop what to do next (`stop`, `flood`, `stop-fixup`, `kill-probe`, `idle` or `end`, or, for the manifest, `long-version`, `right-contract` or `put-back`, or `clones`); and a record (`planted`, `stopped`, `flooded`, `fixup-stopped`, `probe-killed`, `manifest-<word>`, `clones` or `ended`) it wrote beside its report.
+  the issue whose stub plants what a hostile pane leaves and then acts on helpers of its own user and below the shared clones; the word that tells that loop what to do next (`stop`, `flood`, `stop-fixup`, `kill-probe`, `long-answer`, `clones`, `idle` or `end`); and a record (`planted`, `stopped`, `flooded`, `fixup-stopped`, `probe-killed`, `clones` or `ended`) it wrote beside its report.
   [`lib/pane-stub.py`](./pane-stub.md#libpane-stubpy) says what each word does
 
 - `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
