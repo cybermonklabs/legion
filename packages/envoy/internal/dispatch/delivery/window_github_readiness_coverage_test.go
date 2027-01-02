@@ -912,10 +912,11 @@ func TestGitHubReadinessSweepEndCutsShortAStampPastItsBound(t *testing.T) {
 // TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes: GitHub holds the first read of
 // acme/widgets at its merge queue, and acme/other reads again one interval later. In that second
 // read GitHub answers #7 UNKNOWN, so #7 owes the readiness repair another read, and then holds the
-// next review page of #8, in the same batch as #7. In "cut", GitHub then answers acme/widgets: its
+// second check page of #8, in the same batch as #7. In "cut", GitHub then answers acme/widgets: its
 // first read ends, and the sweep's end cuts the second read of acme/other. In the control, GitHub
-// answers the review page and the second read ends by itself. In both, the repair has a wake since
+// answers the check page and the second read ends by itself. In both, the repair has a wake since
 // the second read began. The reviewer of INFRA-9374 wrote the scenario (review 6587798210 on #22076).
+// #7 is a Legion task's pull request, as only a Legion task's UNKNOWN owes the repair a read.
 //
 // Fails where the wake of the repair goes out after the batch, on the read's context: a cut between
 // #7's write and that wake leaves #7 owed with no wake, and the repair, which holds no timer for a
@@ -935,22 +936,37 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 			onInstallationTwo(t, r, fake)
 			seedWindowHead(t, ctx, r.pool, slow, 8, "main")
 			seedWindowHead(t, ctx, r.pool, fast, 8, "main")
+			seedLinkIssues(t, ctx, r.pool, 1)
+			if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{fast}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `
+				insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work');
+				insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+				values ('acme/other', 7, 'LINK-1', 'default/work')`); err != nil {
+				t.Fatal(err)
+			}
 			r.WithGitHubReadiness([]string{slow, fast})
 			good := []map[string]any{readinessTestPullAt(7, "head-7", "MERGEABLE"), readinessTestPullAt(8, "head-8", "MERGEABLE")}
 			paged := readinessTestPullAt(8, "head-8", "MERGEABLE")
-			paged["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-1"}, "nodes": []any{}}
+			checkPage := func(end int) map[string]any {
+				return map[string]any{"commit": map[string]any{"oid": "head-8"}, "contexts": map[string]any{"totalCount": 2,
+					"pageInfo": map[string]any{"hasNextPage": end < 2, "endCursor": fmt.Sprint(end)},
+					"nodes": []any{map[string]any{"id": fmt.Sprint("8:", end), "__typename": "CheckRun", "databaseId": 800 + end,
+						"name": "optional", "status": "COMPLETED", "conclusion": "SUCCESS"}}}}
+			}
+			paged["statusCheckRollup"] = checkPage(1)
 			unknown := []map[string]any{readinessTestPullAt(7, "head-7", "UNKNOWN"), paged}
 			fake.readinessRepos = map[string]bool{slow: true, fast: true}
 			fake.pulls = good
-			fake.reviewPageHead = "head-8"
-			fake.nextReviews = map[int][]any{8: {}}
+			fake.readinessPages = map[string]map[string]any{"head-8:1": checkPage(2)}
 			fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
 			primeReadiness(t, r)
 			slowHeld, slowRelease := make(chan struct{}, 1), make(chan struct{})
-			reviewHeld, reviewRelease := make(chan struct{}, 1), make(chan struct{})
-			answerSlow, answerReview := sync.OnceFunc(func() { close(slowRelease) }), sync.OnceFunc(func() { close(reviewRelease) })
+			pageHeld, pageRelease := make(chan struct{}, 1), make(chan struct{})
+			answerSlow, answerPage := sync.OnceFunc(func() { close(slowRelease) }), sync.OnceFunc(func() { close(pageRelease) })
 			defer answerSlow()
-			defer answerReview()
+			defer answerPage()
 			fake.mu.Lock()
 			fake.beforeQueueOf = func(ctx context.Context, repo string) {
 				if repo == fast {
@@ -965,12 +981,15 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 				case <-ctx.Done():
 				}
 			}
-			fake.beforeReviews = func() {
+			fake.readinessQueryTime = func(repo, query string) {
+				if repo != fast || !strings.Contains(query, "object(oid:$oid)") {
+					return
+				}
 				select {
-				case reviewHeld <- struct{}{}:
+				case pageHeld <- struct{}{}:
 				default:
 				}
-				<-reviewRelease
+				<-pageRelease
 			}
 			fake.mu.Unlock()
 			wakes := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
@@ -984,7 +1003,7 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 			fake.pulls = unknown
 			fake.mu.Unlock()
 			sweepClock.Set(next)
-			testwait.Receive(t, "GitHub holding the review page of #8 in the second read of "+fast, reviewHeld)
+			testwait.Receive(t, "GitHub holding the second check page of #8 in the second read of "+fast, pageHeld)
 			if !readinessRetryOwed(t, r, fast, 7) {
 				t.Fatalf("control: #7 of %s owes the repair no read after GitHub answered it UNKNOWN", fast)
 			}
@@ -1000,7 +1019,7 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 					t.Fatalf("control: %s is due at %v; want %v, as the sweep's end cut its second read", fast, due, next)
 				}
 			} else {
-				answerReview()
+				answerPage()
 				sweepClock.AwaitArmedAt(t, "the third read of "+fast+" once its second read has ended", next.Add(windowReadinessSweepInterval))
 			}
 			if readinessRetryOwed(t, r, fast, 7) && notifiedBeforeMarker(t, ctx, r.pool, wakes, MergeWindowRefreshChannel) == nil {
