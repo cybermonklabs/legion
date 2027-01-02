@@ -18,17 +18,16 @@ TRACED = {
 LISTENER_TEST = LISTENER + "listener_publish_order_delivery_model_test"
 COMPILED = REPLAYS | {LISTENER_TEST}
 FORMAL = frozenset(OUTBOX + "formal_model_publish_order" + suffix for suffix in (
-    "", "_small", "_release", "_handover", "_lookup", "_delivery", "_role_service",
+    "", "_small", "_changes", "_delivery", "_role_service",
 ))
 TYPECHECKS = frozenset(OUTBOX + "formal_model_publish_order" + suffix for suffix in (
-    "_typecheck", "_lookup_typecheck", "_delivery_typecheck", "_delivery_scripted_typecheck",
+    "_typecheck", "_changes_typecheck", "_delivery_typecheck", "_delivery_scripted_typecheck",
     "_delivery_replay_typecheck", "_role_service_typecheck", "_role_service_scripted_typecheck",
 ))
 MODELS = (
-    "publish_order", "publish_order_test", "publish_order_session_test", "publish_order_release_test",
-    "publish_order_handover_test", "publish_order_lookup_test", "publish_order_delivery",
-    "publish_order_delivery_test", "publish_order_delivery_replay", "publish_order_role_service",
-    "publish_order_role_service_test",
+    "publish_order", "publish_order_test", "publish_order_session_test", "publish_order_changes_test",
+    "publish_order_delivery", "publish_order_delivery_test", "publish_order_delivery_replay",
+    "publish_order_role_service", "publish_order_role_service_test",
 )
 INPUTS = {"model_group": GROUP} | {
     name: OUTBOX + "publishorder/" + name + ".qnt" for name in MODELS

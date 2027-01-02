@@ -38,8 +38,8 @@ func recordedForms(t *testing.T, session string) []recordedForm {
 	}
 }
 
-// Two writers read a recorded name for the answers read: the outbox's record of an unmarked event
-// and the catch-up pass, whose cursor never comes back to an event it passed. This test is the
+// Two writers read a recorded name for the answers read: an older release's outbox, which records an
+// unmarked event, and the catch-up pass, whose cursor never comes back to an event it passed. This test is the
 // pass's: a person's event recorded on any per-session form is in the named session's list after
 // it, whether the event was published or an outbox recorded its destination and backed it off.
 func TestTheAnswersReadListsAnEventRecordedOnEachPerSessionForm(t *testing.T) {

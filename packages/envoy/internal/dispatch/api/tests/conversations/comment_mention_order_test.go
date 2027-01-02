@@ -3,26 +3,20 @@
 package conversations_test
 
 import (
-	"context"
-	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type sessionView struct {
 	envoybustest.NoBatches
-	mu      sync.Mutex
-	refused string
-	copies  []sessionCopy
+	mu     sync.Mutex
+	copies []sessionCopy
 }
 
 type sessionCopy struct {
@@ -64,10 +58,6 @@ func (v *sessionView) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := make(chan error, 1)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.refused != "" && strings.HasPrefix(item.Topic, v.refused) {
-		answer <- errors.New("the stream does not capture " + item.Topic)
-		return answer
-	}
 	if item.Topic == contracts.LegacyAgentSubject("s1") {
 		id, err := strconv.ParseInt(item.SourceEventID, 10, 64)
 		if err != nil {
@@ -101,14 +91,4 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 		}
 	}
 	return taken, own
-}
-
-func eventAttempts(t *testing.T, database *store.Store, id int64) (attempts int, published bool) {
-	t.Helper()
-	if err := database.Pool.QueryRow(context.Background(), `
-		select attempt_count, published_at is not null from event_delivery where id = $1
-	`, id).Scan(&attempts, &published); err != nil {
-		t.Fatalf("read event %d: %v", id, err)
-	}
-	return attempts, published
 }

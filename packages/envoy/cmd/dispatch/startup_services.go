@@ -76,7 +76,7 @@ func (startup *startupState) prepareServices() {
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
-	broker := newBroker(boot.RecipientsByLookup)
+	broker := events.NewBroker()
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
@@ -360,11 +360,4 @@ func (state *startupState) postsDeps() conversations.PostsDepsInput {
 		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
 		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
 	}
-}
-
-func newBroker(recipientsByLookup bool) *events.Broker {
-	if recipientsByLookup {
-		return events.NewBroker().LeaveRecipients()
-	}
-	return events.NewBroker()
 }
