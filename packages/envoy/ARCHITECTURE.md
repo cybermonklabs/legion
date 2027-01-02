@@ -2498,6 +2498,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The version pass of the `worker` role later turns older versions into deltas, each against a later version, and leaves some of them whole, so that no version is more than 15 steps from a whole text.
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
+  A place that wants a document's text as it stands now asks `docs.API`, and `TextsNow` for many documents.
+  SQL gives a saved version alone.
+  An index, a count, a stored answer and a list of a version's blocks read the version that they name, since with newer typing they would show text that they do not hold.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.

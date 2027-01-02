@@ -347,25 +347,33 @@ func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdo
 	return doc.Children, refuseNonParagraphs(doc.Children)
 }
 
-func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
-	question, _, err := AskBlockWording(markdown, blockID)
-	return question, err
+// AskBlockWords is what a question's block asks. Question is the text as the asks row holds it, and
+// Markdown is the same text with its links and marks.
+type AskBlockWords struct {
+	Question, Markdown string
+	Options            []model.AskOption
+	Multiple           bool
 }
 
-func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
+func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
+	words, err := AskBlockWording(markdown, blockID)
+	return words.Markdown, err
+}
+
+func AskBlockWording(markdown, blockID string) (AskBlockWords, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
-		return "", nil, fmt.Errorf("parse the document: %w", err)
+		return AskBlockWords{}, fmt.Errorf("parse the document: %w", err)
 	}
 	block, _, err := askBlockToEdit(tree, blockID)
 	if err != nil {
-		return "", nil, err
+		return AskBlockWords{}, err
 	}
 	question, err := questionMarkdownOf(block.node)
 	if err != nil {
-		return "", nil, err
+		return AskBlockWords{}, err
 	}
-	return question, block.options, nil
+	return AskBlockWords{Question: block.question, Markdown: question, Options: block.options, Multiple: block.multiple}, nil
 }
 
 func questionMarkdownOf(block *pmdoc.Node) (string, error) {

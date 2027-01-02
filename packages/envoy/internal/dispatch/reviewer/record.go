@@ -60,6 +60,7 @@ func (d Document) admit() error {
 
 type Record struct {
 	Text                 Text
+	Asked                Text
 	Thread               []Entry
 	Document             *Document
 	IssueKey, IssueTitle string
@@ -131,9 +132,14 @@ func Author(actor model.Actor, writer string) string {
 	return actor.Kind
 }
 
-func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (Record, error) {
+// NowTexts reads the text of documents as they stand now (docs.API).
+type NowTexts interface {
+	TextsNow(ctx context.Context, artifactIDs []string) (map[string]versions.Stored, error)
+}
+
+func BuildRecord(ctx context.Context, database *store.Store, now NowTexts, subject Subject) (Record, error) {
 	q := database.Pool
-	record := Record{Text: subject.Text, Reader: subject.Reader}
+	record := Record{Text: subject.Text, Asked: subject.Text, Reader: subject.Reader}
 	at := timeBound(subject.At)
 
 	if subject.AskID != "" {
@@ -144,8 +150,9 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	}
 
 	issueKey, projectKey := subject.IssueKey, ""
+	documents := recordDocuments{document: subject.DocumentID}
 	if subject.DocumentID != "" {
-		document, owner, err := readDocument(ctx, q, subject.DocumentID, at)
+		document, owner, err := readDocument(ctx, q, subject.DocumentID)
 		if err != nil {
 			return Record{}, err
 		}
@@ -154,11 +161,10 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 		if issueKey == "" {
 			issueKey, projectKey = owner.issueKey, owner.projectKey
 		}
-		blockQuestion(&record.Text, document)
 	}
 	if issueKey != "" {
 		var err error
-		if projectKey, err = readIssue(ctx, q, issueKey, at, &record); err != nil {
+		if projectKey, err = readIssue(ctx, q, issueKey, &record, &documents); err != nil {
 			return Record{}, err
 		}
 		if record.WriterTexts, err = writerTexts(ctx, q, issueKey, subject, at); err != nil {
@@ -169,6 +175,26 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 			return Record{}, fmt.Errorf("reviewer: read the name of project %s: %w", projectKey, err)
 		}
 	}
+	var ids []string
+	for _, id := range append([]string{documents.document}, documents.decisions...) {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	texts, err := recordTexts(ctx, q, now, subject, ids)
+	if err != nil {
+		return Record{}, fmt.Errorf("reviewer: read the documents' text: %w", err)
+	}
+	if record.Document != nil {
+		stored := texts[documents.document]
+		record.Document.Markdown, record.Document.SchemaVersion = stored.Text, stored.SchemaVersion
+	}
+	for _, id := range documents.decisions {
+		if record.Decisions = texts[id].Text; record.Decisions != "" {
+			break
+		}
+	}
+	record.askAsTheBlockStands()
 
 	if subject.Reader != "" {
 		words, err := database.ReaderWords(ctx, model.CanonicalLogin(subject.Reader), subject.At, projectKey)
@@ -275,71 +301,100 @@ func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.T
 
 type documentOwner struct{ issueKey, projectKey string }
 
-const versionAtRows = `from artifact_versions v
-	where v.artifact_id = a.id and ($2::timestamptz is null or v.created_at <= $2)
-	order by v.number desc limit 1`
+type recordDocuments struct {
+	document  string
+	decisions []string
+}
 
-var versionAt = `coalesce((select ` + versions.TextOf("v") + ` ` + versionAtRows + `), '')`
+func recordTexts(ctx context.Context, q store.Queryer, now NowTexts, subject Subject, ids []string) (map[string]versions.Stored, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if subject.At.IsZero() && subject.Text.Kind != KindDocument {
+		return now.TextsNow(ctx, ids)
+	}
+	return textsAt(ctx, q, ids, timeBound(subject.At))
+}
 
-func blockQuestion(text *Text, document Document) {
-	if text.Kind != KindDecisionBlock || document.BlockID == "" {
+func textsAt(ctx context.Context, q store.Queryer, ids []string, at *time.Time) (map[string]versions.Stored, error) {
+	rows, err := q.Query(ctx, `
+		select a.id::text, newest.number, coalesce(newest.text, ''), coalesce(newest.declared, 0)
+		from unnest($1::uuid[]) a(id)
+		cross join lateral (
+			select v.number, `+versions.TextOf("v")+` as text, `+versions.SchemaVersionOf("v")+` as declared
+			from artifact_versions v
+			where v.artifact_id = a.id and ($2::timestamptz is null or v.created_at <= $2)
+			order by v.number desc limit 1
+		) newest`, ids, at)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	texts := make(map[string]versions.Stored, len(ids))
+	for rows.Next() {
+		var id string
+		var stored versions.Stored
+		if err := rows.Scan(&id, &stored.Number, &stored.Text, &stored.SchemaVersion); err != nil {
+			return nil, err
+		}
+		texts[id] = stored
+	}
+	return texts, rows.Err()
+}
+
+func (r *Record) askAsTheBlockStands() {
+	if r.Document == nil || r.Text.Kind != KindDecisionBlock || r.Document.BlockID == "" {
 		return
 	}
-	if document.admit() != nil {
+	if r.Document.admit() != nil {
 		return
 	}
-	question, err := docs.AskBlockQuestionMarkdown(document.Markdown, document.BlockID)
+	words, err := docs.AskBlockWording(r.Document.Markdown, r.Document.BlockID)
 	if err != nil {
 		return
 	}
-	text.Body = question
+	r.Text.Body, r.Text.Options, r.Text.Multiple = words.Markdown, words.Options, words.Multiple
+	r.Asked.Body, r.Asked.Options, r.Asked.Multiple = words.Question, words.Options, words.Multiple
 }
 
-func readDocument(ctx context.Context, q store.Queryer, id string, at *time.Time) (Document, documentOwner, error) {
+func readDocument(ctx context.Context, q store.Queryer, id string) (Document, documentOwner, error) {
 	var (
 		document Document
 		owner    documentOwner
 	)
-	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, ''),
-			coalesce(newest.text, ''), coalesce(newest.declared, 0)
-		from artifacts a
-		left join lateral (
-			select `+versions.TextOf("v")+` as text, `+versions.SchemaVersionOf("v")+` as declared
-			`+versionAtRows+`
-		) newest on true
-		where a.id = $1::uuid`, id, at).Scan(&document.Name, &owner.issueKey, &owner.projectKey, &document.Markdown, &document.SchemaVersion)
+	err := q.QueryRow(ctx, `select a.name, coalesce(a.issue_key, ''), coalesce(a.project_key, '')
+		from artifacts a where a.id = $1::uuid`, id).Scan(&document.Name, &owner.issueKey, &owner.projectKey)
 	if err != nil {
 		return Document{}, documentOwner{}, fmt.Errorf("reviewer: read document %s: %w", id, err)
 	}
 	return document, owner, nil
 }
 
-func readIssue(ctx context.Context, q store.Queryer, key string, at *time.Time, record *Record) (string, error) {
+func readIssue(ctx context.Context, q store.Queryer, key string, record *Record, documents *recordDocuments) (string, error) {
 	var projectKey string
 	if err := q.QueryRow(ctx, `select title, project_key from issues where key = $1`, key).Scan(&record.IssueTitle, &projectKey); err != nil {
 		return "", fmt.Errorf("reviewer: read issue %s: %w", key, err)
 	}
 	record.IssueKey = key
-	rows, err := q.Query(ctx, `select a.is_primary, a.name, `+versionAt+`
+	rows, err := q.Query(ctx, `select a.id::text, a.is_primary, a.name
 		from artifacts a where a.issue_key = $1 and (a.is_primary or a.role = 'decisions')
-		order by a.is_primary desc, a.created_at`, key, at)
+		order by a.is_primary desc, a.created_at`, key)
 	if err != nil {
 		return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var (
-			primary        bool
-			name, markdown string
-		)
-		if err := rows.Scan(&primary, &name, &markdown); err != nil {
+		var id, name string
+		var primary bool
+		if err := rows.Scan(&id, &primary, &name); err != nil {
 			return "", fmt.Errorf("reviewer: read the documents of issue %s: %w", key, err)
 		}
 		switch {
 		case primary && record.Document == nil:
-			record.Document = &Document{Name: name, Markdown: markdown}
-		case !primary && record.Decisions == "":
-			record.Decisions = markdown
+			record.Document = &Document{Name: name}
+			documents.document = id
+		case !primary:
+			documents.decisions = append(documents.decisions, id)
 		}
 	}
 	return projectKey, rows.Err()

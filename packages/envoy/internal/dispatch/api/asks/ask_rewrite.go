@@ -107,7 +107,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 		return
 	}
 	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
-	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
+	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, s.Deps.Docs, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
 		s.Log().Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
@@ -116,7 +116,9 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	asking := conversationkit.Of(s.Server).PostContext()
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers, settled := s.AskRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	asked := subject
+	asked.Text = record.Asked
+	answers, settled := s.AskRewriteSideQuestion(asking, waiting, run, asked, deadline)
 	rd := s.Deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.Config.Rules, record, reviewer.Answer{}, run.Instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
