@@ -37,7 +37,7 @@ The last two, `microvm-hypervisor` and `microvm-sandbox`, freeze a microVM, and 
 
 The script looks at the pod about every 5 seconds until the end of its watch, and in `no-daemon` also at the pods of the daemon.
 It says UNKNOWN when it saw nothing for more than a minute, or when no message about the issue came through the door of Envoy.
-In `paused`, `tool-call` and `no-daemon` it also says so when a message has no answer of Envoy yet, or when somebody else started the daemon.
+In `paused`, `tool-call` and `no-daemon` it also says so when a message has no answer of Envoy yet, and in `no-daemon` when somebody else started the daemon.
 It also says UNKNOWN, as does the case `hung-call`, where the project has `role_service: true`: there the daemon sends its notices over NATS, past that door.
 The case does not show one group of the check `c-frozen-pod`: a suspended pod.
 

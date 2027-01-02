@@ -24,5 +24,6 @@ The controller must also be able to run a command in that pod.
 The script gives both orders itself, in the controller's pod and with its login.
 As soon as the notice is there, it holds the agent program of the controller, because the controller could otherwise act by itself.
 When a new pod comes before that, the result is UNKNOWN.
-The daemon sends no notice to a controller that is held, so a second one waits until then.
-So after the last reading of the agent, the script lets the controller go on, and reads the notices only when the daemon has had time to send one that waited.
+A controller that is held is soon no longer live for Envoy, and the daemon sends a notice only to a live one.
+So a second notice can wait until the controller goes on.
+After the last reading of the agent, the script lets it go on, and reads the notices 3 minutes later.
