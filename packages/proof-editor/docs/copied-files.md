@@ -228,7 +228,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     It imports `foldAnchor` from `./fold-anchor`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
     `@legion/proof-editor/fold-anchor` exports that DOM-only helper and attribute directly from `src/fold-anchor.ts`, without loading the display schema or editor modules.
     It imports `revealFoldsAt` from `./outliner-folds`, and `focusMark` and `focusBlock` call it on their element before scrolling, so selecting a margin card opens every fold that hides its text.
-    `focusMark` and `focusBlock` take a new options argument, `{ reveal?: boolean }`, true by default; with `reveal: false` they call no `revealFoldsAt`, and both scroll to their element's fold anchor (`foldAnchor`) in place of the element, so a host's refocus leaves a fold the reader closed again closed and scrolls to that fold.
+    `focusMark` and `focusBlock` take a new options argument, `{ reveal?: boolean }`, true by default; with `reveal: false` they call no `revealFoldsAt`, and both scroll to their element's fold anchor (`foldAnchor`) in place of the element, or to the table frame that 105 names, so a host's refocus leaves a fold the reader closed again closed and scrolls to that fold.
     They answer a `boolean` in place of `void`: false where they find no element, at the early return they already had, and true after the pulse, so a host can tell a refocus that first finds its target, which reveals, from one that follows a focus that found it, which does not; their doc comments on the handle say so.
     `src/lib.css` imports `./outliner.css`.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
@@ -416,7 +416,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
     A heading fold hides its paragraph's host until the heading opens again.
 
-105. Line endings.
+105. `src/lib.ts` takes `tableFrames` and installs the table and header node views from legion's own `./table-frames`, with the table scroller's label.
+     It exports `EditorTableFrame` and `TableFrameOptions`, and uses the original table scroller naming plugin only where there is no frame.
+     It places margin marks from a hidden source row at the table's frame, through `shownTableAnchor` from legion's own `./table-rows`.
+     With `reveal`, `focusMark` and `focusBlock` call `revealTableRowsAt` from `./table-rows` on their element, which shows every row of a table whose first page hides that row, and then scroll to `shownTableAnchor` of the element, which is the table's frame while a sort, a search, a filter or a page the reader chose still hides the row.
+     `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.
+     `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
+
+106. Line endings.
     `src/lib.ts`'s parser and its `setMarkdown`, and `src/lib-headless.ts`'s `parseMarkdown`, parse the text with each `\r\n` and each lone `\r` turned into `\n` by `lineFeedText` from `./line-feeds`, legion's own, as the Go server does before it reads a text.
 
 ## The two micromark copies
