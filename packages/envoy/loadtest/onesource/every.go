@@ -136,5 +136,5 @@ func (b *Beside) everyStatement(ctx context.Context, db *pgx.Conn, uses map[stri
 
 func (u Use) rounded() Use {
 	hundredth := func(value float64) float64 { return math.Round(value*100) / 100 }
-	return Use{u.Calls, hundredth(u.ExecMs), hundredth(u.ReadMs), hundredth(u.LockMs), u.Pages, u.Inside}
+	return Use{u.Calls, hundredth(u.ExecMs), hundredth(u.ReadMs), hundredth(u.LockMs), u.Pages}
 }

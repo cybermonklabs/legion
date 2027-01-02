@@ -238,7 +238,7 @@ func TestAListThatGoesByAgeTellsItsRows(t *testing.T) {
 		if err := list.Tell([]byte(body), &item); err != nil {
 			t.Fatal(err)
 		}
-		if list.Name == "the priorities" && (item.Aged == nil || *item.Aged != 7) || list.Name != "the priorities" && !slices.Equal(item.IDs, []string{"0197c5a4@" + strconv.FormatInt(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC).Unix(), 36), "short@" + strconv.FormatInt(time.Date(2027, 1, 2, 0, 0, 1, 0, time.UTC).Unix(), 36)}) {
+		if list.Name == "the priorities" && (item.Aged == nil || *item.Aged != 7) || list.Name != "the priorities" && !slices.Equal(item.IDs, []string{"456789ab@" + strconv.FormatInt(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC).Unix(), 36), "short@" + strconv.FormatInt(time.Date(2027, 1, 2, 0, 0, 1, 0, time.UTC).Unix(), 36)}) {
 			t.Errorf("%s tells %+v", list.Name, item)
 		}
 		for _, other := range []string{`[]`, `{"items": [{"work": 1, "at": 2}]}`} {

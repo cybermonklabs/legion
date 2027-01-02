@@ -310,7 +310,7 @@ func tellAnswers(body []byte, item *Item) error {
 	}
 	item.IDs = []string{}
 	for _, one := range all.Items {
-		item.IDs = append(item.IDs, one.ID[:min(ofAnID, len(one.ID))]+"@"+strconv.FormatInt(one.At.Unix(), 36))
+		item.IDs = append(item.IDs, one.ID[max(0, len(one.ID)-ofAnID):]+"@"+strconv.FormatInt(one.At.Unix(), 36))
 	}
 	return nil
 }
@@ -341,7 +341,7 @@ func tooOld(before, after []string, now time.Time) (missing, old int64) {
 	for _, one := range lacking(before, after) {
 		missing++
 		_, at, _ := strings.Cut(one, "@")
-		if seconds, err := strconv.ParseInt(at, 36, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= answersKept {
+		if seconds, err := strconv.ParseInt(at, 36, 64); err == nil && now.Sub(time.Unix(seconds, 0)) >= answersKept-time.Minute {
 			old++
 		}
 	}

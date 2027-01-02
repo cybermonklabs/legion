@@ -103,6 +103,10 @@ func (s *Station) unready(build Build, name Word, from int64) {
 	lastWords(s.Log, "a server was not ready", build, strings.Join(said, ""))
 }
 
-func (s *Station) told(build Build, name Word, from int64, failed bool) {
-	Told(s.Log, build, bytes.NewReader(bytes.Join(s.logged(name, from, ""), nil)), failed)
+func (s *Station) told(build Build, name Word, from int64, failed bool) (refused bool) {
+	said := bytes.Join(s.logged(name, from, ""), nil)
+	Told(s.Log, build, bytes.NewReader(said), failed)
+	return failed && onlyRefused(string(said))
 }
+
+func onlyRefused(said string) bool { return foundIn(said, sqlState) == "55P03" }

@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,31 @@ func TestAServerHandlesTheTextOfFilesAsItsCopyDoes(t *testing.T) {
 		}
 		if said, err := os.ReadFile(filepath.Join(station.Dir, "dispatch-head-api.log")); err != nil || !strings.HasPrefix(string(said), c.want) {
 			t.Errorf("%q: the server got %q, %v; want %q", c.settings, said, err, c.want)
+		}
+	}
+}
+
+func TestAMigrateStepThatWasOnlyRefusedALockStartsAgain(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, code     string
+		refuses, tried int
+		ends           bool
+	}{{"refused two times", "55P03", 2, 3, true}, {"refused each time", "55P03", 9, 5, false}, {"failed by something else", "23514", 2, 1, false}} {
+		conn := connected(t)
+		mustExec(t, conn, `create sequence public.tries`)
+		var log bytes.Buffer
+		station := &onesource.Station{
+			Log: onesource.NewLog(&log, time.Now), Dir: t.TempDir(), Database: conn.Config(), Program: func(onesource.Build) string { return self }, Again: time.Nanosecond,
+			Settings: []string{asServer + "=says", fmt.Sprintf(`%s=do $$ begin if nextval('public.tries') <= %d then raise exception 'a secret' using errcode = '%s'; end if; end $$`, migrates, c.refuses, c.code)},
+		}
+		err := station.Migrate(t.Context(), "head")
+		if again := strings.Count(log.String(), `"what":"the migrate step was only refused a lock, so it starts again, as after a deploy"`); (err == nil) != c.ends || station.Starts != c.tried || again != c.tried-1 || strings.Contains(log.String(), "a secret") {
+			t.Errorf("%s: it ends with %v after %d starts, and the log says it %d times; want %d starts:\n%s", c.name, err, station.Starts, again, c.tried, log.String())
 		}
 	}
 }

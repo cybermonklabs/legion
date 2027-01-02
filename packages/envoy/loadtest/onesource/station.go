@@ -38,6 +38,8 @@ type Station struct {
 	Unknown  []int64
 	People   *signin.People
 	Restored *Restored
+	Again    time.Duration
+	Starts   int
 
 	chosen *Chosen
 	stored *Picks
@@ -169,19 +171,37 @@ func (s *Station) logged(name Word, from int64, words string) [][]byte {
 
 // Migrate runs the build's migrations.
 func (s *Station) Migrate(ctx context.Context, build Build) error {
+	for try := 1; ; try++ {
+		refused, err := s.migrate(ctx, build)
+		if s.Starts = try; err == nil || !refused || try == migrateStarts {
+			return err
+		}
+		s.Log.Say("the migrate step was only refused a lock, so it starts again, as after a deploy", Name("build", Word(build)), Count("start", try+1), Count("at_most", migrateStarts))
+		if err := pause(ctx, cmp.Or(s.Again, migrateAgain)); err != nil {
+			return err
+		}
+	}
+}
+
+const (
+	migrateStarts = 5
+	migrateAgain  = 30 * time.Second
+)
+
+func (s *Station) migrate(ctx context.Context, build Build) (refused bool, err error) {
 	name := "migrate-" + Word(build)
 	from := s.logSize(name)
 	process, err := Start(name, s.Dir, s.Program(build), append(s.environment(), "PGAPPNAME="+migrating), "migrate")
 	if err != nil {
-		return err
+		return false, err
 	}
 	stop := s.running(ctx, build)
 	err = process.Wait(ctx)
 	stop()
-	if s.told(build, name, from, err != nil); err != nil {
-		return err
+	if refused = s.told(build, name, from, err != nil); err != nil {
+		return refused, err
 	}
-	return s.Knows(ctx, build)
+	return false, s.Knows(ctx, build)
 }
 
 func (s *Station) environment() []string {

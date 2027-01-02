@@ -24,6 +24,7 @@ func hoursOf(values ...float64) []onesource.Hour {
 			Numbers:  []onesource.Number{{Name: number, Subject: subject, Limit: 300, Value: value, Requests: 1000}},
 			Every:    map[string]onesource.Statement{"1": {Use: onesource.Use{Calls: 100, ExecMs: 1000, Pages: 10000}, Plans: []string{"Limit"}}},
 			Requests: map[string]onesource.Taken{subject: {Calls: map[string]float64{"1": 1}}},
+			Fixed:    &[2]float64{100, 100},
 		})
 	}
 	return out
@@ -97,9 +98,10 @@ func TestStoredHoursAreNoPassWithoutANumberAndKeepTheirOwnLimits(t *testing.T) {
 	for i := range wrong {
 		wrong[i].Errors = []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001, Value: 0.01}}
 	}
-	fine := hoursOf(200, 200, 200)
+	fine, faster := hoursOf(200, 200, 200), hoursOf(200, 200, 200)
 	for i := range fine {
 		fine[i].Errors = []onesource.Number{{Name: "the share of answers 5xx of every route", Limit: 0.001}}
+		faster[i].Errors, faster[i].Fixed = fine[i].Errors, &[2]float64{50, 50}
 	}
 	for name, c := range map[string]struct {
 		original, head []onesource.Hour
@@ -109,6 +111,7 @@ func TestStoredHoursAreNoPassWithoutANumberAndKeepTheirOwnLimits(t *testing.T) {
 		"the head gives more errors":                 {fine, wrong, onesource.PartFailed},
 		"no hour has a number":                       {make([]onesource.Hour, 3), make([]onesource.Hour, 3), onesource.NotJudged},
 		"the head has two hours":                     {fine, fine[:2], onesource.NotJudged},
+		"the head ran on a faster machine":           {fine, faster, onesource.NotJudged},
 		"the original build has two hours":           {fine[:2], fine, onesource.NotJudged},
 		"the original has two, and the head is over": {hoursOf(200, 200), hoursOf(900, 900, 900), onesource.NotJudged},
 	} {

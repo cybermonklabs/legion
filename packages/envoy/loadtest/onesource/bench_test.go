@@ -541,26 +541,35 @@ func TestAStatementOfATriggerCountsAlsoWhereTheServerSendsIt(t *testing.T) {
 		t.Skip("PostgreSQL counts no statements here: ", err)
 	}
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
-	mustExec(t, bench.DB, `create function looks() returns trigger language plpgsql as $$ begin execute 'select min(id) from notes where id > $1' using 1; return new; end $$;
-		create trigger looks after insert on light for each row execute function looks()`)
 	server, err := pgx.Connect(ctx, bench.Tap.DSN())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = server.Close(ctx) }()
-	mustExec(t, server, `set pg_stat_statements.track = 'all'`)
 	const both = `select min(id) from notes where id > $1`
-	mustExec(t, server, both, 1)
-	taken, err := bench.Takes(ctx, nil, func(context.Context) error { mustExec(t, server, `insert into light values ($1)`, 1); return nil })
-	if err != nil {
-		t.Fatal(err)
+	takes := func() (calls float64, aside onesource.Sends) {
+		t.Helper()
+		taken, err := bench.Takes(ctx, nil, func(context.Context) error {
+			mustExec(t, server, both, 1)
+			mustExec(t, server, `insert into light values ($1)`, 1)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := onesource.Column(ctx, bench.DB, `select distinct queryid::text from pg_stat_statements where query = '`+both+`' and dbid = (select oid from pg_database where datname = current_database())`)
+		if err != nil || len(found) != 1 {
+			t.Fatal(found, err)
+		}
+		return taken.Calls[found[0]], taken.Aside[found[0]]
 	}
-	found, err := onesource.Column(ctx, bench.DB, `select distinct queryid::text from pg_stat_statements where query = '`+both+`' and dbid = (select oid from pg_database where datname = current_database())`)
-	if err != nil || len(found) != 1 {
-		t.Fatal(found, err)
+	if calls, aside := takes(); calls != 0 || aside.Calls != 1 {
+		t.Errorf("without a trigger it counts %v times, and %v stand aside", calls, aside.Calls)
 	}
-	if _, aside := taken.Aside[found[0]]; aside || taken.Calls[found[0]] != 1 {
-		t.Errorf("the statement of the trigger counts %v times, aside %v", taken.Calls[found[0]], aside)
+	mustExec(t, bench.DB, `create function looks() returns trigger language plpgsql as $$ begin execute 'select min(id) from notes where id > $1' using 1; return null; end $$;
+		create constraint trigger looks after insert on light deferrable initially deferred for each row execute function looks()`)
+	if calls, aside := takes(); calls != 1 || aside.Calls != 0 {
+		t.Errorf("the statement of the trigger counts %v times, and %v stand aside", calls, aside.Calls)
 	}
 }
 

@@ -181,7 +181,7 @@ type hourLine struct {
 	Head         Build     `json:"head"`
 	OriginalHalf Word      `json:"original_half"`
 	Part         Word      `json:"part"`
-	AnotherSpeed bool      `json:"another_speed"`
+	Machines     Word      `json:"machines"`
 
 	enough map[string]bool
 }
@@ -204,7 +204,7 @@ func eachLine(logs [][]byte, do func(hourLine)) error {
 }
 
 func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
-	hours, enough, slower := map[string]Hour{}, map[string]bool{}, false
+	hours, enough, machines := map[string]Hour{}, map[string]bool{}, unknownSpeed
 	var needs *hourLine
 	err := eachLine(logs, func(line hourLine) {
 		switch line.What {
@@ -218,7 +218,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 			enough[placeOf(line.Half, line.Build, 0)] = true
 		case speedsOfBoth:
 			if line.Part == partTwoIs {
-				slower = line.AnotherSpeed
+				machines = line.Machines
 			}
 		case processorsLater:
 			needs = &line
@@ -230,7 +230,7 @@ func hoursOf(logs [][]byte) (map[string]Hour, *hourLine, error) {
 	if needs == nil || needs.Head == "" || needs.Head == Original || needs.OriginalHalf == "" {
 		return nil, nil, Refuse("no log says what the reading of the processors needs, so part 2 has not come to its end")
 	}
-	needs.enough, needs.AnotherSpeed = enough, slower
+	needs.enough, needs.Machines = enough, machines
 	return hours, needs, nil
 }
 
@@ -261,9 +261,6 @@ func brokenIn(line hourLine) string {
 
 // NoProcessors says that too few hours have each minute of the processors, which is neither a pass nor a miss.
 const NoProcessors Word = "under two of the three hours have each minute of the processors"
-
-// OtherMachines says that the two clones ran on machines of another speed, whose shares do not compare.
-const OtherMachines Word = "the two builds ran on machines of another speed"
 
 const speedsOfBoth Word = "the fixed calculation at its fastest with each build"
 
@@ -322,7 +319,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 	for _, n := range []Number{{Name: processorsP95, Limit: processorsP95Limit}, {Name: processorsMax, Limit: processorsMaxLimit}} {
 		before, known := ofTwoOrThree(original, n.Name, slices.Min)
 		after, measured := ofTwoOrThree(head, n.Name, slices.Max)
-		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: NoProcessors, IncompleteHours: incomplete}
+		v := Verdict{Number: n.Name, Limit: n.Limit, Original: before, Head: after, By: NoProcessors, IncompleteHours: incomplete, Timed: true}
 		switch {
 		case len(head) == 1:
 			value, whole := head[0].value(n.Name)
@@ -334,12 +331,9 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 		case measured && known:
 			v.By, v.Pass = byProcessors, after <= (1+tenth)*before
 		}
-		if needs.AnotherSpeed && v.By != NoProcessors {
-			v.By, v.Pass, v.Open = OtherMachines, false, true
-		}
 		verdicts = append(verdicts, v)
 	}
-	return verdicts, nil
+	return bySpeed(verdicts, needs.Machines), nil
 }
 
 func eachKeeps(hours []Hour, n Number) bool {

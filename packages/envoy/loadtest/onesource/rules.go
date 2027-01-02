@@ -36,17 +36,16 @@ type Use struct {
 	ReadMs float64 `json:"read_ms"`
 	LockMs float64 `json:"lock_ms"`
 	Pages  float64 `json:"pages"`
-	Inside float64 `json:"inside_another,omitempty"`
 }
 
 func (u Use) plus(v Use) Use {
-	return Use{u.Calls + v.Calls, u.ExecMs + v.ExecMs, u.ReadMs + v.ReadMs, u.LockMs + v.LockMs, u.Pages + v.Pages, u.Inside + v.Inside}
+	return Use{u.Calls + v.Calls, u.ExecMs + v.ExecMs, u.ReadMs + v.ReadMs, u.LockMs + v.LockMs, u.Pages + v.Pages}
 }
 
 func (u Use) pagesEach() float64 { return u.Pages / u.Calls }
 
 func (u Use) times(many float64) Use {
-	return Use{u.Calls * many, u.ExecMs * many, u.ReadMs * many, u.LockMs * many, u.Pages * many, u.Inside * many}
+	return Use{u.Calls * many, u.ExecMs * many, u.ReadMs * many, u.LockMs * many, u.Pages * many}
 }
 
 func (u Use) work() float64 {
@@ -239,7 +238,7 @@ func ungatedIn(hours []Hour) (all []Ungated) {
 
 func ofUngated(original, head []Hour, one Ungated, confirmed map[string]string) Verdict {
 	before, after := anyOf(original, one.Name), anyOf(head, one.Name)
-	v := Verdict{Number: one.Name, Limit: one.Limit, Original: Median(before), Head: Median(after), By: byNobodySends, Why: one.Why, Open: true}
+	v := Verdict{Number: one.Name, Limit: one.Limit, Original: Median(before), Head: Median(after), By: byNobodySends, Why: one.Why, Open: true, Timed: true}
 	if len(original) == 0 || len(head) == 0 {
 		return v
 	}
@@ -312,7 +311,8 @@ func limited(log *Log, hours []Hour, no bool) []Hour {
 
 // JudgeStored judges hours that are stored already, those of one build against those of another.
 func JudgeStored(log *Log, original, head []Hour, noLimits bool) error {
-	verdicts := append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits), nil), JudgeErrors(original, head)...)
+	speeds := log.speeds(partTwoIs, fastestIn(original), fastestIn(head))
+	verdicts := bySpeed(append(JudgeRuns(limited(log, original, noLimits), limited(log, head, noLimits), nil), JudgeErrors(original, head)...), speedOf(speeds[0], speeds[1]))
 	log.verdicts(verdicts)
 	whole := len(original) == countedRuns && len(head) == countedRuns && len(judged(verdicts)) > 0
 	log.Say("the stored hours are judged", Yes("pass", whole && passed(verdicts)), Name("it_is", "no verdict of part 2, whose hours that broke off nobody looks at here"), Count("hours_of_the_original", len(original)), Count("hours_of_the_head", len(head)), Count("numbers", len(judged(verdicts))))
@@ -494,7 +494,8 @@ type Item struct {
 	Rounds  []Round         `json:"rounds,omitempty"`
 	More    int             `json:"more_runs,omitempty"`
 	Sets    map[int]Item    `json:"sets,omitempty"`
-	IDs     []string        `json:"ids,omitempty"`
+	IDs     []string        `json:"ids"`
+	ToldAt  *time.Time      `json:"told_at,omitempty"`
 	Aged    *int64          `json:"rows_by_their_age,omitempty"`
 
 	Otherwise map[string]string `json:"with_the_statistics_of_the_start"`

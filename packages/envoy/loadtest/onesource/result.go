@@ -193,7 +193,7 @@ func (r *Result) judge(options Options, head Build) {
 				timed++
 			}
 		}
-		if len(r.Losses)+len(r.Longer)+len(r.GoneInPlans) > timed || timed > 0 && !r.otherSpeed(partThreeIs) {
+		if len(r.Losses)+len(r.Longer)+len(r.GoneInPlans) > timed || timed > 0 && (r.machines(partThreeIs) == asFast || r.machines(partThreeIs) == fasterHead) {
 			add(PartFailed, "part 3 failed")
 		} else if len(r.LeftOut) > 0 || timed == 0 {
 			add(NotJudged, "part 3 compared not every item")
@@ -209,16 +209,12 @@ func (r *Result) judge(options Options, head Build) {
 		add(NotJudged, "part 3 did not name a list without its indexes, so it does not count")
 		r.PartThreePassed = false
 	}
-	for _, part := range slices.Sorted(maps.Keys(r.Fastest)) {
-		if !r.otherSpeed(part) {
-			continue
-		}
-		add(NotJudged, map[bool]Word{true: "the two builds of part 2 ran on machines of another speed, so their times do not compare", false: "the two builds of part 3 ran on machines of another speed, so their times do not compare"}[part == partTwoIs])
-		if part == partTwoIs {
-			r.PartTwoPassed = false
-		} else {
-			r.PartThreePassed = false
-		}
+	if machines := r.machines(partTwoIs); !alone && machines != asFast && slices.ContainsFunc(judged(r.PartTwo), func(v Verdict) bool { return v.By == otherwise[machines] }) {
+		add(NotJudged, "part 2: "+uncertain[machines])
+	}
+	if machines := r.machines(partThreeIs); r.PartThree == partMeasured && (machines == unknownSpeed || machines == fasterHead || machines == slowerHead && len(r.Losses)+len(r.Longer) > 0) {
+		add(NotJudged, "part 3: "+uncertain[machines])
+		r.PartThreePassed = false
 	}
 	if r.After && slices.ContainsFunc(judged(r.PartTwo), func(v Verdict) bool { return !v.Pass }) {
 		add(NotJudged, "both halves ran on one clone, so a number that the head misses needs a clone of its own")
@@ -259,27 +255,31 @@ const (
 	partThreeIs = "part 3"
 )
 
-func (r *Result) otherSpeed(part string) bool {
-	both, known := r.Fastest[part]
-	return known && max(both[0], both[1]) > (1+tenth)*min(both[0], both[1])
+func (r *Result) machines(part string) Word {
+	both := r.Fastest[part]
+	return speedOf(both[0], both[1])
 }
 
 func (r *Result) counts(v Verdict) bool {
-	if v.Pass || v.Open || v.By == byNothing || v.By == byNobody || r.After {
-		return false
-	}
-	return !r.otherSpeed(partTwoIs) || !v.Timed || slices.ContainsFunc(v.Requests, func(one Request) bool { return !one.Pass && one.PagesHead > (1+tenth)*one.PagesOriginal })
+	return !v.Pass && !v.Open && v.By != byNothing && v.By != byNobody && !r.After
 }
 
 func (r *Result) speeds(log *Log, part string, before, after float64) {
-	if before <= 0 || after <= 0 || math.IsInf(before, 1) || math.IsInf(after, 1) {
-		return
-	}
 	if r.Fastest == nil {
 		r.Fastest = map[string][2]float64{}
 	}
-	r.Fastest[part] = [2]float64{before, after}
-	log.Say(speedsOfBoth, Name("part", Word(part)), Count("fastest_ms_before", before), Count("fastest_ms_head", after), Yes("another_speed", r.otherSpeed(part)))
+	r.Fastest[part] = log.speeds(part, before, after)
+}
+
+func (l *Log) speeds(part string, before, after float64) [2]float64 {
+	if math.IsInf(before, 1) {
+		before = 0
+	}
+	if math.IsInf(after, 1) {
+		after = 0
+	}
+	l.Say(speedsOfBoth, Name("part", Word(part)), Count("fastest_ms_before", before), Count("fastest_ms_head", after), Name("machines", speedOf(before, after)))
+	return [2]float64{before, after}
 }
 
 func fastestIn(hours []Hour) float64 {
@@ -401,6 +401,7 @@ func (r *run) judgeTwo(h *Half) {
 		r.log.Say("the rows that a list returns for the same items", Name("subject", Word(subject)), Count("rows_original", rows[0]), Count("rows_head", rows[1]))
 	}
 	result.speeds(r.log, partTwoIs, fastestIn(original), fastestIn(ours))
+	result.PartTwo = bySpeed(result.PartTwo, result.machines(partTwoIs))
 	if result.Tried = slices.Clone(h.Tried); first != h {
 		result.Tried = slices.Concat(first.Tried, h.Tried)
 	}
@@ -471,14 +472,18 @@ func (r *run) byAge(result *Result, original, head []Hour, before, after []Item)
 		if i < 0 || item.IDs == nil {
 			continue
 		}
-		missing, old := tooOld(was[i].IDs, item.IDs, head[0].From)
+		asked := head[0].From
+		if item.ToldAt != nil {
+			asked = *item.ToldAt
+		}
+		missing, old := tooOld(was[i].IDs, item.IDs, asked)
 		r.log.Say("the rows of a list that goes by their age", Name("subject", Word(item.Subject)), Placed("item", item.Item), Count("rows_original", len(was[i].IDs)), Count("rows_head", len(item.IDs)), Count("missing", missing), Count("missing_and_too_old", old))
 		if missing > old {
 			out = append(out, Verdict{Number: item.Subject + ", the rows that are missing", By: byLostRows, Head: float64(missing - old)})
 		}
 	}
 	for _, subject := range Fewer(was, is) {
-		v := Verdict{Number: subject + ", for each row", By: byRows}
+		v := Verdict{Number: subject + ", for each row", By: byRows, Timed: true}
 		rowsBefore, rowsAfter := rowsEach(was, subject), rowsEach(is, subject)
 		one := requestsOf(original, head, subject, nil)[0].each(rowsBefore, rowsAfter)
 		v.Pass, v.Requests = one.Pass && rowsAfter > 0, []Request{one}

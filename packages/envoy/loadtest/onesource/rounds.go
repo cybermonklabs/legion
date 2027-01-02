@@ -67,6 +67,7 @@ type Turn struct {
 type part struct {
 	took, pages, requests []float64
 	uses                  []map[string]Use
+	sent                  []map[string]float64
 	plans                 map[string]Plan
 	set                   int
 	fixed                 [2]float64
@@ -76,7 +77,7 @@ type part struct {
 }
 
 func (p part) and(more part) part {
-	return part{took: slices.Concat(p.took, more.took), pages: slices.Concat(p.pages, more.pages), requests: slices.Concat(p.requests, more.requests), uses: slices.Concat(p.uses, more.uses)}
+	return part{took: slices.Concat(p.took, more.took), pages: slices.Concat(p.pages, more.pages), requests: slices.Concat(p.requests, more.requests), uses: slices.Concat(p.uses, more.uses), sent: slices.Concat(p.sent, more.sent)}
 }
 
 func shareOf(runs, round int) int {
@@ -323,7 +324,7 @@ func (b *Bench) found(plans map[string]Plan, texts map[string]string, one part) 
 	if one.uses == nil {
 		return nil, round
 	}
-	taken := b.taken(plans, texts, one.uses)
+	taken := b.taken(plans, texts, one)
 	taken.RequestMs, round.Pages, round.Median = round.Request, taken.pages(), taken.work()
 	return &taken, round
 }
@@ -346,7 +347,8 @@ func (b *Bench) Lists(asked []Asked, seen map[string]Seen) []*Turn {
 					}
 					requests, turn.item.Rows = append(requests, milliseconds(took)), rows
 				}
-				if one.List.Tell != nil && turn.item.IDs == nil && turn.item.Aged == nil {
+				if one.List.Tell != nil && turn.item.ToldAt == nil {
+					asked := time.Now()
 					answer, err := b.Client.Do(ctx, one.List.Request(one.Target, b.Times))
 					if err != nil {
 						return part{}, err
@@ -354,6 +356,7 @@ func (b *Bench) Lists(asked []Asked, seen map[string]Seen) []*Turn {
 					if err := one.List.Tell(answer.Body, &turn.item); err != nil {
 						return part{}, err
 					}
+					turn.item.ToldAt = &asked
 				}
 				got, err := b.replayed(ctx, &turn.item, seen[one.key()].Sent, runs)
 				got.requests = requests
@@ -402,17 +405,20 @@ func (b *Bench) counts(ctx context.Context, runs int, do func(context.Context) e
 	}
 	var got part
 	for range runs {
-		began := time.Now()
-		if err := do(ctx); err != nil {
-			return part{}, err
-		}
-		got.requests = append(got.requests, milliseconds(time.Since(began)))
-		now, err := everyCount(ctx, b.DB)
+		var now map[entry]counter
+		sent := b.Tap.During(func() {
+			began := time.Now()
+			if err = do(ctx); err != nil {
+				return
+			}
+			got.requests = append(got.requests, milliseconds(time.Since(began)))
+			now, err = everyCount(ctx, b.DB)
+		})
 		if err != nil {
 			return part{}, err
 		}
 		uses, _ := gained(before, now)
-		got.uses, before = append(got.uses, uses), now
+		got.uses, got.sent, before = append(got.uses, uses), append(got.sent, timesSent(sent)), now
 	}
 	return got, nil
 }

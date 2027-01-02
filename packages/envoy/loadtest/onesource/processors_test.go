@@ -111,23 +111,36 @@ func TestTheProcessorsOfTheOneHourThatIsEnoughHaveToKeepTheirLimits(t *testing.T
 	}
 }
 
-func TestTheProcessorsOfMachinesOfAnotherSpeedGiveNoResult(t *testing.T) {
+func TestTheProcessorsOfMachinesOfAnotherSpeedCountOnlyAgainstTheirDifference(t *testing.T) {
 	t.Parallel()
-	for fast, want := range map[float64]onesource.Word{105: "the median of the three runs against its limit", 80: onesource.OtherMachines} {
+	const limit, other = "the median of the three runs against its limit", 0.9
+	for _, c := range []struct {
+		fast, share float64
+		pass        bool
+		want        onesource.Word
+	}{{105, 0.4, true, limit}, {80, 0.4, false, onesource.FasterMachine}, {80, other, false, limit}, {120, 0.4, true, limit}, {120, other, false, onesource.SlowerMachine}, {0, 0.4, false, onesource.UnknownMachine}} {
 		w := newWorld()
-		w.worked, w.fixed = map[onesource.Build]float64{onesource.Original: 1, onesource.Graph: 1}, map[onesource.Build]float64{onesource.Original: 100, onesource.Graph: fast}
+		w.worked, w.fixed = map[onesource.Build]float64{onesource.Original: 1, onesource.Graph: 1}, map[onesource.Build]float64{onesource.Original: 100, onesource.Graph: c.fast}
+		if c.fast == 0 {
+			delete(w.fixed, onesource.Graph)
+		}
 		out := w.passes(t, usual())
 		var halves [2]onesource.Minutes
 		for i, half := range []string{"first", "second"} {
-			minutes, err := onesource.ReadMinutes(minutesFor(t, half, out, func(string, int) (float64, bool) { return 0.4, true }))
+			minutes, err := onesource.ReadMinutes(minutesFor(t, half, out, func(hour string, _ int) (float64, bool) {
+				if strings.HasPrefix(hour, "graph") {
+					return c.share, true
+				}
+				return 0.4, true
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}
 			halves[i] = minutes
 		}
 		got, err := onesource.JudgeProcessors(onesource.NewLog(io.Discard, time.Now), [][]byte{[]byte(out)}, halves[0], halves[1])
-		if err != nil || len(got) != 2 || got[0].By != want || got[0].Pass != (fast > 100) {
-			t.Errorf("a machine at %v of 100: %+v, %v; want %q", fast, got, err, want)
+		if err != nil || len(got) != 2 || got[0].By != c.want || got[0].Pass != c.pass || got[0].Open != (c.want != limit) {
+			t.Errorf("a machine at %v of 100 with the share %v: %+v, %v; want %v by %q", c.fast, c.share, got, err, c.pass, c.want)
 		}
 	}
 }

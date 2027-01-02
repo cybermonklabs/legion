@@ -564,7 +564,7 @@ func (in *listsInputs) processorsLater(log *Log) error {
 	for _, v := range verdicts {
 		switch {
 		case v.Pass || result == "fail":
-		case v.By == NoProcessors, v.By == OtherMachines:
+		case v.By == NoProcessors, v.Open:
 			result = "no result for the CPU"
 		default:
 			result = "fail"

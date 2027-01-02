@@ -92,6 +92,7 @@ type world struct {
 	unfilled                                    map[onesource.Build][]string
 	ids                                         map[onesource.Build][]string
 	inPlan                                      string
+	toldAt                                      time.Time
 }
 
 func newWorld() *world {
@@ -266,6 +267,13 @@ func (w *world) Alone(_ context.Context, build onesource.Build, pass onesource.P
 		item.Runs = runs
 	}
 	item.Rounds, item.IDs = w.rounds[build], w.ids[build]
+	if w.rounds == nil {
+		item.Rounds = []onesource.Round{{Fixed: [2]float64{100, 100}}}
+	}
+	if w.ids != nil {
+		asked := w.now
+		item.ToldAt, w.toldAt = &asked, asked
+	}
 	if w.inPlan != "" && build == onesource.Graph {
 		item.Plans = map[string]onesource.Plan{"1": {Node: onesource.Node{Index: w.inPlan}}}
 	}
@@ -358,9 +366,13 @@ func (w *world) Hour(_ context.Context, build onesource.Build, name string) (one
 	}
 	if used, set := w.worked[build]; set {
 		hour.Worked = &used
-		if took, set := w.fixed[build]; set {
-			hour.Fixed = &[2]float64{took - 10, took + 10}
-		}
+	}
+	took, set := w.fixed[build]
+	if w.fixed == nil {
+		took, set = 100, true
+	}
+	if set {
+		hour.Fixed = &[2]float64{took - 10, took + 10}
 	}
 	hour.Recounts = w.recounts[strings.TrimSuffix(name, "-try1")]
 	if share, set := w.shares[name]; set {
@@ -1498,6 +1510,11 @@ func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
 	row := func(w *world, id string, ago time.Duration) string {
 		return id + "@" + strconv.FormatInt(w.now.Add(-ago).Unix(), 36)
 	}
+	probe := newWorld()
+	began, options := probe.now, usual()
+	probe.ids, options.SkipDeletion = map[onesource.Build][]string{}, true
+	probe.passes(t, options)
+	listed := probe.toldAt.Sub(began)
 	for _, c := range []struct {
 		name string
 		with func(w *world) (original, head []string)
@@ -1510,6 +1527,12 @@ func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
 		{"one is missing and not too old", func(w *world) ([]string, []string) {
 			return []string{row(w, "a", time.Hour), row(w, "b", 6*24*time.Hour)}, []string{row(w, "a", time.Hour)}
 		}, onesource.PartFailed},
+		{"one is missing that became too old only after the list ran", func(w *world) ([]string, []string) {
+			return []string{row(w, "a", time.Hour), row(w, "b", 7*24*time.Hour-listed-10*time.Minute)}, []string{row(w, "a", time.Hour)}
+		}, onesource.PartFailed},
+		{"the head gives no row at all", func(w *world) ([]string, []string) {
+			return []string{row(w, "a", time.Hour)}, []string{}
+		}, onesource.PartFailed},
 	} {
 		w := newWorld()
 		original, head := c.with(w)
@@ -1520,7 +1543,7 @@ func TestARowThatIsMissingWithTheHeadHasToBeTooOld(t *testing.T) {
 	}
 }
 
-func TestTimesOfTwoMachinesCompareOnlyWhereBothAreAsFast(t *testing.T) {
+func TestTimesOfTwoMachinesCountOnlyAgainstTheDifferenceOfTheirSpeed(t *testing.T) {
 	t.Parallel()
 	const graph, deletes = onesource.Graph, onesource.Deletes
 	rounds := func(fixed float64) []onesource.Round {
@@ -1537,13 +1560,19 @@ func TestTimesOfTwoMachinesCompareOnlyWhereBothAreAsFast(t *testing.T) {
 		of      string
 	}{
 		{name: "both are as fast", two: 105, three: 109},
-		{name: "the head of part 2 runs on a faster machine", two: 80, three: 100, exit: onesource.NotJudged, of: "part 2"},
-		{name: "it runs on a slower one and misses a limit", two: 120, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.NotJudged, of: "part 2"},
-		{name: "it runs on one as fast and misses a limit", two: 100, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.PartFailed},
-		{name: "the later build of part 3 runs on a faster machine", two: 100, three: 80, exit: onesource.NotJudged, of: "part 3"},
-		{name: "it takes longer on a slower one", two: 100, three: 120, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.NotJudged, of: "part 3"},
-		{name: "it takes longer on one as fast", two: 100, three: 100, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.PartFailed},
-		{name: "it reads more on a slower one", two: 100, three: 120, cost: map[onesource.Build]float64{deletes: 2}, exit: onesource.PartFailed, of: "part 3"},
+		{name: "the head of part 2 runs on a faster machine", two: 80, three: 100, exit: onesource.NotJudged, of: "part 2: the later build ran on a faster machine"},
+		{name: "it misses a limit there", two: 80, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.PartFailed, of: "part 2 failed"},
+		{name: "it runs on a slower one and keeps each limit", two: 120, three: 100},
+		{name: "it misses a limit there by its time", two: 120, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.NotJudged, of: "part 2: the later build ran on a slower machine"},
+		{name: "it runs on one as fast and misses a limit", two: 100, three: 100, loads: map[string]float64{"graph-1": 400, "graph-2": 400}, exit: onesource.PartFailed, of: "part 2 failed"},
+		{name: "nobody knows its machine", three: 100, exit: onesource.NotJudged, of: "part 2: nobody knows how fast"},
+		{name: "the later build of part 3 runs on a faster machine", two: 100, three: 80, exit: onesource.NotJudged, of: "part 3: the later build ran on a faster machine"},
+		{name: "it takes longer there", two: 100, three: 80, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.PartFailed, of: "part 3 failed"},
+		{name: "it runs on a slower one and takes no longer", two: 100, three: 120},
+		{name: "it takes longer on a slower one", two: 100, three: 120, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.NotJudged, of: "part 3: the later build ran on a slower machine"},
+		{name: "it takes longer on one as fast", two: 100, three: 100, medians: map[onesource.Build]float64{deletes: 40}, exit: onesource.PartFailed, of: "part 3 failed"},
+		{name: "it reads more on a slower one", two: 100, three: 120, cost: map[onesource.Build]float64{deletes: 2}, exit: onesource.PartFailed, of: "part 3 failed"},
+		{name: "nobody knows the machine of part 3", two: 100, exit: onesource.NotJudged, of: "part 3: nobody knows how fast"},
 	} {
 		w := newWorld()
 		w.worked, w.fixed = map[onesource.Build]float64{onesource.Original: 1, graph: 1}, map[onesource.Build]float64{onesource.Original: 100, graph: c.two}
@@ -1553,7 +1582,7 @@ func TestTimesOfTwoMachinesCompareOnlyWhereBothAreAsFast(t *testing.T) {
 		maps.Copy(w.medians, c.medians)
 		out := w.passes(t, usual())
 		said := strings.Join(w.result().NotPassed, "; ")
-		if w.exit != c.exit || strings.Contains(said, "machines of another speed") != (c.of != "") || !strings.Contains(said, c.of) || strings.Count(out, `"the fixed calculation at its fastest with each build"`) != 2 {
+		if w.exit != c.exit || (said == "") != (c.of == "") || !strings.Contains(said, c.of) || strings.Count(out, `"the fixed calculation at its fastest with each build"`) != 2 {
 			t.Errorf("%s: the run ends with %d: %s; want %d and %q", c.name, w.exit, said, c.exit, c.of)
 		}
 	}

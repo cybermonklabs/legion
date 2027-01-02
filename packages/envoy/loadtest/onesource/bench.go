@@ -211,7 +211,7 @@ func (n Node) mostRows(table string) (most float64) {
 
 // Takes makes as many requests as an item has runs and gives what one of them takes: the middle of the
 // runs for each statement of plans, which the server sends up to its answer, for the commits, and for
-// each statement that no server ever sent: a trigger that waits for the end of its transaction runs those.
+// each statement that the server did not send as often: a trigger that waits for the end of its transaction runs those.
 // What the server sends besides, by itself or only after an answer, is no part of it and stands aside.
 func (b *Bench) Takes(ctx context.Context, plans map[string]Plan, do func(context.Context) error) (Taken, error) {
 	got, err := b.counts(ctx, b.Runs, do)
@@ -222,22 +222,43 @@ func (b *Bench) Takes(ctx context.Context, plans map[string]Plan, do func(contex
 	if err != nil {
 		return Taken{}, err
 	}
-	taken := b.taken(plans, texts, got.uses)
+	taken := b.taken(plans, texts, got)
 	taken.RequestMs = Median(got.requests)
 	return taken, nil
 }
 
-func (b *Bench) taken(plans map[string]Plan, texts map[string]string, runs []map[string]Use) Taken {
+func timesSent(sent []Sent) map[string]float64 {
+	times := map[string]float64{}
+	for _, one := range sent {
+		times[withoutValues(one.text)]++
+	}
+	return times
+}
+
+func (p part) sentEach(text string) float64 {
+	times := make([]float64, len(p.sent))
+	for i, run := range p.sent {
+		times[i] = run[withoutValues(text)]
+	}
+	return Median(times)
+}
+
+func (b *Bench) taken(plans map[string]Plan, texts map[string]string, runs part) Taken {
 	taken := Taken{Calls: map[string]float64{}, Alone: map[string]Cost{}, Aside: map[string]Sends{}}
-	for id, use := range middleUse(runs) {
+	for id, use := range middleUse(runs.uses) {
 		text, commit := texts[id], commits.MatchString(texts[id])
 		_, own := plans[id]
 		switch {
 		case own || commit:
 		case strings.Contains(text, "pg_stat_statements"):
 			continue
-		case use.Inside == 0 && b.Tap.sends(text):
-			taken.Aside[id] = Sends{Calls: use.Calls, Pages: use.pagesEach(), WorkMs: use.workEach()}
+		case b.Tap.sends(text):
+			more := use.Calls - runs.sentEach(text)
+			if more < 1 {
+				taken.Aside[id] = Sends{Calls: use.Calls, Pages: use.pagesEach(), WorkMs: use.workEach()}
+				continue
+			}
+			taken.Calls[id], taken.Alone[id] = more, Cost{use.pagesEach(), use.workEach()}
 			continue
 		}
 		taken.Calls[id], taken.Alone[id] = use.Calls, Cost{use.pagesEach(), use.workEach()}
@@ -264,7 +285,6 @@ func middleUse(runs []map[string]Use) map[string]Use {
 		all[id] = Use{
 			Calls: middle(func(u Use) float64 { return u.Calls }), ExecMs: middle(func(u Use) float64 { return u.ExecMs }),
 			ReadMs: middle(func(u Use) float64 { return u.ReadMs }), Pages: middle(func(u Use) float64 { return u.Pages }),
-			Inside: middle(func(u Use) float64 { return u.Inside }),
 		}
 		if all[id].Calls == 0 {
 			delete(all, id)
@@ -467,7 +487,7 @@ func idsOf(plans map[string]Plan) (ids []int64) {
 }
 
 func (u Use) minus(v Use) Use {
-	return Use{u.Calls - v.Calls, u.ExecMs - v.ExecMs, u.ReadMs - v.ReadMs, u.LockMs - v.LockMs, u.Pages - v.Pages, u.Inside - v.Inside}
+	return Use{u.Calls - v.Calls, u.ExecMs - v.ExecMs, u.ReadMs - v.ReadMs, u.LockMs - v.LockMs, u.Pages - v.Pages}
 }
 
 // Counted reads what pg_stat_statements holds for these statements, over every role that sent them.
@@ -476,7 +496,7 @@ func Counted(ctx context.Context, db *pgx.Conn, ids []int64) (map[string]Use, er
 	if len(ids) == 0 {
 		return map[string]Use{}, nil
 	}
-	rows, err := db.Query(ctx, `select queryid::text, sum(calls)::float8, sum(total_exec_time)::float8, sum(shared_blk_read_time)::float8, sum(shared_blks_hit + shared_blks_read)::float8, coalesce(sum(calls) filter (where not toplevel), 0)::float8
+	rows, err := db.Query(ctx, `select queryid::text, sum(calls)::float8, sum(total_exec_time)::float8, sum(shared_blk_read_time)::float8, sum(shared_blks_hit + shared_blks_read)::float8
 		from pg_stat_statements(false) where dbid = (select oid from pg_database where datname = current_database()) and queryid = any($1) group by 1`, ids)
 	if err != nil {
 		return nil, Fail("pg_stat_statements", err)
@@ -484,7 +504,7 @@ func Counted(ctx context.Context, db *pgx.Conn, ids []int64) (map[string]Use, er
 	out := map[string]Use{}
 	var id string
 	var use Use
-	if _, err := pgx.ForEachRow(rows, []any{&id, &use.Calls, &use.ExecMs, &use.ReadMs, &use.Pages, &use.Inside}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &use.Calls, &use.ExecMs, &use.ReadMs, &use.Pages}, func() error {
 		out[id] = use
 		return nil
 	}); err != nil {

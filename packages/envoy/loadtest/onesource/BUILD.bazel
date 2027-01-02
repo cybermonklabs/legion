@@ -28,6 +28,7 @@ go_library(
         "load.go",
         "locks.go",
         "machine.go",
+        "machines.go",
         "marks.go",
         "nodeless.go",
         "onetime.go",
