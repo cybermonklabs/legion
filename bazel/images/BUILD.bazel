@@ -1,7 +1,6 @@
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
 load(":defs.bzl", "ci_image_loaders")
 load(":tree_scan.bzl", "tree_scan")
 
@@ -32,11 +31,12 @@ tree_scan(
     scan = "postgres_image_pin_scan.py",
 )
 
-sh_test(
+deadline_test(
     name = "postgres_image_pins_test",
     size = "small",
-    srcs = ["postgres_image_pins.test.sh"],
+    src = "postgres_image_pins.test.sh",
     args = ["$(rlocationpath :postgres_image_pin_scan)"],
+    command_case = True,
     data = [
         "postgres_image_pin_exceptions.tsv",
         ":postgres_image_owner",
