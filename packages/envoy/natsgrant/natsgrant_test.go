@@ -453,9 +453,10 @@ func TestJSReadPublishesOnlyJetStreamReads(t *testing.T) {
 }
 
 // The topology service's login is the one operator login that reads a stored controller feed
-// receipt. Of stored messages it reads that stream's alone, by STREAM.MSG.GET: no direct get, no
-// message delete and no purge. Of streams it deletes topology.LeftoverStream alone.
-func TestTopologyReadsOnlyTheControllerFeedReceiptsMessages(t *testing.T) {
+// receipt. Of stored messages it reads that stream's and the two role group stores' alone, by
+// STREAM.MSG.GET: no direct get, no message delete and no purge. Of streams it deletes
+// topology.LeftoverStream alone.
+func TestTopologyReadsOnlyTheReceiptsAndTheRoleGroupsMessages(t *testing.T) {
 	t.Parallel()
 	forbidden := []string{
 		"$JS.API.DIRECT.GET.>",
@@ -466,6 +467,8 @@ func TestTopologyReadsOnlyTheControllerFeedReceiptsMessages(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.GET.KV_" + bus.RoleGroupsBucket + " collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.GET.KV_" + bus.RoleGroupsCopyBucket + " collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.DELETE." + topology.LeftoverStream + " collides with $JS.API.STREAM.DELETE.*",
 	}, collisions(natsgrant.Topology(), forbidden))
 	requireTheWholeJetStreamAPICollides(t, forbidden)
