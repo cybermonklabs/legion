@@ -1,0 +1,621 @@
+{
+  "program": "dispatch",
+  "source": "The approved new-path set of dispatch before the first Go release (R30): the new-form column of the migration table, the dispatch paths of R32, the closed local list of R43, project update of R19 and task start, wait and report of R23, read from the spec of INFRA-3469 as read at 2027-01-02T13:45Z (dispatch://INFRA-3469/spec). Leaves that design 2.2 names with no old form and that the spec does not name are not in it.",
+  "leaves": [
+    {
+      "path": "agent view",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 746: R32 lists agent view",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts agent view in the closed local list"
+      ]
+    },
+    {
+      "path": "answer list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1391: the new form of the row dispatch answers of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "api",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1394: the new form of the row dispatch api of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1400: the new form of the row dispatch lens of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1401: the new form of the row dispatch finding of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1402: the new form of the row dispatch risk of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1403: the new form of the row dispatch constraint of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1404: the new form of the row dispatch constraints of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1405: the new form of the row dispatch pointer of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1408: the new form of the row dispatch lenses of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1409: the new form of the row dispatch state of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1410: the new form of the row dispatch settle of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1411: the new form of the row dispatch proposed of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1412: the new form of the row dispatch premortem-convert of \"The dispatch migration table\" (rows v8)"
+      ]
+    },
+    {
+      "path": "approval-request create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1361: the new form of the row dispatch request-approval of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "architecture source list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1388: the new form of the row dispatch architecture-source of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "architecture sync",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1387: the new form of the row dispatch architecture-sync of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "artifact approve",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1362: the new form of the row dispatch plan-approve of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1363: the new form of the row dispatch parent-approve of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists artifact approve REF@vN..."
+      ]
+    },
+    {
+      "path": "artifact check",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1360: the new form of the row dispatch spec-form of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists artifact check REF[@vN]",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists artifact check KEY"
+      ]
+    },
+    {
+      "path": "artifact delete",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1372: the new form of the row dispatch artifact-delete of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "artifact edit",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1357: the new form of the row dispatch doc-edit of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "artifact restore",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1373: the new form of the row dispatch artifact-restore of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "artifact review",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1364: the new form of the row dispatch review of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "artifact update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1374: the new form of the row dispatch artifact-rename of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "artifact upload",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1371: the new form of the row dispatch artifact of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "ask answer",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1341: the new form of the row dispatch answer of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "ask create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1338: the new form of the row dispatch ask of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "ask follow",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1344: the new form of the row dispatch follow of \"The dispatch migration table\" (design 2.2 and proposed)"
+      ]
+    },
+    {
+      "path": "ask list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1390: the new form of the row dispatch open-asks of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "ask reply",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1347: the new form of the row dispatch comment of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "ask resolve",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1340: the new form of the row dispatch resolve-ask of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "ask unfollow",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1345: the new form of the row dispatch unfollow of \"The dispatch migration table\" (design 2.2 and proposed)"
+      ]
+    },
+    {
+      "path": "ask update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1339: the new form of the row dispatch edit-ask of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "auth login",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1414: the new form of the row dispatch login of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts auth login in the closed local list"
+      ]
+    },
+    {
+      "path": "auth view",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1392: the new form of the row dispatch whoami of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "check create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1407: the new form of the row dispatch check of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 750: R32 lists check create --issue KEY --serves REF..."
+      ]
+    },
+    {
+      "path": "check delete",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1407: the new form of the row dispatch check of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 750: R32 lists check delete NODE"
+      ]
+    },
+    {
+      "path": "check update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1407: the new form of the row dispatch check of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 750: R32 lists check update NODE"
+      ]
+    },
+    {
+      "path": "comment accept",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1349: the new form of the row dispatch accept-suggestion of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "comment create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1347: the new form of the row dispatch comment of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1353: the new form of the row dispatch message of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1356: the new form of the row dispatch send-to-agent of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists comment create --session ID --delivery btw|aside|steer"
+      ]
+    },
+    {
+      "path": "comment delete",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1352: the new form of the row dispatch delete-comment of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1355: the new form of the row dispatch delete-message of \"The dispatch migration table\" (rows v8)"
+      ]
+    },
+    {
+      "path": "comment follow",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1344: the new form of the row dispatch follow of \"The dispatch migration table\" (design 2.2 and proposed)"
+      ]
+    },
+    {
+      "path": "comment reject",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1350: the new form of the row dispatch reject-suggestion of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "comment reopen",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1343: the new form of the row dispatch reopen-comment of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "comment reply",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1347: the new form of the row dispatch comment of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1353: the new form of the row dispatch message of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1356: the new form of the row dispatch send-to-agent of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists comment reply ID --delivery btw|aside|steer",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists comment reply ID"
+      ]
+    },
+    {
+      "path": "comment resolve",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1342: the new form of the row dispatch resolve-comment of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "comment suggest",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1348: the new form of the row dispatch suggest of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "comment unfollow",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1345: the new form of the row dispatch unfollow of \"The dispatch migration table\" (design 2.2 and proposed)"
+      ]
+    },
+    {
+      "path": "comment update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1351: the new form of the row dispatch edit-comment of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1354: the new form of the row dispatch edit-message of \"The dispatch migration table\" (rows v8)"
+      ]
+    },
+    {
+      "path": "deploy list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1367: the new form of the row dispatch deploys of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "deploy record",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1366: the new form of the row dispatch deploy of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "envoy-request sign",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1415: the new form of the row dispatch envoy-credential of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts envoy-request sign in the closed local list"
+      ]
+    },
+    {
+      "path": "follower list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1346: the new form of the row dispatch followers of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "handoff record",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1395: the new form of the row dispatch handoff-write of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "inbox view",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1399: the new form of the row dispatch inbox of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "issue claim",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1337: the new form of the row dispatch claim of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "issue close",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1421: the new form of the row dispatch request-close of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists issue close KEY"
+      ]
+    },
+    {
+      "path": "issue create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1333: the new form of the row dispatch issue of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists issue create --needs"
+      ]
+    },
+    {
+      "path": "issue list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1381: the new form of the row dispatch next-issue of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1382: the new form of the row dispatch delivery-rank of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1383: the new form of the row dispatch issues of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1398: the new form of the row dispatch plans of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists issue list --plans",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists issue list --ready",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists issue list --key KEY"
+      ]
+    },
+    {
+      "path": "issue release",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1337: the new form of the row dispatch claim of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "issue update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1334: the new form of the row dispatch issue-update of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1335: the new form of the row dispatch issue blocker add of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1336: the new form of the row dispatch issue blocker remove of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists issue update KEY --needs KEY2"
+      ]
+    },
+    {
+      "path": "limit list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1393: the new form of the row dispatch limits of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "merge-bot shadow view",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1368: the new form of the row dispatch merge-bot-shadow of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 748: R32 lists merge-bot shadow view --repo R --day D"
+      ]
+    },
+    {
+      "path": "merge-bot staging list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1369: the new form of the row dispatch merge-bot-staging of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 748: R32 lists merge-bot staging list --repo R --day D"
+      ]
+    },
+    {
+      "path": "milestone close",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 752: R32 lists milestone close ID"
+      ]
+    },
+    {
+      "path": "milestone delete",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 752: R32 lists milestone delete ID"
+      ]
+    },
+    {
+      "path": "milestone list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 752: R32 lists milestone list"
+      ]
+    },
+    {
+      "path": "milestone reopen",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 752: R32 lists milestone reopen ID"
+      ]
+    },
+    {
+      "path": "milestone set",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 752: R32 lists milestone set ID"
+      ]
+    },
+    {
+      "path": "milestone update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 752: R32 lists milestone update ID --due-date"
+      ]
+    },
+    {
+      "path": "plan register",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1419: the new form of the row dispatch plan-register of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists plan register REF@vN"
+      ]
+    },
+    {
+      "path": "priority list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1386: the new form of the row dispatch priorities of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "project create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1384: the new form of the row dispatch project of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "project list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1385: the new form of the row dispatch projects of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "project update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 758: R32 lists project update KEY"
+      ]
+    },
+    {
+      "path": "proxy serve",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1413: the new form of the row dispatch proxy of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts proxy serve in the closed local list"
+      ]
+    },
+    {
+      "path": "read",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1358: the new form of the row dispatch doc-read of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1359: the new form of the row dispatch doc-read REF of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1375: the new form of the row dispatch read with a target flag of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1376: the new form of the row dispatch read REF of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1396: the new form of the row dispatch handoff-read of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists read KEY/handoff/PHASE[@vN]",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists read"
+      ]
+    },
+    {
+      "path": "related",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1379: the new form of the row dispatch related of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "report",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1418: the new form of the row dispatch report of \"The dispatch migration table\" (decision 109a)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts report in the closed local list",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts dispatch report --body JSON in the closed local list"
+      ]
+    },
+    {
+      "path": "result list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1370: the new form of the row dispatch results of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "result record",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1365: the new form of the row dispatch result of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1423: the new form of the row dispatch result --project KEY of \"The dispatch migration table\" (appendix A row 299)"
+      ]
+    },
+    {
+      "path": "result retract",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1365: the new form of the row dispatch result of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "route check",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts route check in the closed local list"
+      ]
+    },
+    {
+      "path": "search",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1377: the new form of the row dispatch search of \"The dispatch migration table\" (design 2.2)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1378: the new form of the row dispatch search WORDS of \"The dispatch migration table\" (rows v8)"
+      ]
+    },
+    {
+      "path": "setting delete",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1380: the new form of the row dispatch config list|get|set|unset of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "setting list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1380: the new form of the row dispatch config list|get|set|unset of \"The dispatch migration table\" (proposed)"
+      ]
+    },
+    {
+      "path": "setting set",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1380: the new form of the row dispatch config list|get|set|unset of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 758: R32 lists setting set delivery VALUE",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 762: R32 lists setting set SETTING VALUE"
+      ]
+    },
+    {
+      "path": "setting view",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1380: the new form of the row dispatch config list|get|set|unset of \"The dispatch migration table\" (proposed)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 758: R32 lists setting view delivery"
+      ]
+    },
+    {
+      "path": "statement create",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1406: the new form of the row dispatch requirement of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists statement create --issue KEY --under REF"
+      ]
+    },
+    {
+      "path": "statement delete",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1406: the new form of the row dispatch requirement of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists statement delete NODE"
+      ]
+    },
+    {
+      "path": "statement update",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1406: the new form of the row dispatch requirement of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists statement update NODE"
+      ]
+    },
+    {
+      "path": "step list",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1397: the new form of the row dispatch steps of \"The dispatch migration table\" (design 2.2)"
+      ]
+    },
+    {
+      "path": "task report",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1418: the new form of the row dispatch report of \"The dispatch migration table\" (decision 109a)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 746: R32 lists task report",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists task report",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts task report in the closed local list",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 606: R23 gives the path task report"
+      ]
+    },
+    {
+      "path": "task start",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1416: the new form of the row dispatch start-task of \"The dispatch migration table\" (R23 and rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 746: R32 lists task start",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts task start in the closed local list",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 606: R23 gives the path task start"
+      ]
+    },
+    {
+      "path": "task take",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1420: the new form of the row dispatch task take --task TASK --issue KEY of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists task take TASK --issue KEY"
+      ]
+    },
+    {
+      "path": "task wait",
+      "sources": [
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 1417: the new form of the row dispatch declare-wait of \"The dispatch migration table\" (rows v8)",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 746: R32 lists task wait",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 754: R32 lists task wait",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 999: R43 puts task wait in the closed local list",
+        "spec of INFRA-3469 as read at 2027-01-02T13:45Z, line 606: R23 gives the path task wait"
+      ]
+    }
+  ],
+  "frame": [
+    {
+      "path": "help",
+      "sources": [
+        "parent cli-design.md line 57: help exists in every program with commands"
+      ]
+    },
+    {
+      "path": "completion bash",
+      "sources": [
+        "parent cli-design.md line 188: completion bash|zsh|fish|powershell on every program with commands"
+      ]
+    },
+    {
+      "path": "completion zsh",
+      "sources": [
+        "parent cli-design.md line 188"
+      ]
+    },
+    {
+      "path": "completion fish",
+      "sources": [
+        "parent cli-design.md line 188"
+      ]
+    },
+    {
+      "path": "completion powershell",
+      "sources": [
+        "parent cli-design.md line 188"
+      ]
+    }
+  ]
+}

@@ -139,3 +139,45 @@ func TestOutputWriteCutsLongTextOnACappedHost(t *testing.T) {
 		})
 	}
 }
+
+func TestTextCutIndexesEachSpill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "output")
+	out := clikit.Output{Cut: &clikit.TextCut{Limit: 100, Dir: dir, Capped: func() bool { return true }}}
+	texts := []string{strings.Repeat("a", 250), strings.Repeat("é", 180)}
+	var files []string
+	for _, text := range texts {
+		var got strings.Builder
+		if err := out.Write(&got, clikit.Resource, nil, text); err != nil {
+			t.Fatal(err)
+		}
+		note := strings.TrimSuffix(got.String(), "]\n")
+		files = append(files, note[strings.LastIndex(note, " ")+1:])
+	}
+	data, err := os.ReadFile(filepath.Join(dir, clikit.SpillIndexName))
+	if err != nil {
+		t.Fatalf("no spill index: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) != len(texts) {
+		t.Fatalf("the spill index holds %d lines %q, want one for each of the %d spills", len(lines), lines, len(texts))
+	}
+	for i, line := range lines {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &raw); err != nil || string(raw["v"]) != "1" {
+			t.Fatalf("line %d %q has no v field of 1 (%v)", i+1, line, err)
+		}
+		decoder := json.NewDecoder(strings.NewReader(line))
+		decoder.DisallowUnknownFields()
+		var entry clikit.SpillIndexLine
+		if err := decoder.Decode(&entry); err != nil {
+			t.Fatalf("line %d %q is not a SpillIndexLine: %v", i+1, line, err)
+		}
+		rest, err := os.ReadFile(files[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entry.V != clikit.SpillIndexVersion || entry.File != filepath.Base(files[i]) || entry.Limit != 100 || entry.Bytes != len(rest) {
+			t.Errorf("line %d = %+v, want version %d, file %s, limit 100 and %d bytes", i+1, entry, clikit.SpillIndexVersion, filepath.Base(files[i]), len(rest))
+		}
+	}
+}

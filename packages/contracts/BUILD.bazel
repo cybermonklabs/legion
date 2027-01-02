@@ -1087,6 +1087,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatchcli/dispatchmain:__pkg__",
     ],
 )
 

@@ -185,6 +185,76 @@ func TestOldFormsUseManifestProgram(t *testing.T) {
 	}
 }
 
+const dispatchBlocks = `fake-start dispatch DISPATCH_URL
+
+# leaf: a b help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 a b --help
+stdout 'a b'
+dispatch-exit 0 __complete a b --x
+stdout --x
+dispatch-exit 2 a b --xz
+! stdout .
+stderr '(?i)unknown flag'
+fake-idle dispatch
+
+# leaf: a b output,whole
+dispatch-exit 0 a b
+fake-fed dispatch stdout
+fake-expect dispatch reads.json
+
+# leaf: a b json
+dispatch-exit 0 a b --json
+fake-fed dispatch stdout
+
+# leaf: a b fields
+dispatch-exit 0 a b --fields x
+
+# leaf: a b refused-field
+fake-mark dispatch
+dispatch-exit 2 a b --fields nope
+! stdout .
+fake-idle dispatch
+
+# leaf: a b stderr
+dispatch-exit 1 a b --json
+! stdout .
+stderr 'FORBIDDEN'
+`
+
+func TestDispatchScenarioBlocks(t *testing.T) {
+	m := Manifest{Program: "dispatch", Branch: "br", Leaves: []string{"a b"}, Frame: []string{"help"}}
+	check := func(t *testing.T, script string) []string {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"one.txtar": script})
+		return scenarioProblems(m, LeafScenarios{Dirs: []string{dir}}, nil)
+	}
+	if problems := check(t, dispatchBlocks); len(problems) != 0 {
+		t.Fatalf("a whole set run with dispatch-exit: %q", problems)
+	}
+	for _, tc := range []struct{ name, from, to, want string }{
+		{"another leaf", "dispatch-exit 0 a b --json\n", "dispatch-exit 0 a c --json\n", "not the leaf"},
+		{"refused field exits 0", "dispatch-exit 2 a b --fields nope", "dispatch-exit 0 a b --fields nope", "want exit 2"},
+		{"help with a request", "stderr '(?i)unknown flag'\nfake-idle dispatch\n", "stderr '(?i)unknown flag'\n", "fake-idle"},
+		{"help that exits 2", "dispatch-exit 0 a b --help", "dispatch-exit 2 a b --help", "help"},
+		{"no completion", "dispatch-exit 0 __complete a b --x", "dispatch-exit 0 a b --x", "__complete"},
+		{"completion of another leaf", "dispatch-exit 0 __complete a b --x", "dispatch-exit 0 __complete a c --x", "__complete"},
+		{"unknown flag that exits 0", "dispatch-exit 2 a b --xz", "dispatch-exit 0 a b --xz", "unknown flag"},
+		{"unknown flag with no message", "stderr '(?i)unknown flag'\n", "stderr 'nope'\n", "unknown flag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(dispatchBlocks, tc.from) {
+				t.Fatalf("the blocks hold no %q", tc.from)
+			}
+			problems := check(t, strings.Replace(dispatchBlocks, tc.from, tc.to, 1))
+			if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, tc.want) }) {
+				t.Fatalf("problems %q, want one that says %q", problems, tc.want)
+			}
+			t.Logf("problems: %q", problems)
+		})
+	}
+}
+
 func TestCheckScenariosAssertRequests(t *testing.T) {
 	dir := t.TempDir()
 	script := strings.Replace(testBlocks, "fake-fed listener stdout", "fake-expect listener reads.json", 1)

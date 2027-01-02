@@ -65,6 +65,8 @@ go_test(
         "compat_test.go",
         "docfiles_test.go",
         "main_test.go",
+        "scenarios_test.go",
+        "smoke_test.go",
         "wiretypes_test.go",
     ],
     data = [
@@ -72,6 +74,7 @@ go_test(
         ":dispatch_test_natsprobe",
         ":dispatchmain",
         ":listed_go_srcs",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy/dispatchclient:all_files",
         "//packages/envoy/internal/dispatchcli:all_files",
         "//packages/envoy/internal/dispatchcli/cmdtest:all_files",
@@ -88,10 +91,13 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/clikit/compat",
+        "//packages/envoy/clitest",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/openapifiles/openapifilestest",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/testcheckout",
+        "@com_github_rogpeppe_go_internal//testscript",
     ],
 )
