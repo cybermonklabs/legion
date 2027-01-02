@@ -369,15 +369,19 @@ func (r *WindowReconcile) owedReadinessScopes(ctx context.Context, repos []strin
 
 // readReadinessScopes lists each of scopes, each on its own and at the same time as the others: at
 // once where start holds, as at the read at start, and otherwise at its due time where that has
-// come. While a read that started at once has not ended, a repository whose read has ended, or
-// whose due time had not come, lists again once its census is due (owedReadinessScopes), at
-// least five minutes after its last read in this call began, and looks at its due time again at
-// least every windowReadinessPushDelay. The call ends when its last read that started at once
-// ends: it cuts short each later read still running, its completion stamp included, and waits for
-// them to stop. A later read cut short leaves its repository owed as before it, and its error is
-// not an error of the call. So a slow read holds neither the read nor the next read of another
-// repository, and a slow later read does not hold the call. It returns the earliest deadline the
-// repositories owe.
+// come. While a first read of the call has not ended, a repository whose due time had not come
+// lists once its census is due (owedReadinessScopes), and that read is a first read of the call
+// too; a repository whose read in the call has ended lists again once its census is due, at least
+// five minutes after its last read in this call began. Each repository looks at its due time
+// again at least every windowReadinessPushDelay. The call ends when its last first read ends: no
+// repository starts a first read after that, and the call cuts short each later read still
+// running, its completion stamp and the queries of due times included, and waits for them to
+// stop. So no first read of a repository is cut short, and a read cut short is a second read of
+// its repository, which leaves the repository owed as before it; its error is not an error of
+// the call. A slow read holds neither the read nor the next read of another repository, and a
+// slow later read does not hold the call. It returns the earliest deadline the repositories owe;
+// the due times that the end of the call left unread come from one query with a limit of
+// windowReadinessCountTimeout.
 func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []windowReadinessScope, start bool) (time.Time, error) {
 	var nextMu sync.Mutex
 	var next time.Time
@@ -403,33 +407,43 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 		return next, nil
 	}
 	errs := make([]error, len(scopes))
+	settled := make([]bool, len(scopes))
 	repeats, endRepeats := context.WithCancel(ctx)
 	defer endRepeats()
 	var firstReads atomic.Int64
 	firstReads.Store(owed)
+	endFirstRead := func() {
+		if firstReads.Add(-1) == 0 {
+			endRepeats()
+		}
+	}
 	var repos sync.WaitGroup
 	for i, scope := range scopes {
 		repos.Go(func() {
+			read := first[i]
 			var spaced time.Time
-			if first[i] {
+			if read {
 				spaced = r.clock.Now().Add(windowReadinessSweepInterval)
 				errs[i] = r.readReadinessScope(ctx, ctx, scope, start)
-				if firstReads.Add(-1) == 0 {
-					endRepeats()
-				}
+				endFirstRead()
 			}
-			for fresh := !first[i]; ; fresh = false {
-				if ctx.Err() != nil {
-					return
-				}
+			settle := func(at time.Time) {
+				retryAt(at)
+				settled[i] = true
+			}
+			for fresh := !first[i]; repeats.Err() == nil; fresh = false {
 				if !fresh {
-					owedNow, err := r.owedReadinessScopes(ctx, []string{scope.repo})
+					owedNow, err := r.owedReadinessScopes(repeats, []string{scope.repo})
+					if repeats.Err() != nil {
+						return
+					}
 					if err != nil {
 						errs[i] = errors.Join(errs[i], fmt.Errorf("%s: read readiness census deadline: %w", scope.repo, err))
-						retryAt(r.clock.Now().Add(windowWakeGap))
+						settle(r.clock.Now().Add(windowWakeGap))
 						return
 					}
 					if len(owedNow) != 1 {
+						settled[i] = true
 						return
 					}
 					scope = owedNow[0]
@@ -444,16 +458,27 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 					wait = look
 				}
 				if !r.awaitReadinessRead(repeats, wait) {
-					retryAt(due)
+					settle(due)
 					return
 				}
 				if due.After(r.clock.Now()) {
 					continue
 				}
+				if !read {
+					if !joinReadinessReads(&firstReads) {
+						settle(due)
+						return
+					}
+					read = true
+					spaced = r.clock.Now().Add(windowReadinessSweepInterval)
+					errs[i] = errors.Join(errs[i], r.readReadinessScope(ctx, ctx, scope, false))
+					endFirstRead()
+					continue
+				}
 				spaced = r.clock.Now().Add(windowReadinessSweepInterval)
 				err := r.readReadinessScope(repeats, ctx, scope, false)
 				if repeats.Err() != nil && err != nil {
-					retryAt(due)
+					settle(due)
 					return
 				}
 				errs[i] = errors.Join(errs[i], err)
@@ -461,7 +486,36 @@ func (r *WindowReconcile) readReadinessScopes(ctx context.Context, scopes []wind
 		})
 	}
 	repos.Wait()
+	var unsettled []string
+	for i, scope := range scopes {
+		if !settled[i] {
+			unsettled = append(unsettled, scope.repo)
+		}
+	}
+	if !start && len(unsettled) != 0 && ctx.Err() == nil {
+		bounded, cancel := context.WithTimeout(ctx, windowReadinessCountTimeout)
+		owedNow, err := r.owedReadinessScopes(bounded, unsettled)
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("read readiness census deadlines: %w", err))
+			retryAt(r.clock.Now().Add(windowWakeGap))
+		}
+		for _, scope := range owedNow {
+			retryAt(scope.due)
+		}
+	}
 	return next, errors.Join(errs...)
+}
+
+// joinReadinessReads counts one more first read in reads while a first read still runs, and
+// reports whether it did.
+func joinReadinessReads(reads *atomic.Int64) bool {
+	for n := reads.Load(); n > 0; n = reads.Load() {
+		if reads.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // awaitReadinessRead waits until due, and reports whether ctx is still live.
@@ -607,11 +661,11 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, sco
 			r.readinessCensusAt = make(map[string]time.Time)
 		}
 		r.readinessCensusAt[key] = begin
+		if r.readinessComplete == nil {
+			r.readinessComplete = make(map[string]bool)
+		}
+		r.readinessComplete[key] = err == nil
 	}
-	if r.readinessComplete == nil {
-		r.readinessComplete = make(map[string]bool)
-	}
-	r.readinessComplete[key] = err == nil
 	r.readinessCensusMu.Unlock()
 	outcome := "complete"
 	switch {
@@ -696,9 +750,14 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 		return false, err
 	}
 	if len(census.heads) == 0 {
+		if ctx.Err() != nil && !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			return false, ctx.Err()
+		}
+		write, endWrite := r.readinessStampContext(ctx, sweep)
+		defer endWrite()
 		claimedPush := `least(w.github_readiness_census_push_at, case when w.base_moved_at <= $2
 			then ` + windowReadinessLegacyPush + ` end)`
-		_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_repositories w
+		_, err := duty.ExecFenced(write, r.pool, `update merge_window_repositories w
 			set github_readiness_prior_empty_at = case when w.github_readiness_empty_at < $2
 					then w.github_readiness_empty_at else w.github_readiness_prior_empty_at end,
 				github_readiness_empty_at = greatest(w.github_readiness_empty_at, $2),
@@ -731,15 +790,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 		err = fmt.Errorf("%w: the read ended at its bound after its full read: %w", errReadinessIncomplete, errors.Join(err, unheld, context.Cause(ctx)))
 		unheld = nil
 	}
-	write, cancelWrite := r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
-	defer cancelWrite()
-	stopWrite := context.AfterFunc(ctx, func() {
-		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-			cancelWrite()
-		}
-	})
-	defer stopWrite()
-	endWrite := context.AfterFunc(sweep, cancelWrite)
+	write, endWrite := r.readinessStampContext(ctx, sweep)
 	defer endWrite()
 	incomplete := errors.Join(err, readinessCoverageError(uncovered), unheld)
 	var numbers []int
@@ -814,6 +865,25 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 		return false, err
 	}
 	return true, nil
+}
+
+// readinessStampContext is the context of a census's last write, its completion stamp or its
+// empty listing: it has windowReadinessStampTimeout of its own, so it outlasts the bound of the
+// read ctx, and it ends when ctx ends for another reason than its deadline, or when sweep ends.
+// The returned func releases it.
+func (r *WindowReconcile) readinessStampContext(ctx, sweep context.Context) (context.Context, func()) {
+	write, cancelWrite := r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
+	stopWrite := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			cancelWrite()
+		}
+	})
+	endWrite := context.AfterFunc(sweep, cancelWrite)
+	return write, func() {
+		endWrite()
+		stopWrite()
+		cancelWrite()
+	}
 }
 
 func (r *WindowReconcile) confirmReadinessMembership(ctx context.Context, scope windowReadinessRepo, census windowReadinessCensus,
