@@ -33,6 +33,12 @@ go_test(
 )
 
 # keep
+exports_files(
+    ["testdata/github-addresses.json"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "reads_contracts",
     srcs = ["testdata/github-addresses.json"],
