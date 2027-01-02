@@ -157,33 +157,45 @@ func TestASendWhoseAnswerIsLostInAMoveIsDoneOnceOnOneSide(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name                  string
+		servers               int
 		stored                bool
+		movesInTry            int
 		atListener, atService int
-	}{{"the log has stored it", true, 1, 0}, {"the log has not stored it", false, 0, 1}} {
+	}{
+		{"the log has stored it", 3, true, 1, 1, 0},
+		{"the log has stored it, and the role moves in the second try", 3, true, 2, 1, 0},
+		{"the log has not stored it", 1, false, 1, 0, 1},
+		{"the log has not stored it, and the role moves in the second try", 1, false, 2, 0, 1},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newSidesRig(t, onListener(sidesSmall), onListener())
+			rig := newSidesRigOver(t, testnats.StartCluster(t, row.servers), onListener(sidesSmall), onListener())
 			holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
 			rig.takes(t, holder, sidesHolder, sidesRole)
 			rig.awaitHandoverIdle(t, sidesRole)
 			forward, tries := rig.deps.delivery.forwardRole, 0
 			rig.deps.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-				if tries++; tries > 1 {
-					return forward(ctx, subject, item, msgID, timeout, keep)
-				}
-				return func() (bus.StoredAck, error) {
-					if row.stored {
-						if wait, err := forward(ctx, subject, item, msgID, timeout, keep); err != nil {
-							t.Errorf("UNKNOWN: the first try stored nothing: %v", err)
-						} else if _, err := wait(); err != nil {
-							t.Errorf("UNKNOWN: the first try stored nothing: %v", err)
-						}
+				tries++
+				first := tries == 1
+				if first && row.stored {
+					if wait, err := forward(ctx, subject, item, msgID, timeout, keep); err != nil {
+						t.Errorf("UNKNOWN: the first try stored nothing: %v", err)
+					} else if _, err := wait(); err != nil {
+						t.Errorf("UNKNOWN: the first try stored nothing: %v", err)
 					}
+				}
+				if tries == row.movesInTry {
 					rig.movesToTheService(t, true)
-					return bus.StoredAck{}, bus.ErrUnacknowledged
-				}, nil
+				}
+				if first {
+					return func() (bus.StoredAck, error) { return bus.StoredAck{}, bus.ErrUnacknowledged }, nil
+				}
+				return forward(ctx, subject, item, msgID, timeout, keep)
 			}
 			requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "lost-answer"), http.StatusOK, "a send whose first answer is lost while its role moves")
+			if tries < row.movesInTry {
+				t.Errorf("UNKNOWN: the send ended after %d tries, and the role moves in try %d", tries, row.movesInTry)
+			}
 			if atListener, atService := len(rig.storedFor(t, sidesHolder)), rig.mailOf(t, sidesRole); atListener != row.atListener || atService != row.atService {
 				t.Errorf("the log holds the message %d times and the service %d times, want %d and %d", atListener, atService, row.atListener, row.atService)
 			}

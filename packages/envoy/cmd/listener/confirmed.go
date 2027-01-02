@@ -787,6 +787,10 @@ func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptP
 		switch {
 		case err != nil:
 		case resolved.State == roles.Unclaimed && len(send.unsettled) > 0:
+			if err := d.sides.stillServes(ctx, rolelease.ActAnswer, role); err != nil {
+				send.refused(err)
+				return
+			}
 			send.windowEnded()
 			return
 		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && len(send.unsettled) == 0):
@@ -899,6 +903,9 @@ func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptP
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return
+			}
+			if errors.As(err, new(earlierStoreSettled)) {
+				send.settleForward(msgID)
 			}
 			if _, away := awayOf(err); away {
 				send.refused(err)

@@ -110,11 +110,16 @@ func newSidesRig(t *testing.T, small, rest roles.Group) *sidesRig {
 
 func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesRig {
 	t.Helper()
-	hub, url := testnats.StartConfig(t, config, []string{"-js"}, true)
-	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
+	hub, _ := testnats.StartConfig(t, config, []string{"-js"}, true)
+	return newSidesRigOver(t, &testnats.Cluster{Servers: []*testnats.Server{hub}}, small, rest)
+}
+
+func newSidesRigOver(t *testing.T, cluster *testnats.Cluster, small, rest roles.Group) *sidesRig {
+	t.Helper()
+	url := cluster.URLs()[0]
 	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
 	rig.privateRig = newPrivateRigWith(t, privateRigOptions{
-		url: url, now: offsetNow(&rig.listAge),
+		url: url, now: offsetNow(&rig.listAge), connect: []bus.ConnectOption{bus.WithReplicas(len(cluster.Servers))},
 	})
 	rig.admin = testnats.Connect(t, url)
 	rolestoretest.ProvisionMissing(t, cluster, rig.admin)
