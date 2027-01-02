@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -84,7 +85,7 @@ func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.Serve(mux.ServeHTTP))

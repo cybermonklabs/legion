@@ -1,10 +1,10 @@
+import type { DecisionResponse } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
+import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-
 import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
-import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { PageTitle } from "../../components/PageHeader";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";

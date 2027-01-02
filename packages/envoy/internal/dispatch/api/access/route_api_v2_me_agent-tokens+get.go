@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/agent-tokens", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOwn,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		Read:       core.ReadNoHistory,
 		Description: "The caller's personal agent tokens, newest first, each with its expires_at: " +

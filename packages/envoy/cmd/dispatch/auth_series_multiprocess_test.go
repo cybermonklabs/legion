@@ -21,7 +21,6 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -138,12 +137,12 @@ func authSeriesGitHub(t *testing.T) *httptest.Server {
 func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	rig := ciphertest.NewRig(t)
+	rig := newBrokerRig(t)
 	binary := os.Getenv("DISPATCH_AUTH_SERIES_TEST_BINARY")
 	if binary != "" {
 		t.Logf("DISPATCH_AUTH_SERIES_TEST_BINARY=%s: both processes run that build, so every row that expects a count fails if it serves no %s", binary, authSeriesMetric)
 	}
-	accountToken := writeFile(t, "dispatch-account-token", rig.UIToken)
+	accountToken := writeFile(t, "dispatch-account-token", brokerAccountToken)
 	github := authSeriesGitHub(t)
 	signInEnv := githubAppEnv(t, github.URL)
 	maps.Copy(signInEnv, map[string]string{

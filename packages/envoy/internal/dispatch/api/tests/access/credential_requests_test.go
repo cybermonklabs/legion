@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -244,11 +244,11 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 		{"the broker's 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(row.retryAfter)
+			outage := cipherfake.KeySetOutage(row.retryAfter)
 			rig := apitest.NewFakeBrokerRig(t)
 			const route = "GET /v1/pending"
 			rig.StatusByRoute[route] = outage.Status
-			rig.BodyByRoute[route] = string(outage.Body)
+			rig.BodyByRoute[route] = outage.Body
 			rig.HeaderByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
@@ -634,6 +634,35 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	if len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "setting=DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE") ||
 		!strings.Contains(lines[0], `reason="it does not exist"`) || strings.Contains(logs.String(), pasted[:10]) {
 		t.Fatalf("logged %q, want one ERROR line naming the setting and why, and no part of the path, beside the access line", logs.String())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAMetadataReadWhoseRedirectFailsLogsItsFieldsAndNotTheBrokersAddress(t *testing.T) {
+	const metadata, told = "GET /.well-known/oauth-authorization-server", "told-by-the-broker-not-a-secret"
+	for name, redirect := range map[string]struct{ address, failure string }{
+		"a readable address":    {"http://" + testport.Refused(t) + "/?key=" + told, "*ciphercontrol.RefusedError"},
+		"an unreadable address": {"http://[" + told, "*url.Error"},
+	} {
+		rig := apitest.NewFakeBrokerRig(t)
+		rig.StatusByRoute[metadata] = http.StatusTemporaryRedirect
+		rig.HeaderByRoute[metadata] = http.Header{"Location": {redirect.address}}
+		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+		logs := &storetest.LockedLog{}
+		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/credential-broker", nil, "alice")
+		if want := `{"machine_code_page":true,"dispatch_sign_in":false}`; response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Errorf("%s: %d %s, want those of an unread broker, %s", name, response.Code, response.Body, want)
+		}
+		out := logs.String()
+		if strings.Count(out, "authorization server metadata could not be read") != 1 || !strings.Contains(out, redirect.failure) {
+			t.Errorf("%s: logged, want one line that names the failed call's error types:\n%s", name, out)
+		}
+		if strings.Contains(out, told) {
+			t.Errorf("%s: the log holds the address the broker sent:\n%s", name, out)
+		}
 	}
 }
 

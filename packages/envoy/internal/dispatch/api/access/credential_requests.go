@@ -4,16 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -22,7 +23,7 @@ import (
 
 func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
 	if err != nil {
-		var brokerErr *cipher.Error
+		var brokerErr *ciphercontrol.RefusedError
 		if errors.As(err, &brokerErr) {
 			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
 				w.Header().Set("Retry-After", brokerErr.RetryAfter)
@@ -40,8 +41,8 @@ func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, bod
 	_, _ = w.Write(body)
 }
 
-func BrokerRefusalOnV1(brokerErr *cipher.Error) (apicode.Code, brokerRefusalV1) {
-	name := brokerErr.Code
+func BrokerRefusalOnV1(brokerErr *ciphercontrol.RefusedError) (apicode.Code, brokerRefusalV1) {
+	name := BrokerCodeName(brokerErr.Refusal.Code)
 	message := brokerUnreadableMessage
 	if !apicode.IsValidCodeShape(name) {
 		name = apicode.AgentSecretsUnavailable.V1Name()
@@ -117,19 +118,19 @@ type credentialDecisionInput struct {
 	Scopes *[]string `json:"scopes,omitempty"`
 }
 
-func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor) (cipher.Decision, bool) {
+func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor) (cipherwire.DecideRequest, bool) {
 	body, ok := s.readRelayBody(w, r)
 	if !ok {
-		return cipher.Decision{}, false
+		return cipherwire.DecideRequest{}, false
 	}
 	var input credentialDecisionInput
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &input); err != nil {
 			core.WriteError(w, r, apicode.InvalidDecision, "request body must be a JSON object")
-			return cipher.Decision{}, false
+			return cipherwire.DecideRequest{}, false
 		}
 	}
-	return cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code, Scopes: input.Scopes}, true
+	return cipherwire.DecideRequest{Approver: model.CanonicalLogin(actor.ID), Code: input.Code, Scopes: input.Scopes}, true
 }
 
 func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +146,8 @@ func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	body, err := s.Deps.AgentSecrets.Pending(r.Context(), login)
-	s.RelayBrokerResponse(w, r, body, err)
+	answer, err := s.Deps.AgentSecrets.Pending(r.Context(), login)
+	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 
 func (s *Server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -158,11 +159,11 @@ func (s *Server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, BrokerApproverAtBrowser(r))
-	s.RelayBrokerResponse(w, r, body, err)
+	answer, err := client.Approve(r.Context(), r.PathValue("id"), decision, BrokerApproverAtBrowser(r))
+	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 
-func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*cipher.Client, bool) {
+func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*ciphercontrol.Approver, bool) {
 	if s.Deps.AgentSecrets == nil {
 		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
 		return nil, false
@@ -170,7 +171,7 @@ func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*c
 	return s.Deps.AgentSecrets, true
 }
 
-func (s *Server) BrokerCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *cipher.Client, bool) {
+func (s *Server) BrokerCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *ciphercontrol.Approver, bool) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return model.Actor{}, nil, false
@@ -180,7 +181,7 @@ func (s *Server) BrokerCaller(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *Server) WriteBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
-	var tokenErr *cipher.AccountTokenError
+	var tokenErr *ciphertoken.AccountTokenError
 	if errors.As(err, &tokenErr) {
 		fields := []any{"setting", tokenErr.Setting}
 		var pathErr *fs.PathError
@@ -216,7 +217,10 @@ func (s *Server) GetCredentialCapabilities(w http.ResponseWriter, r *http.Reques
 	}
 	capabilities := CredentialCapabilities{}
 	if s.Deps.AgentSecrets != nil {
-		served := s.Deps.AgentSecrets.Capabilities(r.Context())
+		served, err := s.Deps.AgentSecrets.Capabilities(r.Context())
+		if err != nil {
+			s.Log().WarnContext(r.Context(), "dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(err)...)
+		}
 		capabilities.MachineCodePage, capabilities.DispatchSignIn = served.DeviceGrant, served.DispatchSignIn
 	}
 	routing.WriteJSON(w, http.StatusOK, capabilities)

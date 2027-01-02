@@ -126,7 +126,6 @@
 ["TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch"]	300
 ["TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt"]	300
 ["TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner"]	300
-["TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret"]	300
 ["TestContractDispatchDecidesNoSecretRequest"]	300
 ["TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed"]	300
 ["TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed"]	300
@@ -150,7 +149,6 @@
 ["TestEveryKeyedAnswerNamesItsKey"]	300
 ["TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
-["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
 ["TestExternalIssueCreationReusesPullRequestLink"]	300
 ["TestExternalIssueLinkedInAnotherProjectIsRefused"]	300

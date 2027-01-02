@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func decisionAtBlock(t *testing.T, view issues.IssueDecisionsForTest, block string) displaymodel.Decision {
+func decisionAtBlock(t *testing.T, view nodes.IssueDecisionsForTest, block string) displaymodel.Decision {
 	t.Helper()
 	blocks := make([]string, 0, len(view.Decisions))
 	for _, decision := range view.Decisions {
