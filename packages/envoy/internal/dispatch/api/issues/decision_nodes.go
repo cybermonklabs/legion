@@ -145,6 +145,9 @@ func (decisions IssueDecisions) Title(target refs.Target, origins text.Origins) 
 	if entry.Question != nil {
 		return refs.Title(*entry.Question, origins)
 	}
+	if entry.made.excerpt != nil {
+		return refs.Title(*entry.made.excerpt, origins)
+	}
 	return refs.Title(refs.BlockExcerpt(entry.Text, origins), origins)
 }
 
