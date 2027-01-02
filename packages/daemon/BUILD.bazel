@@ -171,22 +171,33 @@ harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "codegraph_build_lock_listed_checkout_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/daemon/docker/codegraph",
-        "codegraph_build_lock_test.TheImagesCodegraphOnAListedCheckout",
-    ],
-    data = [
-        "docker/codegraph/codegraph-build-lock.py",
-        "docker/codegraph/codegraph-launcher.sh",
-        "docker/codegraph/codegraph_build_lock_test.py",
-    ],
-    tags = ["block-network"],
-    tools = ["git"],
-)
+# The launcher's classes that need a checkout and the codegraph-base tool beside the launcher.
+[
+    tool_harness_test(
+        name = "codegraph_build_lock_%s_test" % name,
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            "packages/daemon/docker/codegraph",
+            "codegraph_build_lock_test.%s" % cls,
+        ],
+        data = [
+            "docker/codegraph/codegraph-build-lock.py",
+            "docker/codegraph/codegraph-launcher.sh",
+            "docker/codegraph/codegraph_build_lock_test.py",
+            "docker/codegraph/package.json",
+        ] + glob(["docker/codegraph/base/**"]),
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "node",
+        ],
+    )
+    for name, cls in [
+        ("listed_checkout", "TheImagesCodegraphOnAListedCheckout"),
+        ("codegraph_base", "TheImagesCodegraphWithCodegraphBase"),
+    ]
+]
 
 # keep
 # One target per codegraph-base test file, each within the small size's 60 s.
@@ -197,8 +208,13 @@ tool_harness_test(
         timeout = "short",
         src = "docker/codegraph/base/test/run.sh",
         args = [test.removeprefix("docker/codegraph/base/test/")],
-        # package.json is the image's CodeGraph pin, which the engine test reads.
-        data = glob(["docker/codegraph/base/**"]) + ["docker/codegraph/package.json"],
+        # The image's CodeGraph pin, which the engine test reads, and the launcher and its
+        # lock helper, which the launcher rows copy.
+        data = glob(["docker/codegraph/base/**"]) + [
+            "docker/codegraph/codegraph-build-lock.py",
+            "docker/codegraph/codegraph-launcher.sh",
+            "docker/codegraph/package.json",
+        ],
         tags = ["block-network"],
         tools = [
             "git",
