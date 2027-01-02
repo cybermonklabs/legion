@@ -22,5 +22,8 @@ go_test(
     name = "docref_test",
     srcs = ["resolve_test.go"],
     embed = [":docref"],
-    deps = ["//packages/envoy/internal/dispatchcli/cmdtest"],
+    deps = [
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
 )
