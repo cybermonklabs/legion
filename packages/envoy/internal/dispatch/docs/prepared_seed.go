@@ -37,21 +37,25 @@ func (p PreparedSeed) Schema() pmdoc.Schema { return p.schema }
 func (s *Service) PrepareSeed(ctx context.Context, markdown string) (PreparedSeed, error) {
 	working := s.stillWorkingIn(ctx)
 	prepared, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (PreparedSeed, error) {
-		seeded, read, err := seedRendering(markdown, working)
-		if err != nil {
-			return PreparedSeed{}, err
-		}
-		seeded.token, _ = nodeToken(seeded.tree)
-		update, err := encodeDocumentTree(seeded.tree)
-		if err != nil {
-			return PreparedSeed{}, fmt.Errorf("seed live document tree: %w", err)
-		}
-		return PreparedSeed{
-			schema: schema, rendered: seeded, read: read, update: update,
-			askBlocks: askBlockIDs(seeded.tree), schemaVersion: pmdoc.DocumentSince(seeded.tree),
-		}, nil
+		return prepareSeedUnder(schema, markdown, working)
 	})
 	return prepared, err
+}
+
+func prepareSeedUnder(schema pmdoc.Schema, markdown string, working stillWorking) (PreparedSeed, error) {
+	seeded, read, err := seedRendering(markdown, working)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+	seeded.token, _ = nodeToken(seeded.tree)
+	update, err := encodeDocumentTree(seeded.tree)
+	if err != nil {
+		return PreparedSeed{}, fmt.Errorf("seed live document tree: %w", err)
+	}
+	return PreparedSeed{
+		schema: schema, rendered: seeded, read: read, update: update,
+		askBlocks: askBlockIDs(seeded.tree), schemaVersion: pmdoc.DocumentSince(seeded.tree),
+	}, nil
 }
 
 // SeedPrepared writes prepared as the whole text of the new document artifactID, in the transaction
@@ -59,24 +63,48 @@ func (s *Service) PrepareSeed(ctx context.Context, markdown string) (PreparedSee
 // pointers, and appends the encoded update. Where the server serves another block schema than the
 // one the text was prepared under, it answers ErrSeedOvertaken and stores nothing.
 func (s *Service) SeedPrepared(ctx context.Context, artifactID string, prepared PreparedSeed, actor model.Actor) (Stored, error) {
+	if ledger := ledgerFrom(ctx); ledger != nil {
+		ledger.tookSchema(artifactID, prepared.schema)
+	}
+	return s.writeSeed(ctx, artifactID, actor, func(overtaken bool) (PreparedSeed, error) {
+		if overtaken {
+			return PreparedSeed{}, ErrSeedOvertaken
+		}
+		return prepared, nil
+	})
+}
+
+// SeedText prepares markdown and writes it as the whole text of the new document artifactID, in the
+// transaction joined on ctx. Where an install of another block schema overtakes the text, it prepares
+// it again in the same transaction. A write that can prepare its text before its transaction calls
+// PrepareSeed and SeedPrepared itself.
+func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
+	working := s.stillWorkingIn(ctx)
+	return s.writeSeed(ctx, artifactID, actor, func(bool) (PreparedSeed, error) {
+		return prepareSeedUnder(pmdoc.ServedSchema(), markdown, working)
+	})
+}
+
+func (s *Service) writeSeed(ctx context.Context, artifactID string, actor model.Actor, prepare func(overtaken bool) (PreparedSeed, error)) (Stored, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return Stored{}, errUnjoined
 	}
-	ledger := ledgerFrom(ctx)
-	ledger.tookSchema(artifactID, prepared.schema)
-	seeded := prepared.rendered
-	if _, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (struct{}, error) {
-		if overtaken {
-			return struct{}{}, ErrSeedOvertaken
+	prepared, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (PreparedSeed, error) {
+		prepared, err := prepare(overtaken)
+		if err != nil {
+			return PreparedSeed{}, err
 		}
-		return struct{}{}, refuseBlocksOfStore(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets, introducedCIChecks(checkBlockNodes(seeded.tree), nil))
-	}); err != nil {
+		seeded := prepared.rendered
+		return prepared, refuseBlocksOfStore(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets, introducedCIChecks(checkBlockNodes(seeded.tree), nil))
+	})
+	if err != nil {
 		return Stored{}, err
 	}
 	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, prepared.update, true); err != nil {
 		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
+	seeded, ledger := prepared.rendered, ledgerFrom(ctx)
 	s.logDroppedImageLinks(artifactID, seeded.droppedLinks)
 	ledger.seeded(artifactID, seeded, prepared.askBlocks, actor)
 	ledger.wroteReadBack(artifactID, prepared.read)
@@ -88,21 +116,4 @@ func (s *Service) SeedPrepared(ctx context.Context, artifactID string, prepared 
 		return Stored{}, err
 	}
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
-}
-
-// SeedText prepares markdown (PrepareSeed) and writes it as the whole text of the new document
-// artifactID (SeedPrepared), in the transaction joined on ctx, as often as an install of another
-// block schema overtakes it. A write that can prepare its text before its transaction calls the two
-// itself.
-func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
-	for {
-		prepared, err := s.PrepareSeed(ctx, markdown)
-		if err != nil {
-			return Stored{}, err
-		}
-		stored, err := s.SeedPrepared(ctx, artifactID, prepared, actor)
-		if !errors.Is(err, ErrSeedOvertaken) {
-			return stored, err
-		}
-	}
 }
