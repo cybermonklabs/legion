@@ -524,9 +524,15 @@ func (r taskVerificationRig) workflow(t *testing.T) *workflowstore.TaskWorkflow 
 // evidence is the merge gate's task evidence of #70 at the head, read as the decision reads it.
 func (r taskVerificationRig) evidence(t *testing.T) workflowstore.MergeEvidence {
 	t.Helper()
-	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, taskVerificationHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+	return r.evidenceAt(t, taskVerificationHead)
+}
+
+// evidenceAt is the task evidence of #70 at head with no carry.
+func (r taskVerificationRig) evidenceAt(t *testing.T, head string) workflowstore.MergeEvidence {
+	t.Helper()
+	evidence, err := r.workflow(t).MergeEvidence(t.Context(), atTheHeadAlone{}, head, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil {
-		t.Fatalf("decide the task evidence at the head: %v", err)
+		t.Fatalf("decide the task evidence at %s: %v", head, err)
 	}
 	return evidence
 }
@@ -927,7 +933,14 @@ func TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask(t *te
 // binds #70, at the head where the earlier join attempt reported.
 func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
 	t.Helper()
-	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
+	return r.fixJoinAt(t, taskVerificationHead)
+}
+
+// fixJoinAt fails #70's build at head, has the fix attempt that the failure opens report its fix
+// there, passes the build there, and answers the fix attempt.
+func (r taskVerificationRig) fixJoinAt(t *testing.T, head string) string {
+	t.Helper()
+	r.PublishAt(t, head, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
 	view := r.Workflow(t)
 	if len(view.CIFailures) != 1 {
@@ -935,9 +948,9 @@ func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
 	}
 	fix := view.CIFailures[0].Fix
 	fixer := r.Worker(t, "session-join-fix")
-	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, taskVerificationHead), fixer,
-		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: taskVerificationHead})
-	r.PublishAt(t, taskVerificationHead, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
+	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, head), fixer,
+		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: head})
+	r.PublishAt(t, head, nil, *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "yes", CiCase: "success", Version: 1}))
 	return fix
 }

@@ -37,10 +37,12 @@ const (
 )
 
 // carryWorker is a conflict worker that answers each pair of a forward-merge request with
-// answer(pair), the JSON object of one answer, and keeps each request it took.
+// answer(pair), the JSON object of one answer, and keeps each request it took. Where status is set,
+// it answers each request with that HTTP status and no answer.
 type carryWorker struct {
 	mu       sync.Mutex
 	requests []conflicts.ForwardMergeRequest
+	status   int
 }
 
 func serveCarryWorker(t *testing.T, deps *core.Deps, answer func(conflicts.ForwardMergePair) map[string]any) *carryWorker {
@@ -60,7 +62,12 @@ func serveCarryWorker(t *testing.T, deps *core.Deps, answer func(conflicts.Forwa
 		}
 		worker.mu.Lock()
 		worker.requests = append(worker.requests, request)
+		status := worker.status
 		worker.mu.Unlock()
+		if status != 0 {
+			http.Error(w, "the worker failed", status)
+			return
+		}
 		answers := []map[string]any{}
 		for _, pair := range request.Pairs {
 			answers = append(answers, answer(pair))
@@ -72,6 +79,13 @@ func serveCarryWorker(t *testing.T, deps *core.Deps, answer func(conflicts.Forwa
 	testcleanup.Add(t, server.Close)
 	deps.ConflictWorker = conflicts.NewClient(server.URL, server.Client())
 	return worker
+}
+
+// fail has the worker answer each later request with status.
+func (w *carryWorker) fail(status int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.status = status
 }
 
 func (w *carryWorker) taken() []conflicts.ForwardMergeRequest {
@@ -104,6 +118,19 @@ func (w *carryWorker) requireNoRead(t *testing.T, why string) {
 // keeps the fixture's installation token.
 func (r taskVerificationRig) serveContentsToken(t *testing.T) {
 	t.Helper()
+	r.answerTokenMints(t, false)
+}
+
+// refuseContentsToken has the fake GitHub refuse each mint of a token that reads contents with
+// 403, as GitHub refuses an App not granted that permission, and answer every other mint as
+// serveContentsToken does.
+func (r taskVerificationRig) refuseContentsToken(t *testing.T) {
+	t.Helper()
+	r.answerTokenMints(t, true)
+}
+
+func (r taskVerificationRig) answerTokenMints(t *testing.T, refuseContents bool) {
+	t.Helper()
 	repositoryID, _ := apitest.TestPullIDs(apitest.SettlementRepo, 0)
 	r.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation), func(w http.ResponseWriter, request *http.Request) {
 		var asked struct {
@@ -122,6 +149,10 @@ func (r taskVerificationRig) serveContentsToken(t *testing.T) {
 		}
 		token := "ghs_tour_scoped"
 		if asked.Permissions["contents"] == "read" {
+			if refuseContents {
+				core.WriteJSON(w, http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"})
+				return
+			}
 			token = carryContents
 		}
 		core.WriteJSON(w, http.StatusCreated, map[string]any{"token": token, "expires_at": expires, "permissions": asked.Permissions,
@@ -256,8 +287,9 @@ func TestTheVerificationDecisionCarriesNothingWithNoConflictWorker(t *testing.T)
 // task's report where Dispatch holds no base to read the carry against. Each case fails, names the
 // unread base, and asks the worker nothing: no commit of main, the all-zero commit that a push
 // deleting main writes through the window's push record, a base branch that no open pull request of
-// the repository has as its head branch, one that only a fork's pull request has, and a base
-// branch whose newest push Dispatch kept is not the stored head of its pull request, or deleted it.
+// the repository has as its head branch, one that only a fork's pull request has, one that two
+// proven pull requests have, and a base branch whose newest push Dispatch kept is not the stored
+// head of its pull request, or deleted it.
 func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -287,6 +319,11 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 		{name: "a base branch that only a fork's pull request has", setup: func(t *testing.T, r taskVerificationRig) {
 			r.onStackedBase(t)
 			r.stackedPull(t, 73, "someone/widgets")
+		}},
+		{name: "a base branch that two proven pull requests have", setup: func(t *testing.T, r taskVerificationRig) {
+			r.onStackedBase(t)
+			r.stackedPull(t, 72, apitest.SettlementRepo)
+			r.stackedPull(t, 74, apitest.SettlementRepo)
 		}},
 		{name: "a base branch pushed past its pull request's stored head", setup: func(t *testing.T, r taskVerificationRig) {
 			r.onStackedBase(t)
@@ -318,13 +355,15 @@ func TestTheVerificationDecisionReadsNoCarryAgainstABaseDispatchCannotRead(t *te
 // TestTheVerificationDecisionCarriesOnAStackedBaseFromItsStoredHead moves #70, whose base is the
 // head branch of #72, past every task's report. The decision reads the carry against #72's stored
 // head, whose head repository Dispatch has proven, beside a fork's pull request #73 of the same
-// branch name, and counts the reports the worker's answer carries.
+// branch name and a second spelling row of #72 itself, which is one pull request, and counts the
+// reports the worker's answer carries.
 func TestTheVerificationDecisionCarriesOnAStackedBaseFromItsStoredHead(t *testing.T) {
 	t.Parallel()
 	r, worker := passEveryTaskAtTheHead(t, answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}}))
 	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
 	r.onStackedBase(t)
 	r.stackedPull(t, 72, apitest.SettlementRepo)
+	r.stackedPullIn(t, "Acme/Widgets", 72, apitest.SettlementRepo)
 	r.stackedPull(t, 73, "someone/widgets")
 	decided := r.decided(t)
 	worker.requireOneRead(t, carryStackedHead, movedPair)
@@ -352,8 +391,128 @@ func (r taskVerificationRig) onStackedBase(t *testing.T) {
 // headRepository.
 func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepository string) {
 	t.Helper()
-	apitest.WriteHeadOnBase(t, r.Database, apitest.SettlementRepo, number, carryStackedHead, "open", "", "main")
-	apitest.VerifyFixturePullRepository(t, r.Database, apitest.SettlementRepo, number)
+	r.stackedPullIn(t, apitest.SettlementRepo, number, headRepository)
+}
+
+// stackedPullIn stores number as stackedPull does, in the row whose repository is spelled repo.
+func (r taskVerificationRig) stackedPullIn(t *testing.T, repo string, number int, headRepository string) {
+	t.Helper()
+	apitest.WriteHeadOnBase(t, r.Database, repo, number, carryStackedHead, "open", "", "main")
+	apitest.VerifyFixturePullRepository(t, r.Database, repo, number)
 	r.exec(t, `update pull_request_heads set head_ref = $3, verified_head_repository = $4 where repo = $1 and number = $2`,
-		apitest.SettlementRepo, number, carryStackedRef, headRepository)
+		repo, number, carryStackedRef, headRepository)
+}
+
+// cleanMerge answers each pair as a clean merge of main.
+var cleanMerge = answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}})
+
+// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry passes every task of #70 at one head,
+// moves #70's head to a new commit and fixes join's build there, so the work binds #70 at the new
+// head while review's attestation and accept's acceptance stay at the earlier one. Each of those is
+// judged by the worker's answer for its own range: on a clean merge of main both count, carried
+// from the earlier commit, and after an ordinary commit neither counts and each missing item names
+// that its report does not reach the head.
+func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
+	t.Parallel()
+	noReach := "does not reach " + apitest.NewHeadCommit[:10] + " by merges of main alone"
+	for _, row := range []struct {
+		name    string
+		answer  func(conflicts.ForwardMergePair) map[string]any
+		carried bool
+	}{
+		{name: "a clean merge of main", answer: cleanMerge, carried: true},
+		{name: "an ordinary commit",
+			answer: answering(map[string]any{"forward_merge_only": false, "base_merges_only": false, "conflict_merges": []string{}})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, worker := passEveryTaskAtTheHead(t, row.answer)
+			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+			fix := r.fixJoinAt(t, apitest.NewHeadCommit)
+			if evidence := r.evidenceAt(t, apitest.NewHeadCommit); evidence.Producer == nil || evidence.Producer.ID != fix {
+				t.Fatalf("the merge gate's producer at %s is %+v; want join's fix attempt %s", apitest.NewHeadCommit, evidence.Producer, fix)
+			}
+			decided := r.decided(t)
+			worker.requireOneRead(t, carryTrunk, movedPair)
+			attested, accepted := countedKinds(decided, "attestation"), countedKinds(decided, "acceptance")
+			if !row.carried {
+				missingOf := func(kind string) bool {
+					return slices.ContainsFunc(decided.Missing, func(m verificationMissing) bool {
+						return m.Kind == kind && strings.Contains(m.Detail, noReach)
+					})
+				}
+				if decided.Pass || len(attested) != 0 || len(accepted) != 0 || !missingOf("attestation") || !missingOf("acceptance") {
+					t.Fatalf("at %s: the decision %+v; want a failure that counts neither review nor accept, with an attestation item and an acceptance item naming %q",
+						apitest.NewHeadCommit, decided, noReach)
+				}
+				return
+			}
+			want := verificationCarried{From: taskVerificationHead, Answer: carryForwardMergeOnly}
+			carriedAs := func(records []verificationCounted) bool {
+				return len(records) == 1 && records[0].Commit == taskVerificationHead && records[0].Carried != nil && *records[0].Carried == want
+			}
+			if !decided.Pass || !carriedAs(attested) || !carriedAs(accepted) {
+				t.Fatalf("at %s: the decision %+v; want a pass counting review's attestation and accept's acceptance, each carried as %+v",
+					apitest.NewHeadCommit, decided, want)
+			}
+		})
+	}
+}
+
+// TestTheVerificationDecisionReadsAFailedWorkerOrTokenReadAsAnUnreadCarry moves #70's head past
+// every task's report where the conflict worker answers HTTP 500, or where GitHub refuses the
+// contents token that the worker's read takes. The carry is unread, no decision read fails, the
+// decision fails and names why, and with no token the worker is asked nothing.
+func TestTheVerificationDecisionReadsAFailedWorkerOrTokenReadAsAnUnreadCarry(t *testing.T) {
+	t.Parallel()
+	t.Run("the conflict worker answers 500", func(t *testing.T) {
+		t.Parallel()
+		r, worker := passEveryTaskAtTheHead(t, cleanMerge)
+		worker.fail(http.StatusInternalServerError)
+		apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+		decided := r.decided(t)
+		worker.requireOneRead(t, carryTrunk, movedPair)
+		if decided.Pass || len(countedKinds(decided, "acceptance")) != 0 || !missingHas(decided, "is unread: the conflict worker did not answer") {
+			t.Fatalf("with a worker that answers 500: the decision %+v; want a failure that counts no acceptance and names the unread carry", decided)
+		}
+	})
+	t.Run("GitHub refuses the contents token", func(t *testing.T) {
+		t.Parallel()
+		r, worker := passEveryTaskAtTheHead(t, cleanMerge)
+		r.refuseContentsToken(t)
+		apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+		decided := r.decided(t)
+		worker.requireNoRead(t, "with no contents token")
+		if decided.Pass || len(countedKinds(decided, "acceptance")) != 0 ||
+			!missingHas(decided, "is unread: Dispatch holds no contents token of "+apitest.SettlementRepo) {
+			t.Fatalf("with no contents token: the decision %+v; want a failure that counts no acceptance and names the unread carry", decided)
+		}
+	})
+}
+
+// TestTheVerificationDecisionReadsTheCarryAgainstMainsNewestKeptPush moves #70's head past every
+// task's report where Dispatch kept a push of main. A push observed after the window last read main
+// is main's commit for the carry, as the readiness reader takes it; an older one is not, and the
+// window's base_sha stands.
+func TestTheVerificationDecisionReadsTheCarryAgainstMainsNewestKeptPush(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, observed, base string
+	}{
+		{name: "a push after the window's read", observed: "read_at + interval '1 second'", base: carryMovedTip},
+		{name: "a push before the window's read", observed: "read_at - interval '1 second'", base: carryTrunk},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, worker := passEveryTaskAtTheHead(t, cleanMerge)
+			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+			r.exec(t, `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
+				select repo, 'main', $2, `+row.observed+` from merge_window_repositories where repo = $1`, apitest.SettlementRepo, carryMovedTip)
+			decided := r.decided(t)
+			worker.requireOneRead(t, row.base, movedPair)
+			if !decided.Pass {
+				t.Fatalf("%s: the decision %+v; want a pass on the worker's clean merge", row.name, decided)
+			}
+		})
+	}
 }
