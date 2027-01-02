@@ -355,18 +355,20 @@ begin
 end
 $$;
 
--- ci_loss_range_covered as 20270101091000_ci_lane_gap_cover made it, before copy_seq goes.
-create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
-    select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_ledger_covered_at >= l.observed_at
-        and exists (
-            select from ci_lane_controls c, public.schema_migrations m
-            where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
-                and m.version = 20270101091000 and c.published_at > m.applied_at + interval '5 minutes'
-                and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
-                    > c.recorded_at + interval '5 minutes'
-                and not exists (select from ci_event_positions s where s.durable = 'dispatch-ci-receipts' and s.worker = 0
-                    and s.copy_first_at >= c.recorded_at - interval '5 minutes')), false)
+-- The window evidence stamp as the release before made it, before the live gap end and the rule it
+-- reads go.
+create or replace function ci_window_evidence_stamp(p_repo text, p_head text)
+returns table (generation bigint, repository_id bigint, lane_generation bigint, gap_to timestamptz)
+language sql stable as $$
+    select coalesce(named.generation, 0) + coalesce(aliased.generation, 0), coalesce(r.id, 0),
+        coalesce((select max(generation) from ci_lane_controls), 0), (select max(gap_to) from ci_event_gaps)
+    from ci_evidence_repository_id(p_repo) as r(id)
+    left join ci_head_evidence named on named.repo = lower(p_repo) and named.head_sha = p_head
+    left join ci_head_evidence aliased on aliased.repo = 'id:' || r.id and aliased.head_sha = p_head
 $$;
+
+drop function ci_lane_gap_to();
+drop function ci_loss_range_covered(ci_loss_recovery);
 
 drop function ci_first_receipt_may_hold(ci_receipt_debts, ci_loss_recovery);
 drop function ci_first_receipt_unresolved(ci_receipt_debts);

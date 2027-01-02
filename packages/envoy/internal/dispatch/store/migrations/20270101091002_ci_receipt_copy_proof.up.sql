@@ -98,7 +98,7 @@ create function ci_first_receipt_may_hold(r ci_receipt_debts, l ci_loss_recovery
         and ci_first_receipt_unresolved(r)
 $$;
 
-create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
+create function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
     select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_ledger_covered_at >= l.observed_at
         and exists (
             select from ci_lane_controls c, public.schema_migrations m
@@ -115,6 +115,26 @@ create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boo
             select from ci_first_receipts_pruned p
             where p.stream_epoch = l.stream_epoch and p.raw_seq <= l.last_seq
                 and p.received_at >= ci_first_receipt_lead_from(l)), false)
+$$;
+
+-- The live gap end: the newest end of a recorded gap that is unmeasured or that no covered loss range
+-- holds. The record and the window evidence stamp read it in place of max(gap_to).
+create function ci_lane_gap_to() returns timestamptz language sql stable as $$
+    select max(g.gap_to) from ci_event_gaps g
+    where g.unmeasured or not exists (
+        select from ci_loss_recovery l
+        where l.stream_epoch = g.stream_epoch and l.first_seq <= g.first_seq and l.last_seq >= g.last_seq
+            and ci_loss_range_covered(l))
+$$;
+
+create or replace function ci_window_evidence_stamp(p_repo text, p_head text)
+returns table (generation bigint, repository_id bigint, lane_generation bigint, gap_to timestamptz)
+language sql stable as $$
+    select coalesce(named.generation, 0) + coalesce(aliased.generation, 0), coalesce(r.id, 0),
+        coalesce((select max(generation) from ci_lane_controls), 0), ci_lane_gap_to()
+    from ci_evidence_repository_id(p_repo) as r(id)
+    left join ci_head_evidence named on named.repo = lower(p_repo) and named.head_sha = p_head
+    left join ci_head_evidence aliased on aliased.repo = 'id:' || r.id and aliased.head_sha = p_head
 $$;
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts and

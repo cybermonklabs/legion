@@ -2,7 +2,8 @@
 --
 -- The listener now stores each CI receipt before its copy, so a loss range whose receipt coverage
 -- is proved holds a receipt for every copy it lost, and the lane gap it holds stops marking statuses
--- status_before_lane_gap (ci_lane_gap_to, read by the record and the window evidence stamp). A range
+-- status_before_lane_gap (ci_lane_gap_to, read by the record and the window evidence stamp, which
+-- 20270101091002_ci_receipt_copy_proof makes with the rule it reads, ci_loss_range_covered). A range
 -- covers only under a lane activation published after this migration ran (the applied_at of its
 -- schema_migrations row, ci_lane_controls.published_at) and while no copy-first receipt was stored
 -- under it (copy_first_at of the receipts reader's ci_event_positions row). Gap rows are of unknown
@@ -57,36 +58,6 @@ revoke execute on function ci_receipt_version_rule() from public;
 
 create trigger ci_receipt_version_rule before update of answered_through, claimed_through on ci_receipt_debts
     for each row execute function ci_receipt_version_rule();
-
-create function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
-    select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_ledger_covered_at >= l.observed_at
-        and exists (
-            select from ci_lane_controls c, public.schema_migrations m
-            where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
-                and m.version = 20270101091000 and c.published_at > m.applied_at + interval '5 minutes'
-                and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
-                    > c.recorded_at + interval '5 minutes'
-                and not exists (select from ci_event_positions s where s.durable = 'dispatch-ci-receipts' and s.worker = 0
-                    and s.copy_first_at >= c.recorded_at - interval '5 minutes')), false)
-$$;
-
-create function ci_lane_gap_to() returns timestamptz language sql stable as $$
-    select max(g.gap_to) from ci_event_gaps g
-    where g.unmeasured or not exists (
-        select from ci_loss_recovery l
-        where l.stream_epoch = g.stream_epoch and l.first_seq <= g.first_seq and l.last_seq >= g.last_seq
-            and ci_loss_range_covered(l))
-$$;
-
-create or replace function ci_window_evidence_stamp(p_repo text, p_head text)
-returns table (generation bigint, repository_id bigint, lane_generation bigint, gap_to timestamptz)
-language sql stable as $$
-    select coalesce(named.generation, 0) + coalesce(aliased.generation, 0), coalesce(r.id, 0),
-        coalesce((select max(generation) from ci_lane_controls), 0), ci_lane_gap_to()
-    from ci_evidence_repository_id(p_repo) as r(id)
-    left join ci_head_evidence named on named.repo = lower(p_repo) and named.head_sha = p_head
-    left join ci_head_evidence aliased on aliased.repo = 'id:' || r.id and aliased.head_sha = p_head
-$$;
 
 -- A view is current only where each status that it shows as passed, failed or running was proved
 -- after the live gap end: the newest end of a recorded gap that is unmeasured or that no covered
