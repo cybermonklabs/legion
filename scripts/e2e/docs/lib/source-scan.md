@@ -141,7 +141,6 @@ Another row compares each complete finding, its carrier included, with the [no-c
 The source scan reads scripts in name order.
 Its separate row permits only the commands it names, each with a reason, so an unread source elsewhere fails.
 
-
 ### Limits and the real scripts
 
 An expansion with no write in a scanned file carries nothing known to this reader.

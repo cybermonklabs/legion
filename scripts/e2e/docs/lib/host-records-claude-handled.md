@@ -7,7 +7,6 @@ They have no separate host, provider or record store.
 `messageKinds` kills session messages, topic posts, steer messages and asides at `findRow`, after row confirmation and after the completion append.
 It checks the relay subject for topic posts, the person UUID saved for steer and aside input, and one row after recovery and new-sequence repeats.
 
-
 `sideQuestion` uses a session with a connected mod: a terminal.
 It cuts a question before its model request, while the model answers, after Dispatch has the answer but before the record, and after the record but before relay settlement.
 Each of these questions waits until a card has shown, because only a connected mod shows one, and the registry can still hold the offer of the process before.

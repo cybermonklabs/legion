@@ -77,7 +77,7 @@ export function jjWithin(limitMs: number): JjRunner {
       if (limit.aborted) {
         throw new Error(
           `jj ${args.join(" ")} in ${cwd} did not end within ${limitMs / 1_000} seconds and was stopped. ` +
-            "jj waits without end for a watchman that does not answer. If a watchman process runs, end it by its process ID; in an issue's pod it starts again by itself. " +
+            "jj waits without end for a watchman that does not answer. If a watchman process runs, end it by its process ID. " +
             "Then send this call again. If jj is stopped again, tell the issue's architect."
         );
       }

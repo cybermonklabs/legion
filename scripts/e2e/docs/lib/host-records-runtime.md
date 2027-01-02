@@ -3,7 +3,6 @@
 Shared process, wait, socket and evidence utilities for the [relay proof](../host-records-relay.md).
 The caller supplies isolated paths, command environments and operation names; these utilities do not select schedules or report proof passes.
 
-
 `jsonl` reads complete newline-terminated JSON rows, `present` treats only a missing file as empty, and `record` appends JSONL evidence.
 Only the owner can read a file that `record` makes, because a launcher's frames hold the run's agent token.
 `hostRecords` reads a record file as the hosts do: a line that repeats a record's `id` is the same record, written again after a save that was not confirmed.
