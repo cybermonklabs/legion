@@ -24,7 +24,6 @@ const (
 	KindService      Kind = "service"
 )
 
-// parts is how many parts name a record of the kind, and 0 for an unknown kind.
 func (k Kind) parts() int {
 	switch k {
 	case KindToken, KindCredential, KindSignIn, KindPerson, KindService:
@@ -42,15 +41,23 @@ func (k Kind) parts() int {
 // B-tree index refuses an entry of more than 2,704 bytes with the default page size.
 const MaxRecordIDBytes = 2048
 
-// RecordID gives the one text that names a record. The issuer of a token, the service that looks it up and the entry
-// that ends it must all use this function: an end that is written in another way misses its record. RecordID refuses
-// an ID of more than MaxRecordIDBytes, so refuse such a record before any token or identity depends on it. Never
-// shorten the parts to fit.
+// RecordID gives the one text that names a record of its kind. Two kinds can have the same ID, so store and match the
+// kind with it. The issuer of a token, the service that looks it up and the entry that ends it must all use this
+// function: an end that is written in another way misses its record.
+//
+// RecordID refuses an ID of more than MaxRecordIDBytes, and a part that is empty or has a control character, U+2028,
+// U+2029 or U+FFFD. Refuse such a record before any token or identity depends on it. Never shorten the parts to fit.
+// Without these characters, the JSON text that RecordID writes has no escapes but \" and \\. Go's decoder puts U+FFFD
+// in place of damaged text, so two different names could become one.
 //
 // The parts of each kind are:
-//   - token, credential, signin, person, service: the ID
-//   - registration: "pod" or "pane", the pod's UID or the machine, the session, the row's ID
+//   - token: the ID of the token request, which the token's lookup gives
+//   - credential: the credential's ID
+//   - signin: the sign-in's ID
+//   - registration: "pod" or "pane", the pod's UID or the machine, the session, the ID of the row that admitted it
 //   - binding: the session, the generation in decimal
+//   - person, service: the exact name from the lookup. The entry ends that name for good, so the authority writes it
+//     only for a name that nobody can have again.
 func RecordID(kind Kind, parts ...string) (string, error) {
 	count := kind.parts()
 	if count == 0 {
@@ -91,8 +98,6 @@ func limited(id string) (string, error) {
 	return id, nil
 }
 
-// plain refuses empty text and the characters that JSON encoders write in different ways. It also refuses U+FFFD,
-// which Go's decoder puts in place of damaged text, because two different names could then become one.
 func plain(text string) bool {
 	return text != "" && !strings.ContainsFunc(text, func(r rune) bool {
 		return r == unicode.ReplacementChar || r == '\u2028' || r == '\u2029' || unicode.IsControl(r)

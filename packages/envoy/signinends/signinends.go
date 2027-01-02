@@ -351,13 +351,31 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, earl
 			return err
 		}
 	}
-	if err := t.hand(ctx, Reply{Step: Unknown, History: history, Ends: ends, Unknown: unsupported.Count, Why: clean(unsupported.Error())}); err != nil {
+	if err := t.hand(ctx, Reply{Step: Unknown, History: history, Ends: ends, Unknown: unsupported.Count, Why: clean(unknownKinds(unsupported))}); err != nil {
 		return err
 	}
 	if fault != nil {
 		return t.fail(ctx, fault)
 	}
 	return fmt.Errorf("signinends: %w", unsupported)
+}
+
+// mostKindsNamed bounds the text of an Unknown, which a caller stores and logs.
+const mostKindsNamed = 5
+
+func unknownKinds(unsupported *UnsupportedKindError) string {
+	text := fmt.Sprintf("the sign-in service ended %d records of a kind that this program does not know", unsupported.Count)
+	for i, kind := range unsupported.Kinds {
+		switch i {
+		case 0:
+			text += fmt.Sprintf(": %.40s", kind)
+		case mostKindsNamed:
+			return text + fmt.Sprintf(", and %d more", len(unsupported.Kinds)-i)
+		default:
+			text += fmt.Sprintf(", %.40s", kind)
+		}
+	}
+	return text
 }
 
 // storable leaves out each entry that no caller can store, and fault is that of the first one.

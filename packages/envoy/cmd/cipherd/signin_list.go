@@ -28,7 +28,7 @@ func openSignInClient(list config.SignInList) (signinends.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s, %s and %s: %w", config.NATSSignInListURLVariable, config.NATSSignInListSourceVariable, config.NATSSignInListKeysVariable, err)
 	}
-	return signinends.Authority{Client: client}, nil
+	return client, nil
 }
 
 // lookWaits has a caller wait for a look that begins after it asks, and wakes the looks for it.

@@ -6129,7 +6129,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With `BROKER_NATS_SIGNIN_LIST_URL` the login also reads the signed list of what has ended at a sign-in service, and cuts the connections of it in the same way.
   The package `signinends` reads the list, for each program that lets agents in by that service's word.
   It imports nothing of the login, keeps no state and reads no clock, and it hands each checked reply over once and whole.
-  It asks through the service's own client, `signinclient`, which checks the signature of each reply, and `signinends/client.go` adds the comparison with the highest position that the service has signed.
+  It asks through the service's own client, `signinclient`, which checks the signature of each reply and compares it with the highest position that the service has signed.
   `signinlist.Open` opens the list for any program that has the login's database, from its settings alone, and `List.Run` reads it where the program also cuts.
   One transaction stores the ends of a reply, their rows for the cut, the new position and the time of the request by the database's clock (`internal/cipher/signinlist`).
   It stores them only while the stored position is still the one that the request named, so of several processes one stores a reply and the others drop it.

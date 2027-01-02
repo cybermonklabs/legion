@@ -1,7 +1,8 @@
 // Package signinclienttest is a sign-in authority for tests. It makes its own key and signs what a test tells it to,
 // also what no real authority would sign.
 //
-// It follows the wire format and does not import package signinclient, so a fault in one of them shows in the other.
+// It follows the wire format and does not import package signinclient, so a fault in one of them shows in the other. A
+// mistake that both make in reading the format does not show.
 package signinclienttest
 
 import (
@@ -14,7 +15,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,6 +78,13 @@ type Question struct {
 	Snapshot  *Cursor   `json:"snapshot"`
 }
 
+var requestFields = []string{
+	"after after.entry_id after.history after.number challenge kinds",
+	"after after.history after.number challenge kinds",
+	"challenge kinds snapshot snapshot.after",
+	"challenge kinds snapshot snapshot.after snapshot.at snapshot.at.entry_id snapshot.at.history snapshot.at.number",
+}
+
 // Read reads a request and refuses one that is not in the wire format.
 func Read(r *http.Request) (Question, error) {
 	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
@@ -85,21 +95,36 @@ func Read(r *http.Request) (Question, error) {
 		return Question{}, err
 	}
 	question := Question{Body: body}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&question); err != nil {
+	if err := json.Unmarshal(body, &question); err != nil {
 		return Question{}, err
 	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return Question{}, errors.New("the request has more text after its JSON")
+	found := names(body, "")
+	slices.Sort(found)
+	if !slices.Contains(requestFields, strings.Join(found, " ")) {
+		return Question{}, errors.New("the request does not have exactly the fields of a request for changes or a page")
 	}
 	if question.Challenge == "" || len(question.Kinds) == 0 {
 		return Question{}, errors.New("the request has no challenge or names no kinds")
 	}
-	if (question.After == nil) == (question.Snapshot == nil) {
-		return Question{}, errors.New("the request asks for neither or both of changes and a snapshot page")
-	}
 	return question, nil
+}
+
+func names(text []byte, prefix string) []string {
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	var found []string
+	for decoder.More() {
+		token, _ := decoder.Token()
+		name, _ := token.(string)
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return nil
+		}
+		found = append(append(found, prefix+name), names(value, prefix+name+".")...)
+	}
+	return found
 }
 
 // Serve answers each request with the text that answer returns, and gives the address to ask.
@@ -158,7 +183,9 @@ func New(t testing.TB) Authority {
 }
 
 // Sign gives the compact JWS of payload. Ed25519 signatures are deterministic, so the same input gives the same text.
-func (a Authority) Sign(header Fields, payload []byte) string { return a.SignText(Encode(header), payload) }
+func (a Authority) Sign(header Fields, payload []byte) string {
+	return a.SignText(Encode(header), payload)
+}
 
 // SignText signs a header that Fields cannot hold, such as one that names a field twice.
 func (a Authority) SignText(header, payload []byte) string {

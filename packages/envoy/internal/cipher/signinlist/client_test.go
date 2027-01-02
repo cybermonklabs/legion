@@ -82,7 +82,7 @@ func unread(t *testing.T, ends int) *signedList {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.client = signinends.Authority{Client: client}
+	l.client = client
 	l.grow(ends)
 	l.restart(t)
 	return l
@@ -322,6 +322,26 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			l.requireStopLasts(t)
 		})
 	}
+	t.Run("the-position-of-an-unknown-kind-finds-a-database-restored-behind-it", func(t *testing.T) {
+		l := signed(t, 5)
+		l.service.End(signinendstest.UnknownKind, "room-6")
+		l.grow(8)
+		eight := l.service.Position()
+		_, err := l.read(t.Context())
+		var unknown *signinends.UnsupportedKindError
+		if !errors.As(err, &unknown) || unknown.Latest != eight || !slices.Equal(unknown.Kinds, []signinends.Kind{signinendstest.UnknownKind}) {
+			t.Fatalf("the read of the list ended with %v, want an unknown kind at %v", err, eight)
+		}
+		if got := l.start(t); got.Position.Number != 5 || !slices.Equal(got.Seen, []signinends.Position{eight}) {
+			t.Fatalf("after the unknown kind the list is at %v, want entry 5, and %v signed", got, eight)
+		}
+		l.service.Rewind(6)
+		l.service.Learn("person")
+		l.restart(t)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireAlert(t, "has gone back from entry 8 to entry 6")
+		l.requireStopLasts(t)
+	})
 	t.Run("two-entries-of-one-number-stop-the-list-before-anything-is-applied", func(t *testing.T) {
 		l := unread(t, 9)
 		nine := l.service.Position()

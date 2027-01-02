@@ -195,7 +195,7 @@ func TestEachRequestNamesTheKindsWhoseConnectionsTheLoginFinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = client.Changes(t.Context(), signinends.Position{History: "h1"}, signinends.Position{})
+	_, _ = client.Changes(t.Context(), signinends.Position{History: "h1"}, signinends.Position{History: "h1"})
 	_, _ = client.Snapshot(t.Context(), signinends.Cursor{}, signinends.Position{})
 	close(asked)
 	requests := 0

@@ -17,10 +17,13 @@ import (
 )
 
 var (
-	// ErrUnverified means that the reply is not the authority's signed answer to this request.
+	// ErrUnverified means that the reply is not the authority's signed answer to this request. Signed text that is not
+	// one JSON object with each field once counts as this too, because it does not say which request it answers.
 	ErrUnverified = errors.New("signinclient: the reply is not verified")
-	// ErrMalformed means that the authority signed a reply that breaks the format or contradicts itself, such as changes
-	// that end before the position asked. The service stops and alerts, unless a later request has superseded the reply.
+	// ErrMalformed means that the authority signed an answer to this request that breaks the format or contradicts
+	// itself, such as changes that end before the position asked. The format is stricter than encoding/json: exact field
+	// names, no field that is missing, unknown or null, none that is repeated in a position or an entry, and no damaged
+	// text. The service stops and alerts, unless a later request has superseded the reply.
 	ErrMalformed = errors.New("signinclient: the signed reply breaks the format")
 )
 
@@ -37,7 +40,6 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("signinclient: the authority answered with HTTP status %d", e.Code)
 }
 
-// transferError leaves the text of its cause out, because net/http quotes what a peer sent.
 type transferError struct{ cause error }
 
 func (e transferError) Error() string { return "signinclient: no complete reply arrived" }
@@ -52,12 +54,16 @@ const (
 	ReasonGap Reason = "gap"
 	// ReasonHistory means that the authority has another history, as after a restore.
 	ReasonHistory Reason = "history"
-	// ReasonConflict means that the authority's history does not contain the position.
+	// ReasonConflict means that the authority's history does not contain the position asked, or the highest one.
 	ReasonConflict Reason = "conflict"
 )
 
-// RestartError is a verified answer: the service cannot go on from the position that it asked from. A gap needs a new
-// snapshot. The other two reasons can mean that the authority was restored, so the service stops and alerts.
+// RestartError is a verified answer: the service cannot go on from the position that it asked from, or the authority's
+// list does not contain the highest position that the service saved. A gap needs a new snapshot. The other two reasons
+// can mean that the authority was restored, so the service stops and alerts.
+//
+// Latest is where the authority was when it signed the answer. After a gap, save it as verified, never as applied: the
+// service asks next from the Position of the snapshot that it applied.
 type RestartError struct {
 	Reason Reason
 	Latest Position
@@ -68,12 +74,19 @@ func (e *RestartError) Error() string {
 	return fmt.Sprintf("signinclient: the authority cannot go on from this position (%s)", e.Reason)
 }
 
-// UnsupportedKindError is a verified answer with entries that the service cannot apply. The service applies the ends in
-// Known, but the answer confirms no position.
+// UnsupportedKindError is a verified answer with Count entries of kinds that are not in Config.Kinds. Kinds names each
+// of those kinds once, in the order of their first entries. It holds kinds that the service does not apply, and kinds
+// that this package does not know, which can be long. An alert can name them, cut short, because they contain no part
+// and no ID of a record.
+//
+// The service applies the ends in Known, but the answer confirms no position. Latest is the signed position: save it as
+// verified, never as applied. From Snapshot the error gives no next page, so the ends on later pages stay unknown.
 type UnsupportedKindError struct {
-	Count int
-	Known []Entry
-	Wait  time.Duration
+	Count  int
+	Kinds  []Kind
+	Latest Position
+	Known  []Entry
+	Wait   time.Duration
 }
 
 func (e *UnsupportedKindError) Error() string {
@@ -89,12 +102,10 @@ type answer struct {
 	signed   []byte
 }
 
-// open gives the content of a signed reply to one request.
 func (c *Client) open(signed []byte, challenge string, body []byte) (answer, error) {
 	if len(signed) > MaxReplyBytes {
 		return answer{}, unverified("it is too long")
 	}
-	// Go's base64 decoder skips line breaks, so text that differs from what the authority sent would pass.
 	parts := strings.SplitN(string(signed), ".", 4)
 	if len(parts) != 3 || bytes.ContainsAny(signed, "\r\n") {
 		return answer{}, unverified("it is not a compact JWS")
@@ -111,12 +122,21 @@ func (c *Client) open(signed []byte, challenge string, body []byte) (answer, err
 		return answer{}, unverified("no trusted key signed it")
 	}
 	content, err := encoding.DecodeString(parts[1])
+	claims, whole := members(content)
 	var signedChallenge, signedRequest, signedSource string
+	digest := sha256.Sum256(body)
+	if err != nil || !whole || !scan(claims["challenge"], &signedChallenge) || signedChallenge != challenge ||
+		!scan(claims["request"], &signedRequest) || signedRequest != encoding.EncodeToString(digest[:]) {
+		return answer{}, unverified("it does not answer this request")
+	}
+	if !scan(claims["source"], &signedSource) || signedSource != c.source {
+		return answer{}, unverified("it comes from another source")
+	}
 	var position json.RawMessage
 	var entries []json.RawMessage
 	var wait int64
 	var reply answer
-	if err != nil || !object(content, map[string]any{
+	if !fill(claims, map[string]any{
 		"challenge": &signedChallenge,
 		"request":   &signedRequest,
 		"source":    &signedSource,
@@ -127,13 +147,6 @@ func (c *Client) open(signed []byte, challenge string, body []byte) (answer, err
 		"more":      &reply.More,
 	}, "more") {
 		return answer{}, malformed("its content is not the JSON of this format")
-	}
-	digest := sha256.Sum256(body)
-	if signedChallenge != challenge || signedRequest != encoding.EncodeToString(digest[:]) {
-		return answer{}, unverified("it answers another request")
-	}
-	if signedSource != c.source {
-		return answer{}, unverified("it comes from another source")
 	}
 	if !object(position, map[string]any{
 		"history":  &reply.Position.History,
@@ -179,39 +192,49 @@ func readEntry(text []byte) (Entry, bool) {
 	return entry, true
 }
 
-// object reads a JSON object that has each of the fields once, under its exact name, and no other. encoding/json alone
-// matches names in any case, takes the last of two equal names, and leaves a missing field at its zero value.
-func object(text []byte, fields map[string]any, optional ...string) bool {
+func object(text []byte, into map[string]any, optional ...string) bool {
+	fields, whole := members(text)
+	return whole && fill(fields, into, optional...)
+}
+
+func members(text []byte) (map[string]json.RawMessage, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
-		return false
+		return nil, false
 	}
-	seen := map[string]bool{}
+	fields := map[string]json.RawMessage{}
 	for decoder.More() {
 		token, err := decoder.Token()
 		name, _ := token.(string)
-		into, known := fields[name]
+		_, repeated := fields[name]
 		var value json.RawMessage
-		if err != nil || !known || seen[name] || decoder.Decode(&value) != nil || !scan(value, into) {
-			return false
+		if err != nil || repeated || decoder.Decode(&value) != nil {
+			return nil, false
 		}
-		seen[name] = true
+		fields[name] = value
 	}
 	if _, err := decoder.Token(); err != nil {
-		return false
+		return nil, false
 	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return false
+	_, err := decoder.Token()
+	return fields, errors.Is(err, io.EOF)
+}
+
+func fill(fields map[string]json.RawMessage, into map[string]any, optional ...string) bool {
+	for name, value := range fields {
+		target, known := into[name]
+		if !known || !scan(value, target) {
+			return false
+		}
 	}
-	for name := range fields {
-		if !seen[name] && !slices.Contains(optional, name) {
+	for name := range into {
+		if _, named := fields[name]; !named && !slices.Contains(optional, name) {
 			return false
 		}
 	}
 	return true
 }
 
-// scan reads a value that is not null. It refuses U+FFFD, which encoding/json puts in place of damaged text.
 func scan(value json.RawMessage, into any) bool {
 	if string(value) == "null" || json.Unmarshal(value, into) != nil {
 		return false
@@ -220,8 +243,7 @@ func scan(value json.RawMessage, into any) bool {
 	return !ok || !strings.ContainsRune(*text, unicode.ReplacementChar)
 }
 
-// restart reads an answer that says why the authority cannot go on from the position asked.
-func (a answer) restart(asked Position) error {
+func (a answer) restart(asked, highest Position) error {
 	same := a.Position.History == asked.History
 	var fits bool
 	switch Reason(a.Outcome) {
@@ -235,21 +257,56 @@ func (a answer) restart(asked Position) error {
 	if !fits || len(a.Entries) != 0 || a.More != nil {
 		return malformed("its outcome is unknown or does not fit the rest")
 	}
+	if Reason(a.Outcome) == ReasonGap {
+		if err := a.holds(highest); err != nil {
+			return err
+		}
+	}
 	return &RestartError{Reason: Reason(a.Outcome), Latest: a.Position, Wait: a.wait}
+}
+
+func (a answer) holds(highest Position) error {
+	if highest == (Position{}) {
+		return nil
+	}
+	if a.Position.History != highest.History {
+		return &RestartError{Reason: ReasonHistory, Latest: a.Position, Wait: a.wait}
+	}
+	if !a.Position.reaches(highest) || slices.ContainsFunc(a.Entries, func(entry Entry) bool {
+		return (entry.Number == highest.Number) != (entry.ID == highest.EntryID)
+	}) {
+		return &RestartError{Reason: ReasonConflict, Latest: a.Position, Wait: a.wait}
+	}
+	return nil
+}
+
+func (a answer) check(read run, highest Position) error {
+	if err := a.holds(highest); err != nil {
+		return err
+	}
+	if read.unsupported == 0 {
+		return nil
+	}
+	return &UnsupportedKindError{
+		Count:  read.unsupported,
+		Kinds:  read.kinds,
+		Latest: a.Position,
+		Known:  read.known,
+		Wait:   a.wait,
+	}
 }
 
 type run struct {
 	reached     Position
 	known       []Entry
 	unsupported int
+	kinds       []Kind
 }
 
-// follow reads the entries of a reply that go on from a position, one number at a time.
 func (c *Client) follow(from Position, reply answer) (run, error) {
 	read := run{reached: from}
 	entryIDs := map[string]bool{from.EntryID: true}
 	for _, entry := range reply.Entries {
-		// At the largest number the sum wraps to a negative one.
 		if read.reached.Number == math.MaxInt64 || entry.Number != read.reached.Number+1 {
 			return run{}, malformed("its entries are not consecutive")
 		}
@@ -261,13 +318,16 @@ func (c *Client) follow(from Position, reply answer) (run, error) {
 		}
 		entryIDs[entry.ID] = true
 		read.reached.Number, read.reached.EntryID = entry.Number, entry.ID
+		id, err := RecordID(entry.Kind, entry.Parts...)
+		if err != nil && entry.Kind.parts() > 0 {
+			return run{}, malformed("an entry names no record")
+		}
 		if !slices.Contains(c.kinds, entry.Kind) {
 			read.unsupported++
+			if !slices.Contains(read.kinds, entry.Kind) {
+				read.kinds = append(read.kinds, entry.Kind)
+			}
 			continue
-		}
-		id, err := RecordID(entry.Kind, entry.Parts...)
-		if err != nil {
-			return run{}, malformed("an entry names no record")
 		}
 		entry.RecordID = id
 		read.known = append(read.known, entry)
