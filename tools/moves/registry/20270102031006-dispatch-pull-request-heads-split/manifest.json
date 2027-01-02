@@ -1,0 +1,55 @@
+{
+  "id": "20270102031006-dispatch-pull-request-heads-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/delivery/pull_request_heads.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/delivery/attributed_heads.go",
+    "packages/envoy/internal/dispatch/delivery/commit_pulls.go",
+    "packages/envoy/internal/dispatch/delivery/head_answers.go",
+    "packages/envoy/internal/dispatch/delivery/head_attribution.go",
+    "packages/envoy/internal/dispatch/delivery/head_events.go",
+    "packages/envoy/internal/dispatch/delivery/head_refresh.go",
+    "packages/envoy/internal/dispatch/delivery/stale_heads.go",
+    "packages/envoy/internal/dispatch/delivery/stored_heads.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/delivery/pull_request_heads.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/delivery/pull_request_heads.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/delivery/pull_request_heads.go",
+    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
+    "packages/envoy/internal/dispatch/delivery/attribution.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/delivery/pull_request_heads.go",
+    "packages/envoy/internal/dispatch/delivery/attributed_heads.go",
+    "packages/envoy/internal/dispatch/delivery/commit_pulls.go",
+    "packages/envoy/internal/dispatch/delivery/head_answers.go",
+    "packages/envoy/internal/dispatch/delivery/head_attribution.go",
+    "packages/envoy/internal/dispatch/delivery/head_events.go",
+    "packages/envoy/internal/dispatch/delivery/head_refresh.go",
+    "packages/envoy/internal/dispatch/delivery/stale_heads.go",
+    "packages/envoy/internal/dispatch/delivery/stored_heads.go",
+    "packages/envoy/internal/dispatch/delivery/BUILD.bazel",
+    "packages/envoy/internal/dispatch/delivery/attribution.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "e63bc97123e41a2a82655ef97043c61b65ae3933"
+}
