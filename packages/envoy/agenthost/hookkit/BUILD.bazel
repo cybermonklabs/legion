@@ -12,6 +12,7 @@ go_library(
         "logtext.go",
         "parse.go",
         "rm.go",
+        "takesparse.go",
         "whatwgurl.go",
         "zod.go",
     ],
@@ -24,6 +25,7 @@ go_test(
     name = "hookkit_test",
     srcs = [
         "jsonparse_test.go",
+        "takesparse_test.go",
         "whatwgurl_test.go",
         "zod_test.go",
     ],
