@@ -375,7 +375,7 @@ func TestMergeBotStagingPushRefusedWithWorkflowsWaitsOutTheCooldown(t *testing.T
 }
 
 // TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce: where GitHub refuses a staging push
-// without the workflows permission and the broker gives the bot no _WORKFLOWS token, the bot sends
+// without the workflows permission and the broker refuses the bot the _WORKFLOWS grant, the bot sends
 // the push no more and ends the staging workflows_refused in the same step, and says why. It does not
 // leave the push unsent until the staging stalls and its end tells the members' issues.
 //
@@ -398,7 +398,7 @@ func TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce(t *testing.T) 
 		t.Fatalf("logs = %s; want the broker's refusal of the workflows profile and no claim of a second send", logs)
 	}
 	if reason := endReason(t, r, s.ID); !strings.Contains(reason, stagingWorkflowsRefusal) || !strings.Contains(reason, "_WORKFLOWS") {
-		t.Fatalf("the end's reason = %q; want GitHub's refusal and the missing _WORKFLOWS token in it", reason)
+		t.Fatalf("the end's reason = %q; want GitHub's refusal and the refused _WORKFLOWS grant in it", reason)
 	}
 	if told := tellsOf(t, r, s.ID); told != 0 {
 		t.Fatalf("the end told %d issues; want none", told)
@@ -407,8 +407,8 @@ func TestMergeBotStagingPushRefusedWithNoWorkflowsTokenEndsAtOnce(t *testing.T) 
 
 // TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant: a push left unsent can come to need the
 // _WORKFLOWS profile, as where main moves past a workflow change before the bot sends it again.
-// Where the broker then gives no _WORKFLOWS token, the staging ends workflows_refused in that step,
-// with the missing token as its reason, sends nothing and tells no issue.
+// Where the broker then refuses the _WORKFLOWS grant, the staging ends workflows_refused in that
+// step, with the refused grant as its reason, sends nothing and tells no issue.
 //
 // It fails where the push waits unsent for the staging to stall.
 func TestMergeBotStagingPushLosesTheRequiredWorkflowsGrant(t *testing.T) {

@@ -72,6 +72,7 @@ go_library(
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
