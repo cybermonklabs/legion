@@ -614,7 +614,9 @@ func (c *Context) sameNumber(domain, left, right string) bool {
 	if domain == TransactionIDs {
 		rule = aTransaction
 	}
-	return c.match(domain+"#"+left, domain+"#"+right) && (left == right || c.take(rule))
+	id, below := strings.CutPrefix(left, "-")
+	otherID, otherBelow := strings.CutPrefix(right, "-")
+	return below == otherBelow && c.match(domain+"#"+id, domain+"#"+otherID) && (left == right || c.take(rule))
 }
 
 func (c *Context) sameSegments(spec segmented, left, right any) bool {

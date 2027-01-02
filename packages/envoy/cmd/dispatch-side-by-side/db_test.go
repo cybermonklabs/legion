@@ -171,7 +171,8 @@ func TestARowThatNamesAnEventWithoutAForeignKeyIsHeldToThatEvent(t *testing.T) {
 	namedOnly(t, onePlainRequest().Rows(shapes, wrote(41, 0), wrote(57, 0)))
 }
 
-// A transaction's id stands in a column of a type of its own, or in a number that txid_current() fills.
+// A transaction's id stands in a column of a type of its own, or in a number that txid_current() fills. A
+// trigger can write such a number below 0, to say something else of the same transaction.
 func TestARowThatHoldsItsTransactionsIDIsTheSameRowOnBothSides(t *testing.T) {
 	t.Parallel()
 	pool, err := pgxpool.New(t.Context(), testpg.URL(t))
@@ -193,6 +194,9 @@ func TestARowThatHoldsItsTransactionsIDIsTheSameRowOnBothSides(t *testing.T) {
 			return []comparison.Change{{Table: table, Op: "INSERT", New: row("writer", writer, "project", "ACME")}}
 		}
 		namedOnly(t, onePlainRequest().Rows(shapes, wrote(41), wrote(57)))
+		namedOnly(t, onePlainRequest().Rows(shapes, wrote(-41), wrote(-57)))
+		namedOnly(t, onePlainRequest().Rows(shapes, wrote(-41), wrote(57)), "table "+table, "table "+table)
+		namedOnly(t, onePlainRequest().Rows(shapes, slices.Concat(wrote(41), wrote(-41)), slices.Concat(wrote(57), wrote(-58))), "table "+table+" column writer")
 	}
 }
 
