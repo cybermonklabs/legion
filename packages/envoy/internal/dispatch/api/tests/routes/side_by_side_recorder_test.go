@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,6 +200,63 @@ func TestTheRecorderMarksAReadThatWroteARow(t *testing.T) {
 	if len(lines) != 2 || !lines[0].Writes || lines[1].Writes {
 		t.Fatalf("the recorder wrote %+v, want the search marked as a write and the health read not", lines)
 	}
+}
+
+// A refused write keeps its target only where the recorder saw it write no row but its key, its proof
+// and the relay's and the search index's queues. A refusal that wrote any other row, or a 2xx or a 5xx,
+// spends the target, and so does a refusal whose rows the recorder did not see. What the Setup before
+// the request wrote is not the refusal's.
+func TestTheRecorderKeepsATargetOnlyWhereARefusalWroteNoRowOfIt(t *testing.T) {
+	t.Parallel()
+	var database *store.Store
+	recordStep(t, `create table side_by_side_marks (id int primary key)`, func(opened *store.Store) http.HandlerFunc {
+		database = opened
+		return func(http.ResponseWriter, *http.Request) {}
+	}, func(t *testing.T, rec *sideBySideRecording, _ func(string, string, io.Reader)) {
+		writes := map[string]string{
+			"key":   `insert into request_keys (login, idempotency_key, request_digest, method, path) values ('alice', gen_random_uuid()::text, 'digest', 'POST', '/refused')`,
+			"proof": `insert into dpop_proofs (jti, htu, expires_at) values (gen_random_uuid()::text, '/refused', now() + interval '1 minute')`,
+			"mark":  `insert into side_by_side_marks select coalesce(max(id), 0) + 1 from side_by_side_marks`,
+		}
+		serving := func(status int, wrote []string) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, name := range wrote {
+					if _, err := database.Pool.Exec(r.Context(), writes[name]); err != nil {
+						t.Errorf("write the %s: %v", name, err)
+					}
+				}
+				w.WriteHeader(status)
+			})
+		}
+		for _, refusal := range []struct {
+			status       int
+			setup, wrote []string
+			seen, keeps  bool
+		}{
+			{http.StatusConflict, []string{"mark"}, []string{"key"}, true, true},
+			{http.StatusRequestEntityTooLarge, nil, []string{"proof"}, true, true},
+			{http.StatusUnsupportedMediaType, nil, nil, true, true},
+			{http.StatusNotFound, nil, []string{"mark"}, true, true},
+			{http.StatusConflict, nil, []string{"mark"}, true, false},
+			{http.StatusGone, nil, []string{"key", "mark"}, true, false},
+			{http.StatusConflict, nil, []string{"key"}, false, false},
+			{http.StatusOK, nil, nil, true, false},
+			{http.StatusInternalServerError, nil, nil, true, false},
+		} {
+			rec.Setup("cookie")
+			rec.Handler(serving(http.StatusCreated, refusal.setup), "").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/setup", nil))
+			rec.sends("cookie")
+			own := serving(refusal.status, refusal.wrote)
+			if refusal.seen {
+				own = rec.Handler(own, "")
+			}
+			own.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/refused", nil))
+			if keeps := rec.leftItsTarget(callerfixture.CallerReply{Status: refusal.status}); keeps != refusal.keeps {
+				t.Errorf("a %d that wrote %q after a Setup that wrote %q (seen by the recorder: %t) keeps its target: %t, want %t",
+					refusal.status, refusal.wrote, refusal.setup, refusal.seen, keeps, refusal.keeps)
+			}
+		}
+	})
 }
 
 // A drive writes a row through the store, gives the fake secrets broker an answer, reads the id of a
