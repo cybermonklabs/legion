@@ -45,7 +45,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
@@ -136,7 +136,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	edit := func(find, with string) {
 		t.Helper()
 		next := apitest.LatestVersion(t, database, choices.Id).Number + 1
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/edits", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+choices.Id+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(find, with)},
 		})
 		testserver.AdviceFromResponse(t, response.Code, response.Body.String())
@@ -543,7 +543,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + issue.Key
 	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, owner, map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
@@ -575,7 +575,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		{
 			what: "an edit of its words",
 			request: func() (string, map[string]any) {
-				return "/api/v1/artifacts/" + choices.Id + "/edits", map[string]any{
+				return "/api/v2/artifacts/" + choices.Id + "/edits", map[string]any{
 					"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(apitest.KeptWords, "We ship gRPC first.")},
 				}
 			},

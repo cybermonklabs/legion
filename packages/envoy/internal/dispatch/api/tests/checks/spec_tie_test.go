@@ -176,7 +176,7 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 
 	agentUpload := func(what, content string) {
 		t.Helper()
-		path := "/api/v1/issues/" + issue.Key + "/artifacts"
+		path := "/api/v2/artifacts?issue=" + issue.Key
 		apitest.RequireAgentWrite(t, what, apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{
 			"name": "choices.md", "content": content, "actor": apitest.SessionActor(),
 			"precondition": apitest.UploadBaseNamed(t, handler, path, "choices.md"),

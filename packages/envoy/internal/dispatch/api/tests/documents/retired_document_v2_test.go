@@ -112,10 +112,10 @@ func TestTheV2DocumentListsTellAStandingFileNameFromARetiredSlug(t *testing.T) {
 		standing []string
 		upload   func(name string) model.Artifact
 	}{
-		{"/api/v2/issues/" + issue.Key + "/artifacts?limit=50", []string{issue.PrimaryArtifactID}, func(name string) model.Artifact {
+		{"/api/v2/artifacts?issue=" + issue.Key + "&limit=50", []string{issue.PrimaryArtifactID}, func(name string) model.Artifact {
 			return testserver.UploadIssueDocument(t, handler, issue.Key, name, "The issue's document.\n")
 		}},
-		{"/api/v2/projects/RDL/artifacts?issue=none", nil, func(name string) model.Artifact {
+		{"/api/v2/artifacts?project=RDL&issue=none", nil, func(name string) model.Artifact {
 			return testserver.CreateProjectDocument(t, handler, "RDL", name, "The project's document.\n")
 		}},
 	} {
@@ -175,7 +175,7 @@ func TestTheV2ReadsAtACutHoldNoLaterRetirementAndNoLaterDelete(t *testing.T) {
 	apitest.RetireTestDocument(t, database, document.ID)
 	testserver.SettleServed(t, served)
 
-	byID, inList := "/api/v2/artifacts/"+document.ID, "/api/v2/issues/"+issue.Key+"/artifacts?slug="+document.Slug
+	byID, inList := "/api/v2/artifacts/"+document.ID, "/api/v2/artifacts?issue="+issue.Key+"&slug="+document.Slug
 	for _, read := range []struct {
 		target     string
 		list, text bool

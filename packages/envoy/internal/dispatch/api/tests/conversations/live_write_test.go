@@ -248,7 +248,7 @@ func TestDocumentUploadRollbackNeverReachesTheRoom(t *testing.T) {
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	base := apitest.UploadBaseField(t, f.handler, f.issue.PrimaryArtifactID)
 	go func() {
-		responses <- apitest.MultipartRequest(t, f.handler, "/api/v1/issues/"+f.issue.Key+"/artifacts", map[string]string{
+		responses <- apitest.MultipartRequest(t, f.handler, "/api/v2/artifacts?issue="+f.issue.Key, map[string]string{
 			"name": "spec.md", "precondition": base,
 		}, "spec.md", "text/markdown", []byte("after"), "alice")
 	}()
@@ -354,7 +354,7 @@ func (f *heldWriteFixture) startFailingEdit(t *testing.T) <-chan *httptest.Respo
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
+		responses <- apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 		})
 	}()

@@ -22,12 +22,12 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 		apitest.FormRequirement("silent", "Dispatch names Nolan Pierce.") +
 		apitest.FormRequirement("unlisted", "Dispatch names Fiona Bennett.") +
 		apitest.FormRequirement("email", "Dispatch names nobody-yet@example.com.")
-	created := f.Send(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts", map[string]string{"name": "names.md", "content": body}, apitest.AccessRestricted)
+	created := f.Send(t, http.MethodPost, "/api/v2/artifacts?issue="+f.Issue, map[string]string{"name": "names.md", "content": body}, apitest.AccessRestricted)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("upload document: %d %s", created.Code, created.Body.String())
 	}
 	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
-	path := "/api/v1/artifacts/" + id + "/spec-form?version=1"
+	path := "/api/v2/artifacts/" + id + "/spec-form?version=1"
 	check := func(login string, want []string) {
 		t.Helper()
 		read := f.Send(t, http.MethodGet, path, nil, login)
@@ -62,7 +62,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		apitest.FormRequirement("visible", "Dispatch reads "+f.Issue+".") +
 		apitest.FormRequirement("hidden", "Dispatch reads "+hidden+".") +
 		apitest.FormRequirement("unknown", "Dispatch reads NOPROJ-1.")
-	created := f.Send(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts", map[string]string{"name": "references.md", "content": body}, apitest.AccessRestricted)
+	created := f.Send(t, http.MethodPost, "/api/v2/artifacts?issue="+f.Issue, map[string]string{"name": "references.md", "content": body}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "upload references", created, http.StatusCreated)
 	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	for _, tc := range []struct {
@@ -72,7 +72,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		{apitest.AccessOwner, []string{"hidden", "visible"}},
 		{apitest.AccessRestricted, []string{"visible"}},
 	} {
-		read := f.Send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
+		read := f.Send(t, http.MethodGet, "/api/v2/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
 		apitest.NamedPersonStatus(t, "read reference findings", read, http.StatusOK)
 		var got []string
 		for _, finding := range apitest.DecodeBody[documents.SpecFormReadForTest](t, read).Findings {

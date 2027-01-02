@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -470,7 +471,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	apitest.RequireAgentWrite(t, "the agent's heavy issue", created, http.StatusCreated)
 	heavyIssue := apitest.DecodeBody[model.Issue](t, created)
 	heavySpec := apitest.ReadDecisionDocument(t, database, heavyIssue.Key, "spec")
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+heavySpec.Id+"/text?blocks=true", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+heavySpec.Id+"?include=text,blocks", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read the heavy spec's blocks: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -741,7 +742,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 
 	asksVersion := apitest.LatestVersion(t, database, asks.Id).Number
-	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "asks.md", "actor": apitest.SessionActor(), "precondition": apitest.UploadBase(t, handler, asks.Id),
 		"content": "::::" + readingA1 + "\n:::reading{#g3}\nThe agent reads the answer as REST for every service.\n:::\n::::\n\n" +
 			"::::ask{#a2 urgency=\"med\" multiple=\"false\"}\nShip on Friday?\n\n- Yes: Ship it\n- No: Wait a week\n\n:::reading{#g4}\nThe agent reads it as shipping.\n:::\n::::\n",
@@ -755,9 +756,8 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Errorf("the refused reading wrote version %d of asks.md, which stood at version %d", after, asksVersion)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
-	for _, artifact := range apitest.DecodeBody[[]documentkit.ArtifactReadForTest](t, listed) {
+	for _, artifact := range apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, "/api/v2/artifacts?issue="+issue.Key).Items {
 		slugs = append(slugs, artifact.Slug)
 	}
 	sort.Strings(slugs)
@@ -825,7 +825,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 	if got := apitest.ReadApproval(t, handler, spec.Id).Approval; got == nil || got.State != "approved" || got.Version == nil ||
 		*got.Version != got.LatestVersion || got.LatestVersion != approval.Version+1 {
-		t.Errorf("GET /api/v1/artifacts/%s answers the approval %s after the CLI's insert, want it approved at version %d, the latest, carried from alice's approval of version %d",
+		t.Errorf("GET /api/v2/artifacts/%s answers the approval %s after the CLI's insert, want it approved at version %d, the latest, carried from alice's approval of version %d",
 			spec.Id, apitest.AsJSON(t, got), approval.Version+1, approval.Version)
 	}
 }
@@ -1050,7 +1050,7 @@ func TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackU
 	apitest.AnswerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	apitest.SettleIssue(t, documents, issue.Key)
 	artifactID := apitest.ReadDecisionDocument(t, database, issue.Key, "asks-md").Id
-	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
+	response := apitest.TextRead(t, handler, "/api/v2/artifacts/"+artifactID+"?include=text", true)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the text of asks.md: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1065,7 +1065,7 @@ func TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackU
 			t.Errorf("the text a document read prints holds the server-owned ask attribute %s, which the store no longer writes and an upload takes off:\n%s", attribute, read.Markdown)
 		}
 	}
-	stored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{"markdown": read.Markdown}, "alice")
+	stored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{"markdown": read.Markdown}, "alice")
 	var roundTrip struct {
 		Markdown string `json:"markdown"`
 	}
@@ -1108,7 +1108,7 @@ func TestTheTextOfADocumentWithNoAskBlockAnswersNoAsksMember(t *testing.T) {
 	}
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
-	if _, held := members("asks.md", "/api/v1/issues/"+issue.Key+"/artifacts/asks-md/text")["asks"]; !held {
+	if _, held := members("asks.md", "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, issue.Key, "asks-md")+"?include=text")["asks"]; !held {
 		t.Errorf("the text of asks.md, which holds the ask block a1, answers no asks member, want one")
 	}
 }

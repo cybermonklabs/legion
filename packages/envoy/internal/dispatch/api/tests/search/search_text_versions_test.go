@@ -86,7 +86,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history.keep("a reply to the issue message")
 
 	apitest.WantStatus(t, "write an ask block into the primary document", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 		}), http.StatusOK)
 	keywordSettleUntilIndexed(t, handler, documents, issue.PrimaryArtifactID, "decision")
@@ -102,8 +102,9 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}, "alice"), http.StatusOK)
 	history.keep("the ask's answer")
 	apitest.WantStatus(t, "delete the answered ask's block", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+			"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 		}, "bob"), http.StatusOK)
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
@@ -116,7 +117,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 		t.Fatalf("write the retraction an older build's settlement wrote: %v", err)
 	}
 	apitest.WantStatus(t, "write the answered ask's block back", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk,
 				"Which transport?", "Which transport ships first?", 1)}},
 		}, "bob"), http.StatusOK)

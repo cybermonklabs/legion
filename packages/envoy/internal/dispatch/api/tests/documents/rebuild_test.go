@@ -20,7 +20,7 @@ func TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads(t *
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "healthy.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -66,7 +66,7 @@ func TestAHistoryThatCannotLoadReadsAsDocumentUnloadable(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "unloadable.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -93,7 +93,7 @@ func TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource(t *
 	issue := apitest.CreateArtifactIssue(t, handler)
 	createBrokenDocument := func(t *testing.T, name, markdown string) model.Artifact {
 		t.Helper()
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 			"name": name, "content": markdown,
 		}, "alice")
 		if created.Code != http.StatusCreated {
@@ -169,7 +169,7 @@ func TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument(t *testing.T)
 	t.Parallel()
 	handler, database, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "failing.md", "content": "before\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {

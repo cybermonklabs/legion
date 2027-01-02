@@ -157,7 +157,7 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	}
 	requireRecordedCarry(t, handler, issue.Key, plan.Artifact.ID, 1, "artifact.approved", "plan_review", "null")
 
-	atCut := approvalMembers(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+spec, cut))
+	atCut := approvalMembers(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+spec, cut))
 	if string(atCut["version"]) != "3" {
 		t.Fatalf("the approval at the cut after the carry names the review of version %s, want 3", atCut["version"])
 	}
@@ -228,7 +228,7 @@ func TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries(t *testing.T) {
 						t.Fatalf("found %d ask.opened events for %s, want one", found, ask.ID)
 					}
 				case "upload":
-					uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+					uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 						"actor": apitest.SessionActor(), "name": "spec.md", "content": apitest.RestoreSpec + "\nA different requirement.\n",
 						"precondition": apitest.UploadBase(t, handler, spec),
 					})

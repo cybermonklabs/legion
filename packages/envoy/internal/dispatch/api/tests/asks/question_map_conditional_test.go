@@ -177,7 +177,7 @@ func qmSeedBlockAndCopyTuple(t *testing.T, db *store.Store, artifactID, blockID,
 func qmNewDocument(t *testing.T, handler http.Handler, db *store.Store, issueKey, label string) string {
 	t.Helper()
 	name := fmt.Sprintf("%s-%s.md", label, uuid.NewString()[:8])
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]any{
 		"content": "# " + label + "\n", "name": name,
 	}, "alice")
 	if upload.Code != http.StatusCreated {
@@ -510,7 +510,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", anchorDoc, tagBefore, "answer block ask "+tc.name, http.StatusOK, qmIssueMap(anchorDoc, issue.Key, "wa1", waAsk), nil, true)
 		}
 
-		untouchedUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		untouchedUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"content": "", "name": fmt.Sprintf("untouched-%s.md", uuid.NewString()[:8]),
 		}, "alice")
 		if untouchedUpload.Code != http.StatusCreated {
@@ -523,7 +523,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}](t, untouchedUpload).Artifact.ID
 		testserver.AwaitSettled(t, db, untouchedDoc)
 		tagRem, _ := requireFreshTag(t, srv, "alice", "artifact", untouchedDoc, "before DELETE untouched doc")
-		removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+untouchedDoc, nil, "alice")
+		removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+untouchedDoc, nil, "alice")
 		if removed.Code != http.StatusOK && removed.Code != http.StatusNoContent {
 			t.Fatalf("DELETE untouched artifact: status=%d body=%s", removed.Code, removed.Body.String())
 		}

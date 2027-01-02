@@ -1879,7 +1879,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL, Oidc: issuer.Verifier(t)})
 	fixture := testserver.SeedProject(t, brokered, apitest.BrokerTestProject, "Proven removals")
-	read := brokered.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
+	read := brokered.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the project document: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -2397,7 +2397,7 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
 	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Chunked removals")
-	read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
+	read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the project document %s: status=%d body=%s", fixture.Document, read.Code, read.Body.String())
 	}
@@ -2440,7 +2440,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	database := storetest.Open(t)
 	bootstrap := testserver.NewSubscribersHandler(t, database, "")
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
-	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v2/artifacts?issue="+key, map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice")
 	artifactID := apitest.DecodeBody[struct {
@@ -2556,7 +2556,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 		}
 	})
 
-	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+sessionA+"/artifacts",
+	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v2/artifacts?agent="+sessionA,
 		map[string]string{"name": "subscriber-control.png"}, "subscriber-control.png", "image/png", apitest.PngBytes("subscriber control"), apitest.BrokerTestPerson)
 	if agentFile.Code != http.StatusCreated {
 		t.Fatalf("create agent-owned control: status=%d body=%s", agentFile.Code, agentFile.Body.String())

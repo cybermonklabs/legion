@@ -58,15 +58,15 @@ func (r nodeOperationsRig) issueWithTwoRequirements(title string) (key, first, s
 // as login.
 func (r nodeOperationsRig) uploadDocument(api, login, issue, name, markdown string) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/"+api+"/issues/"+issue+"/artifacts", map[string]any{
+	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, apitest.UploadsAt("/api/"+api, "issues/"+issue), map[string]any{
 		"name": name, "content": markdown,
-		"precondition": apitest.UploadBaseNamed(r.t, r.handler, "/api/v1/issues/"+issue+"/artifacts", name),
+		"precondition": apitest.UploadBaseNamed(r.t, r.handler, "/api/v2/artifacts?issue="+issue, name),
 	}, login)
 }
 
 func (r nodeOperationsRig) planID(issue string) string {
 	r.t.Helper()
-	return apitest.ArtifactIDNamed(r.t, r.handler, "/api/v1/issues/"+issue+"/artifacts", "plan.md")
+	return apitest.ArtifactIDNamed(r.t, r.handler, "/api/v2/artifacts?issue="+issue, "plan.md")
 }
 
 // editPlan applies ops to the issue's plan.md through api, v1 or v2, as alice.
@@ -89,7 +89,7 @@ func (r nodeOperationsRig) planServes(what, issue string, want map[string]string
 		`select max(number) from artifact_versions where artifact_id = $1::uuid`, artifact).Scan(&version); err != nil {
 		r.t.Fatalf("read the newest version of %s's plan.md: %v", issue, err)
 	}
-	stored := apitest.ReadVersionBlocks(r.t, r.handler, "/api/v1/artifacts/"+artifact+"/versions/"+strconv.Itoa(version)+"?blocks=true")
+	stored := apitest.ReadVersionBlocks(r.t, r.handler, "/api/v2/artifacts/"+artifact+"/versions/"+strconv.Itoa(version)+"?include=blocks")
 	apitest.RequireTaskAttribute(r.t, what, stored, "serves", pmdoc.BlockAttributeBlockList, want)
 }
 
@@ -197,7 +197,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		t.Fatalf("read work.md: %v", err)
 	}
 	read := apitest.DecodeBody[documentkit.ArtifactText](t, apitest.WantStatus(t, "read work.md",
-		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice"), http.StatusOK))
+		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "alice"), http.StatusOK))
 	if want := `serves="` + block + " " + ours.Address + `"`; !strings.Contains(read.Markdown, want) {
 		t.Errorf("work.md reads %s, want it to hold %s", read.Markdown, want)
 	}

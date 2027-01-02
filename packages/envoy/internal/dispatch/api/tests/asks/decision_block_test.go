@@ -109,7 +109,7 @@ func newDecisionFixture(t *testing.T) *decisionFixture {
 
 func decisionProjectDocument(t *testing.T, handler http.Handler, project string) string {
 	t.Helper()
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project="+project, map[string]any{
 		"name": "plan.md", "content": "# Plan\n\nbefore\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -425,7 +425,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	issue := apitest.CreateInteractionIssue(t, handler, "DOCASK", "Ask blocks in documents", "before")
 	content := "# Plan\n\n" + apitest.TheDecisionBlock + "\n"
 
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=DOCASK",
 		map[string]any{"name": "plan.md", "content": content}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("the document write answered %d %s, want the ask block stored",
@@ -434,7 +434,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice").Body.String()
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice").Body.String()
 	if !strings.Contains(text, ":::ask{") || !strings.Contains(text, "Which transport should we expose?") {
 		t.Fatalf("the document reads back %q, want the ask block it was written with", text)
 	}
@@ -444,7 +444,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 		map[string]any{"body": content}, "alice"), decisionRefusal(2, "ask"))
 
 	html := slices.IndexFunc(decisionRefusedParse, func(row struct{ name, body string }) bool { return row.name == "a block of HTML" })
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=DOCASK",
 		map[string]any{"name": "refused.md", "content": decisionRefusedParse[html].body}, "alice")
 	body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
 	if refused.Code != http.StatusBadRequest || body.Code == "DECISION_BLOCK_IN_BODY" {

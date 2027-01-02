@@ -22,7 +22,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	t.Parallel()
 	f := newRepairFixture(t)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding a closed issue's document", "Context\n")
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "notes.md",
 		"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n",
 	})
@@ -46,7 +46,7 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	requireRebuildWaitsForAnotherBuild(t, f, notes)
 
-	rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
+	rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts/"+notes+"/rebuilds", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {
 		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
@@ -77,7 +77,7 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *t
 	apitest.AwaitIndexedAskBlock(t, f.Handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	source := apitest.RequireBlockAsk(t, f.Handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
 	apitest.AnswerDecisionBlock(t, f.Handler, source, "alice", []string{"Yes"}, "Ship it this week.", nil)
-	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "notes.md",
 		"content": "Notes\n\n:::ask{#rebuilt-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
 			strings.TrimPrefix(apitest.CloseDecision, "Context\n\n"),
@@ -98,7 +98,7 @@ func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAVersionKeeps(t *t
 		t.Fatalf("close beside the unloadable notes: status=%d body=%s", closed.Code, closed.Body.String())
 	}
 	testserver.RequireWithdrawn(t, f.Handler, issue.Key, own, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	if rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
+	if rebuilt := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts/"+notes+"/rebuilds", map[string]any{}, "alice"); rebuilt.Code != http.StatusOK {
 		t.Fatalf("rebuild the notes: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 	}
 
@@ -133,7 +133,7 @@ func requireRebuildWaitsForAnotherBuild(t *testing.T, f testserver.RepairFixture
 	updates := storedUpdatesOf(t, f, document)
 	versions := versionHashes(t, f.Database, document)
 	room := storedRoomState(t, f, document)
-	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
+	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/rebuilds", map[string]any{}, "alice")
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusConflict || code != "DOCUMENT_LIVE" {
 		t.Fatalf("rebuild %s while another build serves: status=%d body=%s, want 409 DOCUMENT_LIVE", document, refused.Code, refused.Body.String())
 	}

@@ -143,7 +143,7 @@ func TestDecisionBlockCheckHoldsUpNoOtherEdit(t *testing.T) {
 	first := apitest.InsertAtEnd(":::ask{#window}\n" + question + "\n:::")
 	first["precondition"] = map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token}
 	ctx := testwait.Context(t)
-	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+	target := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/edits"
 	firstDone := apitest.StartJSONRequest(t, ctx, handler, http.MethodPost, target, first)
 	apitest.WaitForDatabaseLocks(t, lockTx, 1)
 	if got := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Markdown; !strings.Contains(got, question) {
@@ -180,7 +180,7 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "PDBL")
 	target := apitest.CreateSearchIssue(t, handler, "PDBL", "Dashboard ledger for zymurgy batches", "")
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/PDBL/artifacts", map[string]string{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=PDBL", map[string]string{
 		"name": "zymurgy-notes.md", "content": "# Zymurgy ledger notes\n\nThe zymurgy ledger totals drift.\n",
 	}, "alice")
 	if upload.Code != http.StatusCreated {

@@ -167,7 +167,7 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) {
 				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA", text.Code, text.Body.String())
 			}
-			repaired := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
+			repaired := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {
 				t.Fatalf("repair document upload: status=%d body=%s", repaired.Code, repaired.Body.String())
 			}

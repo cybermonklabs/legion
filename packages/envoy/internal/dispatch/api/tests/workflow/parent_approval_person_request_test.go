@@ -98,7 +98,7 @@ func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
 		t.Helper()
 		read := apitest.ReadDocument(t, handler, doc.ArtifactID)
 		if read.ID != doc.ArtifactID || read.Approval == nil {
-			t.Fatalf("GET /api/v1/artifacts/%s answered %s with approval %+v", doc.ArtifactID, read.ID, read.Approval)
+			t.Fatalf("GET /api/v2/artifacts/%s answered %s with approval %+v", doc.ArtifactID, read.ID, read.Approval)
 		}
 		return read.Approval
 	}
@@ -145,7 +145,7 @@ func TestDocumentShowsOpenPersonRequestAlongsideParentApproval(t *testing.T) {
 		approval := currentApproval(doc)
 		if approval.State != "awaiting" || core.DerefForTest(approval.AskID) != open.ID || approval.WaitingOn != "human" ||
 			!slices.Equal(approval.Documents, documents) {
-			t.Errorf("GET /api/v1/artifacts/%s (%s) with the open request: state=%q ask_id=%q waiting_on=%q documents=%+v, want awaiting on ask %s for %+v",
+			t.Errorf("GET /api/v2/artifacts/%s (%s) with the open request: state=%q ask_id=%q waiting_on=%q documents=%+v, want awaiting on ask %s for %+v",
 				doc.ArtifactID, doc.Name, approval.State, core.DerefForTest(approval.AskID), approval.WaitingOn, approval.Documents, open.ID, documents)
 		}
 		checkParentReview("GET approval with the open request", approval, parentReviews[i])
@@ -188,7 +188,7 @@ func TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval(t 
 			approvedText := testserver.VersionMarkdown(t, handler, specID, 1)
 			uploadSpec := func(version int, text string) {
 				t.Helper()
-				response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/artifacts", map[string]any{
+				response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+child.Key, map[string]any{
 					"actor": apitest.SessionActor(), "name": "spec.md", "content": text, "precondition": apitest.UploadBase(t, handler, specID),
 				})
 				apitest.RequireTaken(t, "upload a new spec version", response, http.StatusCreated)

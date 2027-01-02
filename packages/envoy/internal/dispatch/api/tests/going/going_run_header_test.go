@@ -322,7 +322,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("record alice's earlier run: %v", err)
 	}
 	const notes = "run-notes.md"
-	made := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": notes}, alice, earlier.ID)
+	made := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]any{"name": notes}, alice, earlier.ID)
 	if made.Code != http.StatusCreated {
 		t.Fatalf("make the document under the earlier run %s's header: status=%d body=%s", earlier.ID, made.Code, made.Body.String())
 	}
@@ -337,7 +337,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("before the removal the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
 			removed.RefKey, state, held, earlier.ID)
 	}
-	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, run.ID)
+	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v2/artifacts/"+removed.ID, nil, alice, run.ID)
 	if removal.Code != http.StatusNoContent {
 		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, run.ID, removal.Code, removal.Body.String())
 	}
@@ -561,7 +561,8 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 		t.Fatalf("record alice's run: %v", err)
 	}
 	apitest.RunWindowAhead(t, database, run.ID)
-	edited := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+	edited := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token},
 		"ops": []map[string]any{
 			{"op": "replace", "find": "The first words.", "with": "The second words."},
 			{"op": "delete", "block": "dropped"},

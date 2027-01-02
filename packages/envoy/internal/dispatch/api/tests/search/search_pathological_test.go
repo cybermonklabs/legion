@@ -61,12 +61,12 @@ func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	body := []byte(markdownPastElementLimit())
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + issue.Key
 	t.Run("new document", func(t *testing.T) {
 		t.Parallel()
 		response := apitest.MultipartRequest(t, handler, owner, map[string]string{"name": "too-large.md"}, "body.md", "text/markdown", body, "alice")
-		if !apitest.RefusedTooLarge(t, response) {
-			t.Fatalf("seed of a document too large to store: status=%d body=%.400s, want 413 CAP_EXCEEDED", response.Code, response.Body.String())
+		if !apitest.RefusedTooLarge(t, response, "REQUEST_TOO_LARGE") {
+			t.Fatalf("seed of a document too large to store: status=%d body=%.400s, want 413 REQUEST_TOO_LARGE", response.Code, response.Body.String())
 		}
 		if listing := apitest.DispatchRequest(t, handler, http.MethodGet, owner, nil, "alice"); strings.Contains(listing.Body.String(), "too-large") {
 			t.Fatalf("the refused seed left an artifact behind: %.300s", listing.Body.String())
@@ -78,10 +78,10 @@ func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 			t.Fatalf("seed notes.md: status=%d body=%.300s", first.Code, first.Body.String())
 		}
 		response := apitest.MultipartRequest(t, handler, owner, map[string]string{"name": "notes.md", "precondition": apitest.EncodeUploadBase(t, apitest.UploadBaseNamed(t, handler, owner, "notes.md"))}, "body.md", "text/markdown", body, "alice")
-		if !apitest.RefusedTooLarge(t, response) {
-			t.Fatalf("replacement by a document too large to store: status=%d body=%.400s, want 413 CAP_EXCEEDED", response.Code, response.Body.String())
+		if !apitest.RefusedTooLarge(t, response, "REQUEST_TOO_LARGE") {
+			t.Fatalf("replacement by a document too large to store: status=%d body=%.400s, want 413 REQUEST_TOO_LARGE", response.Code, response.Body.String())
 		}
-		text := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/notes-md/text", nil, "alice")
+		text := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"&slug=notes-md&include=text", nil, "alice")
 		if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"# Notes\n"`) {
 			t.Fatalf("notes.md after the refused replacement: status=%d body=%.300s, want its first version", text.Code, text.Body.String())
 		}
@@ -96,27 +96,27 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	heavy := markdownPastElementLimit()
-	refuse := func(t *testing.T, path string, body any) {
+	refuse := func(t *testing.T, path, code string, body any) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
-		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) {
-			t.Errorf("status=%d body=%.300s, want 413 CAP_EXCEEDED", response.Code, response.Body.String())
+		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+			t.Errorf("status=%d body=%.300s, want 413 %s", response.Code, response.Body.String(), code)
 		}
 	}
 	t.Run("a spec at issue creation", func(t *testing.T) {
 		t.Parallel()
-		refuse(t, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Too heavy", "spec": heavy})
+		refuse(t, "/api/v1/issues", "CAP_EXCEEDED", map[string]string{"project": "TEST", "title": "Too heavy", "spec": heavy})
 		if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice"); strings.Contains(listed.Body.String(), "Too heavy") {
 			t.Errorf("the refused issue was created: %.300s", listed.Body.String())
 		}
 	})
 	for _, upload := range []struct{ name, path string }{
-		{"an issue's document upload", "/api/v1/issues/" + issue.Key + "/artifacts"},
-		{"a project's document upload", "/api/v1/projects/DOCS/artifacts"},
+		{"an issue's document upload", "/api/v2/artifacts?issue=" + issue.Key},
+		{"a project's document upload", "/api/v2/artifacts?project=DOCS"},
 	} {
 		t.Run(upload.name, func(t *testing.T) {
 			t.Parallel()
-			refuse(t, upload.path, map[string]string{"name": "heavy.md", "content": heavy})
+			refuse(t, upload.path, "REQUEST_TOO_LARGE", map[string]string{"name": "heavy.md", "content": heavy})
 			if listed := apitest.DispatchRequest(t, handler, http.MethodGet, upload.path, nil, "alice"); strings.Contains(listed.Body.String(), "heavy") {
 				t.Errorf("a refused upload left a document behind: %.300s", listed.Body.String())
 			}
@@ -130,7 +130,7 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 		{"an edit's replace", map[string]string{"op": "replace", "find": "Before.", "with": heavy}},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
-			refuse(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{edit.op}})
+			refuse(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", "REQUEST_TOO_LARGE", map[string]any{"ops": []map[string]string{edit.op}})
 			if text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); text != "Before.\n" {
 				t.Errorf("the spec after the refused edit = %.300q, want it unchanged", text)
 			}

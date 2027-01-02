@@ -1290,7 +1290,7 @@ func TestPublicDocumentVersionEventConcealsForeignPrivateWriter(t *testing.T) {
 	const noteName = "architect-note.md"
 	const noteText = "An architect's note on the public source."
 	v1Issue := "/api/v1/issues/" + source.Issue.Key
-	upload := source.Serve(foreignWriter.Broker.Presenting(t, http.MethodPost, v1Issue+"/artifacts", foreignWriter.Token,
+	upload := source.Serve(foreignWriter.Broker.Presenting(t, http.MethodPost, "/api/v2/artifacts?issue="+source.Issue.Key, foreignWriter.Token,
 		map[string]string{"name": noteName, "content": noteText}))
 	note := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "the private architect creates a document on the public source", upload, http.StatusCreated)).Artifact
 	if note.ID == "" || note.ID == document.ID || note.Name != noteName || note.Kind != "doc" ||

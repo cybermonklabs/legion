@@ -167,7 +167,7 @@ func TestVersionAPIsServeAFormerFileWithTaskIdentitiesRequested(t *testing.T) {
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		select artifact_id, 2, content, mime, size, sha256, authors
 		from artifact_versions where artifact_id=$1 and number=1`, id)
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/artifacts?issue=" + issue.Key
 	converted := apitest.DispatchRequest(t, handler, http.MethodPost, target, map[string]string{
 		"name": "plan.md", "content": "# Plan\n\n" + noFillTask,
 	}, "alice")
@@ -424,7 +424,11 @@ func noFillRestartedPlan(t *testing.T, handler http.Handler) model.Artifact {
 		{"op": "insert", "after": "end", "markdown": noFillTask},
 		{"op": "replace", "find": "Review the draft.", "with": "Review the edit."},
 	} {
-		apitest.EditToVersion(t, handler, plan.ID, i+2, op)
+		var precondition map[string]string
+		if op["op"] == "delete" {
+			precondition = apitest.UploadBase(t, handler, plan.ID)
+		}
+		apitest.EditToVersionFrom(t, handler, plan.ID, i+2, precondition, op)
 	}
 	return plan
 }

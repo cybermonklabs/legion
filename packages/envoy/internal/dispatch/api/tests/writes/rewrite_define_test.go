@@ -1482,7 +1482,7 @@ func newPendingRewrite(t *testing.T, question string, refusal error) *pendingRew
 			apitest.Option("Ship it", "Release it today."), apitest.Option("Do not file", "Wait."))}}},
 	})
 	markdown := strings.Replace(apitest.RewriteDocument("Wait."), apitest.RewriteQuestion, plainPendingQuestion, 1)
-	upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+	upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts?issue="+rig.Issue, map[string]any{
 		"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
 	}, "agent-token")
 	if upload.Code != http.StatusCreated {
@@ -2115,7 +2115,7 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 		rig.Rewrite(subject.Ask)
 		apitest.WaitUntil(t, "the model call of the Rewrite of "+subject.Name, func() bool { return len(rig.RewriteRequests()) > calls })
 		apitest.MarkDeleted(t, rig.Database, subject.Document, 1)
-		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/artifacts/"+subject.Document, nil, "alice")
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/artifacts/"+subject.Document, nil, "alice")
 		apitest.RequireDeletedAnswer(t, "the read of the document of "+subject.Name, read)
 		words := apitest.DecodeBody[apitest.RefusalAnswer](t, read).Error
 		if reason := rig.WaitRewrite(subject.Ask, model.RewriteFailed); reason != words {

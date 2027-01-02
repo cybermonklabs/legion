@@ -116,7 +116,7 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 			name: "a person's named version",
 			spec: "Context\n",
 			write: func(t *testing.T, c reopenCarryCase) {
-				if named := apitest.DispatchRequest(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.spec+"/versions", map[string]any{"summary": "checkpoint while reviewing"}, "alice"); named.Code != http.StatusCreated {
+				if named := apitest.DispatchRequest(t, c.handler, http.MethodPost, "/api/v2/artifacts/"+c.spec+"/versions", map[string]any{"summary": "checkpoint while reviewing"}, "alice"); named.Code != http.StatusCreated {
 					t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
 				}
 			},
@@ -129,7 +129,7 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				if text == "" {
 					t.Fatal("the spec's latest version reads no text to upload again")
 				}
-				if uploaded := apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v1/issues/"+c.issue+"/artifacts", map[string]any{
+				if uploaded := apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v2/artifacts?issue="+c.issue, map[string]any{
 					"actor": apitest.SessionActor(), "name": "spec.md", "content": text,
 					"precondition": apitest.UploadBase(t, c.handler, c.spec),
 				}); uploaded.Code != http.StatusCreated {

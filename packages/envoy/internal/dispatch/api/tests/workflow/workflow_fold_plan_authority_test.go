@@ -74,7 +74,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 			edit := func(text string) *httptest.ResponseRecorder {
 				t.Helper()
 				return source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
-					Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + document.ID + "/edits",
+					Method: http.MethodPost, Pattern: "/api/v2/artifacts/" + document.ID + "/edits",
 				}}), testserver.TourRequest{As: architect, Body: map[string]any{
 					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}},
 				}}, ""))

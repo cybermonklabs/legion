@@ -119,10 +119,10 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}
 	}
 
-	issueDocument := upload(t, "/api/v1/issues/"+issue.Key+"/artifacts", "design.md", "We ship the design on Friday.\n", writer)
-	projectDocument := upload(t, "/api/v1/projects/DOCS/artifacts", "plan.md", "The plan ships on Friday.\n", writer)
-	upload(t, "/api/v1/projects/DOCS/artifacts", "plan.md", "The plan ships on Friday, after the review.\n", editor)
-	humanDocument := upload(t, "/api/v1/projects/DOCS/artifacts", "notes.md", "Notes only people wrote.\n", "alice")
+	issueDocument := upload(t, "/api/v2/artifacts?issue="+issue.Key, "design.md", "We ship the design on Friday.\n", writer)
+	projectDocument := upload(t, "/api/v2/artifacts?project=DOCS", "plan.md", "The plan ships on Friday.\n", writer)
+	upload(t, "/api/v2/artifacts?project=DOCS", "plan.md", "The plan ships on Friday, after the review.\n", editor)
+	humanDocument := upload(t, "/api/v2/artifacts?project=DOCS", "notes.md", "Notes only people wrote.\n", "alice")
 
 	t.Run("a person's comment on a passage of an issue's document reaches the session that wrote it", func(t *testing.T) {
 		id := comment(t, "/api/v2/issues/"+issue.Key+"/comments",
