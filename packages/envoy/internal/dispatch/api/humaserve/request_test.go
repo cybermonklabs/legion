@@ -143,25 +143,30 @@ func admitted(actor model.Actor, human bool) *http.Request {
 }
 
 // TestTheCallersAreTheOnesTheServerResolves asks for a caller in each form on a request whose caller
-// the gate admitted: a person at a browser, a token that acts for no one, and a session that its
-// credential proves. Each answer, a refusal among them, is the one that core gives its own handlers.
+// the gate admitted: a person at a browser, a token that acts for no one, a session that its
+// credential proves, and one whose broker token is bound to a project. Each answer, a refusal among them, is the one that core gives its own handlers.
 func TestTheCallersAreTheOnesTheServerResolves(t *testing.T) {
 	t.Parallel()
 	server := &core.Server{}
 	person := model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
 	scopeless := model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{TokenID: "token-1"}}
 	session := model.Actor{Kind: "session", ID: "ses-1", Credential: &model.Credential{Session: "ses-1"}}
+	project, bound := "ACME", session
+	bound.Project = &project
 	other := &model.Actor{Kind: "session", ID: "ses-2"}
 	for _, caller := range []struct {
-		why   string
-		actor model.Actor
-		human bool
+		why           string
+		actor         model.Actor
+		human         bool
+		authorization string
 	}{
-		{"a person at a browser", person, true},
-		{"a token with no scope", scopeless, false},
-		{"a proved session", session, false},
+		{"a person at a browser", person, true, ""},
+		{"a token with no scope", scopeless, false, ""},
+		{"a proved session", session, false, ""},
+		{"a session of one project", bound, false, "DPoP token-2"},
 	} {
 		r := admitted(caller.actor, caller.human)
+		r.Header.Set("Authorization", caller.authorization)
 		request := humaserve.NewRequest(server, r)
 		for form, ask := range map[string]func() (any, bool, error){"Optional": request.Callers.Optional, "Admitted": request.Callers.Admitted} {
 			if actor, human, err := ask(); err != nil || !reflect.DeepEqual(actor, any(caller.actor)) || human != caller.human {
@@ -177,6 +182,14 @@ func TestTheCallersAreTheOnesTheServerResolves(t *testing.T) {
 			want, wantErr := server.RecordedActor(r, caller.actor, caller.human, supplied)
 			if !reflect.DeepEqual(got, any(want)) || !reflect.DeepEqual(gotErr, wantErr) {
 				t.Errorf("From of %s, whose body names %s, is %+v, %v, want core's %+v, %v", caller.why, named, got, gotErr, want, wantErr)
+			}
+			writer, gotErr := core.WriterOf(request.Callers, supplied)
+			wanted, wantErr := server.RequestWriter(r, supplied)
+			if !reflect.DeepEqual(writer, wanted) || !reflect.DeepEqual(gotErr, wantErr) {
+				t.Errorf("the writer of %s, whose body names %s, is %+v, %v, want core's %+v, %v", caller.why, named, writer, gotErr, wanted, wantErr)
+			}
+			if tied := writer.CallerProject != (core.ProjectTie{}); gotErr == nil && tied != (caller.authorization != "") {
+				t.Errorf("the writer of %s is tied to a project: %t", caller.why, tied)
 			}
 		}
 
@@ -214,6 +227,7 @@ func TestACallerThatNoGateAdmittedIsRefused(t *testing.T) {
 		"Viewer":   func() error { _, err := callers.Viewer(t.Context()); return err },
 		"From":     func() error { _, err := callers.From(nil); return err },
 		"Person":   func() error { _, err := callers.Person(); return err },
+		"Project":  func() error { _, err := callers.Project(); return err },
 	} {
 		if err := ask(); !errors.Is(err, core.ErrNoAdmittedCaller) {
 			t.Errorf("%s with no admitted caller is refused with %v, want %v", form, err, core.ErrNoAdmittedCaller)
