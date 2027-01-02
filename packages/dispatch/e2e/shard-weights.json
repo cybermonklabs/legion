@@ -3916,7 +3916,7 @@
         "literal fallback extent: an unavailable engine links a whole subject's leading key and only a piece's later key": 7.52,
         "pending extent: a live whole text links a key past its byte order mark before its parse answers": 1.63,
         "subject extent: Inbox titles and reading-pane subjects read only the whole subject's leading key": 5.66,
-        "subject extent: the person page reads only the whole node title's leading key": 3.06
+        "subject extent: the person page links only the whole node title's leading key": 3.06
       },
       "sublist-kept.e2e.ts": {
         "priority description: Tab keeps a code block as a sublist's first block under an item's words": 2.05,
