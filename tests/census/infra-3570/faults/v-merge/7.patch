@@ -1,0 +1,15 @@
+Fault: a need on a merge task that has no result yet is met by the result of the task it merges, so both implementers start on b's report
+Expect: after b's report: [cf], which names the merge task, is not waiting
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..bf15ad400b1 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -619,4 +619,8 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
+ 		a := w.TaskResultAttempt(slot)
++		if needs := taskNeeds(*p); a == nil && w.SeparatelyMerges(*p) && len(needs) == 1 && w.PlanTask(needs[0]) != nil {
++			p = w.PlanTask(needs[0])
++			a = w.TaskResultAttempt(w.Slot(p.TaskKey()))
++		}
+ 		if a == nil || !a.PassStands && !a.Delivered {
+ 			return false

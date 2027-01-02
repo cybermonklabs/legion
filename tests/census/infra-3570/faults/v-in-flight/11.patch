@@ -1,0 +1,11 @@
+Fault: the obsolete-holds migration puts the released task back on hold instead of clearing the obsolete hold
+Expect: after the migration, task .* is held; want running
+diff --git a/packages/daemon/internal/store/migrations/20261223231252_obsolete_holds.up.sql b/packages/daemon/internal/store/migrations/20261223231252_obsolete_holds.up.sql
+index 9eaaf8a4869..3f4c9bdd4a3 100644
+--- a/packages/daemon/internal/store/migrations/20261223231252_obsolete_holds.up.sql
++++ b/packages/daemon/internal/store/migrations/20261223231252_obsolete_holds.up.sql
+@@ -540,3 +540,3 @@ end $$;
+ 
+-update plan_tasks t set state=case when t.running_kind='' then 'waiting' else 'running' end,
++update plan_tasks t set state='held',
+   hold_reason='',hold_origin_unknown=false

@@ -1,0 +1,32 @@
+Fault: Wait 30 seconds before starting the launcher’s open-task prompt
+Expect: the program got 1 prompts, want 2
+diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
+index 9e674635239..0198f4564e8 100644
+--- a/packages/daemon/internal/agentrun/open_task.go
++++ b/packages/daemon/internal/agentrun/open_task.go
+@@ -10,2 +10,3 @@ import (
+ 	"strings"
++	"time"
+ 
+@@ -226,6 +227,17 @@ func (r *runner) endsItself(t *turn, ending journal.Ending, requests []savedRequ
+ func (r *runner) askQuestion(question *item) {
+-	r.items = append(r.items, question)
+-	if err := r.begin(journal.KindWork, question.id, question.blocks); err != nil && !errors.Is(err, ErrAdmissionClosed) {
+-		r.log.Error("the question about a task that the agent left open did not start", "message", question.id, "error", err)
+-	}
++	time.AfterFunc(30*time.Second, func() {
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		if r.closing || r.reported() || !r.unasked(question.id) {
++			return
++		}
++		r.items = append(r.items, question)
++		if r.turn == nil && len(r.queue) == 0 {
++			if err := r.begin(journal.KindWork, question.id, question.blocks); err != nil && !errors.Is(err, ErrAdmissionClosed) {
++				r.log.Error("the question about a task that the agent left open did not start", "message", question.id, "error", err)
++			}
++		}
++		r.notify()
++		r.poke()
++	})
+ }

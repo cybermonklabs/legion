@@ -1,0 +1,15 @@
+Fault: a stop that reaches the members of a tree enqueues no end for their claims, so a person's Backlog move of the root leaves the child's original agent working
+Expect: after the backlog.s end is working on .* want queued at once with its session kept, no process and its turn cut
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..852e4b63184 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -923,7 +923,5 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 			}
+ 		}
+-		if err := e.superviseIssueClaims(ctx, tx, member, request, true, spared[member.Key]...); err != nil {
+-			return err
+-		}
++		_ = request
+ 		if len(spared[member.Key]) > 0 {
+ 			continue

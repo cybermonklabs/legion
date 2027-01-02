@@ -1,0 +1,12 @@
+Fault: A plan whose attested work has no standing pass yet is refused, so selection requires a pass first.
+Expect: select the original version with one assigned reviewer: status=400
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..4b6c39196d2e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -415,2 +415,5 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
+ 		}
++		if attested[task.ID] && w.NeedsIndependentPass(task) && (prior == nil || !prior.attestedWorkFinished(task, selected)) {
++			return refusal(ErrPlanInput, "task %s has no standing independent pass, and this plan cannot be selected before it", task.ID)
++		}
+ 		launched, recorded := prior.launchedTask(task.TaskKey())

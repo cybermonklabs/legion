@@ -1,0 +1,11 @@
+Fault: the daemon never starts the assigned agent of a task its team already holds, so the assigned start is missing.
+Expect: expected the unrelated worker to start while production was pending
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bbb..e73d7af0eae6 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -92,3 +92,3 @@ func Decide(issue Issue) []Action {
+ 		}
+-		if slot.Ready || own && slot.LaunchReady {
++		if slot.Ready {
+ 			action.Kind = Launch

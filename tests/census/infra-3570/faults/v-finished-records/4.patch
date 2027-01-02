@@ -1,0 +1,11 @@
+Fault: taking a person off a project's access list keeps the list row, so the denied view retains the private project's records after the revocation
+Expect: steps-reader@example.com reads conversation_sessions \["ses-first-run" "ses-private-run" "ses-second-run"\], want \["ses-first-run" "ses-second-run"\]
+diff --git a/packages/envoy/internal/dispatch/access/store.go b/packages/envoy/internal/dispatch/access/store.go
+index aff35d08cfb..9d904f4eade 100644
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -477,3 +477,3 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
+ 			delete from project_access
+-			where project_key = $1 and principal_kind = $2 and principal = $3 and exists (select 1 from target)
++			where project_key = $1 and principal_kind = $2 and principal = $3 and false and exists (select 1 from target)
+ 			returning 1

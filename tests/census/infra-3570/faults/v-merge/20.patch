@@ -1,0 +1,14 @@
+Fault: a merge of main whose merge commit records an extra tree edit beside a clean re-merge is read as an ordinary commit, not as a merge of the base
+Expect: the real conflict worker on .*BaseMergesOnly:false.*want base merges only=true
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa5067498..1fcb67a83da4 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -81,4 +81,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ 		if conflict {
+ 			merges = append(merges, commit[0])
++			if out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3]); err == nil && strings.TrimSpace(string(out)) != commit[1] {
++				baseOnly = false
++			}
+ 			if baseOnly {
+ 				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])

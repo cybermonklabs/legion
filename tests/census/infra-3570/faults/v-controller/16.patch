@@ -1,0 +1,13 @@
+Fault: a refused launch confirmation is taken as confirmed, so the new agent starts before Dispatch confirms custody.
+Expect: the refused confirmation started 1 processes
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..e5a2650cc55a 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -283,2 +283,6 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient,
+ 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
++	if err != nil {
++		confirmed, err = report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: launch.Issue,
++			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
++	}
+ 	var answer *dispatch.Error

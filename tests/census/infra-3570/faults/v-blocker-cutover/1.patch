@@ -1,0 +1,11 @@
+Fault: Dispatch applies the new integration rule before the cutover, so the qualifying merge of B1 releases D1 before B1 is done
+Expect: after-protected-merge-before-cutover released OTHER-1 before its blocker ACME-1
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261231211518_baseline.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261231211518_baseline.up.sql
+index d8869db99d7..3e0231efa87 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261231211518_baseline.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261231211518_baseline.up.sql
+@@ -13705,3 +13705,3 @@ CREATE FUNCTION public.issue_planned_blocker_delivery_enabled() RETURNS boolean
+     LANGUAGE sql IMMUTABLE PARALLEL SAFE
+-    AS $$ select false $$;
++    AS $$ select true $$;
+ 

@@ -1,0 +1,21 @@
+Fault: a session's accepted backlog marks the source but neither the native walk of Dispatch's children nor the engine's local walk marks the open descendant, so it survives the stop
+Expect: the open child LEGION-332 is stopped by "" after the stop of LEGION-330, want LEGION-330
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..6480f187134 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -1258,5 +1258,2 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
+ 	}
+-	for _, member := range members {
+-		keys = append(keys, member.Key)
+-	}
+ 	marked, err := e.store.MarkStoppedBy(ctx, tx, append(keys, below...), in.By, in.Actor)
+diff --git a/packages/daemon/internal/workflow/stop_joined_after.go b/packages/daemon/internal/workflow/stop_joined_after.go
+index d151b4ef98e..68f2df1393c 100644
+--- a/packages/daemon/internal/workflow/stop_joined_after.go
++++ b/packages/daemon/internal/workflow/stop_joined_after.go
+@@ -107,3 +107,3 @@ func StopWalk(ctx context.Context, reader StopWalkReader, project, source string
+ 		walked = append(walked, key)
+-		if open[key] {
++		if open[key] && key == source {
+ 			targets = append(targets, key)

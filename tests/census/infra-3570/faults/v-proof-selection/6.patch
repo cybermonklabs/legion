@@ -1,0 +1,19 @@
+Fault: parent-waits.sh declares its earlier testing-echoes part again, whose selectors TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive and TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive match no test, and Bazel runs it as //scripts:parent_waits_testing_echoes_test
+Expect: TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..f72fe5c1d0d 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -142,2 +142,3 @@ PARENT_WAITS_PARTS = [
+     "listing-orders",
++    "testing-echoes",
+ ]
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..6dc503982dd 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -12,2 +12,4 @@ case_matrix=(
+   'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
++  'testing-echoes|testing-echo-before-close|testing echo before close|parent-waits-testing-echo|TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive|50s'
++  'testing-echoes|late-testing-echo|late testing echo|parent-waits-late-echo|TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive|50s'
+ )

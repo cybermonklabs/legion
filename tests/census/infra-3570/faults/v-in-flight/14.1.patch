@@ -1,0 +1,11 @@
+Fault: the worker treats a committed Backlog move (a park) as a stop older than the issue's current run and drops it
+Expect: after the read stands at .*stopped by ""; want it out of the workflow, stopped by itself
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..fea71984192f 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2505,3 +2505,3 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
+ 			}
+-			if current != nil && current.ReadmittedSeq > stopAt {
++			if current != nil && (current.ReadmittedSeq > stopAt || change.Parked) {
+ 				return errTaskStopOutdated

@@ -1,0 +1,12 @@
+Fault: after a restart the daemon sends no stop to a reconnected launcher whose process it has not adopted again, so the shutdown of the original agent waits for a later readoption
+Expect: dropped role.s launcher received "", want "stop .+"
+diff --git a/packages/daemon/internal/runtime/sandbox/sandbox.go b/packages/daemon/internal/runtime/sandbox/sandbox.go
+index 0deb11945e28..c7113da4967f 100644
+--- a/packages/daemon/internal/runtime/sandbox/sandbox.go
++++ b/packages/daemon/internal/runtime/sandbox/sandbox.go
+@@ -890,2 +890,5 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
+ 	}
++	if _, adopted := r.recorded(loc.Claim); !adopted {
++		return nil
++	}
+ 	s, err := r.storedSandbox(loc.Sandbox.Name)

@@ -1,0 +1,15 @@
+Fault: After the worker process is genuinely gone, the due update restores the old workspace hold: it reads the pod's workspace and keeps the original pod while a local commit or local files are there, so the eviction never comes.
+Expect: TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone/.+: gave up waiting for 1 replacement\(s\) of the pod once nothing but the workspace's contents could hold it
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d2..b5deb9058a11 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -590,2 +590,8 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
+ 	}
++	if reader, ok := s.runtime.(runtime.PodWorkspaceReader); ok {
++		if work, err := reader.PodWorkspaceWork(ctx, issue, nil); err != nil || work.HoldsWork() {
++			s.log.Info("supervise: the pod of this update round holds local work; nothing was replaced and the round stays open", "issue", issue, "round", round, "pod", pod)
++			return
++		}
++	}
+ 	s.replaceForRound(ctx, replace, at, group, roundCall{

@@ -1,0 +1,11 @@
+Fault: The periodic admission pass ignores Dispatch blocker status after a lost update.
+Expect: the mirror holds .+ at "todo" seq 1, want the turn.s own reading \(done, 7\)
+diff --git a/packages/daemon/internal/daemon/controller_tick_reread.go b/packages/daemon/internal/daemon/controller_tick_reread.go
+index 0cb55c4104f..9d92395c3d2 100644
+--- a/packages/daemon/internal/daemon/controller_tick_reread.go
++++ b/packages/daemon/internal/daemon/controller_tick_reread.go
+@@ -20,3 +20,3 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
+ 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
+-	fact := w.observeWaitedOn(ctx)
++	fact := intake.ControllerTick{}
+ 	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {

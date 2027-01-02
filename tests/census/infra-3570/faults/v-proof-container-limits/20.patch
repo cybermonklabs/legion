@@ -1,0 +1,14 @@
+Fault: Give the positive preflight the image revision of another checkout.
+Expect: FAIL: both: preflight passes
+diff --git a/scripts/host-records-pod-kind.test.sh b/scripts/host-records-pod-kind.test.sh
+--- a/scripts/host-records-pod-kind.test.sh
++++ b/scripts/host-records-pod-kind.test.sh
+@@ -233,7 +233,7 @@
+   printf '%s\n' "$claude_pin" >"$fx/repo/.claude-code-pin"
+   printf 'github:cybermonklabs/oh-my-pi@%s\n' "$omp_build" >"$fx/repo/.omp-pin"
+   printf '[{"Id":"%s","Config":{"Labels":{"org.opencontainers.image.revision":"%s","dev.legion.omp-version":"%s"}}}]\n' \
+-    "$image_id" "$head" "$omp_build" >"$fx/inspect.json"
++    "$image_id" "$other" "$omp_build" >"$fx/inspect.json"
+   printf '{"status":{"id":"%s","repoDigests":[]},"info":{"imageSpec":{}}}\n' "$image_id" >"$fx/node-image.json"
+   printf 'legion 1.2.3 commit %s\n' "$head" >"$fx/reads/version.txt"
+   printf '{"dependencies":{"@anthropic-ai/claude-code":"%s"}}\n' "$claude_pin" >"$fx/reads/claude-code-package.json"

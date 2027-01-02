@@ -1,0 +1,11 @@
+Fault: the removed interim wake rate (8 wakes a minute) is active again in the effective settings of a project whose legion.yaml sets no rate.
+Expect: Load = \{.*WorkerWakesPerMinute:8 .*want \{.*WorkerWakesPerMinute:0
+diff --git a/packages/daemon/internal/config/config.go b/packages/daemon/internal/config/config.go
+index 0dc95b476025..d24a4f3d724d 100644
+--- a/packages/daemon/internal/config/config.go
++++ b/packages/daemon/internal/config/config.go
+@@ -153,3 +153,3 @@ const (
+ 	defaultAdmissionCap         = 4
+-	defaultWorkerWakesPerMinute = 0
++	defaultWorkerWakesPerMinute = 8
+ 	defaultRuntimeName          = "tmux"

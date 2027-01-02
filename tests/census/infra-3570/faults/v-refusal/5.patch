@@ -1,0 +1,21 @@
+Fault: cycle detection omits merge waits (a need on separately merged work no longer waits on its delivery) in every detector, so a check that waits through consumers of its own merge is selected
+Expect: status=200 body=\{"id":"[^"]+","issue":"[^"]+","generation":[0-9]+,"source":"(default|owner)"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bc1076c16698..e8c97423294e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -324,5 +324,2 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
+ 		milestone := TaskResult
+-		if !ready && needsDelivery && plan.SeparatelyMerges(producer) {
+-			milestone = TaskDelivery
+-		}
+ 		inputs = append(inputs, taskMilestone(plan.Issue, producer, milestone))
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..90177d97d8f0 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -547,3 +547,3 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
+ 		for _, input := range workflow.Plan.sameIssueNeeds(task) {
+-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
++			graph[ready] = append(graph[ready], taskWait{id: input.ID})
+ 		}

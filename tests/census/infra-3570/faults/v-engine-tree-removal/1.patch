@@ -1,0 +1,11 @@
+Fault: The daemon takes the parent from a delayed old event as its own copy and applies it, so the engine places the child under the former parent although Dispatch names another
+Expect: after LEGION-170's stale event at sequence 4; want it still waiting under no live root
+diff --git a/packages/daemon/internal/daemon/repositories.go b/packages/daemon/internal/daemon/repositories.go
+index c30e99436cf..8cb4a66d04f 100644
+--- a/packages/daemon/internal/daemon/repositories.go
++++ b/packages/daemon/internal/daemon/repositories.go
+@@ -2067,3 +2067,3 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
+ 	}
+-	if !reread || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent) || recorded.Outdates(record.EventSeq, issue.Seq)) {
++	if !reread || recorded != nil && (storetext.Text(issue.Parent) == intake.ParentKey(recorded.Parent)) {
+ 		return issue, nil

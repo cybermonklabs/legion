@@ -1,0 +1,23 @@
+Fault: The default plan generates no merge task for the implementation, but the supervisor still launches a merger process beside the retrospective
+Expect: acceptance made \[retro\] ready, want one merger and one retro|a merger process started, but the standard plan has 0 merger tasks for the implementation
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 7108a7c67285..dcca8b02b889 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3806,2 +3806,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
+ 	loc, err := m.deps.Runtime.Spawn(ctx, spec)
++	if err == nil && spec.Role == claim.RoleRetro {
++		merger := spec
++		merger.Role, merger.Claim = claim.RoleMerger, spec.Claim+"-merger"
++		_, _ = m.deps.Runtime.Spawn(ctx, merger)
++	}
+ 	if err == nil {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..97d994ac6164 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -71,3 +71,3 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
+-		for _, role := range []string{generatedMerger, generatedRetro} {
++		for _, role := range []string{generatedRetro} {
+ 			duty.role = role

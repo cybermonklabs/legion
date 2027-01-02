@@ -1,0 +1,15 @@
+Fault: The controller's repository role file is read from the issue repository instead of its project's default repository
+Expect: 0 controller reads, worker reads \[\{repo:acme/widgets branch:release/v7.1 role:controller\}\]; want the controller.s file from one controller read
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..ae5886d7858 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -147,4 +147,6 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
+ 	switch {
+-	case c.Role == claim.RoleController && s.controllerRoleFile != nil:
+-		role, err = s.controllerRoleFile(ctx)
++	case c.Role == claim.RoleController && s.roleFile != nil && s.repository != nil:
++		if r, rerr := s.repository(ctx, c.Issue); rerr == nil {
++			role, err = s.roleFile(ctx, r.Repo, r.DefaultBranch, c.Role)
++		}
+ 	case claim.IsBuiltin(c.Role) && s.roleFile != nil && !repo.IsZero():

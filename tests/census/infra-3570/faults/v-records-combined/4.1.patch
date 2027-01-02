@@ -1,0 +1,14 @@
+Fault: The former refusal of a retro completion that gives no rating (PLAN_RATING_REQUIRED) is restored on the task report route, so the unrated retro's completion fails.
+Expect: record the bound attempt's report: status=400 body=.*PLAN_RATING_REQUIRED: a retro report carries rating and rating_reason
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..76e599bd8431 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -130,4 +130,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 		return nil, core.Errorf(apicode.RunReportInput, "%s", refused.Message)
+ 	}
++	if a.Definition.Role == "retro" && facts.Rating == nil {
++		return nil, core.Errorf(apicode.RunReportInput, "PLAN_RATING_REQUIRED: a retro report carries rating and rating_reason")
++	}
+ 	if strings.TrimSpace(facts.Summary) == "" {
+ 		return nil, core.Errorf(apicode.RunReportInput, "summary is required")

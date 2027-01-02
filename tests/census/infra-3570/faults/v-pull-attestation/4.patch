@@ -1,0 +1,12 @@
+Fault: Dispatch's attestation list returns a second record for each decision
+Expect: mixed-case write created another record
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+index ac09e597798..e3aa067c062 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -254,2 +254,5 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only,
+ 			attestations = append(attestations, attestation)
++			if only == nil {
++				attestations = append(attestations, attestation)
++			}
+ 		}

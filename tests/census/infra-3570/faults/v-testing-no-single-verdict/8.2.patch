@@ -1,0 +1,14 @@
+Fault: the worker tool drops Dispatch's notice from the receipt it returns, so the submitting tester never learns that its verdict was not used
+Expect: [-]\s+"notice": "Dispatch did not use your verdict; the recorded checks decide\.",
+diff --git a/packages/pi-shared/src/legion-phase-ops.ts b/packages/pi-shared/src/legion-phase-ops.ts
+index 9fe39ecb37dd..10af412af25b 100644
+--- a/packages/pi-shared/src/legion-phase-ops.ts
++++ b/packages/pi-shared/src/legion-phase-ops.ts
+@@ -1081,5 +1081,6 @@ async function completeTaskReport(
+     );
+   }
+-  return sent.receipt;
++  const { notice: _notice, ...receipt } = sent.receipt;
++  return receipt;
+ }
+ 

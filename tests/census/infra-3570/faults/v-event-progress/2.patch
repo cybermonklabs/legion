@@ -1,0 +1,15 @@
+Fault: recovery alone waits for the model call statistics read before it applies the missed event, so the recovered stop cannot commit while the response is held (live events still commit).
+Expect: did not commit [0-9]+ and title "Stop recorded while the daemon was down" while the daemon.s statistics read was pending
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..1670331f1a11 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2114,2 +2114,8 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
+ 	if (intake.TaskReadmissionFact(snapshot) != nil || local.ClosedOnChecksAt == nil) && snapshotRecoversTaskLifecycle(snapshot, *local) {
++		if scan.parentNotice.Event == 0 {
++			agents, _ := store.ReadOnly(ctx, q.work.pool, "read the agents of a recovered issue", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
++				return q.work.records.StepAgentClaims(ctx, tx, snapshot.Issue)
++			})
++			q.work.readTotals(ctx, agents, factTotalsObserver{issue: snapshot.Issue, started: func(record.LaunchKey) {}, observe: func(record.LaunchKey, *record.LaunchRead) func() { return func() {} }})
++		}
+ 		err := q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)

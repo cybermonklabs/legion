@@ -1,0 +1,12 @@
+Fault: The read of a project drops its last listed finished issue.
+Expect: the read of LEG lists \[LEG-1 LEG-3\], want \[LEG-1 LEG-3 LEG-2\], the newest close first
+diff --git a/packages/envoy/internal/dispatch/workflowstore/project_plans.go b/packages/envoy/internal/dispatch/workflowstore/project_plans.go
+index 75bdd6306851..87524684a29b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/project_plans.go
++++ b/packages/envoy/internal/dispatch/workflowstore/project_plans.go
+@@ -311,4 +311,5 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
+ 		read.Issues = append(read.Issues, issue)
+ 	}
++	read.Issues = read.Issues[:max(len(read.Issues)-1, 0)]
+ 	return read, nil
+ }

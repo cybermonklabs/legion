@@ -1,0 +1,11 @@
+Fault: a failure round counts only connected checkers (launch has a recorded execution model), so a confirmed check whose agent has not connected yet is lost
+Expect: open rounds = \[\{Members:\[[0-9a-f-]+\]\}\], want the two confirmed launches
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..3d1a2c73341 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -258,3 +258,3 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
+ 		}
+-		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && !latest.Retired &&
++		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && latest.ExecutionModel != nil && !latest.Retired &&
+ 			slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {

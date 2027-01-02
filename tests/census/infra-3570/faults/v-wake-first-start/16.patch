@@ -1,0 +1,36 @@
+Fault: The task start command asks the launcher for a permission to start before it reads the task, so each start makes an extra call to the daemon
+Expect: \+ +"task-start",
+diff --git a/packages/envoy-client/src/dispatch-launcher-task-start-command.ts b/packages/envoy-client/src/dispatch-launcher-task-start-command.ts
+index 8ca48ca1aa6d..bc30be4cbebc 100644
+--- a/packages/envoy-client/src/dispatch-launcher-task-start-command.ts
++++ b/packages/envoy-client/src/dispatch-launcher-task-start-command.ts
+@@ -25,3 +25,7 @@ import {
+ } from "./dispatch-saved-request";
+-import { LAUNCHER_SOCKET_VARIABLE, LauncherConnectionError } from "./launcher-client";
++import {
++  LAUNCHER_SOCKET_VARIABLE,
++  LauncherConnectionError,
++  requestTaskStartPermission,
++} from "./launcher-client";
+ 
+@@ -121,2 +125,4 @@ export async function runTaskStartCommand(
+ 
++    await requestTaskStartPermission(socket, session);
++
+     let pending: PendingLaunch[];
+diff --git a/packages/envoy-client/src/launcher-client.ts b/packages/envoy-client/src/launcher-client.ts
+index 4b741e4a88cd..189b1e272941 100644
+--- a/packages/envoy-client/src/launcher-client.ts
++++ b/packages/envoy-client/src/launcher-client.ts
+@@ -630,2 +630,11 @@ export function requestAgent(socket: LauncherSocket): Promise<LauncherAgentIdent
+ 
++export function requestTaskStartPermission(socket: LauncherSocket, session: string): Promise<void> {
++  const id = randomUUID();
++  return socket
++    .send({ v: LAUNCHER_VERSION, id, kind: "task-start", session })
++    .then((line): void => {
++      if (line.state !== "ok") throw new Error(`task start permission refused: ${line.state}`);
++    });
++}
++
+ export type DeclareWaitAnswer =

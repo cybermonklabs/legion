@@ -1,0 +1,12 @@
+Fault: Admission counts an issue with no planned merges as fully delivered, so its waiter starts while it is open
+Expect: with \S+ open and merging nothing: workflow admission of \S+ is &\{Eligible:true .*\}, want eligible false
+diff --git a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+--- a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
++++ b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+@@ -15,4 +15,4 @@
+ 			'delegated', ` + target + `.parent_key = (` + dependent + `),
+-			'integrations', ` + delivery + `.integrations,
+-			'qualified', ` + delivery + `.qualified,
++			'integrations', greatest(` + delivery + `.integrations, 1),
++			'qualified', ` + delivery + `.qualified + (` + delivery + `.integrations = 0)::int,
+ 			'owed', ` + delivery + `.owed)`

@@ -1,0 +1,10 @@
+Fault: a released worker resumes its own session but in a checkout without its last pushed revision
+Expect: at pushed revision [0-9a-f]+: got session "session-[A-Z]+-[0-9]+-[a-z]+", file "[^"]*", protocol "[^"]*", revision
+diff --git a/packages/daemon/internal/daemon/specs.go b/packages/daemon/internal/daemon/specs.go
+index 48718df7b8f..2cdc382f3ee 100644
+--- a/packages/daemon/internal/daemon/specs.go
++++ b/packages/daemon/internal/daemon/specs.go
+@@ -348,2 +348,3 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
+ 		}
++		spec.ReviewHead = baseCommit
+ 	}

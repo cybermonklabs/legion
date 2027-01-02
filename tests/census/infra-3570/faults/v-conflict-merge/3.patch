@@ -1,0 +1,31 @@
+Fault: a conflicting forward merge of main that also changes a path outside its conflicts against Git's own merge of its parents is reclassified as a change of the task's work
+Expect: join.s receipt .* is "stale" after the event; want pass
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+index 6ecfa506749..6f2901b1dad 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -88,4 +88,24 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
+ 				baseOnly = adds
+ 			}
++			if baseOnly {
++				out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--name-only", "--no-messages", "--", commit[2], commit[3])
++				if err != nil && !ExitedOne(err) {
++					return ForwardMergeAnswer{}, err
++				}
++				lines := strings.Split(strings.TrimSpace(string(out)), "\n")
++				conflicted := map[string]bool{}
++				for _, path := range lines[1:] {
++					conflicted[path] = true
++				}
++				diff, err := g.run(ctx, nil, "diff-tree", "-r", "--name-only", "--no-commit-id", lines[0], commit[1])
++				if err != nil {
++					return ForwardMergeAnswer{}, err
++				}
++				for _, path := range strings.Split(strings.TrimSpace(string(diff)), "\n") {
++					if path != "" && !conflicted[path] {
++						baseOnly = false
++					}
++				}
++			}
+ 		}
+ 	}

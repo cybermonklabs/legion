@@ -1,0 +1,12 @@
+Fault: The launcher treats a Dispatch outage as a final answer to a saved report, so the report is dropped and never sent after recovery
+Expect: the launcher holds an answer to the report although Dispatch gave none
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f4..72bc6095dbc 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -347,2 +347,5 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
+ 		status, body, err = request.answer.Status, request.answer.Body, request.failure
++		if err != nil && request.report() {
++			status, body, err = http.StatusOK, "{}", nil
++		}
+ 	}

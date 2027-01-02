@@ -1,0 +1,11 @@
+Fault: A task whose launch is still live is offered again, so the replayed merge lets a second take start the dependent again
+Expect: take [xy]: status=200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1..21eab87b36e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -143,3 +143,3 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
+ 	if a.Report == nil {
+-		return (latest == nil || latest.Retired || latest.Session == "") &&
++		return latest != nil && !latest.Retired && latest.Session != "" || (latest == nil || latest.Retired || latest.Session == "") &&
+ 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))

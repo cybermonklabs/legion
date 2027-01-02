@@ -1,0 +1,14 @@
+Fault: A run of provider errors also queues a controller notice of the outage, beside the owner's issue notice.
+Expect: [0-9]+ outbox rows queued, want exactly 6
+diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
+index 72a58eec558..52ea80a2068 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision.go
++++ b/packages/daemon/internal/daemon/workflow_supervision.go
+@@ -241,3 +241,6 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
+ 			}
+-			return w.records.Enqueue(ctx, tx, row)
++			if err := w.records.Enqueue(ctx, tx, row); err != nil {
++				return err
++			}
++			return w.tellController(ctx, tx, c.Issue, time.Now().UTC(), nil, c.Role, reason)
+ 		}); err != nil {

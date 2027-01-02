@@ -1,0 +1,2 @@
+4 mutant: the reopen carries a fresh copy of the finished plan into the next change; the test's failing assertion is the one that finds a plan at the new generation before the requested work is planned.
+6 mutant: shown with TestAVerifiedCloseRefusesACheckWithNoStandingPass (a treatment row of this check), not with the listed daemon test TestACloseRefusedWhileTheLastCheckPassesIsAskedAgain, whose scripted Dispatch decides every close and so cannot see Dispatch close on the merge and CI notice alone.

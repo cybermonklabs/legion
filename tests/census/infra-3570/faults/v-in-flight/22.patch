@@ -1,0 +1,15 @@
+Fault: the converted plan's text-only edit is refused because its imported implementation has no attester (the missing-attester refusal restored for the text-only edit)
+Expect: prose edit selected: status=400 .*no task checks build\. Add a task whose attests names build
+diff --git a/packages/envoy/internal/dispatch/api/issues/plan_document.go b/packages/envoy/internal/dispatch/api/issues/plan_document.go
+index 0b4684ba1e44..4e44a287937f 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plan_document.go
++++ b/packages/envoy/internal/dispatch/api/issues/plan_document.go
+@@ -176,2 +176,8 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx
+ 	tasks, err := s.importedPlanText(ctx, tx, issue, held, document, imported)
++	if err == nil {
++		if err := workflowstore.ValidateArchitectPlanAttestations(nil, &workflowstore.Plan{Issue: issue, Group: held.Group, Tasks: tasks}, nil, nil); err != nil {
++			core.WriteError(w, r, apicode.PlanInput, err.Error())
++			return
++		}
++	}
+ 	if err != nil {

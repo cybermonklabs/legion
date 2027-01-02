@@ -1,0 +1,12 @@
+Fault: the workflow engine enqueues no releasing end_session for the claims of an issue a Backlog stop took, so the original agent keeps its launch after the stop is applied
+Expect: after the backlog.s end is working on .ses-LEGION-[0-9]+. with process &\{Runtime:
+diff --git a/packages/daemon/internal/workflow/engine_workers.go b/packages/daemon/internal/workflow/engine_workers.go
+index f37132b713a..a27f1d0969c 100644
+--- a/packages/daemon/internal/workflow/engine_workers.go
++++ b/packages/daemon/internal/workflow/engine_workers.go
+@@ -19,2 +19,5 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue,
+ func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, request record.SuperviseRequest, fenceStarts bool, except ...claim.Token) error {
++	if request.Op == "end_session" && request.Release {
++		return nil
++	}
+ 	targets, err := e.claimTargets(ctx, tx, issue, except...)

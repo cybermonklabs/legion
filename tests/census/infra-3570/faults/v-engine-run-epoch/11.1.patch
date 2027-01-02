@@ -1,0 +1,11 @@
+Fault: a generation whose agent still runs counts as drained, so its replacement may start before the original agent exits
+Expect: generation .+ runs, and counts as drained
+diff --git a/packages/daemon/internal/launcherconn/launchers.go b/packages/daemon/internal/launcherconn/launchers.go
+index 374b9de73982..e255ea45a350 100644
+--- a/packages/daemon/internal/launcherconn/launchers.go
++++ b/packages/daemon/internal/launcherconn/launchers.go
+@@ -328,3 +328,3 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
+ 	for _, child := range []*shimwire.LauncherChild{session.state.Child, state.Child} {
+-		if child != nil && child.Generation <= generation {
++		if child != nil && child.Generation < generation {
+ 			return false

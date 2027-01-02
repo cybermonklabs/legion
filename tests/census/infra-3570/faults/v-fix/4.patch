@@ -1,0 +1,12 @@
+Fault: a second applicable CI failure of the round does not join the active fix that another check's failure started
+Expect: CI failures did not share one active join fix
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+index 1b275a4..26a6dc8 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+@@ -145,2 +145,5 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
+ 	fix, round := w.ciRepairRound(slot, source)
++	if f := w.Attempt(fix); f != nil && f.FixCheck != check.ID {
++		fix = ""
++	}
+ 	if fix == "" {

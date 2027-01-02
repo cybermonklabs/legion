@@ -1,0 +1,12 @@
+Fault: Copy the published recovery generation before reading whether admission is held
+Expect: no run of the recovery found its listing held with release waits to tell, want the hold.s clock started
+diff --git a/packages/daemon/internal/daemon/repositories.go b/packages/daemon/internal/daemon/repositories.go
+index c30e99436cf..0d3145d1621 100644
+--- a/packages/daemon/internal/daemon/repositories.go
++++ b/packages/daemon/internal/daemon/repositories.go
+@@ -916,4 +916,4 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
+ 	answered, told, dropped := w.settleRecovery(names, waits, marks)
++	w.reclaimRecoveryOrOweIt(ctx)
+ 	held := w.admission != nil && w.admission.Held()
+-	defer w.reclaimRecoveryOrOweIt(ctx)
+ 	heldBack := false

@@ -1,0 +1,11 @@
+Fault: A wait that a later turn of its agent ended still counts, so the launcher sends it again after its first answer was lost.
+Expect: Dispatch got the waits \[.*\], want [0-9a-f-]+ once
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f4..e3c332f4f22 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -111,4 +111,2 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
+ 		return "a later report or wait of its launch is saved"
+-	case wait.passed:
+-		return "the agent has worked in a later turn"
+ 	case wait.ownJob && !programRuns:

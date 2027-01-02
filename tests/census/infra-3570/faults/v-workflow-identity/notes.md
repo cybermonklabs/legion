@@ -1,0 +1,3 @@
+1 added: the first sentence of the negative control (restore the separate parent-proxy start path) is in no numbered list; the mutant makes the parent take the task bound to its child, so the runtime starts a second execution of the same work.
+3 mutant: the daemon's close request for the child, keyed also by the parent, is the second obligation for the same child check and delivery; the child's one pass answers both and no launch is added, and the count of distinct closes fails.
+twin: the patches live once under v-workflow-identity; v-workflow-identity-combined names the same patches with its own sha256.

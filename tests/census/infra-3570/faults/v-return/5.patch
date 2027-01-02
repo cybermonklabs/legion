@@ -1,0 +1,12 @@
+Fault: the return of an implementer is recorded without its failure round, so its return is not counted
+Expect: did not return only work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345e..71f65652947 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -318,3 +318,4 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
+ 	}
+-	if err := w.linkRound(ctx, tx, id, round.ID); err != nil {
++	if task.Role == "implementer" {
++	} else if err := w.linkRound(ctx, tx, id, round.ID); err != nil {
+ 		return report.TaskGrant{}, err

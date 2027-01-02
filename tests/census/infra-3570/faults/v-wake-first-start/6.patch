@@ -1,0 +1,14 @@
+Fault: the worker's bound task is delivered while its launch still records no session, so work goes out before the session registers
+Expect: the ready worker was sent \d+ tasks and refused \d+ while its launch records the session "", want none before it records one
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa..482a2cb 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -700,5 +700,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 			}
+-			if owed || err != nil {
++			if err != nil {
+ 				return nil
+ 			}
++			_ = owed
+ 		}

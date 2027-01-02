@@ -1,0 +1,10 @@
+Fault: the provisioning of a task working copy hands back the issue directory in place of the assigned copy, so the two isolated tasks start in the substitute (shared issue) directory at its revision.
+Expect: native placement used shared directory .*want three distinct directories
+diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
+index f3af268c5b0..ccaf562e4f6 100644
+--- a/packages/daemon/internal/workspace/provision.go
++++ b/packages/daemon/internal/workspace/provision.go
+@@ -791,2 +791,3 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
+ 	}
++	task.Dir = issue.Dir
+ 	return task, nil

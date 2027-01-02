@@ -1,0 +1,27 @@
+Fault: the head's Dispatch no longer serves POST /api/v2/issues/{key}/handoffs, the listed report route (former handoff) an earlier client writes a task's report through; the going tool that named it loses it too
+Expect: previous build's CLI against the current build: dispatch handoff-write --issue \S+ --phase implement
+diff --git a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_handoffs+post.go b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_handoffs+post.go
+index 1944cc05f59a..47ba406df36b 100644
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_handoffs+post.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues_{key}_handoffs+post.go
+@@ -13,5 +13,5 @@ import (
+ )
+ 
+-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
++var _ = (func(s *core.Server) core.RouteRow {
+ 	return core.RouteRow{
+ 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.HandoffForbidden}, Versions: routing.OnlyV2,
+diff --git a/packages/envoy/internal/dispatch/goingtools/tools.go b/packages/envoy/internal/dispatch/goingtools/tools.go
+index 173d12f761a7..ee4024ed6909 100644
+--- a/packages/envoy/internal/dispatch/goingtools/tools.go
++++ b/packages/envoy/internal/dispatch/goingtools/tools.go
+@@ -320,9 +320,3 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
+ 		Members: map[string]Member{"repo": {To: "repos", List: true}},
+ 	}},
+-	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
+-	// phase argument is sent in the body with the handoff's text.
+-	"dispatch_handoff_write": {{
+-		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
+-		Path: map[string]string{"key": "issue"},
+-	}},
+ })

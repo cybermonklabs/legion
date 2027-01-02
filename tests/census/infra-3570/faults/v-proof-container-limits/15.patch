@@ -1,0 +1,21 @@
+Fault: Omit Mounts from the skew PostgreSQL create request.
+Expect: Docker records the mounts null, not
+diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
+--- a/packages/envoy/internal/skewpostgres/start.go
++++ b/packages/envoy/internal/skewpostgres/start.go
+@@ -11,7 +11,6 @@
+ 	"time"
+ 
+ 	"github.com/moby/moby/api/types/container"
+-	"github.com/moby/moby/api/types/mount"
+ )
+ 
+ const sessionLabel = "org.testcontainers.sessionId"
+@@ -53,7 +52,6 @@
+ 	host.NanoCPUs = 2e9
+ 	host.Memory = 2 << 30
+ 	host.ShmSize = 1 << 30
+-	host.Mounts = []mount.Mount{{Type: mount.TypeTmpfs, Target: "/var/lib/postgresql"}}
+ 	host.CgroupnsMode = container.CgroupnsModePrivate
+ }
+ 

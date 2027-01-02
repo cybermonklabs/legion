@@ -1,0 +1,11 @@
+Fault: check settlement skips a report whose stored decision is a pass, so a newer applicable failure at the same pull and revision never replaces the open pass
+Expect: holds decision "pass" at serial [0-9]+, want "fail" at serial [0-9]+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+index 1996c64cdac..82811c7478d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_checks.go
+@@ -321,3 +321,3 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
+ 		saved := w.byAttempt[a.ID].decision
+-		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) {
++		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) || saved == report.TaskPass {
+ 			continue

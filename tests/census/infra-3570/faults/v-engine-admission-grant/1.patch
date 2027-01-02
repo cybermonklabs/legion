@@ -1,0 +1,12 @@
+Fault: the admission commits a reserved grant that Dispatch refused because the issue changed after the read, as if the revision check had passed
+Expect: the returning member holds a slot = true, want false
+diff --git a/packages/daemon/internal/admit/slot_reservations.go b/packages/daemon/internal/admit/slot_reservations.go
+index b79278888e1..e48ab2c69dd 100644
+--- a/packages/daemon/internal/admit/slot_reservations.go
++++ b/packages/daemon/internal/admit/slot_reservations.go
+@@ -36,2 +36,5 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
+ 		}
++		if revision == 0 {
++			revision = reservation.Revision
++		}
+ 		checked[reservation.ID] = revision

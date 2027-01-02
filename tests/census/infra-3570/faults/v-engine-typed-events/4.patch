@@ -1,0 +1,11 @@
+Fault: a Dispatch admission read that failed leaves eligibility unknown, and the daemon counts the unknown answer as eligible and starts the issue
+Expect: Dispatch does not answer: slots are held by \[.*LEGION-900.*\], want \[LEGION-902\]
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84e..1d739559a14 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2802,3 +2802,3 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
+ 				case read.err != nil:
+-					current = dispatch.WorkflowAdmission{}
++					current = dispatch.WorkflowAdmission{Eligible: true}
+ 					if !dispatch.Missing(read.err) {

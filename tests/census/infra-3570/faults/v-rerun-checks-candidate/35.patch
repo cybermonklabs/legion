@@ -1,0 +1,11 @@
+Fault: A default check of an opening or imported pull request gets the pull as its subject only when the plan has a producer, so without a producer report the checker has no commit to check.
+Expect: launch placement = #0 at "" \(<nil>\), want acme/widgets#41 at "[0-9a-f]{40}"
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..bb0c96b569d 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1622,3 +1622,3 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
+ 	}
+-	if slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
++	if !slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
+ 		return report.IsProducerTask(task.Role, task.Type, task.Attests)

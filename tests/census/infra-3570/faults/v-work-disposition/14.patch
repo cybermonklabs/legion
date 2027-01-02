@@ -1,0 +1,40 @@
+Fault: Close the verified obsolete pull automatically when the selected plan removes its task.
+Expect: changed the pull request instead of leaving it to its owner: .*1 pull writes
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..c0ec61328d6 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -468,3 +468,3 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 	if err == nil && len(reasons) != 0 && len(set) != 0 {
+-		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
++		cancelledWorkers, obsoletePulls, err = s.readPlanCancellationNotices(ctx, tx, key, previous, reasons)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
+index 1a0b9a51eaf..2a54f2e3ebf 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_dependent_notices.go
+@@ -19,3 +19,3 @@ import (
+ // Read the slot's launch before the plan sync removes its current attempt.
+-func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []legionkit.TaskNoticeMessage, err error) {
++func (s *Server) readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []legionkit.TaskNoticeMessage, err error) {
+ 	keys := make([]string, 0, len(reasons))
+@@ -53,3 +53,3 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
+ 	}
+-	architect, err = cancelledTaskPullNotices(ctx, tx, issue, keys, reasons)
++	architect, err = s.cancelledTaskPullNotices(ctx, tx, issue, keys, reasons)
+ 	return workers, architect, err
+@@ -59,3 +59,3 @@ func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, p
+ // owner closes them; cancellation only sends a notice to the current architect.
+-func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]legionkit.TaskNoticeMessage, error) {
++func (s *Server) cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]legionkit.TaskNoticeMessage, error) {
+ 	type originalPull struct {
+@@ -95,2 +95,9 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
+ 		seen[pull] = true
++		if client := s.Deps.GitHub; client != nil {
++			if owner, repo, ok := strings.Cut(pull.Repository, "/"); ok {
++				if token, err := client.RepositoryToken(ctx, owner, repo); err == nil {
++					_ = client.ClosePullRequest(ctx, token, owner, repo, pull.Number)
++				}
++			}
++		}
+ 		notices = append(notices, legionkit.TaskNoticeMessage{Body: fmt.Sprintf(

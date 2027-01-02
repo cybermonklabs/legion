@@ -1,0 +1,14 @@
+Fault: the daemon takes and starts a ready successor task only while the issue's architect has a live process, so a worker report does not advance the plan while the architect is stopped
+Expect: gave up waiting for the tester of the ready task c to start
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..33f2faba21f 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -72,2 +72,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
+ 	if !legacyProductionTask(slot.Key) && (pending || slot.Ready) {
++		if architect, err := claim.NewToken(w.projectID, snapshot.Issue, claim.RoleArchitect); err != nil {
++			return err
++		} else if held, _, err := w.bootStore.ReadClaim(ctx, architect); err != nil || held.Locator == nil {
++			return err
++		}
+ 		if pending && slot.Ready && saved.ReadinessRevision < slot.ReadinessRevision {

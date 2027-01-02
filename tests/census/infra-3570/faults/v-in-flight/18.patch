@@ -1,0 +1,10 @@
+Fault: an archived worker start derived from the imported run goes ahead while the original report still has no Dispatch receipt
+Expect: while the retained report is unacknowledged: mapped worker exists
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..39a60b5b6d0 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4098,3 +4098,2 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
+ 				and (i.receipt->>'plan_id' = i.payload->'plan'->>'id') is true
+-				and not exists (select from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null)
+ 				and 1 = (

@@ -1,0 +1,11 @@
+Fault: an input that merges separately never lets its consumer start, so the twin that needs m gets no run after m's protected delivery
+Expect: readiness after m's protected merge = .*, want [xy] ready
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..8ab951cfcaf 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -626,3 +626,3 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
+-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
++		if w.needsTaskDelivery(task, *p) {
+ 			return false

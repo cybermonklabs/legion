@@ -1,0 +1,12 @@
+Fault: The owner's task is no longer the architect's: an owner-alone issue is launched through the default implementer.
+Expect: owner-alone launched a different implementer
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..c67f2eb906e2 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -605,5 +605,2 @@ func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.Work
+ func taskAgentIdentity(key string) string {
+-	if key == "owner" {
+-		return string(claim.RoleArchitect)
+-	}
+ 	return key

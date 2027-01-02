@@ -1,0 +1,12 @@
+Fault: A removal of the root's legion label queues no shutdown for the agents on the root's open descendants.
+Expect: the removal of the legion label of LEGION-1 ended .*, want what its move to the backlog ended
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..1f5a27e232c 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -924,2 +924,5 @@ func (e *Engine) stopMembers(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 		}
++		if status == labelRemovedLeave {
++			continue
++		}
+ 		if err := e.superviseIssueClaims(ctx, tx, member, request, true, spared[member.Key]...); err != nil {

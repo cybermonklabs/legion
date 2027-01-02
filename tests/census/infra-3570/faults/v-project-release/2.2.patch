@@ -1,0 +1,12 @@
+Fault: The project release restores the read of each pod's workspace through the pod's launcher alone (no shim read), and the pods are still deleted.
+Expect: the release read a workspace 0 times through a role's shim \(claims \[\]\) and .+ times through a pod's launcher \(issues \[.+\]\), want no read
+diff --git a/packages/daemon/internal/daemon/projectrelease_inventory.go b/packages/daemon/internal/daemon/projectrelease_inventory.go
+index ecd1fcbb5b50..38a6c19d3c9b 100644
+--- a/packages/daemon/internal/daemon/projectrelease_inventory.go
++++ b/packages/daemon/internal/daemon/projectrelease_inventory.go
+@@ -41,2 +41,5 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
+ 		pods = append(pods, &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue]})
++		if launcher, ok := r.pods.(runtime.PodWorkspaceReader); ok {
++			_, _ = launcher.PodWorkspaceWork(r.ctx, s.Issue, nil)
++		}
+ 	}

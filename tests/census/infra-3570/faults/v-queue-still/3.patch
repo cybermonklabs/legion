@@ -1,0 +1,20 @@
+Fault: On each read of a queued pull request that cannot merge, the daemon takes the stale entry out of the merge queue and enters it again through its GitHub client
+Expect: the GitHub stand-in recorded \[POST /graphql.*\], want no request of Legion's at all: no queue entry is taken out or entered again
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..99612fb0fd38 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -17,2 +17,3 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
++	"github.com/sjawhar/legion/daemon/internal/githubrest"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+@@ -56,2 +57,9 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
+ func (w *workflowRuntime) endTaskWaits(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (dispatch.WorkflowSnapshot, error) {
++	for _, pull := range snapshot.PullRequests {
++		if pull.GitHubReadiness != nil && pull.GitHubReadiness.State == "NO" {
++			queue := githubrest.Client{API: githubrest.GraphQLEndpoint(w.githubAPI)}
++			_ = queue.GraphQL(ctx, "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }", map[string]any{"id": pull.Number}, &struct{}{})
++			_ = queue.GraphQL(ctx, "mutation($id: ID!) { enqueuePullRequest(input: {pullRequestId: $id}) { clientMutationId } }", map[string]any{"id": pull.Number}, &struct{}{})
++		}
++	}
+ 	client, ok := w.dispatch.(dispatch.TaskWaitClient)

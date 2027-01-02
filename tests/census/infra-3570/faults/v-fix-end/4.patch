@@ -1,0 +1,14 @@
+Fault: the daemon drops the CI failure notice whose recipient is the delivering tester, so C's tester hears nothing.
+Expect: the failure told \[\], want only the tester told
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..852ccc16f75 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4117,4 +4117,7 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
+ 		return err
+ 	}
++	if role == claim.RoleTester {
++		return nil
++	}
+ 	queued := false
+ 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -1,0 +1,13 @@
+Fault: The stop of P discards the pending shutdown of P's cancelled child, so the launcher never ends that child's original agent
+Expect: after the cancelled child's held shutdown was released: the launcher ended LEGION-563's original agent 0 times and it is alive=true, want it ended once
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d8..a468a260f40 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -1265,2 +1265,6 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
+ 	}
++	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'supervise' and payload->>'op' <> 'start' and attempts = 0
++		and issue in (select key from issues where parent = $1 and status = 'done')`, in.Issue); err != nil {
++		return nil, nil, err
++	}
+ 	if in.By == in.Issue && in.BySeq > 0 {

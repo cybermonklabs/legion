@@ -1,0 +1,12 @@
+Fault: the tester wait notice pass finds the report owed a notice but never writes it, so the architect gets no notice at ten minutes
+Expect: two processes' passes at ten minutes sent 0 notices, want one
+diff --git a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+index e9f43290095..46882c4e680 100644
+--- a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
++++ b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+@@ -143,5 +143,2 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
+ 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+-			if len(receipts) > 0 {
+-				told, events, err = s.appendTesterWaitNotices(ctx, tx, issue, receipts)
+-			}
+ 			return err

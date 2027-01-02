@@ -1,0 +1,11 @@
+Fault: a worker that needs a merge task no longer waits for its protected delivery, so it starts on the merge task's reported revision
+Expect: after the merge task's report: [cf], which names the merge task, is not waiting
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..1f84d96e869c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -538,3 +538,3 @@ type taskWait struct {
+ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
++	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input) && false
+ }

@@ -1,0 +1,12 @@
+Fault: After the pod of the update round is replaced, the new process is never sent the unfinished task of its next launch, so the replacement loses the task.
+Expect: gave up waiting for implementer: the task of launch 2 to be acknowledged
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa6ea03..036d718ed0a3 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -687,2 +687,5 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 	if p.TaskLaunch != nil {
++		if p.TaskLaunch.Launch > 1 {
++			return nil
++		}
+ 		if _, awaiting := m.timers[TimerTurn]; awaiting {

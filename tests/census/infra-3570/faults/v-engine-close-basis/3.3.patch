@@ -1,0 +1,11 @@
+Fault: verified close skips the hold of an open ask, so an issue with an unanswered request closes
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..516c5bfc005 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -271,3 +271,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
+-	if len(asks) > 0 {
++	if len(asks) < 0 {
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseAskOpen, keys: asks,

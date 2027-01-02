@@ -1,0 +1,11 @@
+Fault: the notice pass ignores the stored decision, so a tester report decided before ten minutes still gets the wait notice
+Expect: the pass 10m0s after the receipt sent [1-9][0-9]* notices, want none
+diff --git a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+index e9f43290095..97b04e1ad09 100644
+--- a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
++++ b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+@@ -55,3 +55,3 @@ const testerWaitsOwed = `
+ 	join workflow_run_launches l on l.issue_key = r.issue_key and l.run_id = r.run_id and l.launch = r.launch
+-	where r.task_decision = 'waiting' and r.state in ('accepted', 'applied') and r.received_at <= $1
++	where r.state in ('accepted', 'applied') and r.received_at <= $1
+ 		and i.closed_at is null

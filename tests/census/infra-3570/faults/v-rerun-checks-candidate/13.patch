@@ -1,0 +1,11 @@
+Fault: Dispatch takes a changed report for the same launch as a replay of the original instead of refusing it.
+Expect: refuse the daemon forwarding different facts for the same launch: status=200 body=
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..0f5f3c10a2cf 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -565,3 +565,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	if err == nil {
+-		if !input.Facts.SameAs(receipt.Facts) {
++		if false && !input.Facts.SameAs(receipt.Facts) {
+ 			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportConflict, "this submission already holds different report facts"))

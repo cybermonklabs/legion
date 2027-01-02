@@ -1,0 +1,20 @@
+Fault: Dispatch no longer compares the worker's process key on a new report write (the key gate and the write path pass a launch without its key), while a replay's own check still compares it.
+Expect: status=200 body=\{"id":.*"status":"accepted","summary":"Task A corrected"
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..53a714d63460 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -422,3 +422,5 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
+ 	}
+-	if _, err := reportSubmitter(r, writer, project, input, launch); err != nil {
++	unkeyed := launch
++	unkeyed.WorkerKey = nil
++	if _, err := reportSubmitter(r, writer, project, input, unkeyed); err != nil {
+ 		return err
+@@ -518,3 +520,5 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
+-	author, err := reportSubmitter(r, write.writer, project, input, launch)
++	unkeyed := launch
++	unkeyed.WorkerKey = nil
++	author, err := reportSubmitter(r, write.writer, project, input, unkeyed)
+ 	if err != nil {

@@ -1,0 +1,16 @@
+Fault: Refuse the authorized cancellation before it commits: the plan write refuses every cancellation that names a removed task with a reason, so the named reviewer is never cancelled.
+Expect: cancel the named reviewer: status=400 body=.*"code":"PLAN_INPUT"
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 20f47b7e5dc1..e2ad9219e0bd 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -904,6 +904,9 @@ func refusePlanDefectsAndCancellations(
+ 		case repeated:
+ 			return nil, core.Errorf(apicode.PlanInput, "cancellations name task %s twice", cancellation.Task)
+ 		}
++		if cancellation.Task != "" {
++			return nil, core.Errorf(apicode.PlanInput, "the cancellation of task %s is refused", cancellation.Task)
++		}
+ 		reasons[cancellation.Task] = cancellation.Reason
+ 	}
+ 	if len(tasks) == 0 {

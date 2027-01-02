@@ -1,0 +1,32 @@
+Fault: Merge-wait and dependency-graph cycles are checked only on generation 1, so a cyclic later version is selected
+Expect: refuse the plan whose check waits for its own delivery: status=200
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..becca9d7f386 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -645,3 +645,3 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
+ 	}
+-	if write.taskForm && write.trees != nil {
++	if write.taskForm && write.trees != nil && write.written.Generation <= 1 {
+ 		if err := issuekit.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/plans.go b/packages/envoy/internal/dispatch/workflowstore/plans.go
+index eeec0c1c6c17..936a49f7465b 100755
+--- a/packages/envoy/internal/dispatch/workflowstore/plans.go
++++ b/packages/envoy/internal/dispatch/workflowstore/plans.go
+@@ -207,2 +207,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
+ 		}
++		if write.Generation == nil || *write.Generation <= 1 {
++			if err := validateTaskMergeWaits(write.Issue, write.Tasks); err != nil {
++				return "", nil, err
++			}
++		}
+ 		if write.Group != "" {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..b7a16e0240a5 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -293,3 +293,3 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
+ 	}
+-	return validateTaskMergeWaits(issue, tasks)
++	return nil
+ }

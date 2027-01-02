@@ -1,0 +1,10 @@
+Fault: Dispatch answers an accepted report without the reporting session, so the authored report trace no longer names the process that wrote it
+Expect: worker.s report did not keep the observed attempt, launch, session and submitted facts: .*Session: HandoffID
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b70..11f91111a18c 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -737,2 +737,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	write.events = events
++	receipt.Session = ""
+ 	return receipt, nil

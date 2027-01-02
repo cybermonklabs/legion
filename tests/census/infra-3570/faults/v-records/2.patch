@@ -1,0 +1,15 @@
+Fault: The daemon's retro report path requires a rating again (PLAN_RATING_REQUIRED), so a retro that omits its rating is refused.
+Expect: handoff = 400: \{"code":"PLAN_RATING_REQUIRED"
+diff --git a/packages/daemon/internal/api/handoff.go b/packages/daemon/internal/api/handoff.go
+index cefb22cc6f26..6c6cb72212f8 100644
+--- a/packages/daemon/internal/api/handoff.go
++++ b/packages/daemon/internal/api/handoff.go
+@@ -650,4 +650,8 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
+ 		return
+ 	}
++	if rating == nil {
++		s.writeFailure(w, r, http.StatusBadRequest, "PLAN_RATING_REQUIRED", what+" gives no planRating and planReason, and a retro rates the plan; nothing was recorded")
++		return
++	}
+ 	if req.Report != "" {
+ 		s.writeFailure(w, r, http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED", fmt.Sprintf(

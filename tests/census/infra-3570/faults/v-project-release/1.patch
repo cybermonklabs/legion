@@ -1,0 +1,30 @@
+Fault: The project release and its dry run take the old path again and read each pod's workspace, through the role's shim where a role runs and through the pod's launcher elsewhere.
+Expect: the release read a workspace .+ times through a role's shim \(claims \[.+\]\) and .+ times through a pod's launcher \(issues \[.+\]\), want no read
+diff --git a/packages/daemon/internal/daemon/projectrelease_inventory.go b/packages/daemon/internal/daemon/projectrelease_inventory.go
+index ecd1fcbb5b5..477ec1a6963 100644
+--- a/packages/daemon/internal/daemon/projectrelease_inventory.go
++++ b/packages/daemon/internal/daemon/projectrelease_inventory.go
+@@ -3,2 +3,3 @@ package daemon
+ import (
++	"context"
+ 	"slices"
+@@ -7,2 +8,3 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/api"
++	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -41,2 +43,15 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
+ 		pods = append(pods, &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue]})
++		shim, direct := r.pods.(interface {
++			ReadUnpushed(context.Context, runtime.UnpushedRead, claim.Token) (runtime.UnpushedWork, error)
++		})
++		read := false
++		for _, v := range runningClaims(r.issueViews(s.Issue)) {
++			if direct && v.Role != claim.RoleReviewer {
++				_, _ = shim.ReadUnpushed(r.ctx, runtime.UnpushedRead{Issue: s.Issue}, v.Token)
++				read = true
++			}
++		}
++		if launcher, ok := r.pods.(runtime.PodWorkspaceReader); ok && !read {
++			_, _ = launcher.PodWorkspaceWork(r.ctx, s.Issue, nil)
++		}
+ 	}

@@ -1,0 +1,25 @@
+Fault: a bulk unlink_children write detaches Legion children without the per-child status-write authorization, so an architect, worker or other project controller detaches work
+Expect: ; want 403 STATUS_WRITE_NOT_PERMITTED naming "only a person or the project.s controller"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+index 14babb1342d3..be8a72a5d481 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+@@ -60,5 +60,5 @@ func (s *Server) PatchStatusRights(
+ 	if call.Close.NeedsManagingParent() {
+ 		authority.marked = true
+-	} else {
++	} else if call.Step == nil || call.Step.Moved == nil || call.Fields.Status != nil {
+ 		var err error
+ 		if authority, err = s.AuthorizeManagementWrite(ctx, q, call.Writer, plan.Steps[0], provenSessions, labelsAfter, true); err != nil {
+diff --git a/packages/envoy/internal/dispatch/api/issues/status_change.go b/packages/envoy/internal/dispatch/api/issues/status_change.go
+index a7f621c616d4..2fbc35af27ab 100644
+--- a/packages/envoy/internal/dispatch/api/issues/status_change.go
++++ b/packages/envoy/internal/dispatch/api/issues/status_change.go
+@@ -231,4 +231,7 @@ func (s *Server) JudgeStatusChangePlan(
+ ) (StatusChangePlan, error) {
+ 	for _, step := range steps {
++		if step.Option == core.OptionUnlinkChildren {
++			continue
++		}
+ 		if _, err := issuekit.Of(s.Server).AuthorizeManagementWrite(ctx, q, writer, step.IssueWriteStep, step.ProvenSessions, nil, false); err != nil {
+ 			return StatusChangePlan{}, err

@@ -1,0 +1,14 @@
+Fault: Dispatch discards a valid review represented as a person with no kind key
+Expect: selected task take with a person with no kind key = HTTP 409, want HTTP 200
+diff --git a/packages/envoy/internal/dispatch/docs/approval_review.go b/packages/envoy/internal/dispatch/docs/approval_review.go
+--- a/packages/envoy/internal/dispatch/docs/approval_review.go
++++ b/packages/envoy/internal/dispatch/docs/approval_review.go
+@@ -52,7 +52,7 @@
+ 
+ const designPersonReviewSQL = `(
+ 	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+-		and state in ('approved', 'changes_requested'))`
++		and state in ('approved', 'changes_requested') and not (actor->>'id' = 'alice' and carries_version is null))`
+ 
+ // StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
+ func StandingDesignVersionSQL(artifactID string) string {

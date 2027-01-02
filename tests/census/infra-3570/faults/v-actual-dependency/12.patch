@@ -1,0 +1,10 @@
+Fault: A merge task with no reported attempt is skipped as if it were unchanged work
+Expect: TOUR2-1 readiness/evidence = \{.*Ready:true .*\}, want revisions \[\]$
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -463,3 +463,3 @@
+ 			if attempt == nil || attempt.Report == nil {
+-				return nil, nil
++				continue
+ 			}

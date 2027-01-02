@@ -1,0 +1,18 @@
+Fault: Binding a task to a child that already exists needs the issue-create scope, so the architect that holds neither scope cannot bind it
+Expect: the same architect binds the existing child: status=403
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..e8895b17e632 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -416,2 +416,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 		}
++		for _, task := range tasks {
++			if task.ChildIssue == "" {
++				continue
++			}
++			if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, writer, project, false, false, false); err != nil {
++				s.WriteHandlerError(w, r, err)
++				return
++			}
++		}
+ 		if previous.TaskForm() {

@@ -1,0 +1,13 @@
+Fault: at boot the daemon adopts the original process of an issued start but binds it to another generation than the one its launch recorded
+Expect: read recovered process = \{Token:[^ ]+ .*Role:tester Generation:2 .*\}, found true, <nil>, want original incarnation [^ ]+ and generation 1
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852c..c8f94998d69a 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1226,5 +1226,5 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
+ 		m.claim.WorkingRepository = &repo
+ 	}
+-	m.claim.Locator, m.claim.State = &loc, StateLaunching
++	m.claim.Locator, m.claim.State, m.claim.Generation = &loc, StateLaunching, m.claim.Generation+1
+ 	m.claim.BootRelaunchOwed = false
+ 	if TaskProcessAdoption(ctx) != nil {

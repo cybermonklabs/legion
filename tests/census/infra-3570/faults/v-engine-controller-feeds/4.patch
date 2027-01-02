@@ -1,0 +1,14 @@
+Fault: a controller feed whose role has no live holder is skipped (dropped) instead of waiting unpublished in Dispatch for the next holder
+Expect: write recipient = role legion-tt-controller \(skipped\) at "", want role legion-tt-controller \(pending\) at ""
+diff --git a/packages/envoy/internal/dispatch/outbox/role.go b/packages/envoy/internal/dispatch/outbox/role.go
+index cc1addff3a0d..0e3c3a847e51 100644
+--- a/packages/envoy/internal/dispatch/outbox/role.go
++++ b/packages/envoy/internal/dispatch/outbox/role.go
+@@ -125,6 +125,5 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
+ 	if event.event.Type == model.ControllerFeedEventType && forward.keptFor != "" {
+ 		forward.keptFor = ""
+-		forward.heldState = heldControllerVacant
+-		forward.err = errControllerVacant
++		forward.skip = "the role has no claim"
+ 	}
+ 	if deps.atService() {

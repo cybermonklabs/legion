@@ -1,0 +1,14 @@
+Fault: when a confirmation cannot reach Dispatch, the daemon cuts off the turns of the issue's agents in a turn (the writer is interrupted during the outage)
+Expect: during the outage: the (writer is .*want the same process of generation [0-9]+ in the same turn|runtime was asked for [1-9][0-9]* stops)
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aacee..562cf406ec8e 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -563,2 +563,7 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
+ 	if err != nil {
++		for _, m := range s.w.outbox.supervisor.supervised() {
++			if c := m.View().Claim; c.Issue == s.issue && c.State == supervise.StateWorking {
++				_ = m.Handle(ctx, supervise.RequestEnd{Claim: c.Token, Reason: "Dispatch cannot be reached", CutsTurn: true})
++			}
++		}
+ 		return true, s.w.launchRefused(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, err)

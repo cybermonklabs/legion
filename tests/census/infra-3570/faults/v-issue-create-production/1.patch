@@ -1,0 +1,11 @@
+Fault: A Dispatch build from before the issue-create scope: the create routes refuse no credential, so the probe's architect create answers 201 instead of 403 ISSUE_CREATE_SCOPE_REQUIRED
+Expect: want 403 ISSUE_CREATE_SCOPE_REQUIRED
+diff --git a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+index 63e42a9e9cc8..2aede1c75d60 100644
+--- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+@@ -17,3 +17,3 @@ func IssueCreateScopeRefusal(message string) *apicode.Refused {
+ func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
+-	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
++	return false
+ }

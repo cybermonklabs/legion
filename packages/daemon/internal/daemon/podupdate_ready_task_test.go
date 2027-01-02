@@ -122,7 +122,6 @@ func (r *podUpdateTaskRig) latest() store.SavedTaskLaunch {
 func (r *podUpdateTaskRig) boundAndGiven(number uint64) *supervise.Delivery {
 	r.t.Helper()
 	worker := claim.RoleImplementer
-	r.snapshot.Attempts[0].Launches = append(r.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
 	r.reconcile(fmt.Sprintf("bind launch %d to its ready process", number))
 	given := r.awaitClaim(worker, fmt.Sprintf("the task of launch %d to be acknowledged", number), func(c supervise.Claim) bool {
 		return c.Pending != nil && !c.Pending.DeliveredAt.IsZero()
@@ -174,6 +173,7 @@ func aWorkerWithItsLaunchedTask(t *testing.T) (*podUpdateTaskRig, string) {
 	}
 	t.Cleanup(unpin)
 	rig.registerInto(worker, podUpdatePod)
+	launched.snapshot.Attempts[0].Launches = append(launched.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 1, Placement: &client.placement})
 	return launched, launched.boundAndGiven(1).Task
 }
 
@@ -278,12 +278,23 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	}
 	rig.reconcile("retire the replaced process's launch and start the next")
 	second := rig.latest()
-	if second.Launch != 2 || second.Claim != token || second.BindingID == first.BindingID || second.ProcessGeneration <= first.ProcessGeneration ||
-		len(rig.rt.CallsOf("Resume")) != 1 || !slices.Equal(rig.client.retired, []uint64{1}) {
+	if second.Launch != 2 || second.Claim != token || second.BindingID == "" || second.BindingID == first.BindingID ||
+		second.ProcessGeneration <= first.ProcessGeneration || len(rig.rt.CallsOf("Resume")) != 1 || !slices.Equal(rig.client.retired, []uint64{1}) {
 		t.Fatalf("after the replacement the launch is %+v, with %d resumed processes and the retired launches %v; want launch 2 with one new process and launch 1 retired",
 			second, len(rig.rt.CallsOf("Resume")), rig.client.retired)
 	}
-	rig.registerInto(worker, podUpdateReplacementPod)
+	rig.helloAndRegister(worker)
+	rig.snapshot.Attempts[0].Launches[0].Retired = true
+	rig.snapshot.Attempts[0].Launches = append(rig.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &rig.client.placement})
+	rig.reconcile("read the recorded replacement before it is ready")
+	rig.settle(worker)
+	if pending := rig.claimOf(worker).Pending; pending != nil && (pending.TaskLaunch != nil || pending.ID == second.BindingID) {
+		t.Fatalf("the replacement holds task %+v before it is ready", pending)
+	}
+	if sent := rig.workers[worker].Prompts(); len(sent) != 0 {
+		t.Fatalf("the replacement received %+v before it is ready", sent)
+	}
+	rig.readyInPod(worker, podUpdateReplacementPod)
 	conn := rig.workers[worker]
 	if notice := rig.claimOf(worker).Pending; notice != nil && notice.Relaunch() && notice.TaskLaunch == nil {
 		testwait.Eventually(t, "the new process to be sent the notice of its relaunch", func() bool { return len(conn.Prompts()) == 1 })
@@ -292,7 +303,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
 		rig.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
 	}
-	rig.snapshot.Attempts[0].Launches[0].Retired = true
 	rig.boundAndGiven(2)
 	work, _, marked := strings.Cut(task, "\n\nTask report identity: ")
 	if !marked {

@@ -1,0 +1,14 @@
+Fault: Remove the composed-cycle check: a plan selection no longer refuses a dependency cycle through other issues' plans
+Expect: wanted plan refusal naming "cycle", got 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5a..bdc71c60db1a 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -645,7 +645,2 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
+ 	}
+-	if write.taskForm && write.trees != nil {
+-		if err := issuekit.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
+-			return nil, nil, err
+-		}
+-	}
+ 	selected, err := workflowstore.NewestPlan(ctx, tx, write.issue)

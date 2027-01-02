@@ -1,0 +1,11 @@
+Fault: Dispatch drops the check that the reporting team still holds the attempt, so a stale report from a team that lost custody is accepted as the current attempt's result
+Expect: status=200 body=.*"status":"accepted"
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..f2f74c0b2a46 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -192,3 +192,3 @@ func requireTaskReportTeam(ctx context.Context, tx pgx.Tx, workflow *workflowsto
+ 	}
+-	return legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt)
++	return nil
+ }

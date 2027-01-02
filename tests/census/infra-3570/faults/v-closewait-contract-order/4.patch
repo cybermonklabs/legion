@@ -1,0 +1,14 @@
+Fault: the served close wait of an issue loses its inFlight heads once the older close-wait fields are removed: the code that carries wait.InFlight for a caller at or above the removal entry is gone
+Expect: the body lacks `issues\.\*\.closeWait\.inFlight` and the contract describes it
+diff --git a/packages/daemon/internal/api/state.go b/packages/daemon/internal/api/state.go
+--- a/packages/daemon/internal/api/state.go
++++ b/packages/daemon/internal/api/state.go
+@@ -714,8 +714,2 @@ func (i Issue) MarshalJSON() ([]byte, error) {
+ 		}
+-		if i.CloseWait != nil && len(i.CloseWait.InFlight) > 0 {
+-			return json.Marshal(struct {
+-				wire
+-				CloseWait closeWaitInFlight `json:"closeWait"`
+-			}{wire: out, CloseWait: closeWaitInFlight{InFlight: i.CloseWait.InFlight}})
+-		}
+ 	}

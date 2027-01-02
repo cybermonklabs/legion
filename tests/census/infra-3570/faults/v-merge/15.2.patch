@@ -1,0 +1,13 @@
+Fault: whole-issue admission (the SQL function issue_blocker_deliveries) no longer takes a merging task's unchanged pass (no commit, no pull request) as delivered, so the issue blocked by that result waits for a protected write that never comes
+Expect: admission = \{Eligible:false .*\} after source revisions \[.+\], want eligible=true
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
+index e1117fb9837..c6555930a6a 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
+@@ -38,5 +38,5 @@ begin
+              select from workflow_task_attempts attempt
+               where attempt.issue_key = slot.issue_key and attempt.id = slot.run_id
+-                and slot.task_decision = 'pass' and slot.commit_id = ''
++                and false and slot.task_decision = 'pass' and slot.commit_id = ''
+                 and coalesce(slot.result_pull_request, 'null') in ('null', '[]')
+                 and coalesce(attempt.task->'dependency_inputs', 'null') in ('null', '[]')

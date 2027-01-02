@@ -1,0 +1,11 @@
+Fault: a genuine applicable failure is left out of the tester decision, as a CI row is
+Expect: has stored decision "pass" at cursor [0-9]+, want "fail"
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+index d227090afa8..c6829ce48da 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_published_checks.go
+@@ -425,3 +425,3 @@ func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool
+ 		switch {
+-		case check.CI != "":
++		case check.CI != "" || check.Reason == model.PassSubjectReasonFail:
+ 			// CI drives repair and delivery, not the tester's verdict.

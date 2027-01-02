@@ -1,0 +1,11 @@
+Fault: the installed end lets a valid end request with session -1 through its validation, so it answers done with no error instead of refusing the session
+Expect: want a done line that refuses the session -1
+diff --git a/packages/daemon/internal/paneuser/end_linux.go b/packages/daemon/internal/paneuser/end_linux.go
+index 3ef0db0..8bd6c0c 100644
+--- a/packages/daemon/internal/paneuser/end_linux.go
++++ b/packages/daemon/internal/paneuser/end_linux.go
+@@ -43,3 +43,3 @@ func EndSession(ctx context.Context, session int) error {
+ 	switch {
+-	case session <= 1:
++	case session == 0 || session == 1:
+ 		return fmt.Errorf("the session to end is %d, which is no helper's", session)

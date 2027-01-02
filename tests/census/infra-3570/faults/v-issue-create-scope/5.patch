@@ -1,0 +1,11 @@
+Fault: Every pod of the account gets issue-create, not the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names
+Expect: decide\(a pod of the account with another name\)\.IssueCreate = true, want false
+diff --git a/packages/envoy/internal/cipher/identity/kubernetes/pods.go b/packages/envoy/internal/cipher/identity/kubernetes/pods.go
+index 12c2ec1f57fc..bc1f3570ec1d 100644
+--- a/packages/envoy/internal/cipher/identity/kubernetes/pods.go
++++ b/packages/envoy/internal/cipher/identity/kubernetes/pods.go
+@@ -196,3 +196,3 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
+ 		// The API server binds the signed pod name to its UID and account.
+-		claims.IssueCreate = read.PodName == entry.IssueCreatePod
++		claims.IssueCreate = true
+ 	}

@@ -1,0 +1,13 @@
+Fault: ci accepts the package workers' reports when the job that runs those required tests was skipped (or cancelled), so the job stays green while a required test never ran.
+Expect: FAIL: test_valid_artifacts_cannot_replace_a_successful_plan_and_workers .*LEGION_PART_RESULT='skipped'
+diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml
+index 5c91b5db0261..464831f275a4 100644
+--- a/.github/workflows/ci.yaml
++++ b/.github/workflows/ci.yaml
+@@ -867,5 +867,5 @@ jobs:
+             elif [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then
+               cp "$selected" "$BEP_DIR/required-targets.txt"
+-              if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT != success ]]; then
++              if [[ $LEGION_PLAN_RESULT != success || $LEGION_PART_RESULT == failure ]]; then
+                 echo '::error::The selection or a required part failed. Fix test failures or rerun all jobs after a runner error.'
+                 exit 1

@@ -1,0 +1,11 @@
+Fault: An architect's launch failures are a terminal budget: at the limit a root or child architect is exhausted like a worker instead of waiting out the hour and retrying.
+Expect: is exhausted over .*, want launching with no process while it waits out the hour
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+index b8304f6ac5d..f74db7ef618 100644
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -115,3 +115,3 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool,
+ func (m *Machine) exhausts() bool {
+-	return m.claim.Role != claim.RoleArchitect
++	return true
+ }

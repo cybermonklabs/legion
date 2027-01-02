@@ -803,12 +803,35 @@ tool_harness_test(
         ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-plan.sh",
         ".github/scripts/release-rollback-target.sh",
+        ".github/scripts/scenario-junit.sh",
     ],
     tools = [
         "changie",
         "git",
         "jq",
         "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_plan_envoy_infra_test",
+    size = "small",
+    src = ".github/scripts/release-plan-envoy-infra.test.sh",
+    data = [
+        ".github/envoy-infra-targets.json",
+        ".github/release-version-args.json",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-plan.sh",
+        ".github/scripts/release-plan-envoy-infra.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/release-version-args.jq",
+        ".github/scripts/scenario-junit.sh",
+    ],
+    tools = [
+        "changie",
+        "git",
+        "jq",
     ],
 )
 

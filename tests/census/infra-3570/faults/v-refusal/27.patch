@@ -1,0 +1,11 @@
+Fault: each merge of a running plan gains a generated checker the plan never named, beside its merger and retro, so the checker becomes ready when the merge is retried
+Expect: the import added task generated/reviewer/.* beside \[work\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..179ba3d87ffb 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -71,3 +71,3 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
+-		for _, role := range []string{generatedMerger, generatedRetro} {
++		for _, role := range []string{generatedMerger, generatedRetro, "reviewer"} {
+ 			duty.role = role

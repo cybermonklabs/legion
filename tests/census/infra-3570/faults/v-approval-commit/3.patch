@@ -1,0 +1,22 @@
+Fault: a dismissed review or a request for changes on GitHub is taken as a reset, so the planned passes end
+Expect: join.s receipt .* is "stale" after the event; want pass
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+index d5ff0ff56a7..8571a8d4880 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+@@ -85,4 +85,15 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
+ 	}
+ 	for _, c := range candidates {
++		var reset bool
++		if err := g.S.Deps.Store.Pool.QueryRow(ctx, `select exists (select from pull_request_reviews
++			where repo = $1 and number = $2 and commit_sha = $3 and state in ('DISMISSED', 'CHANGES_REQUESTED'))`, c.repo, c.number, c.head).Scan(&reset); err != nil {
++			return held, err
++		}
++		if producer := w.MergeProducer(c.repo, c.number); reset && producer != nil && producer.Report != nil {
++			if _, err := g.S.Deps.Store.Pool.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1::uuid and task_decision = 'pass'`, producer.Report.ID); err != nil {
++				return held, err
++			}
++			continue
++		}
+ 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
+ 		if producer == nil {

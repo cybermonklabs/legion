@@ -1,0 +1,11 @@
+Fault: the task decision recorder stores the serial before the one whose check states decided the report, a stale serial
+Expect: Decision:fail CheckSerial:1\}, want the failure at its tested head through serial 2
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..ac8a063a08b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -194,3 +194,3 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
+ 	}
+-	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
++	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0) - 1,
+ 		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5 where id = $1`,

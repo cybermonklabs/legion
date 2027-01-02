@@ -1,0 +1,10 @@
+Fault: the slice's way back leaves one schema definition (an index the release before has not) in the rollback outcome
+Expect: after the slice's ways back the database holds \[.index admission_rollback_probe CREATE INDEX
+diff --git a/packages/daemon/internal/store/migrations/20261228153518_admission_slot_reservations.up.sql b/packages/daemon/internal/store/migrations/20261228153518_admission_slot_reservations.up.sql
+index 42b9048c82d1..28ee1280f427 100644
+--- a/packages/daemon/internal/store/migrations/20261228153518_admission_slot_reservations.up.sql
++++ b/packages/daemon/internal/store/migrations/20261228153518_admission_slot_reservations.up.sql
+@@ -33 +33,3 @@ create trigger admission_slot_reservations_truncate_fence
+     for each statement execute function legion_tree_fence();
++
++create index admission_rollback_probe on issues (key);

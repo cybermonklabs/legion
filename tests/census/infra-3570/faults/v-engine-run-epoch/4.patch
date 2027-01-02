@@ -1,0 +1,12 @@
+Fault: the reconcile that releases a stopped issue's task no longer stops the process of the agent that was working on it, so its original launch stays alive
+Expect: release made 0 stop requests, want one before the uncertain probe
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..8273ec0458f 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -2560,5 +2560,2 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
+ 	}
+-	if err := m.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
+-		return err
+-	}
+ 	return w.bootStore.RecordTaskProcessExit(ctx, launch)

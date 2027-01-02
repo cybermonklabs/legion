@@ -1,0 +1,16 @@
+Fault: The second task of key k no longer waits for the first task's open message and launch on the key's worker, so it takes k while the first task's turn runs
+Expect: while the test's turn runs before its report, the review reserved launch .*Claim:[^ ]*-checker .*on the key
+diff --git a/packages/daemon/internal/core/taskgraph/start_left.go b/packages/daemon/internal/core/taskgraph/start_left.go
+index 71a2b5e3b26..4b341510923 100644
+--- a/packages/daemon/internal/core/taskgraph/start_left.go
++++ b/packages/daemon/internal/core/taskgraph/start_left.go
+@@ -104,3 +104,3 @@ func nextSettle(f StartFacts) (StartStep, bool) {
+ 	}
+-	if step, left := answers(l.OthersEnded, EndOtherLaunches, MissingOtherEnd); left {
++	if step, left := answers(l.OthersEnded, EndOtherLaunches, MissingOtherEnd); left && step.Do != StartWaits {
+ 		return step, true
+@@ -173,3 +173,3 @@ func leftByWorker(f StartFacts) (StartStep, bool) {
+ 		return settles(DropLeftMessage)
+-	case l.Message != LeftMessageNone:
++	case false && l.Message != LeftMessageNone:
+ 		return blocks(MissingMessageEnd)

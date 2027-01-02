@@ -1,0 +1,11 @@
+Fault: Dispatch leaves out the blocker for a required check that has no passing result, so it accepts the verified close while that check is still missing.
+Expect: the first close answered \["closed"\], want one CLOSE_CHECK_PENDING|the close answered 200 \{[^\n]*"outcome":"closed"[\s\S]*want 409 CLOSE_CHECK_PENDING
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..d9e15591e39 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -252,4 +252,2 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	if len(pending.keys) > 0 {
+-		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,
+-			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
+ 	}

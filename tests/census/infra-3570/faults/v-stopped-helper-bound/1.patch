@@ -1,0 +1,10 @@
+Fault: the daemon waits for a stopped helper to exit after its bound passed, so the stopped helper keeps the store lock past the cutoff and the second act never gets it
+Expect: gave up waiting for the stopped helper's act's answer after .*before the test binary's deadline
+diff --git a/packages/daemon/internal/paneuser/switch.go b/packages/daemon/internal/paneuser/switch.go
+index 90998cf..cd81d3b 100644
+--- a/packages/daemon/internal/paneuser/switch.go
++++ b/packages/daemon/internal/paneuser/switch.go
+@@ -242,3 +242,2 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
+ 		case <-exited:
+-		case <-ctx.Done():
+ 		}

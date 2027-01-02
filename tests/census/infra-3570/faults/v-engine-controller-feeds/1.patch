@@ -1,0 +1,30 @@
+Fault: a run of provider errors also queues the old automatic provider-errors notice to the controller, beside the architect's own notice
+Expect: queued \[.*\], want the architect's notice alone, naming no claim, .*: a provider outage sends the controller no notice
+diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
+index 72a58eec5585..64f0c6e8ee3f 100644
+--- a/packages/daemon/internal/daemon/workflow_supervision.go
++++ b/packages/daemon/internal/daemon/workflow_supervision.go
+@@ -240,5 +240,12 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
+ 				return err
+ 			}
+-			return w.records.Enqueue(ctx, tx, row)
++			if err := w.records.Enqueue(ctx, tx, row); err != nil {
++				return err
++			}
++			told, err := record.NewOutboxRow(c.Issue, record.ControllerNotice(notice), time.Now().UTC())
++			if err != nil {
++				return err
++			}
++			return w.records.Enqueue(ctx, tx, told)
+ 		}); err != nil {
+ 			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+index 15fb30ef4159..15749f5e0eaa 100644
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -250,4 +250,5 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+ 	MergeUnreadNotice:              ClassWake,
+ 	ConversationsUnsavedNotice:     ClassWake,
++	ProviderErrorsNotice:           ClassWake,
+ 	"held":                         ClassEscalation,
+ 	ArchitectEscalationNotice:      ClassEscalation,

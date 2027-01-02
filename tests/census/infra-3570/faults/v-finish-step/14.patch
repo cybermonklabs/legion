@@ -1,0 +1,11 @@
+Fault: The launcher retries a saved report under the login of another session (its role) than the worker session that saved it, so the retry changes the report's author.
+Expect: the launcher logged in as the sessions .*, want first the one of the report and then the one of the wait
+diff --git a/packages/daemon/internal/launcher/agentdispatch.go b/packages/daemon/internal/launcher/agentdispatch.go
+index 87bb8a7f76f..fb65b54a691 100644
+--- a/packages/daemon/internal/launcher/agentdispatch.go
++++ b/packages/daemon/internal/launcher/agentdispatch.go
+@@ -64,3 +64,3 @@ func (d agentDispatch) Send(ctx context.Context, key string, request launcherwir
+ 	case launcherwire.SavedReport:
+-		session, send = saved.Session, func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error) {
++		session, send = d.m.role, func(to *dispatch.HTTPClient) (dispatch.ReportAnswer, error) {
+ 			return to.SubmitRunReportBody(ctx, saved.Issue, saved.Attempt, key, []byte(saved.Body))

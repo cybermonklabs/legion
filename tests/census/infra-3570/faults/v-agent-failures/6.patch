@@ -1,0 +1,11 @@
+Fault: A start that fails because one agent's launcher does not connect, in a pod that answers its probe, ends that pod as a frozen launcher.
+Expect: the Sandbox is Suspended with .*; want the pod ended: false
+diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
+index 7bc12842252..dcd439de450 100644
+--- a/packages/daemon/internal/runtime/sandbox/frozen.go
++++ b/packages/daemon/internal/runtime/sandbox/frozen.go
+@@ -174,3 +174,3 @@ func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator,
+ 	defer cancel()
+-	return r.endPodThatIs(ctx, r.lost, loc)
++	return r.endPodThatIs(ctx, func(pod *corev1.Pod) bool { return r.lost(pod) || podServes(pod) }, loc)
+ }

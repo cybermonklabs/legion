@@ -1,0 +1,11 @@
+Fault: the launch confirmation of a repeat review omits its preceding review report, so the repeat brief cannot link that report.
+Expect: confirmation lost the exact preceding report: <nil>
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+index 18e37811cdc1..d660d038a3b6 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_binding.go
+@@ -162,3 +162,3 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
+ 		if err == nil {
+-			confirmation.PrecedingReview = &receipt
++			_ = receipt
+ 		} else if !errors.Is(err, pgx.ErrNoRows) {

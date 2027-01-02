@@ -1,0 +1,16 @@
+Fault: the generated merger waits until the merge's retro has reported
+Expect: the passing, reviewed head produced no ready merger
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..c8f280c1c01 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -372,4 +372,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 		return nil, false
+ 	}
++	if retro := (generatedTask{role: generatedRetro, generation: duty.generation, serves: duty.serves}); duty.role == generatedMerger {
++		if a := w.TaskResultAttempt(w.Slot(retro.key())); a == nil || a.Report == nil {
++			return nil, false
++		}
++	}
+ 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
+ 		return nil, false

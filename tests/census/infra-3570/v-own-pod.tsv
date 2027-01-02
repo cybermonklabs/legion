@@ -1,0 +1,3 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+007f5d86ab10edc0db764c3a6259dbacebfba45ad7b3c5b41c003e280b9fe63c	bazel	//packages/pi-legion:bun_test	separatePod's literal shell inputs	keeps requests and executable pipe input through stdout alias %s	treatment	-	-
+007f5d86ab10edc0db764c3a6259dbacebfba45ad7b3c5b41c003e280b9fe63c	bazel	//packages/pi-legion:bun_test	separatePod's literal shell inputs	keeps requests through redirected stderr alias %s	treatment	-	-

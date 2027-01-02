@@ -1,0 +1,10 @@
+Fault: the outbox applies an obsolete end_session or step_stop that names a claim with no machine and no stored claim by calling the launcher's Stop
+Expect: the obsolete (end_session|step_stop) called the launcher: \[Stop\], want no call
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..1ffdfbb07aa 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4686,2 +4686,3 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 		if !found {
++			_ = r.supervisor.deps.Runtime.Stop(ctx, runtime.Locator{Claim: token})
+ 			return r.stopWithoutMachine(ctx, row, token)

@@ -1,0 +1,10 @@
+Fault: the skew Postgres start asks Docker for no CPU limit (the 2-CPU limit is omitted)
+Expect: Docker records NanoCpus=0, not 2000000000
+diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
+index a2e959a586e..ebb5a451629 100644
+--- a/packages/envoy/internal/skewpostgres/start.go
++++ b/packages/envoy/internal/skewpostgres/start.go
+@@ -52,3 +52,2 @@ func postgresHost(host *container.HostConfig) {
+ 	host.NetworkMode = "bridge"
+-	host.NanoCPUs = 2e9
+ 	host.Memory = 2 << 30

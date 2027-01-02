@@ -1,0 +1,11 @@
+Fault: a check by an input's author counts as independent when it runs in another session than the one that wrote the input
+Expect: the author's pass from a second session should be retained without counting independently
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..8959e4f399e6 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -442,3 +442,3 @@ func (w *TaskWorkflow) sameTaskAuthor(a *TaskAttempt, first *AttemptLaunch, b *T
+ 	issue := cmp.Or(a.TeamIssue, w.Issue)
+-	return first.Session != "" && first.Session == second.Session ||
++	return first.Session != "" && first.Session == second.Session &&
+ 		a.TeamProject == b.TeamProject && issue == cmp.Or(b.TeamIssue, w.Issue) && sameTaskAgent(first.Agent, second.Agent, issue)

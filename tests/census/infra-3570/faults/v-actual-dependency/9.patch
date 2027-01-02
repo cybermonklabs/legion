@@ -1,0 +1,10 @@
+Fault: Admission reads every close as verified, so a cancelled close counts as the blocker's or delegated child's result
+Expect: with the close of \S+ recorded cancelled: workflow admission of \S+ is &\{Eligible:true .*\}, want eligible false
+diff --git a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+--- a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
++++ b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+@@ -13,3 +13,3 @@
+ 			'status', ` + target + `.status,
+-			'close', ` + delivery + `.close_disposition,
++			'close', 'verified',
+ 			'delegated', ` + target + `.parent_key = (` + dependent + `),

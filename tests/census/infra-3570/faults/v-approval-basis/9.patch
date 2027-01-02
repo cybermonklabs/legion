@@ -1,0 +1,13 @@
+Fault: Dispatch requires a person for a child requirement that divides an approved parent requirement, inside the agreed scope
+Expect: parent approves the child's spec and Verification: status=409 .*PARENT_APPROVAL_NEEDS_PERSON
+diff --git a/packages/envoy/internal/dispatch/api/issues/parent_approval.go b/packages/envoy/internal/dispatch/api/issues/parent_approval.go
+index 7d6ff4810ec..e5c16abb0d0 100644
+--- a/packages/envoy/internal/dispatch/api/issues/parent_approval.go
++++ b/packages/envoy/internal/dispatch/api/issues/parent_approval.go
+@@ -421,5 +421,5 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
+ 	if kind == "requirement" {
+ 		for _, id := range slices.Sorted(maps.Keys(current.blocks)) {
+-			if links[id] == "" && (previous.blocks[id] == nil || !current.blocks[id].Equal(previous.blocks[id])) {
++			if previous.blocks[id] == nil || !current.blocks[id].Equal(previous.blocks[id]) {
+ 				return refuse("The changed requirement %q names no approved parent requirement.", id)
+ 			}

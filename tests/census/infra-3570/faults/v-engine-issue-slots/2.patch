@@ -1,0 +1,12 @@
+Fault: Admission takes an order at the committed revision with other keys, a rank Dispatch has not committed, in place of the committed order, so the wrong candidate wins the one free slot.
+Expect: the one free slot was reserved for \[.*Issue:LEGION-4 .*\], want LEGION-3 alone
+diff --git a/packages/daemon/internal/admit/rank.go b/packages/daemon/internal/admit/rank.go
+index 5bf9266bcbe..cd19f461c8d 100644
+--- a/packages/daemon/internal/admit/rank.go
++++ b/packages/daemon/internal/admit/rank.go
+@@ -294,4 +294,3 @@ func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.
+ 	if d := state.Decision; d != nil && d.Committed != nil {
+-		if order.Revision < d.Committed.Revision || order.Revision == d.Committed.Revision &&
+-			(state.Unread == nil || !slices.Equal(order.Keys, d.Committed.Keys)) {
++		if order.Revision < d.Committed.Revision {
+ 			return false, nil

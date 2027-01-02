@@ -1,0 +1,11 @@
+Fault: the tester wait notice pass owes a notice as soon as the report is received, not ten minutes after
+Expect: a second before ten minutes the pass sent [1-9][0-9]* and the architect holds .*, want nothing
+diff --git a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+index e9f43290095..8f8f4eafd0a 100644
+--- a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
++++ b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+@@ -107,3 +107,3 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
+ 	ctx = s.Deps.WorkflowContext(store.WithBackgroundPass(poolguard.WithTransactionTracking(ctx)))
+-	cutoff := now.Add(-testerWaitNoticeAfter)
++	cutoff := now
+ 	var issues []string

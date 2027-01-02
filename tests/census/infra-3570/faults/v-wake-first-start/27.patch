@@ -1,0 +1,11 @@
+Fault: The worker check on GET no longer compares the process key, so a replacement key of the same session reads the bound launch's text
+Expect: a replacement key for the same session cannot read the text first: got 200 +\(\), want 403 RUN_REPORT_FORBIDDEN
+diff --git a/packages/envoy/internal/dispatch/api/core/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/workflow_tasks.go
+index 34f3eb3008b6..76b1fb06c54f 100644
+--- a/packages/envoy/internal/dispatch/api/core/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/workflow_tasks.go
+@@ -29,3 +29,3 @@ func AuthorizeTaskWorker(writer IssueWriter, project, session string, key *strin
+ 	if key != nil && (*key == "" || !writer.CallerProject.Is(project) ||
+-		writer.Credential == nil || writer.Credential.KeyThumbprint != *key) {
++		writer.Credential == nil) {
+ 		return ErrReportSession

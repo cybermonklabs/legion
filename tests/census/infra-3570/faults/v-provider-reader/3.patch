@@ -1,0 +1,11 @@
+Fault: The broker-backed GitHub reader accepts a plain http broker URL on a host that is not loopback
+Expect: Error:\s+An error is expected but got nil
+diff --git a/packages/envoy/infra/gcp/dispatch_broker.go b/packages/envoy/infra/gcp/dispatch_broker.go
+index 395b2b995f8..7e413c619ae 100644
+--- a/packages/envoy/infra/gcp/dispatch_broker.go
++++ b/packages/envoy/infra/gcp/dispatch_broker.go
+@@ -129,3 +129,3 @@ func refuseDispatchGitHubReadBrokerURL(raw string, parsed *url.URL) error {
+ 	}
+-	if !cipherclient.TrustedBrokerURL(raw) {
++	if !cipherclient.TrustedBrokerURL(raw) && parsed.Scheme != "http" {
+ 		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl must be an https URL, or http on a loopback host, for broker-backed GitHub reads (not echoed)")

@@ -1,0 +1,13 @@
+Fault: A later draft of the approved spec ends its standing approval, so Dispatch refuses the saved take of a task that cites it: the draft stops a task
+Expect: the saved take still cites the standing approval: status=409
+diff --git a/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go
+index 5996e24f5411..caee821fb0ca 100644
+--- a/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/sightkit/task_take_authority.go
+@@ -150,5 +150,5 @@ func ReadTaskApprovalBasis(ctx context.Context, q store.Queryer, artifact string
+ 		where artifact_id = $1 and `+docs.DesignReviewAuthoritySQL+`
+ 	)
+-	select version, state = 'approved' from authorized artifact_reviews
++	select version, state = 'approved' and version >= (select max(number) from artifact_versions where artifact_id = $1) from authorized artifact_reviews
+ 	where version in (
+ 		select review.version from authorized review

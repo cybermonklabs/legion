@@ -1,0 +1,14 @@
+Fault: The daemon sends an extra message when a taken task notice stays unread for 15 minutes
+Expect: the daemon sent 2 notices while the assignment stayed unread across the turn end, want one
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c281847..4749bf63ebb6 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -283,2 +283,7 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch)
+ 		kept[row.TaskLaunch] = state
++		if state.taken && !state.read && now.Sub(state.triedAt) >= 15*time.Minute {
++			state.triedAt = now
++			_ = n.send(context.Background(), notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
++				Text: "You have not answered the notice of your task.", IdempotencyKey: fmt.Sprintf("legion-task-unanswered/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.Unix()), LiveOnly: true})
++		}
+ 		if state.due(now) {

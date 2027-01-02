@@ -1,0 +1,17 @@
+Fault: The outstanding-checks notice of an ended verification goes to the reviewer's session instead of the issue architect's.
+Expect: mailbox after first-pass has 0 notices \[\], want 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage."\]
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+index 5cd3f0082f5a..2561b5fce6b8 100644
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -137,3 +137,3 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
+ 	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+-		notice := record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: reason}
++		notice := record.Notice{Kind: kind, Role: claim.RoleReviewer, Reason: reason}
+ 		row, err := record.NewOutboxRow(state.Issue, notice, now)
+@@ -465,2 +465,5 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
+ 		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice || notice.WorkerWarningFor(own) {
++		if notice.Kind == record.ProductionVerificationEndedNotice {
++			return claim.NewToken(project, issue.Key, claim.RoleReviewer)
++		}
+ 		return own, err

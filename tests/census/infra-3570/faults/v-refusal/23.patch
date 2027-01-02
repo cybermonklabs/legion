@@ -1,0 +1,19 @@
+Fault: an inline task of a parent whose plan binds a child C starts on a claim named for C, so the parent's own work runs under C's identity
+Expect: P1's owner task runs on claim .*, want the architect's claim
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..d734207c1d5b 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -881,3 +881,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 		}
+-		if worker, err = claim.AgentToken(w.projectID, issue, name); err != nil {
++		identity := issue
++		if snapshot.Plan != nil {
++			for _, task := range snapshot.Plan.Tasks {
++				if task.ChildIssue != "" {
++					identity = task.ChildIssue
++				}
++			}
++		}
++		if worker, err = claim.AgentToken(w.projectID, identity, name); err != nil {
+ 			return err

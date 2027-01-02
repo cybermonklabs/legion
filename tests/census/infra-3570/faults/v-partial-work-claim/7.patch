@@ -1,0 +1,11 @@
+Fault: the author rule compares sessions only, so the implementation author's pass from another session counts as independent merge evidence
+Expect: with only the author's pass the merge gate fails \[task_check:review\], want task_check:review and independent_pass:work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..883edf0817a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -407,3 +407,3 @@ func (w *TaskWorkflow) independentOf(check, contribution *TaskAttempt) (bool, *T
+ 			}
+-			if w.sameTaskAuthor(a, source, check, launch) {
++			if source.Session == launch.Session {
+ 				return false, nil

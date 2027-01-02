@@ -1,0 +1,11 @@
+Fault: after the cutover a merge whose finalized outcome is not protected (an intermediate-branch merge) counts as the qualifying integration, so D3 is released
+Expect: after-intermediate-merge released OTHER-[0-9]+ before its blocker ACME-[0-9]+
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
+index e1117fb98375..b67f3c541cdc 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101094843_issue_blocker_deliveries_repository_walk.up.sql
+@@ -100,3 +100,3 @@ begin
+                and (select final.payload @> jsonb_build_object('head', head.head_sha, 'merge', head.merge_commit_sha,
+-                             'base', head.base_ref, 'protected', true)
++                             'base', head.base_ref)
+                       from events final

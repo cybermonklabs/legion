@@ -1,0 +1,11 @@
+Fault: the end a stop sends no longer cuts a turn in progress, so after the first successful read that shows the missed stop the original agent goes on starting writes
+Expect: is working with ended work .* after the first successful read, want its turn cut within 10s
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d..a6249167724 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -75,3 +75,3 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
+ 	if m.claim.State == StateWorking {
+-		if !m.deadTurn() && request.CutsTurn {
++		if !m.deadTurn() && request.CutsTurn && request.ProjectRelease {
+ 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)

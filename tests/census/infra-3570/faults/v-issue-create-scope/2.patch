@@ -1,0 +1,12 @@
+Fault: The issue-create caller gate is bypassed on POST /api/v1/issues alone, so a credential holding neither scope creates an issue on the v1 route while v2 still refuses
+Expect: want 403 ISSUE_CREATE_SCOPE_REQUIRED
+diff --git a/packages/envoy/internal/dispatch/api/usecases/route_callers.go b/packages/envoy/internal/dispatch/api/usecases/route_callers.go
+index 297f574b17de..cf9ac6afd76c 100644
+--- a/packages/envoy/internal/dispatch/api/usecases/route_callers.go
++++ b/packages/envoy/internal/dispatch/api/usecases/route_callers.go
+@@ -69,2 +69,5 @@ func CallerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
+ func (s *Server) GateCallerRule(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
++	if route.Method == http.MethodPost && route.Pattern == "/api/v1/issues" {
++		return next
++	}
+ 	rule := route.Caller

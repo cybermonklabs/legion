@@ -1,0 +1,37 @@
+Fault: a defect found while another task runs is not written; Dispatch keeps it aside and writes it only when the last running launch ends, so a defect recorded while B runs is missing at the first read after it came
+Expect: the failed report after the merge is not on the issue at the first read after it came: defects \[\]|the defect of merged A is not the one defect on the issue at the first read after it came: defects \[\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launches.go b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+index 3bf102eca33c..11e338865496 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launches.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launches.go
+@@ -92,2 +92,10 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
+ 		issue, attempt, number, value.ExecutionModel, value.EndedAt, value.ScopeEnd)
++	if err == nil && ended {
++		_, err = tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt)
++			select a.issue_key, a.id, d.receipt::uuid from workflow_task_attempts a
++			cross join jsonb_array_elements_text(a.task->'deferred_defects') d(receipt)
++			where a.issue_key = $1 and not exists (select from workflow_run_launches l
++				where l.issue_key = $1 and l.kind = 'task' and l.ended_at is null and not l.retired)
++			on conflict do nothing`, issue)
++	}
+ 	return launch.Task, err == nil, err == nil && ended, err
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86aa..341cfc1cbf55 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -237,2 +237,15 @@ func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, att
+ 	}
++	var running bool
++	if err := tx.QueryRow(ctx, `select exists (select from workflow_run_launches l
++		join workflow_run_reports r on r.issue_key = l.issue_key and r.id = $2::uuid
++		where l.issue_key = $1 and l.kind = 'task' and l.run_id <> r.run_id and l.ended_at is null and not l.retired)`,
++		w.Issue, receipt).Scan(&running); err != nil {
++		return false, err
++	}
++	if running {
++		_, err := tx.Exec(ctx, `update workflow_task_attempts
++			set task = jsonb_set(task, '{deferred_defects}', coalesce(task->'deferred_defects', '[]'::jsonb) || to_jsonb($3::text))
++			where issue_key = $1 and id = $2`, w.Issue, attempt.ID, receipt)
++		return true, err
++	}
+ 	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,

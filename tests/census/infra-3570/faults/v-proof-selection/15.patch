@@ -1,0 +1,10 @@
+Fault: the earlier selector TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive, which matches no test, comes back in the mixed held-boot part beside its surviving member
+Expect: TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..eb704052cbf 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -9,2 +9,3 @@ case_matrix=(
+   'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|50s'
++  'held-boot|held-listing-person|held listing person move|parent-waits-held-person|TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive|50s'
+   'stream-orders|stream-orders|stream orders|parent-waits-stream-orders|TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive|50s'

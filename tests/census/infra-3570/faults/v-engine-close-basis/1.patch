@@ -1,0 +1,11 @@
+Fault: a pull request merged only through another pull request (an intermediate merge) counts as a protected delivery, so verified close accepts it
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/store/pull_request_merge.go b/packages/envoy/internal/dispatch/store/pull_request_merge.go
+index 40e6bc31397..dde2883e961 100644
+--- a/packages/envoy/internal/dispatch/store/pull_request_merge.go
++++ b/packages/envoy/internal/dispatch/store/pull_request_merge.go
+@@ -210,3 +210,3 @@ func RecordedDefaultBranchTipOf(window, branches string) string {
+ var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
+-	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
++	and h.state = 'merged' and h.merge_commit_sha <> ''`
+ 

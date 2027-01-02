@@ -1,0 +1,14 @@
+Fault: a repeat of the same failure at the same head and check starts another fix, although the task's earlier failure already has one.
+Expect: the same reported revision and check started a second fix
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+index 1b275a42540..9be9932cfe3 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_ci_results.go
+@@ -136,7 +136,4 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
+ 			continue
+ 		}
+-		if prior := w.Attempt(failure.Source); prior != nil && prior.TaskKey == source.TaskKey && failure.Fix != "" {
+-			return nil
+-		}
+ 		if failure.Source == source.ID {
+ 			index = i

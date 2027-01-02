@@ -147,6 +147,7 @@ _MARK_LAUNCH = [
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
 # shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
+    "daemon_custom_merge_plan_test": "TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether",
     "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
     "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",
     "daemon_custom_repository_roles_test": "TestSelectedCustomRepositoryRolesAttestTheImplementation",
@@ -165,6 +166,8 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_around_word_test": "TestAWaitWhoseTimeComesReachesAWorkerStoppedAroundItsWordOnceItIsRetried",
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
+
+_CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
 
 PART_TESTS = (
     _PLUGIN_PACK
@@ -194,6 +197,7 @@ PART_TESTS = (
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
+    + [_CLOSE_READ]
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -202,6 +206,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "unplanned-takeover",
         "subset",
         "outside-verified-close",
+        "outside-backlog",
         "review-pass-first",
         "review-pass-merge-only",
         "review-pass-ci-ok",
@@ -250,6 +255,21 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    go_test_part(
+        name = "daemon_close_read_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored([_CLOSE_READ]),
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",

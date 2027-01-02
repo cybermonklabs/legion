@@ -1,0 +1,13 @@
+Fault: whether an implementer waits for a protected delivery follows its own role (implementer), not whether the task it names merges separately
+Expect: which names b, did not become ready on b's report
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..6361685f79a 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -537,5 +537,5 @@ type taskWait struct {
+ 
+ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
++	return !task.Checking() && !task.Joins() && task.Role == "implementer"
+ }
+ 

@@ -1,0 +1,11 @@
+Fault: When the keyed session's file is gone, the supervisor keeps that dead session as D's assignee and retries its resume instead of starting a fresh session
+Expect: resume [^ ]*-cd: the recorded session file is missing: no session store holds ses-implementer
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852..0e3e415e086 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3492,3 +3492,3 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
+ 	switch {
+-	case errors.Is(err, runtime.ErrSessionFileMissing):
++	case false && errors.Is(err, runtime.ErrSessionFileMissing):
+ 		return m.startFresh(ctx, token, SessionLossGone, err)

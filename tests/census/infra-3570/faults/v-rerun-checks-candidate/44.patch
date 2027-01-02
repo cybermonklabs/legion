@@ -1,0 +1,11 @@
+Fault: A recorded carry (the decider's saved decision at the new head) does not count there, so the check is asked for and decided again.
+Expect: result [0-9a-f-]+ does not stand at [0-9a-f]{40}
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+index f6577717f1d9..deda987318ab 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -259,3 +259,3 @@ func SubjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
+ 		result := &check.Results[i]
+-		if !atCommit(result) || StandingCommit(*result) != model.CommitAtBasis || derivedAtAnotherHead(*result, ci) {
++		if !atCommit(result) || StandingCommit(*result) != model.CommitAtBasis || derivedAtAnotherHead(*result, ci) || result.CarriedFrom != nil {
+ 			continue

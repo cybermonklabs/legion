@@ -1,0 +1,11 @@
+Fault: taskSlotName keeps a task display name that is not a valid role or volume name as its slot, so the slot volumes take the display name
+Expect: the task display name ".*" names the volume ".*", which is not a valid volume name
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..f31a1495dbf2 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -669,3 +669,3 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
+ func taskSlotName(agent string) string {
+-	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
++	if slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
+ 		sum := sha256.Sum256([]byte(agent))

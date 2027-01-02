@@ -1,0 +1,12 @@
+Fault: A due pod update no longer counts the unfinished task of an agent that waits between turns as a hold, so it evicts the pod and the original agent process is lost while the agent waits.
+Expect: the pod was replaced .+ times and .+ task scopes in it were ended while its agent waited for a job of its own, want it kept
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d..a57a5c88f95 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -441,5 +441,2 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
+ 		}
+-		if unfinishedTask(c, clock.runs, clock.tasks) {
+-			holds.tasks = append(holds.tasks, name)
+-		}
+ 		if clock.runs.ordered(c.Token, c.Generation) {

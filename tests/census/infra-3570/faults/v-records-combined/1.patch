@@ -1,0 +1,13 @@
+Fault: The issue read leaves out the tester's attempt, one attempt of an authored task, while the launch and completion trace holds it.
+Expect: the read omits attempt [0-9a-f-]+, \{task:test kind:step role:tester
+diff --git a/packages/envoy/internal/dispatch/workflowstore/native_steps.go b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+index 30e0fff01260..42c685458a20 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/native_steps.go
++++ b/packages/envoy/internal/dispatch/workflowstore/native_steps.go
+@@ -77,5 +77,5 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans
+ 			}
+ 		}
+-		if attempt.Step != nil && w.attemptVisible(attempt, visible) {
++		if attempt.Step != nil && w.attemptVisible(attempt, visible) && attempt.Definition.Role != "tester" {
+ 			step := *attempt.Step
+ 			key := nativeStepOrdinal{step.Generation, step.Task, step.Kind}

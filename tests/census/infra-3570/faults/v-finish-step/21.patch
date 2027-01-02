@@ -1,0 +1,11 @@
+Fault: A report that an earlier launch left waiting for Dispatch counts as reported for the next launch of the same task in that session, so the successor is not asked for its own result.
+Expect: error: expect\(received\)\.toBe\(expected\)
+diff --git a/packages/pi-shared/src/task-report-store.ts b/packages/pi-shared/src/task-report-store.ts
+index 5ff28ce0147..8c29f58e796 100644
+--- a/packages/pi-shared/src/task-report-store.ts
++++ b/packages/pi-shared/src/task-report-store.ts
+@@ -427,3 +427,3 @@ export class TaskReportStore {
+         session: this.#session,
+-        task: `task:${issue}:${run.toLowerCase()}:${launch}:`,
++        task: `task:${issue}:${run.toLowerCase()}:`,
+         alone: alone.promise,

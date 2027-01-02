@@ -1,0 +1,13 @@
+Fault: The parent architect approves a child requirement that divides a parent requirement outside the parent's approved version, a scope change
+Expect: report that a person must approve without asking them: status=201
+diff --git a/packages/envoy/internal/dispatch/api/issues/parent_approval.go b/packages/envoy/internal/dispatch/api/issues/parent_approval.go
+index 7d6ff4810ec..72dac37d0f5 100644
+--- a/packages/envoy/internal/dispatch/api/issues/parent_approval.go
++++ b/packages/envoy/internal/dispatch/api/issues/parent_approval.go
+@@ -406,5 +406,5 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
+ 		ref, ok := text.ParseRef(string(links[id]), s.Deps.Origins)
+ 		if !ok || ref.Kind != "block" || ref.Item != "" || ref.IssueKey != parent ||
+-			ref.ID != refName || ref.Pin != 0 && ref.Pin != approvedParent || targets.blocks[ref.Block] == nil {
++			ref.ID != refName || ref.Pin != 0 && ref.Pin != approvedParent || kind == "check" && targets.blocks[ref.Block] == nil {
+ 			return refuse("The %s %q does not name an approved parent %s.", kind, id, kind)
+ 		}

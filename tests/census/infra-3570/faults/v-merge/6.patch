@@ -1,0 +1,13 @@
+Fault: the merge task M loses its separate merge (the plan is read as if M were not a merge task), so the implementer that names M starts on M's report
+Expect: after the merge task's report: [cf], which names the merge task, is not waiting
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+index bc1076c1669..385142fdcee 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
+@@ -119,5 +119,5 @@ func (p *Plan) SeparatelyMerges(task PlanTask) bool {
+ func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
+ 	if task.Merges != nil {
+-		return *task.Merges
++		return *task.Merges && !task.Joins()
+ 	}
+ 	if task.ChildIssue != "" || !producesWork(task) {

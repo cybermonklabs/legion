@@ -1,0 +1,12 @@
+Fault: an end that stops a claim sends no Stop or Release to the launcher, so the original agent process survives the backlog's end
+Expect: Stop calls = 0, want 1
+diff --git a/packages/daemon/internal/supervise/writefirst.go b/packages/daemon/internal/supervise/writefirst.go
+index 439fd3652f1..45369dd4134 100644
+--- a/packages/daemon/internal/supervise/writefirst.go
++++ b/packages/daemon/internal/supervise/writefirst.go
+@@ -157,2 +157,5 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
+ 	defer m.stoppingProcess()()
++	if s.loc != nil {
++		return nil
++	}
+ 	var err error

@@ -1,0 +1,11 @@
+Fault: Send the same recovery notice twice when the hold reaches its bound
+Expect: notices once the flapping hold reached its 1s bound = 2, want one
+diff --git a/packages/daemon/internal/daemon/repositories.go b/packages/daemon/internal/daemon/repositories.go
+index c30e99436cf..8f082ffc60e 100644
+--- a/packages/daemon/internal/daemon/repositories.go
++++ b/packages/daemon/internal/daemon/repositories.go
+@@ -939,3 +939,3 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
+ 		}
+-		if err := w.tellReleaseWaits(attempt, answered, told); err != nil {
++		if err := errors.Join(w.tellReleaseWaits(attempt, answered, told), w.tellReleaseWaits(attempt, answered, told)); err != nil {
+ 			w.log.Warn("workflow: the release waits of a recovery held past its bound were not told; telling them again", "repositories", answered, "error", err)

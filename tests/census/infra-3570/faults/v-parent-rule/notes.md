@@ -1,0 +1,5 @@
+9 added: the first sentence of the check's text names the refusal of write 1 (the close of P over its open children Q and R); no listed fault covers it, so the mutant 9.patch drops the look below a closing parent.
+6 mutant: the planted fault after B's status write is the test's own; the patch writes each closed ancestor on its own outside the child's transaction, so A commits too before the fault, and the failing assertion is that B changed while C did not.
+7.1 split: B closes early; the patch lets B's verified close pass while its own check has no standing pass. The test stops at its assertion that this close of B is refused, before its final close-order line.
+7.2 split: A closes early; the patch lets A's verified close and the parent-status rule pass over the open B. The test stops at its assertion that the close of A is refused while B is open, before its final close-order line.
+8 mutant: distinct from 3; the patch reads the rule from the open child's project, so the close of an unlisted parent over a listed child is refused while the test of fault 3 stays green.

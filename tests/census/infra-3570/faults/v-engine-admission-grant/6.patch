@@ -1,0 +1,13 @@
+Fault: an authorized outside take starts only when its source issue holds an admission slot, so a backlogged source blocks the task on the taker's capacity
+Expect: backlogged source: 0 processes, [0-9]+ confirmations, want one process confirmed before spawn
+diff --git a/packages/daemon/internal/daemon/task_outside.go b/packages/daemon/internal/daemon/task_outside.go
+index 2a2734791b7..9b9f4cf5594 100644
+--- a/packages/daemon/internal/daemon/task_outside.go
++++ b/packages/daemon/internal/daemon/task_outside.go
+@@ -462,2 +462,6 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
+ 			}
++			var sourceAdmitted bool
++			if err := w.pool.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, source.Issue).Scan(&sourceAdmitted); err != nil || !sourceAdmitted {
++				return err
++			}
+ 			return w.runSelectedTask(ctx, client, source, slot, attempt)

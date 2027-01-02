@@ -1,0 +1,13 @@
+Fault: Dispatch closes the issue while a check of its Verification has no result, so the close needs no pass of a new check
+Expect: status=200 body=\{"key":"CLOSE-.*"status":"done"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go b/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
+index a1213f8e4ab..a1e15c1ee14 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/close_checks.go
+@@ -374,5 +374,5 @@ func closeChecksRefusal(key string, results checkkit.IssueCheckResults) error {
+ 	for _, check := range results.Checks {
+ 		stands := check.PassStands
+-		if stands.Answer == model.PassStandsYes {
++		if stands.Answer == model.PassStandsYes || len(check.Results) == 0 {
+ 			continue
+ 		}

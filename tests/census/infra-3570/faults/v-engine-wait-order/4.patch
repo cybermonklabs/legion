@@ -1,0 +1,11 @@
+Fault: a compaction counts as a later turn, so the end of a compaction ends the wait as interrupted
+Expect: after three looks the wait has the ends \["interrupted"\], want \[\]
+diff --git a/packages/daemon/internal/store/taskway.go b/packages/daemon/internal/store/taskway.go
+index facd30f97af..d6e93053498 100644
+--- a/packages/daemon/internal/store/taskway.go
++++ b/packages/daemon/internal/store/taskway.go
+@@ -134,3 +134,3 @@ func TurnStartedAfterRequest(ctx context.Context, pool *Pool, session, key, runn
+ 				or exists (select 1 from taskway_turn_ends later where later.session = $1 and later.number > own.number
+-					and later.record->'compaction' is distinct from 'true'::jsonb and later.record->'unasked' is distinct from 'true'::jsonb)))`, session, key, running).Scan(&started)
++					and later.record->'unasked' is distinct from 'true'::jsonb)))`, session, key, running).Scan(&started)
+ 		return started, err

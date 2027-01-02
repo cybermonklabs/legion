@@ -1,0 +1,12 @@
+Fault: At the consecutive pod failure limit the daemon tells the controller but does not stop the issue's starts, so it keeps retrying.
+Expect: the architect is held: false, want true
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..7ea6c04cc05 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -125,5 +125,2 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 		unlessAfter = nil
+-		if err := record.StopPodTries(ctx, tx, f.Issue, f.At); err != nil {
+-			return err
+-		}
+ 		notice = fmt.Sprintf("The pod of %s failed %d times in a row, so the daemon starts nothing of this issue any more, its architect included.", f.Issue, count.inRow)

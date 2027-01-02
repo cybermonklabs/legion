@@ -1,0 +1,11 @@
+Fault: A child's reopen sets its closed ancestors to todo, not in_progress, so B and A read todo (write 7).
+Expect: [A-Z]+-[0-9]+ is todo under "[A-Z]+-[0-9]+", want in_progress under
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+index 28508ae6820..5461fc30fb7 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_apply.go
+@@ -643,3 +643,3 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
+ 	if _, err := tx.Exec(ctx, `
+-		update issues set status = 'in_progress', closed_at = null, updated_at = `+issueUpdatedNow+`
++		update issues set status = 'todo', closed_at = null, updated_at = `+issueUpdatedNow+`
+ 		where key = any($1)

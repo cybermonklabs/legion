@@ -1,0 +1,14 @@
+Fault: a task claim is issue-wide: a team holding one task of the source blocks the source team from taking any other task of it
+Expect: take unrelated: status=409 .*held by team run
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345e..38ff0865209 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -83,2 +83,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
+ 	}
++	for i := range w.Tasks {
++		if held := w.Attempt(w.Tasks[i].Attempt); held != nil && held.Current && held.TeamRun != take.TeamRun {
++			previous = held
++		}
++	}
+ 	var keptTask, keptTeam, keptProject, attempt string
