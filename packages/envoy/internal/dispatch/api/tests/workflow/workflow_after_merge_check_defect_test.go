@@ -186,7 +186,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			told := func(t *testing.T, what string) {
 				t.Helper()
 				messages := naming(t)
-				if len(messages) != 1 || messages[0].Target != "session:"+architect.Token || messages[0].Type != "message.created" ||
+				if len(messages) != 1 || messages[0].Target != "session:"+architect.Token || messages[0].Type != "comment.created" ||
 					!strings.Contains(messages[0].Body, "`late`") || strings.Contains(messages[0].Body, merge) == row.onChild ||
 					row.onChild && strings.Contains(messages[0].Body, recording) {
 					t.Fatalf("%s: messages naming the failed result %s of %s are %+v, want one to the architect %s naming `late`, and commit %s only for a result of the issue itself",
@@ -205,9 +205,9 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 				t.Fatalf("the close state does not hold the defect %s open while its fix is undelivered", failed)
 			}
 
-			// A retry keeps the notice's key and event, so a receiver that took the first try recognizes the second.
+			// A retry keeps the notice's event and goes under a key of its own, since it asks for one more delivery.
 			notice := naming(t)[0]
-			first, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'message' and post_id = $1 and attempt = 1`, notice.ID)
+			first, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'comment' and post_id = $1 and attempt = 1`, notice.ID)
 			if err != nil || len(first) != 1 || first[0].DedupeID != core.CheckDefectNoticeKeyPrefix+failed {
 				t.Fatalf("UNKNOWN: the notice's first intent is %+v (%v), want one keyed %s", first, err, core.CheckDefectNoticeKeyPrefix+failed)
 			}
@@ -216,10 +216,10 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			if attempt := apitest.DecodeBody[model.MessageDelivery](t, retried); attempt.Attempt != 2 {
 				t.Fatalf("UNKNOWN: the retry made attempt %+v, want attempt 2", attempt)
 			}
-			second, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'message' and post_id = $1 and attempt = 2`, notice.ID)
-			if err != nil || len(second) != 1 || second[0].DedupeID != first[0].DedupeID || second[0].EventID == nil || first[0].EventID == nil ||
+			second, err := testserver.ReadDeliveryIntents(t.Context(), f.Database.Pool, `post_kind = 'comment' and post_id = $1 and attempt = 2`, notice.ID)
+			if err != nil || len(second) != 1 || second[0].DedupeID != retryKeyOf(first[0]) || second[0].EventID == nil || first[0].EventID == nil ||
 				*second[0].EventID != *first[0].EventID || second[0].EventSeq != first[0].EventSeq {
-				t.Fatalf("the notice's retry wrote the intents %+v (%v), want one with the first intent's key %s and event", second, err, first[0].DedupeID)
+				t.Fatalf("the notice's retry wrote the intents %+v (%v), want one with the first intent's event and the key %s", second, err, retryKeyOf(first[0]))
 			}
 		})
 	}
