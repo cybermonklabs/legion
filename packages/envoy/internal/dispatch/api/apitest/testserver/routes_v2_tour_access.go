@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 func init() { addTourSteps("access", accessTourSteps) }
@@ -106,6 +108,28 @@ func accessTourSteps() []TourStep {
 			Missing: []TourMissing{
 				{Param: "key", Value: "NOPE", Code: apicode.PrivacyRevisionStale},
 				{Param: "store", Value: "unlisted", Code: apicode.PrivacyStoreRequired},
+			},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/groups", Internal: true, Status: http.StatusOK,
+			SetupIsolated: func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest) {
+				front, err := rolefront.Enforce("access-dispatch-{role}@example.com", "wp-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				issuer := apitest.NewServiceTokenIssuer(t)
+				handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+					Register: register, TestHooks: apitest.RouteTourTestHooks, Oidc: issuer.Verifier(t), RoleFront: front,
+				})
+				roles := http.Header{}
+				roles.Set(rolefront.Header, "access-dispatch-group-set@example.com")
+				tour := &RouteTour{Handler: handler, Database: database, Served: served, register: register, Routes: tourRouteIndex(served), ServiceTokens: issuer}
+				return tour, TourRequest{
+					Body: map[string]any{"as_of": time.Now().UTC().Add(-time.Minute),
+						"groups": map[string][]string{"access-dispatch-admin@example.com": {"alice@example.com"}}},
+					As:     TourBearer(issuer.MintAs(t, "system:serviceaccount:role-front:group-feed")),
+					Header: roles,
+				}
 			},
 		},
 	}

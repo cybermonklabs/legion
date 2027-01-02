@@ -280,6 +280,9 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerAccessAccount: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), true)
 	},
+	routing.CallerGroupSetter: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, _ callerCall) callerAdmission {
+		return callerExpect(false, true)
+	},
 	routing.CallerSessionMoveConsumer: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), true)
 	},

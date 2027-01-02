@@ -65,6 +65,7 @@ var callerKindMounts = map[string]string{
 	"callerRoleHolderDaemon":        "PUT /api/v2/issues/{key}/role-holder-session-set",
 	"callerServiceAlone":            "GET /api/v2/covered-repositories",
 	"callerSessionMoveConsumer":     "POST /api/v2/session-moves/assign",
+	"callerGroupSetter":             "PUT /api/internal/groups",
 	"callerSettings":                "DELETE /api/v2/projects/{key}/legion/daemon",
 	"callerSettingsOrController":    "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
 	"callerSignInApprove":           "PUT /api/v2/going-runs/{id}/plan-review",
