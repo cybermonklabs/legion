@@ -84,6 +84,9 @@ func runSearchPrepare(args []string) error {
 		return err
 	}
 	log.Print(searchAvailabilityLine(prepared.Availability))
+	if prepared.Quotes != nil {
+		log.Printf("search text before any load: %s", prepared.Quotes.Largest)
+	}
 	return nil
 }
 

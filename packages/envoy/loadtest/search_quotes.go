@@ -80,11 +80,15 @@ type searchPhraseCell struct {
 	Phrase int `json:"phrase_class,omitempty"`
 }
 
-// distance puts the rows that hold all the words before the rows that hold the phrase, since the server
-// reads the first to find the second.
+// distance puts the rows that hold all the words first, since the server reads them to find the phrase. A
+// single word never stands for a phrase while there is one: no order of words is tested for it.
 func (c searchPhraseCell) distance(other searchPhraseCell) int {
 	apart := func(a, b int) int { return max(a-b, b-a) }
-	return 100*apart(c.Words, other.Words) + 10*apart(c.All, other.All) + apart(c.Phrase, other.Phrase)
+	far := 100*apart(c.All, other.All) + 10*apart(c.Words, other.Words) + apart(c.Phrase, other.Phrase)
+	if (c.Words == 1) != (other.Words == 1) {
+		far += 1000
+	}
+	return far
 }
 
 type searchPhraseRow struct {
@@ -708,7 +712,34 @@ type searchPhraseCount struct {
 	Nearest         int64   `json:"sent_from_the_nearest_class"`
 }
 
+// searchPhraseSize is a class of the phrases of two or more words by the rows that hold all their words.
+// What was held, offered and sent counts by the phrase's own class, and what came from another size or
+// length by the class that was asked for.
+type searchPhraseSize struct {
+	All             int     `json:"all_words_class"`
+	From            int64   `json:"from_rows"`
+	ProductionShare float64 `json:"production_share"`
+	SentShare       float64 `json:"sent_share"`
+	Held            int     `json:"held"`
+	Offered         int64   `json:"offered"`
+	Sent            int64   `json:"sent"`
+	Again           int64   `json:"sent_again"`
+	OtherSize       int64   `json:"sent_from_another_size"`
+	OtherLength     int64   `json:"sent_from_another_length"`
+}
+
+// inWords says what a run has of the largest size, whose phrases cost the most.
+func (size searchPhraseSize) inWords() string {
+	text := fmt.Sprintf("phrases whose words are all in %d rows or more: %.1f%% of production's phrases; the copy holds %d; %d sent, %d of them again", size.From, 100*size.ProductionShare, size.Held, size.Sent, size.Again)
+	if size.ProductionShare > 0 && (size.Held == 0 || max(size.Offered, size.Sent) > int64(size.Held)) {
+		return "TOO FEW COSTLY PHRASES, SO THE SEARCHES ARE CHEAPER THAN PRODUCTION'S: " + text
+	}
+	return text
+}
+
 type searchQuotesRecord struct {
+	Largest    string               `json:"largest_size,omitempty"`
+	Sizes      []searchPhraseSize   `json:"sizes"`
 	Phrases    []searchPhraseCount  `json:"phrases"`
 	Production *searchHits          `json:"production_phrase_hits,omitempty"`
 	Hits       *searchHits          `json:"phrase_hits,omitempty"`
@@ -738,6 +769,7 @@ var searchTimeGroups = []struct {
 // quotes. Its caller holds the lock of the searchLedger.
 type searchQuotesLedger struct {
 	phrases map[searchPhraseCell]*searchPhraseCount
+	sizes   []searchPhraseSize
 	times   []searchTimes
 	ms      [][]float64
 	hits    []float64
@@ -749,11 +781,18 @@ func newSearchQuotesLedger(quotes *searchQuotes) *searchQuotesLedger {
 	if quotes == nil {
 		return l
 	}
-	all := 0
+	all, phrases := 0, 0
 	for _, row := range quotes.Parts {
 		all += row.Parts
+		if row.Words > 1 {
+			phrases += row.Parts
+		}
 	}
+	l.sizes = make([]searchPhraseSize, searchWordClasses)
 	for _, row := range quotes.Parts {
+		if row.Words > 1 {
+			l.sizes[row.All-1].ProductionShare += float64(row.Parts) / float64(phrases)
+		}
 		if l.phrases[row.searchPhraseCell] == nil {
 			l.phrases[row.searchPhraseCell] = &searchPhraseCount{searchPhraseCell: row.searchPhraseCell}
 		}
@@ -765,6 +804,7 @@ func newSearchQuotesLedger(quotes *searchQuotes) *searchQuotesLedger {
 func (l *searchQuotesLedger) observe(d *searchDraw, sent bool) {
 	for _, phrase := range d.phrases {
 		row := l.phrases[phrase.wanted]
+		l.observeSize(phrase, sent)
 		if !sent {
 			row.Offered++
 			continue
@@ -776,6 +816,27 @@ func (l *searchQuotesLedger) observe(d *searchDraw, sent bool) {
 		if phrase.held != phrase.wanted {
 			row.Nearest++
 		}
+	}
+}
+
+func (l *searchQuotesLedger) observeSize(phrase searchDrawnPhrase, sent bool) {
+	if phrase.wanted.Words == 1 {
+		return
+	}
+	asked, own := &l.sizes[phrase.wanted.All-1], &l.sizes[phrase.held.All-1]
+	if !sent {
+		own.Offered++
+		return
+	}
+	own.Sent++
+	if phrase.again {
+		own.Again++
+	}
+	if phrase.held.All != phrase.wanted.All {
+		asked.OtherSize++
+	}
+	if phrase.held.Words != phrase.wanted.Words {
+		asked.OtherLength++
 	}
 }
 
@@ -834,13 +895,28 @@ func (l *searchQuotesLedger) timesRecord() (out []searchTimes) {
 }
 
 func (l *searchQuotesLedger) record(quotes searchQuotes, pools *searchPools) *searchQuotesRecord {
-	out := &searchQuotesRecord{Production: quotes.Hits}
+	out := &searchQuotesRecord{Production: quotes.Hits, Sizes: slices.Clone(l.sizes)}
 	held := map[searchPhraseCell]int{}
+	var sent int64
+	for i := range out.Sizes {
+		out.Sizes[i].All = i + 1
+		sent += out.Sizes[i].Sent
+	}
+	for i := range out.Sizes {
+		out.Sizes[i].SentShare = float64(out.Sizes[i].Sent) / float64(max(sent, 1))
+	}
 	if pools != nil {
 		out.Reading, out.Rows = pools.Reading, pools.phraseRows
 		for _, pool := range pools.Phrases {
 			held[pool.searchPhraseCell] = len(pool.Phrases)
+			if pool.Words > 1 {
+				out.Sizes[pool.All-1].Held += len(pool.Phrases)
+			}
 		}
+		for i, limit := range quotes.Limits {
+			out.Sizes[i+1].From = int64(math.Round(limit * float64(pools.Items)))
+		}
+		out.Largest = out.Sizes[len(out.Sizes)-1].inWords()
 	}
 	for _, row := range quotes.Parts {
 		if count := *l.phrases[row.searchPhraseCell]; !slices.ContainsFunc(out.Phrases, func(c searchPhraseCount) bool { return c.searchPhraseCell == row.searchPhraseCell }) {
@@ -871,6 +947,15 @@ func renderSearchQuotesMarkdown(b *strings.Builder, q *searchQuotesRecord, times
 	}
 	if q == nil {
 		return
+	}
+	if q.Largest != "" {
+		fmt.Fprintf(b, "\n**Largest size: %s.**\n", q.Largest)
+	}
+	fmt.Fprintln(b, "\nPhrases of two or more words by the rows that hold all their words, as the sample estimates them. The last two columns count the phrases asked for in the row's size:")
+	fmt.Fprintln(b, "\n| class, all words | from rows | production share | share sent | held | offered | sent | sent again | sent from another size | sent from another length |")
+	fmt.Fprintln(b, "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+	for _, size := range q.Sizes {
+		fmt.Fprintf(b, "| %d | %d | %.4f | %.4f | %d | %d | %d | %d | %d | %d |\n", size.All, size.From, size.ProductionShare, size.SentShare, size.Held, size.Offered, size.Sent, size.Again, size.OtherSize, size.OtherLength)
 	}
 	fmt.Fprintln(b, "\nHits of the searches with a phrase of two or more words, at 10, 25, 50, 75 and 90% of them:")
 	fmt.Fprintln(b, "\n| searches of | number | 10% | 25% | 50% | 75% | 90% | share without a hit | share widened |")
