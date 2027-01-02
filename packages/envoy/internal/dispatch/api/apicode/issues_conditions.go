@@ -83,6 +83,8 @@ var (
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
+	IssueStateUnknown        = Condition{"issue state unknown"}
+	WriteIDNotTaken          = Condition{"marked status write by a restricted member"}
 	PriorityInvalid          = Condition{"priority invalid"}
 	LabelsInvalid            = Condition{"labels invalid"}
 	ParentInvalid            = Condition{"parent invalid"}

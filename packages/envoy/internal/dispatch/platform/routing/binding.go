@@ -103,7 +103,8 @@ func LeaveOut(ctx context.Context, members ...string) {
 // the caller checked against an actor the body supplies. Person is the acting person, after its scope
 // check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
 // Principal is the verified principal that a browser's sign-in names for person: served is false where
-// the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
+// the deployment's sign-in names none. Writer is From's actor as the writer of an issue, with the credential and
+// the project that the request was admitted with. Viewer is what the admitted caller sees on ctx, the request's
 // context or one made from it: the viewer the sight gate read, where it read one.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
@@ -112,6 +113,7 @@ type Callers struct {
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+	Writer    func(supplied any) (any, error)
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
@@ -161,6 +163,19 @@ type Hooks struct {
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 	Recovery               *Recovery
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
+}
+
+// KeyedRule is how the server takes a keyed write that KeyedFor selects it for, in place of the binding's own
+// hooks. Unkeyed takes the write without its key. Recovery answers the repeat of a write whose answer was lost,
+// and with Resumes a repeat of one that stopped between two of its commits runs the handler again. ReadsRow holds
+// a repeat to what its caller may read now, before the server answers it from what it stored.
+type KeyedRule struct {
+	Unkeyed                bool
+	Resumes                bool
+	Recovery               *Recovery
+	ReadsRow               func(ctx context.Context, request *Request) error
+	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.

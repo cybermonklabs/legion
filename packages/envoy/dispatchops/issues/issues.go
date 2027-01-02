@@ -1,25 +1,33 @@
+// Package issues declares the operations of Dispatch's issues.
 package issues
 
 import (
 	"fmt"
 	"net/http"
+	"slices"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
-	statusChange := core.RecoverableWrite[core.StatusChangeRecovery]{Write: (&Server{Server: s}).patchIssueStatusV2, Replay: (&Server{Server: s}).ReplayStatusChange, Refuse: (&Server{Server: s}).RefuseStatusChangeKey, Resumes: true}.On(s)
-	fields := core.RecoverableWrite[core.IssueAdmissionRecovery]{Write: (&Server{Server: s}).patchIssueFieldsV2, Replay: (&Server{Server: s}).replayIssueAdmission}.On(s)
-	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
-	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+// Operations is the module's set.
+var Operations = routing.NewSet("issues", routing.Policy{})
+
+// Change is the one write of an issue: its fields, its status, its state, its close, its check-in and its
+// milestones.
+var Change = routing.Declare(Operations, routing.Generated(routing.Operation[ChangeInput, ChangeAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodPatch,
+		Path:   "/issues/{key}",
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -54,7 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 INVALID_ISSUE. "+
 			issuekit.LimitedAssigneeDescription+
 			issuekit.LimitedPrioritiesDescription+
-			issueFoldDescription+
+			issuekit.IssueFoldText+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
 			"non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links "+
@@ -73,9 +81,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
-			DependencyConflictText+
-			childReopenRuleText+
-			acceptanceUndoRuleText+ChildStatusRightsText+legionLabelRightsText+
+			issuekit.DependencyConflictText+
+			issuekit.ChildReopenRuleText+
+			issuekit.AcceptanceUndoRuleText+issuekit.ChildStatusRightsText+issuekit.LegionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. needs or blocked_by replaces the dependencies that its writer may see, and [] "+
 			"clears them; a dependency on an issue that its writer may not see stays. "+
@@ -88,7 +96,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"false asks for nothing and is taken as absent. Legacy include_parent true keeps the "+
 			"resuming status-change form across server builds but does not add an ancestor move. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
-			"the progress of a keyed attempt. A dry run returns the plan without writing."+closeBasisPreviewText+" "+
+			"the progress of a keyed attempt. A dry run returns the plan without writing."+issuekit.CloseBasisPreviewText+" "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
 			"answered before the options are read carries no changed. Dispatch checks permission for each "+
 			"planned status change before writing anything and checks again under each step's locks. "+
@@ -121,38 +129,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"settles the issue's documents. If the priority or controller changes after that read, a close can settle "+
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
-			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Handler:  write,
+			"above the issue has is none of its own. "+issuekit.IssueRankText+" "+
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText+stateText+rightsText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+	},
+	Policy: routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},
-		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Advice: displaymodel.WriteAdvice{},
-			Also: []routing.StatusBody{
-				{Status: http.StatusOK, Body: core.StatusChangeAnswer{}},
-				{Status: http.StatusOK, Body: IssueCheckInAnswer{}},
-				{Status: http.StatusOK, Body: IssueMilestoneAnswer{}},
-			},
-			Refusals: []routing.StatusBody{
-				{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
-				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
-				{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
-				{Status: http.StatusConflict, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusOK, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusBadRequest, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusUnauthorized, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
-			},
-		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		KeyedFor: keyedFor,
-		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issueFieldRefusals(
-			documentkit.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, core.IssueClosedRefusal,
+		Refusals: core.DocumentRefusals(append(core.SelectedPlanRefusals(issuekit.FieldRefusals(
+			documentkit.IssueMissingRefusal,
+			apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle},
+			apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle},
+			apicode.Refusal{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle},
+			apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict},
+			core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -161,7 +151,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			core.IssueStatusInvalidRefusal,
-			ParentStatusConflictRefusal,
+			apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.DesignGateWriterNotTheDaemon, Code: apicode.StepWriter},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
@@ -170,10 +160,128 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			core.ProjectNotCoveredRefusal,
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-			RankInvalidRefusal,
+			apicode.Refusal{Condition: apicode.RankInvalid, Code: apicode.RankInput},
 			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
 			apicode.Refusal{Condition: apicode.AdmissionCheckUnfenced, Code: apicode.StatusWriteInput},
-		)...), issuePartRefusals()...)...),
+		)...), slices.Concat(partRefusals(), stateRefusals())...)...),
+	},
+	Answers: routing.AnswerForm{
+		Advice: displaymodel.WriteAdvice{},
+		Also: []routing.StatusBody{
+			{Status: http.StatusOK, Body: IssueStateAnswer{}},
+			{Status: http.StatusOK, Body: IssueCheckInAnswer{}},
+			{Status: http.StatusOK, Body: IssueMilestoneAnswer{}},
+		},
+		Refusals: []routing.StatusBody{
+			{Status: http.StatusConflict, Body: IssueCloseRefusalBody{}},
+			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
+			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
+			{Status: http.StatusConflict, Body: core.StatusChangeConflict{}},
+			{Status: http.StatusConflict, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusOK, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusBadRequest, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusUnauthorized, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
+			{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
+		},
+	},
+}))
+
+func partRefusals() []apicode.Refusal {
+	return []apicode.Refusal{
+		{Condition: apicode.IssuePartNotAlone, Code: apicode.InvalidBody},
+		core.ValueInvalidRefusal, core.ValuePastBoundRefusal,
+		{Condition: apicode.CheckInOfAnotherPerson, Code: apicode.CheckInNotOwner},
+		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
+		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
+		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		legionkit.RunReportForbiddenRefusal,
+		legionkit.RunReportConflictRefusal,
 	}
-})
+}
+
+func stateRefusals() []apicode.Refusal {
+	return []apicode.Refusal{
+		{Condition: apicode.IssueStateUnknown, Code: apicode.StateInvalid},
+		conversationkit.MessageInvalidRefusal, conversationkit.MessageInputRefusal, conversationkit.BodyDecisionBlockRefusal,
+		{Condition: apicode.StatusWriteInputInvalid, Code: apicode.StatusWriteInput},
+		{Condition: apicode.WriteIDCarried, Code: apicode.WriteIDTaken},
+		{Condition: apicode.WriteIDNotTaken, Code: apicode.RestrictedMember},
+		core.ActingSessionMismatchRefusal,
+		{Condition: apicode.CloseInputInvalid, Code: apicode.CloseInput},
+		{Condition: apicode.CloseCallerNotPermitted, Code: apicode.CloseCallerForbidden},
+		{Condition: apicode.CloseRequestChanged, Code: apicode.CloseRequestReused},
+		{Condition: apicode.CloseRevisionMoved, Code: apicode.CloseRevisionStale},
+		{Condition: apicode.CloseChildNotDone, Code: apicode.CloseChildOpen},
+		{Condition: apicode.ClosePullRequestStillOpen, Code: apicode.ClosePullRequestOpen},
+		{Condition: apicode.CloseDeliveryAbsent, Code: apicode.CloseDeliveryMissing},
+		{Condition: apicode.CloseCheckStandsFailed, Code: apicode.CloseCheckFailed},
+		{Condition: apicode.CloseCheckNotPassed, Code: apicode.CloseCheckPending},
+		{Condition: apicode.CloseDefectRecorded, Code: apicode.CloseDefectOpen},
+		{Condition: apicode.CloseAskNotSettled, Code: apicode.CloseAskOpen},
+	}
+}
+
+const stateText = " state sets the state, with reason (posted as a message of the issue in the same write), " +
+	"expected_sequence, actor and include_children, unlink_children, include_parent or dry_run at most. state done with " +
+	"request_id (a UUID) and expected_revision (the last_seq that the close was decided at) closes the issue once for " +
+	"that request_id: Dispatch verifies the close as POST /api/v2/issues/{key}/close does, or cancels the unfinished " +
+	"work where cancel_reason says why. That close takes no other member and no Idempotency-Key, and a refused one is 409 " +
+	"with its CLOSE_ code and the record of the request. write_id (a UUID) marks a write of status and expected_sequence: " +
+	"the event of the issue's own change carries it, and a second write of it is 409 WRITE_ID_TAKEN. It goes with actor at " +
+	"most. A member that does not go with the others is 400 INVALID_INPUT, which names it, and the request writes nothing. " +
+	"changed lists the other issues that a change of status or state moved, without one that the caller may not see. " +
+	"close stands in the answer to each body that asks for done: it is what GET /api/v2/issues/{key}/close answers when " +
+	"the answer is made, on a repeat under an Idempotency-Key too, and it is left out where that read failed after the write. "
+
+const rightsText = "Some members have a writer of their own. design_gates and design_gates_open take the Legion daemon " +
+	"of the issue's project, else 403 STEP_WRITER. A close takes a person or that daemon, and with cancel_reason also the " +
+	"proven architect of the issue that manages it, else 403 CLOSE_CALLER_FORBIDDEN. write_id takes no restricted member " +
+	"(403 RESTRICTED_MEMBER). priority 0 takes a credential with the p0 scope or the project's controller, and check_in a " +
+	"person's. status and state follow the rules for a Legion child's status."
+
+const checkInPatchText = " check_in writes a part of the issue and goes alone in the body, with actor " +
+	"at most: any other member beside it is 400 INVALID_BODY, which names that member. It answers 200 " +
+	"the issue as this route answers it, without advice, and " + CheckInMemberText + ". A caller who may not read " +
+	"the issue is 404 ISSUE_NOT_FOUND whatever the body holds, and a credential bound to other projects 403 PROJECT_SCOPE. " +
+	"check_in, with a person's credential (else 403 OAUTH_SCOPE_REQUIRED naming person), turns on, changes, moves, " +
+	"pauses or resumes the issue's check-in: the named agent session is due the prompt every interval_hours in one " +
+	"comment thread of the issue, and an issue has one check-in that is not removed. thread_id names a comment of " +
+	"the issue, and the check-in takes the thread that holds it. With no check-in, check_in names thread_id and " +
+	"session_id and the write turns one on: the caller becomes its owner and takes part in the thread, where a post " +
+	"that was unread stays unread, and a check-in with no prompt or interval_hours takes the default prompt and comes " +
+	"every 2 hours. With a check-in, only its owner writes; anyone else is 403 CHECK_IN_NOT_OWNER, also a person " +
+	"whose turn-on another person's turn-on at the same moment beat. Dispatch checks check_in before the owner, so " +
+	"a check_in that is 400 INVALID_INPUT or CAP_EXCEEDED for the owner is so for anyone else too, and checks " +
+	"thread_id after the owner, so a thread_id that is 400 INVALID_INPUT for the owner is 403 " +
+	"CHECK_IN_NOT_OWNER for anyone else. A thread_id of another thread moves the check-in: the check-in of the old " +
+	"thread is removed and keeps its reminders there, and a new one, with a new id, starts in the new thread with " +
+	"the session, prompt, interval_hours and state that check_in gives, else the old ones, its next due time one " +
+	"interval after the move, and no former reminder counted toward its silence. Any other check_in changes " +
+	"session_id, prompt, interval_hours or state: a resume starts a new interval from now, and a change of the " +
+	"session, prompt or interval keeps the start of the interval, so the next due time moves with the interval. " +
+	"session_id names a session Dispatch knows from its roster or history, or one the Envoy listener lists now, else " +
+	"400 INVALID_INPUT; a session the caller may not see answers as one nobody knows. check_in null removes the " +
+	"check-in, its owner alone: the check-in keeps its row as removed, so its reminders stay in its thread, and a " +
+	"person may turn on a new one; where the issue has none, the write changes nothing and answers check_in null. " +
+	"Each change appends one check_in.changed (created, moved, agent, settings, paused, resumed or removed), and a " +
+	"check_in that changes nothing writes nothing. 400 INVALID_INPUT where thread_id names no comment of " +
+	"the issue, a comment of an ask's thread, of a thread with no first comment, or of a thread whose first comment " +
+	"is deleted, where no answer can be posted. A delete of the first comment of the check-in's thread removes the " +
+	"check-in. An Idempotency-Key's kept answer is given again only to a caller who may still read the issue."
+
+const milestonePatchText = " milestones writes a part of the issue and goes alone in the body with actor at most. " +
+	"It is an object keyed by milestone id, with the changed fields or null to remove a milestone. " +
+	"All items are written together, or none is. A new milestone needs a name of at most 200 characters. " +
+	"Order defaults to zero and tasks to an empty list. Done true records the server time and done false clears it. " +
+	"While Legion holds the plan, only its architect may write name, order, tasks or done, or remove a milestone. " +
+	"Every task named must be in the plan and may be in only one milestone. Whoever may set the issue's due date can " +
+	"set a milestone's due_date (YYYY-MM-DD) or clear it with null. A due date alone cannot create a milestone. " +
+	"The answer holds the issue, the milestone list, and milestones_change, keyed by the ids sent. " +
+	"Each change gives the record as written or removed, created for a write, and any tasks it dropped. " +
+	"The write appends a milestone.recorded event for each change and leaves the issue's unread marks and update time as they were."

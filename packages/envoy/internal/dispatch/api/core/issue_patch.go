@@ -17,30 +17,30 @@ import (
 
 type UpdateIssueInput struct {
 	issues.Patch
-	Title         *string               `json:"title"`
+	Title         *string               `json:"title,omitempty"`
 	FoldedInto    *string               `json:"folded_into,omitempty"`
 	FoldReason    *string               `json:"fold_reason,omitempty"`
-	Rank          *RankInput            `json:"rank"`
-	Labels        *[]string             `json:"labels"`
-	Priority      json.RawMessage       `json:"priority"`
-	Route         *string               `json:"route"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links"`
-	Assignee      json.RawMessage       `json:"assignee"`
-	Parent        json.RawMessage       `json:"parent"`
-	Needs         json.RawMessage       `json:"needs"`
-	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	Rank          *RankInput            `json:"rank,omitempty"`
+	Labels        *[]string             `json:"labels,omitempty"`
+	Priority      json.RawMessage       `json:"priority,omitempty"`
+	Route         *string               `json:"route,omitempty"`
+	ExternalLinks *[]model.ExternalLink `json:"external_links,omitempty"`
+	Assignee      json.RawMessage       `json:"assignee,omitempty"`
+	Parent        json.RawMessage       `json:"parent,omitempty"`
+	Needs         json.RawMessage       `json:"needs,omitempty"`
+	BlockedBy     json.RawMessage       `json:"blocked_by,omitempty"`
 	Waits         IssueWaitsInput       `json:"-" dispatch:"private"`
-	NeedsAdd      *[]string             `json:"needs_add"`
-	NeedsRemove   *[]string             `json:"needs_remove"`
+	NeedsAdd      *[]string             `json:"needs_add,omitempty"`
+	NeedsRemove   *[]string             `json:"needs_remove,omitempty"`
 	// may change at most one relation (RefuseAdvancesRevision).
-	Advances         *[]string       `json:"advances"`
-	AdvancesRevision *int64          `json:"advances_revision"`
-	Components       json.RawMessage `json:"components"`
-	Repo             json.RawMessage `json:"repo"`
-	DueDate          json.RawMessage `json:"due_date"`
-	Actor            *model.Actor    `json:"actor"`
+	Advances         *[]string       `json:"advances,omitempty"`
+	AdvancesRevision *int64          `json:"advances_revision,omitempty"`
+	Components       json.RawMessage `json:"components,omitempty"`
+	Repo             json.RawMessage `json:"repo,omitempty"`
+	DueDate          json.RawMessage `json:"due_date,omitempty"`
+	Actor            *model.Actor    `json:"actor,omitempty"`
 	// while a child of another project is open (RefuseOpenForeignChildren). The Legion daemon's
-	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
+	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children,omitempty"`
 }
 
 type IssuePatchAnswer struct {
@@ -48,6 +48,9 @@ type IssuePatchAnswer struct {
 	NeedsChange      *IssueNeedsChange `json:"needs_change,omitempty"`
 	AdmissionChecked bool              `json:"admission_checked,omitempty"`
 }
+
+// AnswersIssue has the repeat of each answer that holds this one cut to the issues that its caller sees.
+func (IssuePatchAnswer) AnswersIssue() bool { return true }
 
 type IssueWriteCall struct {
 	Writer         IssueWriter                            `json:"-" dispatch:"private"`
