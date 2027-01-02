@@ -241,7 +241,7 @@ func TestAReplyPassesOverARowWithoutAPart(t *testing.T) {
 	ctx := t.Context()
 	store := openTestStore(t)
 	if _, err := store.Pool.Exec(ctx, `
-		alter table user_threads alter column read_through drop not null;
+		alter table user_threads drop constraint user_threads_snooze_alone, drop constraint user_threads_snoozed_kind;
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
