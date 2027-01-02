@@ -27,7 +27,7 @@ func TestTheArgumentsChooseWhatGoTestChooses(t *testing.T) {
 		{"a slash among signs", []string{"-test.run", "^Test[/A]$"}, []string{"TestA"}},
 		{"without one", []string{"-test.skip", "^TestA$"}, []string{"TestAB", "TestB", "ExampleC"}},
 		{"without what is below one", []string{"-test.skip", "^TestA$/one"}, all},
-		{"some without one of them", []string{"-test.run=Test", "-test.skip=B$", "-test.v", "-test.timeout=5s"}, []string{"TestA"}},
+		{"some without one of them", []string{"-test.run=Test", "-test.skip=B$", "-test.v", "-test.paniconexit0", "-test.timeout=5s"}, []string{"TestA"}},
 		{"a shard counts as the whole", []string{"--shard", "2", "5", "-test.run", "B"}, []string{"TestAB", "TestB"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -50,7 +50,7 @@ func TestATargetThatNobodyCanReadSaysWhy(t *testing.T) {
 		starts, lists []string
 		says          string
 	}{
-		{"another flag", []string{"-test.short"}, []string{"-pkgname", "app/bus"}, "-test.short"},
+		{"another flag", []string{"-test.short"}, []string{"-pkgname", "app/bus"}, "the recorded run did not"},
 		{"no pattern", []string{"-test.run", "("}, []string{"-pkgname", "app/bus"}, "nobody can read"},
 		{"a flag without its value", []string{"-test.run"}, []string{"-pkgname", "app/bus"}, "no value"},
 		{"no package", nil, []string{"gentestmain"}, "of which package"},
@@ -65,6 +65,21 @@ func TestATargetThatNobodyCanReadSaysWhy(t *testing.T) {
 	race := targetOf(&steps.Answer{Lists: []string{"-tags", "testhooks,race", "-pkgname", "app/bus"}}, "", nil, tests)
 	if want := []string{"app/bus[race,tags=testhooks] TestA"}; !slices.Equal(race.Tests, want) {
 		t.Errorf("with the race detector and a tag it runs %q (%s), want %q", race.Tests, race.Unknown, want)
+	}
+}
+
+func TestThePackagesToListStandWithTheirOptions(t *testing.T) {
+	got := programs(map[string]*steps.Answer{
+		"//a:one":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/a"}},
+		"//a:two":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/a"}},
+		"//a:three": {Lists: []string{"-tags", "testhooks,race", "-pkgname", "m/a"}},
+		"//b:one":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/b"}},
+		"//c:one":   {Lists: []string{"-pkgname", "m/c"}},
+		"//d:one":   {Lists: []string{"gentestmain"}},
+	})
+	want := map[string][]string{"-tags=testhooks": {"m/a", "m/b"}, "-race -tags=testhooks": {"m/a"}, "": {"m/c"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the packages are %q, want %q", got, want)
 	}
 }
 

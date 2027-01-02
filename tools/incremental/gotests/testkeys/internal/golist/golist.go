@@ -75,7 +75,7 @@ type Package struct {
 // Binary is the packages of one test binary, each after the packages it imports. Target is the
 // import path of the package under test. Tests are the
 // packages that hold the test functions: the package under test compiled with its _test.go files,
-// and its external test package when it has one. Env holds the go command's settings, without those
+// and its external test package when it has one. Of a plain program Target is its main package, and it has no Tests. Env holds the go command's settings, without those
 // that only name places or say how modules are fetched, Tags the build tags, Race whether the
 // binary is built with the race detector, Workspace the go,
 // toolchain and godebug lines of the workspace file, and GODEBUG the binary's default GODEBUG,
@@ -110,6 +110,7 @@ type listed struct {
 	Dir               string
 	Standard          bool
 	ForTest           string
+	DepOnly           bool
 	GoFiles           []string
 	IgnoredGoFiles    []string
 	IgnoredOtherFiles []string
@@ -166,10 +167,12 @@ func fields() string {
 // Options are the build of the test binary beyond the go command's own settings: Tags are its
 // build tags, Race builds it with the race detector, as a Bazel target with race = "on" does, and
 // Env adds variables to the go command's environment.
+// Program says that the pattern names a main package, and that the binary is that program and not its tests.
 type Options struct {
-	Tags []string
-	Race bool
-	Env  []string
+	Tags    []string
+	Race    bool
+	Env     []string
+	Program bool
 }
 
 // Unlisted are the variables that the go command puts into its keys of a package and of a binary, and that go env does not list.
@@ -180,9 +183,12 @@ var Unlisted = []string{"FC", "GOCLOBBERDEADHASH", "GOCOMPILEDEBUG", "GOSSADIR",
 const Profile = "default.pgo"
 
 // Load lists the test binary of the one package pattern names, as a go test run from dir with
-// these options builds it.
+// these options builds it, or with Program the binary that go build makes of it.
 func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error) {
-	args := []string{"list", "-e", "-deps", "-test", "-json=" + fields()}
+	args := []string{"list", "-e", "-deps", "-json=" + fields()}
+	if !opt.Program {
+		args = append(args, "-test")
+	}
 	if len(opt.Tags) > 0 {
 		args = append(args, "-tags="+strings.Join(opt.Tags, ","))
 	}
@@ -231,6 +237,10 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 			b.Unknown = "GOFLAGS holds " + flag + ", and testkeys does not know what it brings into the binary"
 		}
 	}
+	binary := "test binary"
+	if opt.Program {
+		binary = "program"
+	}
 	var pkgs []*listed
 	var main *listed
 	for dec := json.NewDecoder(bytes.NewReader(list)); dec.More(); {
@@ -238,21 +248,31 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 		if err := dec.Decode(p); err != nil {
 			return nil, fmt.Errorf("go list %s: %w", pattern, err)
 		}
-		if p.Name == "main" && strings.HasSuffix(p.ImportPath, ".test") && p.ForTest == "" {
+		isMain := p.Name == "main" && strings.HasSuffix(p.ImportPath, ".test") && p.ForTest == ""
+		if opt.Program {
+			isMain = !p.DepOnly
+		}
+		if isMain {
 			if main != nil {
-				return nil, fmt.Errorf("%s names more than one test binary", pattern)
+				return nil, fmt.Errorf("%s names more than one %s", pattern, binary)
 			}
 			main = p
 		}
 		pkgs = append(pkgs, p)
 	}
-	if main == nil {
+	if main == nil || opt.Program && main.Name != "main" {
+		if opt.Program {
+			return nil, fmt.Errorf("%s is no program: name one main package", pattern)
+		}
 		return nil, fmt.Errorf("%s has no test binary: name one package that has tests", pattern)
 	}
 	b.GODEBUG = main.DefaultGODEBUG
 	in := map[string]bool{}
 	for _, id := range main.Deps {
 		in[id] = true
+	}
+	if opt.Program {
+		in[main.ImportPath] = true
 	}
 	target := strings.TrimSuffix(main.ImportPath, ".test")
 	b.Target = target
@@ -287,7 +307,7 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 			b.Tests = append(b.Tests, pkg)
 		}
 	}
-	if len(b.Tests) == 0 {
+	if len(b.Tests) == 0 && !opt.Program {
 		return nil, fmt.Errorf("%s has no test package in its binary", pattern)
 	}
 	return b, nil

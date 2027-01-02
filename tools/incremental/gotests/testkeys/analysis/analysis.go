@@ -26,6 +26,8 @@ type Package = golist.Package
 type Options struct {
 	Tags []string
 	Race bool
+	// Program says that the pattern names a main package, and that its program is what is built, and not its tests.
+	Program bool
 	// Env adds variables to the go command's environment.
 	Env []string
 	// Store is a directory, or empty to keep nothing.
@@ -60,7 +62,9 @@ func (o Options) Name(path string) string {
 // examples that a plain go test runs. Build hashes the toolchain, its settings and the version of
 // each module.
 type Binary struct {
-	Path     string
+	Path string
+	// Program says that this is the package's own program, and not the binary of its tests.
+	Program  bool
 	Unknown  string
 	Tests    []string
 	Build    string
@@ -79,14 +83,14 @@ type Binary struct {
 // Version names the running program by its bytes, so that what an earlier one left is not taken for its own.
 func Version() (string, error) { return keys.AnalyserVersion() }
 
-// Load analyses the test binary of the package that pattern names, from dir.
+// Load analyses the test binary of the package that pattern names, from dir, or the package's own program.
 func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) {
-	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env})
+	listed, err := golist.Load(ctx, dir, pattern, golist.Options{Tags: o.Tags, Race: o.Race, Env: o.Env, Program: o.Program})
 	if err != nil {
 		return nil, err
 	}
 	if o.Listed != nil {
-		o.Listed(&Binary{Path: listed.Target, Packages: listed.Packages})
+		o.Listed(&Binary{Path: listed.Target, Program: o.Program, Packages: listed.Packages})
 	}
 	kept, err := store.Open(o.Store)
 	if err != nil {
@@ -102,7 +106,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 		return nil, err
 	}
 	b := &Binary{
-		Path: listed.Target, Unknown: res.Graph.Unknown(), Build: store.Key(append([]string{"go-build/v2"}, res.Graph.Settings()...)...), Uses: res.Graph.Uses(),
+		Path: listed.Target, Program: o.Program, Unknown: res.Graph.Unknown(), Build: store.Key(append([]string{"go-build/v2"}, res.Graph.Settings()...)...), Uses: res.Graph.Uses(),
 		Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Included: res.Included,
 	}
 	for _, s := range res.Summaries {

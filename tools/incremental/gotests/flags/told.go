@@ -394,6 +394,9 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo),
 	} {
 		at := slices.IndexFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == path })
+		if at < 0 && b.Program && path == "testing" {
+			continue // What it says is about the output of tests, and a plain program has none.
+		}
 		if at < 0 {
 			return nil, "", fmt.Errorf("the go command lists no %s among the program's packages", path)
 		}
