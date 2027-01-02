@@ -108,6 +108,11 @@ func (s *server) addNativeTaskWaits(ctx context.Context, issue *Issue, snapshot 
 	issue.Waits = issue.Waits[:len(issue.Waits):len(issue.Waits)]
 	for _, visible := range snapshot.People.Waits {
 		wait := visible.TaskWait
+		if wait != nil && wait.EndReason == "interrupted" {
+			if ended, found, err := store.TaskWaitLaunch(ctx, s.pool, issue.Key, wait.Task, wait.Attempt, wait.Launch); err == nil && found {
+				issue.Waits = slices.DeleteFunc(slices.Clone(issue.Waits), func(kept *WaitView) bool { return kept.Claim == ended.Claim })
+			}
+		}
 		if wait == nil || !visible.Current || ids[wait.ID] {
 			continue
 		}

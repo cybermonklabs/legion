@@ -63,7 +63,7 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		return true
 	}
 	wait, err := client.DeclareTaskWait(ctx, held.Issue, uuid.NewString(), report.TaskWaitDeclaration{
-		TaskWaitProof: current.TaskWaitProof(), WaitingOn: reason, WakeAt: wakeAt.UTC().Truncate(time.Microsecond),
+		TaskWaitProof: current.TaskWaitProof(), WaitingOn: reason, WakeAt: wakeAt.UTC().Truncate(time.Microsecond).Add(time.Second),
 	})
 	if err != nil {
 		s.taskWaitWriteFailed(w, r, held, err)
