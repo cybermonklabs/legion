@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   On an issue tab whose address names a comment or a question that the issue does not hold, the
   browser tab keeps the issue's name. Before, it said "Not found" and kept saying so after the
-  reader picked another tab. When the read of the item fails, a tab that shows a document keeps
-  showing it; before, "Couldn't load this comment" took the whole tab.
+  reader picked another tab.
+  When the read of the item fails, the tab stays drawn and "Couldn't load this comment" stands at
+  the foot of the window with Retry; before, that line took the whole tab.
 time: 2027-01-02T04:27:56Z
 custom:
   Issue: INFRA-1253

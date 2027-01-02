@@ -15,7 +15,7 @@ interface NotFoundWords {
 export function NotFoundView({
   backTo = "/",
   backLabel = "Back to inbox",
-  detail = "That link doesn\x27t match a page in Dispatch.",
+  detail = "That link doesn't match a page in Dispatch.",
   heading: Heading,
   title = "Page not found",
 }: NotFoundWords & { heading: "h1" | "h2" }): ReactNode {

@@ -437,6 +437,7 @@
           "^packages/dispatch/web/src/features/shell/AppDialog\\.tsx$",
           "^packages/dispatch/web/src/features/shell/DeploymentResilience\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ErrorBoundary\\.tsx$",
+          "^packages/dispatch/web/src/features/shell/FootNotice\\.tsx$",
           "^packages/dispatch/web/src/features/shell/KeyHints\\.tsx$",
           "^packages/dispatch/web/src/features/shell/ModalForm\\.tsx$",
           "^packages/dispatch/web/src/features/shell/NotFoundPage\\.tsx$",

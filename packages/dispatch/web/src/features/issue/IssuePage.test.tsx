@@ -5599,38 +5599,36 @@ test("Comment not found under a tab keeps the issue's name in the browser's titl
   }
 });
 
-test("a comment whose read the service refuses leaves the document of its address drawn, and says so under a tab that draws no document", async () => {
+test("a comment whose read the service refuses leaves each tab drawn and says so at the foot of the window, with Retry", async () => {
+  const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const getInbox = answerThreadsTab();
-  const getComment = spyOn(api, "getComment").mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "no answer" })
-  );
+  const getComment = spyOn(api, "getComment");
   try {
-    for (const [tab, name, says] of [
-      ["spec", "Spec", false],
-      ["decisions", "Decisions", true],
+    for (const [tab, name] of [
+      ["spec", "Spec"],
+      ["plan", "Plan"],
+      ["verification", "Verification"],
+      ["decisions", "Decisions"],
     ] as const) {
-      getComment.mockClear();
+      const own = renderIssuePage(`/issues/CORE-1/${tab}`);
+      await findView(name);
+      await waitFor(() => expect(viewPanel(name).textContent).not.toBe(""));
+      const drawn = viewPanel(name).textContent;
+      own.unmount();
+      getComment.mockReset();
+      getComment.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "no answer" }));
       const view = renderIssuePage(`/issues/CORE-1/${tab}?comment=${IDS.post}`);
       try {
         await findView(name);
-        await waitFor(() => expect(getComment).toHaveBeenCalled());
-        await act(
-          async () =>
-            void (await Promise.allSettled(getComment.mock.results.map(({ value }) => value)))
-        );
-        await afterFrameAndTasks();
-        if (says) {
-          await within(viewPanel(name)).findByRole("heading", {
-            level: 2,
-            name: "Couldn't load this comment",
-          });
-        } else {
-          expect(
-            screen.queryByText(/^Couldn't load this comment/u),
-            `${name} gave its place to the failed read`
-          ).toBeNull();
-        }
+        const line = await screen.findByText("Couldn't load this comment.");
+        await waitFor(() => expect(viewPanel(name).textContent).toBe(drawn ?? ""));
+        expect(viewPanel(name).contains(line), `${name} holds the line in its flow`).toBe(false);
+        const notice = line.closest<HTMLElement>("[data-foot-notice]");
+        if (notice === null) throw new Error(`${name}: the line stands in no notice`);
+        const read = getComment.mock.calls.length;
+        await user.click(within(notice).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(getComment.mock.calls.length).toBe(read + 1));
       } finally {
         view.unmount();
       }
