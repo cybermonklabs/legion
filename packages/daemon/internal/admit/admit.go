@@ -343,10 +343,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		op.rankNeedsTaskRead = a.taskAdmission != nil
 	case intake.ProjectUpdated:
 		op.pendingRank = fact
-		if read.AsksReread && read.Project == a.project {
-			op.fact.owes = true
-			a.askReread()
-		}
+		_ = read
 	case intake.RankDecisionRead:
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return intake.Result{}, err

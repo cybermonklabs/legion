@@ -16,7 +16,6 @@ create or replace function public.delivery_rank_visibility_revision() returns tr
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform delivery_rank_advance_project(new.key);
-  insert into delivery_rank_order_wakes (writer, project_key) values (-txid_current(), new.key) on conflict do nothing;
   perform pg_notify('dispatch_rank_orders', '');
   return null;
 end $$;
