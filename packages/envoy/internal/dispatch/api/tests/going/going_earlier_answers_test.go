@@ -151,6 +151,75 @@ func TestAnAnswerLeftOutOnceStaysOutForTheWholeConversation(t *testing.T) {
 	}
 }
 
+// A comment deleted inside a project that bob still sees refuses no follow-up, so only the earlier turns' filter keeps
+// its words out of the decision model, the notes and the writer.
+func TestAnAnswerFromADeletedCommentStaysOutOfEveryLaterModelAndNote(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	written := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/FERRY-1/comments", map[string]any{"body": "The harbour code is " + apitest.HarbourCode}, "")
+	apitest.RequireCommandStatus(t, "write the comment", written, http.StatusCreated)
+	comment := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, written).ID
+	c := w.Converse(t, w.Bob)
+	var decided struct {
+		sync.Mutex
+		bodies []string
+	}
+	deciding := func() *apitest.ScriptedDecisions {
+		decided.Lock()
+		defer decided.Unlock()
+		decided.bodies = nil
+		return &apitest.ScriptedDecisions{Seen: func(body []byte) {
+			decided.Lock()
+			defer decided.Unlock()
+			decided.bodies = append(decided.bodies, string(body))
+		}}
+	}
+	decisionInput := func() (int, string) {
+		decided.Lock()
+		defer decided.Unlock()
+		return len(decided.bodies), strings.Join(decided.bodies, "\n")
+	}
+	notes := func() string {
+		var kept string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(note, E'\n'), '') from going_run_steps where run_id = $1::uuid`, c.Last).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	if input := c.Ask(t, "what is FERRY-1 about", apitest.HarbourAnswer, &apitest.ScriptedDecisions{}); !strings.Contains(input, apitest.HarbourCode) {
+		t.Fatalf("the first answer was not made from the comment, so this test sees nothing:\n%s", input)
+	}
+	if input := c.Ask(t, "say that again", "As I said, it is "+apitest.HarbourCode+".", deciding()); !strings.Contains(input, apitest.HarbourAnswer) {
+		t.Fatalf("the second question was not given the first answer:\n%s", input)
+	}
+	if calls, input := decisionInput(); !strings.Contains(input, apitest.HarbourCode) {
+		t.Fatalf("control: while the comment stands, the second question's %d decision calls were not given the first answer:\n%s", calls, input)
+	}
+	if res := apitest.DispatchRequest(t, w.Alice, http.MethodDelete, "/api/v1/comments/"+comment, nil, ""); res.Code/100 != 2 {
+		t.Fatalf("delete the comment: HTTP %d %s", res.Code, res.Body)
+	}
+	const after = "The winter timetable is on its way."
+	for turn := 3; turn <= 11; turn++ {
+		input := c.Ask(t, "what is FERRY-1 about", after, deciding())
+		if calls, decisions := decisionInput(); calls == 0 || strings.Contains(decisions, apitest.HarbourCode) {
+			t.Fatalf("question %d made %d decision calls, and they were given the deleted comment's words: %t\n%s",
+				turn, calls, strings.Contains(decisions, apitest.HarbourCode), decisions)
+		}
+		if kept := notes(); strings.Contains(kept, apitest.HarbourCode) {
+			t.Fatalf("question %d keeps notes that hold the deleted comment's words:\n%s", turn, kept)
+		}
+		if strings.Contains(input, apitest.HarbourCode) {
+			t.Fatalf("question %d was given the deleted comment's words:\n%s", turn, input)
+		}
+		if turn > 3 && !strings.Contains(input, after) {
+			t.Fatalf("question %d was not given the answer to question %d, which bob may read whole:\n%s", turn, turn-1, input)
+		}
+	}
+}
+
 func TestATokenFollowsUpNoRunThatItMayNotRead(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
