@@ -541,12 +541,13 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Until Envoy's answer, an end from elsewhere is passed over as well.
   The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
 
-- The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`asks` of `stepOfNews`), and the host hands it to Envoy right after the save.
+- The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`made` of `stepOfNews`), and the host hands it to Envoy right after the save.
   A role's topic and the session's own addresses get none, since they are not asked for as follows.
   That is one place for all hosts, and it waits for no heartbeat, in which a message of the topic could be missing.
   The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic, also where the person ends its other spelling.
   It names nothing in `asked`, so it is no new ask of the agent.
-  The line is saved only while the topics that it asks for are still saved, and is made again otherwise, so a topic that another process ends meanwhile does not come back.
+  A line that makes such a follow is saved only while its topic is still saved, and is made again otherwise, so a topic that another process ends meanwhile does not come back.
+  A line that only hands on an open follow needs no such check, since an end that comes meanwhile is later than that follow.
 
 - A follow that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) counts as asked only for the process whose library has it, since another process that saved it can have ended before it was sent.
   The host keeps the ids of the changes that its library has (`atLibrary` in `session-mail-host.ts`): from the opening, from each hand-on, and those that the library made.
@@ -556,6 +557,21 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It does so once, so neither a list nor a registration repeats the ask in this process, also where the listener's answer has closed it.
   Of two live processes each asks once, and Envoy's list holds the topic once, since a call names topics to add and no ids.
   This is about follows only: an unfollow that a process saved and did not send is given to Envoy by the next start.
+
+- A topic that was left after a follow of it was asked for stays ended, also where Envoy still gets that follow (`leftSinceAsked` in `savedFollows`).
+  The follow can wait in the library of a process that hears nothing of the end in another one, and that library still sends it.
+  Only a saved end that is later than the follow counts: an unfollow of the session on either path, or an end by a person or by Envoy.
+  A topic that the saved list only lacks does not count as left: a follow from before the first list has no saved topic, and another process can save that first list without it.
+  Nor does the session's own address, which the relay keeps apart from the list.
+  `savedFollows` works it out from the order of the lines, and nothing is saved for it, so an older process of the session reads the same record.
+  Such a follow does not bring the topic back into the saved list.
+  Where Envoy's list has the topic while that follow is open, or in the answer to that follow, the host saves one unfollow and hands it on.
+  The agent hears nothing of that.
+  A start gives the library an unfollow in place of such a follow, and leaves every other open follow as it is (`changedOnRelay`).
+
+- Two cases stay in which such a topic comes back, and the agent can leave it again.
+  A topic that was left through `envoy-agent` while a follow of it was open comes back, since the line of that takeover does not say which of the two was later.
+  A follow that the listener's answer or a person's end has closed counts only with Envoy's own answer to it, so a list that another process hears before that answer brings the topic back.
 
 - Envoy's answer to the newest ask of a topic is its word on that ask, where its newest list lacks the topic (`isAskOver` in `stepOfNews`).
   The topic ends, also where it had been left and followed again before, and where the listener's answer had closed the ask.

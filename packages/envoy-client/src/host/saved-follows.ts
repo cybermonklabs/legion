@@ -40,6 +40,7 @@ export interface SavedFollows {
   readonly leftAt: ReadonlyMap<string, number | undefined>;
   readonly leftSinceListed: ReadonlySet<string>;
   readonly unansweredAsk: ReadonlyMap<string, string>;
+  readonly leftSinceAsked: ReadonlyMap<string, string | undefined>;
 }
 
 function setsOf(
@@ -133,6 +134,14 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const leftAt = new Map<string, number | undefined>();
   const leftSinceListed = new Set<string>();
   const unansweredAsk = new Map<string, string>();
+  const leftSinceAsked = new Map<string, string | undefined>();
+  const leave = (forms: readonly string[]): void => {
+    if (forms.some((form) => sets?.topics.has(form) === true)) return;
+    for (const form of forms) {
+      leftSinceAsked.set(form, unansweredAsk.get(form) ?? leftSinceAsked.get(form));
+      unansweredAsk.delete(form);
+    }
+  };
   const takenFrom = new Set<string>();
   const endedBy = (who: "session" | "Envoy", topic: string): void => {
     const forms = formsOf(topic);
@@ -169,9 +178,14 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         addedAt.set(topic, record.recordedAt);
         if ((position?.follows[topic] ?? 0) >= (leftAt.get(topic) ?? Number.POSITIVE_INFINITY))
           timesAtEnd.delete(topic);
+        for (const form of formsOf(topic)) leftSinceAsked.delete(form);
         if (change.native?.list !== undefined)
           for (const form of formsOf(topic)) leftSinceListed.delete(form);
       }
+      const isTakeover = change.operation === "replace" && change.takenFrom !== undefined;
+      const gone = [...(before?.topics ?? [])].filter((topic) => !topics.has(topic));
+      const unfollowed = change.operation === "change" ? (change.added.unfollowed ?? []) : [];
+      if (!isTakeover) for (const topic of [...gone, ...unfollowed]) leave(formsOf(topic));
       for (const topic of before?.topics ?? []) {
         if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         endedBy(news === undefined ? "session" : "Envoy", topic);
@@ -194,8 +208,16 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         leftSinceListed.delete(form);
       }
     for (const { id, topic, kind } of news?.changes ?? []) {
-      if (kind === "unfollow") endedBy("session", topic);
-      else for (const form of formsOf(topic)) unansweredAsk.set(form, id);
+      const forms = formsOf(topic);
+      if (kind === "unfollow") {
+        leave(forms);
+        endedBy("session", topic);
+        continue;
+      }
+      for (const form of forms) {
+        unansweredAsk.set(form, id);
+        leftSinceAsked.delete(form);
+      }
     }
     if (record?.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
@@ -229,6 +251,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     leftAt,
     leftSinceListed,
     unansweredAsk,
+    leftSinceAsked,
   };
 }
 

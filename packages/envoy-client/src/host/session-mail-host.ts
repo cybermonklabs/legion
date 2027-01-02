@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   type DeliveryCapability,
   type Envelope,
+  normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import {
   AGENT_INPUT_IN_FAMILY,
@@ -2087,7 +2088,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         const saveOnce = async (): Promise<readonly TopicChange[] | undefined> => {
           const current = await view();
           if (saved.listWasAsked === true) slept = listGivenBack(current);
-          const { step, asks } = stepOfNews(current, saved, {
+          const { step, open, made } = stepOfNews(current, saved, {
             newId,
             wordsOfGap: (gap) =>
               sessionGapText(
@@ -2097,12 +2098,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
                 saved.list?.topics ?? slept
               ),
           });
+          const asks = [...open, ...made];
           if (step === undefined) return asks;
-          const isStillSaved = (now: RecordView): boolean => {
-            const topics = savedFollows(now).state?.topics ?? [];
-            return asks.every(({ topic }) => topics.includes(topic));
+          const isStillWanted = (now: RecordView): boolean => {
+            const { state, leftSinceAsked } = savedFollows(now);
+            return made.every(({ topic, kind }) =>
+              kind === "follow"
+                ? state?.topics.includes(topic) === true
+                : leftSinceAsked.has(normalizeSubscriptionTopic(topic))
+            );
           };
-          const isKept = await appendWhile(asks.length === 0 ? undefined : isStillSaved, step);
+          const isKept = await appendWhile(made.length === 0 ? undefined : isStillWanted, step);
           return isKept ? asks : undefined;
         };
         let asks = await saveOnce();

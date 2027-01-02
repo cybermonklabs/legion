@@ -2142,6 +2142,30 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
     return { first, topics, between, after: Date.now() + MINUTE }
   }
 
+  test("leaves what another process left and the agent then followed again, where Envoy's list comes from the first follow", async () => {
+    const first = await startNative()
+    const second = await startNative({ machine: first.machine })
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    const topics = issueTopicsOf(first)
+    const { library } = first.envoy
+    const answered = library.changes.splice(0).map(({ id }) => id)
+    await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+    expect(issueTopicsOf(second)).toEqual(topics)
+    await tool(second, "envoy_unsubscribe", { topics: [ISSUE_TOPIC] })
+    const between = Date.now() + MINUTE
+    setSystemTime(new Date(Date.now() + 2 * MINUTE))
+    await tool(first, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
+    await library.save({ answered, list: { topics, leavesOut: [], at: LISTED_AT } })
+    await settled()
+    expect(library.changes.filter(({ kind }) => kind === "unfollow")).toEqual([])
+    expect(issueTopicsOf(await startNative({ machine: first.machine }))).toEqual(topics)
+    expect(await library.give("m-1", removalNotice([ISSUE_TOPIC], between))).toBe("handled")
+    expect(issueTopicsOf(first)).toEqual(topics)
+    const later = laterRemoval([ISSUE_TOPIC], Date.now() + MINUTE)
+    expect(await library.give("m-2", later)).toBe("handled")
+    expect(issueTopicsOf(first)).toEqual([])
+  })
+
   test("saves each ask for a name once, the first one too", async () => {
     const run = await startNative()
     const asksAfter = async (later: string) => {
