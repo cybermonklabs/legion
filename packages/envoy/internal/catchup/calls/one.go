@@ -2,7 +2,6 @@ package calls
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -14,11 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyform"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -178,21 +176,10 @@ func (o *oneCall) inLog(ctx context.Context, log stores.Identity) (bus.StreamVal
 }
 
 func (o *oneCall) twice(ctx context.Context, unread string, read func() (bus.StreamValue, error)) (bus.StreamValue, bool, error) {
-	inTurn := func() (bus.StreamValue, error) {
-		select {
-		case o.oneTurn <- struct{}{}:
-			defer func() { <-o.oneTurn }()
-		case <-ctx.Done():
-			return bus.StreamValue{}, ctx.Err()
-		}
-		began := o.settings.Clock.Now()
-		defer func() { o.texts = append(o.texts, o.settings.Clock.Now().Sub(began)) }()
-		return read()
-	}
-	value, err := inTurn()
+	value, err := o.inTurn(ctx, o.oneTurn, &o.texts, read)
 	if bus.NothingStored(err) {
 		if err = o.settings.Clock.Sleep(ctx, goneAgain); err == nil {
-			value, err = inTurn()
+			value, err = o.inTurn(ctx, o.oneTurn, &o.texts, read)
 		}
 	}
 	switch {
@@ -214,7 +201,7 @@ func (o *oneCall) referenceIn(subject string, data []byte) (cicopy.Reference, bo
 	return reference, found == cicopy.Good, nil
 }
 
-func (o *oneCall) sees(viewer copies.Viewer, subject string, text []byte) ([]byte, error) {
+func (c *Calls) sees(viewer copies.Viewer, subject string, text []byte) ([]byte, error) {
 	shown, sight := textFor(viewer, subject, subject, text)
 	if sight == seesLater {
 		return nil, &lists.TryAgain{Why: "the right to a CI event is unread"}
@@ -224,31 +211,13 @@ func (o *oneCall) sees(viewer copies.Viewer, subject string, text []byte) ([]byt
 
 func (o *oneCall) event(ctx context.Context, viewer copies.Viewer, stored bus.StreamValue, found cicopy.Reference) (*native.SessionMailCopy, string, error) {
 	raw, stands, err := o.twice(ctx, "the CI event is unread in its store", func() (bus.StreamValue, error) { return o.store.ReadCIEvent(ctx, found.RawSequence) })
-	if err != nil {
-		return nil, "", err
-	}
-	event, is := found.Event(stored.StoredAt, raw)
-	if !stands || !is {
-		return nil, native.SessionReadOneStatusEnded, nil
-	}
-	event.Topic = stored.Subject
-	text, err := json.Marshal(event)
-	if err != nil {
-		return nil, "", err
-	}
-	if text, err = o.sees(viewer, found.Present, text); err != nil || text == nil {
-		return nil, native.SessionReadOneStatusNotForYou, err
-	}
-	header, _ := nats.DecodeHeadersMsg(stored.Header)
-	frame, _ := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-	copied, err := copyFrom(viewer, copyform.Message{
-		LogID: o.asked.LogID, Seq: stored.Seq, StoredAt: stored.StoredAt.UnixNano(), Header: header, Frame: frame,
-	}, stored.Subject, text)
 	switch {
 	case err != nil:
+		return nil, "", err
+	case !stands:
 		return nil, native.SessionReadOneStatusEnded, nil
-	case copied.Kind == native.SessionMailCopyKindTooLarge:
-		return nil, native.SessionReadOneStatusTooLarge, nil
 	}
-	return &copied, native.SessionReadOneStatusMessage, nil
+	header, _ := nats.DecodeHeadersMsg(stored.Header)
+	message := search.Message{Seq: stored.Seq, Subject: stored.Subject, Header: header, Data: stored.Data, StoredAt: stored.StoredAt}
+	return o.eventFor(viewer, o.asked.LogID, message, found, raw)
 }

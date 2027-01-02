@@ -878,6 +878,78 @@
       "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[]}}"
     },
     {
+      "name": "a CI event in full, and one whose text has ended",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"github\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"source\\\":\\\"github\\\",\\\"payload\\\":\\\"the event\\\"}\"},{\"log_seq\":90178,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"ci_event\":\"ended\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"envoy\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"source\\\":\\\"envoy\\\",\\\"payload\\\":\\\"its reference\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "kind": "message",
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "github",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+              "origin_project": "",
+              "body": "{\"source\":\"github\",\"payload\":\"the event\"}"
+            },
+            {
+              "log_seq": 90178,
+              "kind": "message",
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "ci_event": "ended",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "envoy",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+              "origin_project": "",
+              "body": "{\"source\":\"envoy\",\"payload\":\"its reference\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
+      "name": "a word on the text of a CI event that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"page\",\"log_id\":\"lNOTIFICATIONS.0a1b\",\"reached\":90190,\"more\":false,\"messages\":[{\"log_seq\":90177,\"kind\":\"message\",\"message_id\":\"7777777777777777777777777777777777777777777777777777777777777777\",\"ci_event\":\"moved_2\",\"first_at\":1798387190000,\"publication_digest\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"publisher\":\"envoy\",\"mention_dedupe_keys\":{},\"origin_subject\":\"notifications.github.acme.widgets.ci.status.failure\",\"origin_project\":\"\",\"body\":\"{\\\"source\\\":\\\"envoy\\\",\\\"payload\\\":\\\"its reference\\\"}\"}]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "page",
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "reached": 90190,
+          "more": false,
+          "messages": [
+            {
+              "log_seq": 90177,
+              "kind": "message",
+              "message_id": "7777777777777777777777777777777777777777777777777777777777777777",
+              "ci_event": "moved_2",
+              "first_at": 1798387190000,
+              "publication_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "publisher": "envoy",
+              "mention_dedupe_keys": {},
+              "origin_subject": "notifications.github.acme.widgets.ci.status.failure",
+              "origin_project": "",
+              "body": "{\"source\":\"envoy\",\"payload\":\"its reference\"}"
+            }
+          ],
+          "unreadable": [],
+          "leaves_out": []
+        }
+      }
+    },
+    {
       "name": "a topic that is not read",
       "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"refused\",\"reason\":\"private_lane\"}}",
       "decoded": {

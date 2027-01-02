@@ -31,6 +31,7 @@ const (
 	dispatchRate = "notifications.envoy.github_rate._none.dispatch"
 	privIssue    = "notifications.dispatch.issue.PRIV.PRIV-1.issue.updated"
 	oddSubject   = "notifications.deploy.a\u00a0b"
+	aCIEvent     = "notifications.github.acme.widgets.ci.status.failure"
 
 	privateRecord = "private.ALPHA.notifications.dispatch.record.ALPHA.ALPHA-7.plan.recorded"
 )
@@ -206,6 +207,8 @@ func TestWhatBecomesOfEachStoredMessage(t *testing.T) {
 		{name: "a text of Dispatch with two topics and no event id while a project is hidden", viewer: full, message: twoTopics, left: LeftWithheld},
 		{name: "a subject with a space that is not ASCII", viewer: every, message: logMessage(7, oddSubject, textFrom(t, "agent", alphaIssue, "hello")), left: LeftUnreadable},
 		{name: "a subject with a space that is not ASCII and a hidden project", viewer: full, message: logMessage(7, oddSubject, textFrom(t, "agent", privIssue, "hello")), left: LeftWithheld},
+		{name: "a reference to a CI event that names another topic", viewer: every, message: logMessage(7, aCIEvent, textFrom(t, "envoy", "notifications.github.acme.gadgets.ci.status.failure", "{}")), left: LeftForged},
+		{name: "a text on the topic of a CI event that is no reference", viewer: every, message: logMessage(7, aCIEvent, textFrom(t, "github", aCIEvent, "{}")), left: LeftForged},
 		{name: "a text that is too large", viewer: limited, message: logMessage(7, alphaIssue, issueText(t, alphaIssue, "ALPHA", `{"text":"`+strings.Repeat("x", 1_000_000)+`"}`)),
 			kind: "too_large", project: "ALPHA", keeps: `\"reason\":\"too_large\"`},
 		{name: "own mail with a first name of a project of the rights", viewer: limited, message: again(alphaIssue), kind: "message", project: "ALPHA", keeps: "hello"},
@@ -336,7 +339,7 @@ func TestWhatAReadSaysToATopic(t *testing.T) {
 		{"the merge states of another session", "notifications.github._._.merge_state.ses_b.>", "full", "private_lane", ""},
 		{"the own merge states", "notifications.github._._.merge_state.ses_r.>", "full", "", ""},
 		{"the own merge states for a limited member", "notifications.github._._.merge_state.ses_r.>", "limited", "limited_member", ""},
-		{"the CI events of a repository", "notifications.github.acme.widgets.ci.>", "full", "ci_not_yet", ""},
+		{"the CI events of a repository", "notifications.github.acme.widgets.ci.>", "full", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

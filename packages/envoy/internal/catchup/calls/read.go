@@ -41,8 +41,9 @@ type LeftOut string
 const (
 	// LeftWithheld is a message that the caller may not see now.
 	LeftWithheld LeftOut = "withheld"
-	// LeftForged is a message that copyrules.ReadStoredFrame refuses, or whose stated source may not stand on the
-	// subject under which it was first stored. No page says so.
+	// LeftForged is a message that copyrules.ReadStoredFrame refuses, whose stated source may not stand on the subject
+	// under which it was first stored, or that stands on a topic of CI events and is no reference of that topic. No page
+	// says so.
 	LeftForged LeftOut = "forged"
 	// LeftUnreadable is a message of which nobody can get a copy, for its text or for its subject. The caller may see it,
 	// and Result.Unreadable has its place.
@@ -66,6 +67,12 @@ type StoredPage struct {
 // topic could match and this call does not bring, in the words of the call list. A message that the caller may not see,
 // or that is forged, takes no place in the request's limit.
 //
+// Where the topic names the CI events of a repository, each event comes in full, as in ReadOne. One whose text cannot be
+// had comes as its reference, with CIEvent. The store of these events has 5 seconds for each answer and the page 15 for
+// all of its work, and after the first question without an answer the page asks no more. For the texts that the store
+// lacks it asks once more, a second later. The page ends before an event that its 15 seconds cut off, unless that is its
+// first message, and before the next event once its texts have mailrules.AnswerMaxBytes.
+//
 // The caller runs the Cleanup once its answer has gone out, also after an error. It is never nil.
 func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searcher, caller Caller, request native.SessionReadRequest) (StoredPage, search.Cleanup, error) {
 	nothing := func(context.Context) {}
@@ -73,6 +80,7 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: ErrBusy}
 	}
 	defer c.searches.Delete(caller.Session)
+	ends := c.settings.Clock.Now().Add(pageFor)
 	store, err := stores.New(conns, c.settings.Places, stores.TopicRead, new(bus.LeaderAsks))
 	if err != nil {
 		return StoredPage{}, nothing, err
@@ -108,6 +116,7 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 	if page.OtherLog {
 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusOtherLog}}, cleanup, nil
 	}
+	page = r.readEvents(ctx, store, ends, page)
 	if viewer, err = c.viewer(ctx, conns, store, caller); err != nil {
 		return StoredPage{Texts: page.Texts}, cleanup, err
 	}
@@ -120,6 +129,7 @@ type readCall struct {
 	*Calls
 	caller  Caller
 	request native.SessionReadRequest
+	events  map[uint64]*ciEvent
 }
 
 func (c *Calls) viewer(ctx context.Context, conns stores.Conns, store *stores.Store, caller Caller) (copies.Viewer, error) {
@@ -139,9 +149,6 @@ func (c *Calls) viewer(ctx context.Context, conns stores.Conns, store *stores.St
 func reasonFor(verdict mailrules.TopicVerdict) string {
 	if strings.HasPrefix(verdict.Topic, envoyLanes) && mailrules.ClosedLane(verdict.Topic) {
 		return native.SessionTopicReasonPrivateLane
-	}
-	if verdict.Reason == "" && contracts.IsGithubCIKindSubject(verdict.Topic) {
-		return native.SessionTopicReasonCiNotYet
 	}
 	return verdict.Reason
 }
@@ -167,7 +174,8 @@ func (r *readCall) reaches(subject string) bool {
 		return true
 	}
 	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
+	hiddenCI := covers(rawCI) || covers(everyCI) && !contracts.IsGithubCIKindSubject(r.request.Topic)
+	return !mailrules.ClosedLane(subject) && !hiddenCI && slices.ContainsFunc(r.settings.MayFollow, covers)
 }
 
 func forAnother(session, subject string) bool {
@@ -193,7 +201,7 @@ func (c *Calls) storedTextFor(viewer copies.Viewer, message search.Message) (got
 		return storedText{left: LeftWithheld}, true
 	}
 	frame, refusal := copyrules.ReadStoredFrame(message.Subject, message.Data)
-	if refusal != "" || c.settings.SourceCheck && first != "" && copyrules.SourceRefusal(frame.Envelope().Source, first) != "" {
+	if refusal != "" || c.settings.SourceCheck && first != "" && copyrules.SourceRefusal(frame.Envelope().Source, first) != "" || c.contradictsItsTopic(message) {
 		return storedText{left: LeftForged}, true
 	}
 	shown, sight := textFor(viewer, message.Subject, cmp.Or(first, native.FirstSubjectUnknown), message.Data)
@@ -281,6 +289,9 @@ func (r *readCall) answer(viewer copies.Viewer, page search.Page) (StoredPage, e
 	messages := make([]storedMessage, 0, len(page.Messages))
 	for _, message := range page.Messages {
 		got, known := r.storedMessageFor(viewer, page.LogID, message)
+		if known {
+			got, known = r.withEvent(viewer, page.LogID, message, got)
+		}
 		if !known {
 			page = page.Before(message.Seq)
 			break

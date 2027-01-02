@@ -56,6 +56,7 @@ type SessionMailRequest struct {
 // message's own. A copy of the kind SessionMailCopyKindProjectRemoved says that the session may no longer see
 // OriginProject, and has no digest, publisher, mentions, subject or body. HandledElsewhere is empty in a live
 // copy, since only a page knows it, and another word than its constants is read as SessionHandledElsewhereMaybe.
+// CIEvent is read and written only in a page of a topic (SessionReadPageResult).
 //
 // A Kind that is none of the SessionMailCopyKind constants comes from a later release. Such a copy has its
 // name alone, the fields up to Kind, and a session refuses it as RefuseKindNewerFormat.
@@ -81,6 +82,7 @@ type SessionMailCopy struct {
 	OriginSubject     string
 	OriginProject     string
 	Body              string
+	CIEvent           string
 	Fault             string
 }
 

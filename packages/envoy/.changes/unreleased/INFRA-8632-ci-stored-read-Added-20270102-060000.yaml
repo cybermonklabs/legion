@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A session on Envoy's new message path can read the stored CI events of a repository page by page, by a topic
+  such as `notifications.github.<owner>.<repo>.ci.>`, also without following it. Until now the call `read`
+  refused such a topic with `ci_not_yet`. Each event comes with the text that the webhook keeps of it. Where that
+  text cannot be had, the page has the reference to it, and the new field `ci_event` says why: `ended`,
+  `too_large` or `unavailable`. While the store of these events does not answer, a page waits for it once,
+  5 seconds at most.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-8632

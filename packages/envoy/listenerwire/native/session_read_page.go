@@ -49,6 +49,10 @@ type SessionLogRange struct {
 // SessionMailCopyKindTooLarge comes from a later release, and such a message has its LogSeq, its MessageID and its Kind
 // alone. So has one with a Fault, and its Kind only where that could be read.
 //
+// The log has only a reference to a CI event, and Body is the event itself. Where its text cannot be had, Body is the
+// reference (DecodeCIReference), and CIEvent is a SessionReadCIEvent constant or a later release's word, which a session
+// counts as SessionReadCIEventEnded.
+//
 // With SessionReadPageStatusRefused it has Reason, one of the SessionTopicReason constants, and in Instead the topic to
 // ask for in its place, where there is one. SessionReadPageStatusOtherLog means that After counts under another log than
 // that of now. Neither has a field of a page.
@@ -127,6 +131,9 @@ func (r *recordReader) storedMessage() SessionMailCopy {
 		own.sessionWord("kind")
 		if slices.Contains(storedMessageKinds, m.Kind) {
 			own.sessionContent(m)
+			if own.has("ci_event") {
+				m.CIEvent = own.sessionWord("ci_event")
+			}
 		}
 	})
 }
@@ -139,6 +146,9 @@ func (c SessionMailCopy) stored() []byte {
 	o.text("message_id", c.MessageID)
 	if c.Fault != "" || !slices.Contains(storedMessageKinds, c.Kind) {
 		return o.bytes()
+	}
+	if c.CIEvent != "" {
+		o.text("ci_event", c.CIEvent)
 	}
 	return c.content(o)
 }

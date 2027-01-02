@@ -42,6 +42,11 @@ export const SESSION_READ_MAX_LIMIT = 100;
 export const SESSION_READ_DEFAULT_LIMIT = 50;
 /** What a page's request is answered with. A decoder refuses another word, since no page can stand for it. */
 export const SESSION_READ_PAGE_STATUSES = ["page", "refused", "other_log"] as const;
+/**
+ * Why the text of a CI event is not in a page. The store of these events has it no more, it does not fit into an
+ * answer, or that store did not answer in time. A later release can have more words.
+ */
+export const SESSION_READ_CI_EVENTS = ["ended", "too_large", "unavailable"] as const;
 
 /** A number of the log `log_id`. */
 export interface SessionLogPlace {
@@ -68,9 +73,14 @@ export type SessionReadRequest = SessionReadPageRequest | SessionReadOneRequest;
 /** What names a stored message, whatever its kind. Its number counts in the log that the page names. */
 export type SessionStoredMessageId = Pick<SessionStoredMessage, "log_seq" | "message_id">;
 
-/** A message of a page, whose text a `too_large` one does not hold whole. */
+/**
+ * A message of a page, whose text a `too_large` one does not hold whole. The log has only a reference to a CI event, and
+ * `body` is the event itself. Where its text cannot be had, `body` is the reference (`decodeCiReference`), and
+ * `ci_event` has a word of `SESSION_READ_CI_EVENTS` or of a later release, which a session counts as `ended`.
+ */
 export interface SessionPageMessage extends SessionStoredMessageId, SessionMessageContent {
   readonly kind: "message" | "too_large";
+  readonly ci_event?: string;
 }
 
 /** A message whose kind, `word`, comes from a later release. */
@@ -173,7 +183,12 @@ function readMessage(reader: RecordReader): SessionReadMessage {
   try {
     const kind = word(reader, "kind");
     return isStoredKind(kind)
-      ? { ...id, kind, ...readMessageContent(reader) }
+      ? {
+          ...id,
+          kind,
+          ...(reader.has("ci_event") ? { ci_event: word(reader, "ci_event") } : {}),
+          ...readMessageContent(reader),
+        }
       : { ...id, kind: SESSION_REFUSE_NEWER_FORMAT, word: kind };
   } catch (error) {
     const known = isWord(found) ? { word: found } : {};
@@ -190,7 +205,9 @@ function messageText(message: SessionReadMessage): string {
     ["log_seq", number(message.log_seq)],
     ...present("kind", isStored(message) ? message.kind : message.word, quoted),
     ["message_id", quoted(message.message_id)],
-    ...(isStored(message) ? messageContentText(message) : []),
+    ...(isStored(message)
+      ? [...present("ci_event", message.ci_event, quoted), ...messageContentText(message)]
+      : []),
   ]);
 }
 

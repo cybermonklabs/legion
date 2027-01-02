@@ -41,7 +41,7 @@ type SessionReadOneRequest struct {
 // SessionReadOneResult is what became of a read of one message. Status is a SessionReadOneStatus constant or a later
 // release's word, which a session counts as SessionReadOneStatusEnded. Message is SessionReadOneStatusMessage's alone, and
 // of the kind SessionMailCopyKindMessage. It lies in no mailbox, so its Session, Seq, Before, LogID, ListSeq,
-// HandledElsewhere and Fault are neither read nor written.
+// HandledElsewhere, CIEvent and Fault are neither read nor written.
 type SessionReadOneResult struct {
 	Status  string
 	Message *SessionMailCopy

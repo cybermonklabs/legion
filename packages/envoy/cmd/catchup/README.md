@@ -343,8 +343,14 @@ A page brings a message only where the rights of the session reach it now, by th
 A message that a listener handed over without the name under which it first was comes only to a session that may see every project.
 In `leaves_out` it says which kinds of message its topic matches and `read` does not bring, whatever the log holds: the mail of others, CI events and events of GitHub or private projects outside the rights.
 Where the log stores nothing under any name that the topic matches, it says `not_stored` alone.
-For a topic that names CI events there is no page yet: the call is refused with `ci_not_yet`.
 A page goes out only on the connections on which it was judged, as [one of `mail`](#the-mail-of-a-session) does.
+
+Only a topic that names the CI events of a repository brings them. Each comes with the text that the webhook keeps of it, although the log holds only a reference.
+The log has that reference only where somebody followed the event's topic when GitHub sent it, so a page brings no other events, and does not say so.
+Where its text cannot be had, `body` is that reference, and `ci_event` says why: `ended`, `too_large` or `unavailable`.
+The store of these events has 5 seconds for each answer. After the first question without an answer a page asks it no more, and each further event comes with `unavailable`, so an outage holds a page up once.
+For the texts that the store lacks, a page asks once more a second later, and only then says `ended`. An event on a former name that `ENVOY_GITHUB_REPOSITORY_RENAMES` lacks comes with `unavailable`.
+The page ends before an event whose text has not come within its 15 seconds, unless that is its first message. It also ends before the next event once it has read 1 MiB of such texts. It says `more` then.
 
 By its number a session gets one CI event, where one of its copies names it or its list follows CI events of that repository. Where neither can be, the answer is `not_for_you` without a look into the log.
 Where that copy is [old mail](#old-mail), only the replica that holds the duty `backlog` reads it. Another replica does not hand such a `read` on, as it does a `mail`: the call is `unavailable` with a wait of 5 to 30 seconds, and the session asks again until its call comes to the one that reads. While no replica reads old mail, it stays `unavailable`.
@@ -356,6 +362,7 @@ Where that copy is [old mail](#old-mail), only the replica that holds the duty `
 | CI events by number of one session in a replica | 1, beside its search |
 | Texts that a replica reads by their numbers for its pages | 1 |
 | Texts that a replica reads for single CI events | 1, beside that of the pages |
+| Texts of CI events that a replica reads for its pages | 1, beside the two above |
 | Calls of `read` in a replica | 256 |
 
 Where no reader is free, or the session has a search or such a CI event under way already, the call is `unavailable`, is counted as `busy`, and the session asks again.
@@ -568,7 +575,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 | `envoy_catchup_calls_total` | Calls other than heartbeats, by `call` and `outcome` ([below](#outcomes-of-the-calls)) |
 | `envoy_catchup_calls_dropped_total` | Calls other than heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_copies_total` | Copies of mail, by `what`: `confirmed` (a receipt has moved a place past the copy), `refused` (its session's host can never take it), `repeated` (a page has given it again), `expired` (it had ended before the session read it), `read_later` (`mail` has read its text more than a minute after the log stored the message, each time, also where the text did not go out). `confirmed` and `refused` count in the replica whose write the store confirmed, so a copy counts once where two replicas take the same call, and not at all where that confirmation is lost |
-| `envoy_catchup_stored_left_out_total` | Stored messages that a page of `read` passed over, by `why`: `withheld` (the session may not see it), `forged` (its text or its stated source may not stand on its subject), `no_envelope` (nobody gets a copy of it, so the page names its number in `unreadable`) |
+| `envoy_catchup_stored_left_out_total` | Stored messages that a page of `read` passed over, by `why`: `withheld` (the session may not see it), `forged` (its text or its stated source may not stand on its subject, or it stands on a topic of CI events and is no reference of that topic), `no_envelope` (nobody gets a copy of it, so the page names its number in `unreadable`) |
 | `envoy_catchup_text_seconds` | Time of one read of a message by its number, by `call`: `mail`, which also has the copies that every other call and each look at waiting mail reads, or `read`. The wait for a turn is not in it. A text that the server has in memory comes within milliseconds |
 | `envoy_catchup_cases_total` | What an operator has to know, by `case`. The log has at most one line a minute for each case, with the session of the finding that wrote it. `build_refused` names no session, and has one line until the build is served again or the reason changes |
 | `envoy_catchup_duty_held` | 1 in the replica that holds the `duty` `renewal`, `lists`, `looks` or `backlog` |

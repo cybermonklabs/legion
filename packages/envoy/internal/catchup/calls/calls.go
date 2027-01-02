@@ -105,11 +105,11 @@ type Calls struct {
 	asked  map[string]time.Time
 
 	searches, singles sync.Map
-	oneTurn           chan struct{}
+	oneTurn, pageTurn chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}, oneTurn: make(chan struct{}, 1)}
+	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}, oneTurn: make(chan struct{}, 1), pageTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

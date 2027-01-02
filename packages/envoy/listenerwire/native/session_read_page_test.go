@@ -28,6 +28,7 @@ func plainStoredMessage(m native.SessionMailCopy) map[string]any {
 		delete(fields, "first_at")
 		delete(fields, "origin_project")
 	}
+	set(fields, "ci_event", m.CIEvent)
 	for _, name := range []string{"session", "seq", "log_id"} {
 		if field := fields[name]; field == "" || field == uint64(0) {
 			delete(fields, name)
