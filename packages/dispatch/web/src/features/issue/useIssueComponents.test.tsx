@@ -16,9 +16,9 @@ import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { IssueStatus } from "../../lib/issue-status";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { issue } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { useIssueComponents } from "./useIssueComponents";
 
 beforeAll(async () => {

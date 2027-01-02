@@ -32,10 +32,10 @@ import {
 import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ArtifactsTab } from "./ArtifactsTab";
 
 beforeAll(async () => {

@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import {
   connectionDotConnected,
   connectionDotConnecting,
@@ -19,7 +20,6 @@ import {
 } from "../../theme/shell-classes";
 import { KeptEditsLink } from "../kept-edits/KeptEdits";
 import { keptEditsPath } from "../kept-edits/kept-rows";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   awaitsAcknowledgement,
   type ConnectionState,

@@ -54,13 +54,9 @@ import { inboxQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { useBoardMoves } from "../project/board-moves";
-import {
-  MAX_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { MAX_BACKOFF_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";

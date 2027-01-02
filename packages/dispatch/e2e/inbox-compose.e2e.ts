@@ -4,7 +4,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Comment, Message, MessageRead } from "@legion/contracts";
 import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
-import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
 import {
   agentRow,
   boxSession,

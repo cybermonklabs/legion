@@ -16,8 +16,9 @@ import {
   pressedLongAgo,
 } from "../../__tests__/kept-sends-harness";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS, SendExpiredError } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SendExpiredError } from "../writes/keyed-write";
 import { Writes } from "../writes/write-store";
 import { BroadcastSends } from "./BroadcastSends";
 import {

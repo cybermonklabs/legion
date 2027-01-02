@@ -10,7 +10,7 @@ import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__te
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { writesOf } from "../writes/useWrites";
 import { answerAskInput } from "./answer-ask";
 import { answerFailure } from "./answer-failure";

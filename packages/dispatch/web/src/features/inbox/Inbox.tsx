@@ -33,7 +33,7 @@ import { PeopleReads } from "../../components/people-read";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
-import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../../hooks/keymap";
+import { DIALOG_SCOPE, type KeyBinding, type KeymapScope } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import {
@@ -43,6 +43,7 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { focusIsLoose } from "../../lib/roving";
+import { takesText } from "../../lib/takes-text";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,

@@ -93,6 +93,7 @@ import { useDialog } from "../../hooks/useDialog";
 import * as browserTimings from "../../lib/browser-timings";
 import { thePageLeftItThere } from "../../lib/readers-place";
 import * as rum from "../../lib/rum";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
@@ -107,7 +108,6 @@ import { Sidebar } from "../sidebar/Sidebar";
 import {
   FIRST_BACKOFF_MS,
   KEYED_SEND_ATTEMPT_MS,
-  SEND_DEADLINE_MS,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";

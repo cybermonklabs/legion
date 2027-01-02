@@ -68,6 +68,7 @@ import * as panelParts from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -83,7 +84,6 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,
   leftOpenBy,
-  SEND_DEADLINE_MS,
   SendExpiredError,
   SendStoppedError,
   stoppedWriteNote,

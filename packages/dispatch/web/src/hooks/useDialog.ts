@@ -33,14 +33,8 @@ import {
   EnclosingPanel,
   tellPanelsDialogOpens,
 } from "../components/panel-nesting";
-import {
-  DIALOG_SCOPE,
-  type KeyBinding,
-  LIST_TRIGGER,
-  takesText,
-  useKeymap,
-  useKeymapScope,
-} from "./keymap";
+import { takesText } from "../lib/takes-text";
+import { DIALOG_SCOPE, type KeyBinding, LIST_TRIGGER, useKeymap, useKeymapScope } from "./keymap";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";

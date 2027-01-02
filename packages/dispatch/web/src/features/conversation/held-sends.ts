@@ -24,6 +24,7 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
@@ -33,7 +34,6 @@ import {
   keyExpired,
   refusedByDispatch,
   retriesUnderItsKey,
-  SEND_DEADLINE_MS,
   type Unseen,
 } from "../writes/keyed-write";
 import { useWriteSelection, writesOf } from "../writes/useWrites";

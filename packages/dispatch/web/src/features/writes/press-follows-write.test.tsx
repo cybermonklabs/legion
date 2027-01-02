@@ -19,7 +19,8 @@ import {
   useFocusPlace,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
+import { SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
 import { writesOf } from "./useWrites";
 import { plainWrite } from "./write-kind";

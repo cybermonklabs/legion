@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { takesText } from "../hooks/keymap";
+import { takesText } from "../lib/takes-text";
 import {
   armAcceptedPress,
   armHeldControl,

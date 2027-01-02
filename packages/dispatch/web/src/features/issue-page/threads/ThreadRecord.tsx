@@ -4,10 +4,10 @@ import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useS
 import { Link } from "react-router-dom";
 import { askThreadQuery, whoAmIQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { takesText } from "../../../hooks/keymap";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
 import { placeInView } from "../../../lib/readers-place";
+import { takesText } from "../../../lib/takes-text";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";

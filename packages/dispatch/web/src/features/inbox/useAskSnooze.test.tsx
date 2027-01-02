@@ -25,7 +25,8 @@ import {
 import { ApiError, api, askSnoozeRequest, type MyInboxRead, NetworkError } from "../../api/client";
 import { inboxKey, inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
+import { FIRST_BACKOFF_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";

@@ -1,9 +1,7 @@
 import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 import { REQUEST_DEADLINE_MS } from "../api/client";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { commitsOnBlur, takesText } from "../hooks/keymap";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import {
   moveTheBox,
@@ -13,6 +11,8 @@ import {
   watchPageScroll,
 } from "../lib/readers-place";
 import { focusOnDocument } from "../lib/roving";
+import { SEND_DEADLINE_MS } from "../lib/send-deadline";
+import { commitsOnBlur, takesText } from "../lib/takes-text";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";

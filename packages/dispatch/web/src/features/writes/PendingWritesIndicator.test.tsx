@@ -27,10 +27,11 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
+import { FIRST_BACKOFF_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { writesOf } from "./useWrites";
 import { defineWriteKind, plainWrite } from "./write-kind";

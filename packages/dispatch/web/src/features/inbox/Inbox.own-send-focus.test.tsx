@@ -35,10 +35,10 @@ import { ApiError, api } from "../../api/client";
 import { askThreadQuery, inboxQuery, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { focusLost, pressMadeIn } from "../../components/focus-place";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   installInboxApiMocks,
   issueAsk,

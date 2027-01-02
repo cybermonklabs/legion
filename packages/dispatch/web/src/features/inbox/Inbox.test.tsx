@@ -119,7 +119,9 @@ import { refreshQueries } from "../../api/query-refresh";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { ViewportAnchor } from "../../components/ViewportAnchor";
-import { appKeymap, DIALOG_SCOPE, takesText } from "../../hooks/keymap";
+import { appKeymap, DIALOG_SCOPE } from "../../hooks/keymap";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
+import { takesText } from "../../lib/takes-text";
 import type { DocumentRuntimeValue } from "../doc/runtime";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -129,12 +131,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
-import {
-  KEYED_SEND_ATTEMPT_MS,
-  SEND_DEADLINE_MS,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";

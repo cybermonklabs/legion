@@ -18,11 +18,12 @@ import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/cli
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { ASK_DECLINE_WORDS } from "../ask-body/ask-body-words";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 

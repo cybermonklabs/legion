@@ -2,7 +2,8 @@
  *  the server's, which no recording answers */
 import type { Artifact } from "@legion/contracts";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEYED_SEND_ATTEMPT_MS } from "../web/src/features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../web/src/lib/send-deadline";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,

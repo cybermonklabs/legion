@@ -25,13 +25,13 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
   refusedByDispatch,
-  SEND_DEADLINE_MS,
   SendAnewError,
   SendExpiredError,
   SendInterruptedError,

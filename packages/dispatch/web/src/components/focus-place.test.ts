@@ -13,10 +13,10 @@ import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
 import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { useKeymap } from "../hooks/keymap";
 import { useDialog } from "../hooks/useDialog";
 import { moveTheBox } from "../lib/readers-place";
+import { SEND_DEADLINE_MS } from "../lib/send-deadline";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,

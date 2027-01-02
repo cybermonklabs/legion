@@ -23,6 +23,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useSending } from "../../hooks/useSending";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
@@ -32,7 +33,6 @@ import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   leftOpenBy,
-  SEND_DEADLINE_MS,
   SendExpiredError,
   SendInterruptedError,
   stoppedWriteNote,

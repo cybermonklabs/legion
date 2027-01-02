@@ -17,10 +17,11 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeptWrites } from "../writes/KeptWrites";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";

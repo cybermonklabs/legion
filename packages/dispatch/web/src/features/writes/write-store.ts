@@ -21,6 +21,7 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { endNamedWrite } from "../../lib/browser-timings";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
@@ -30,7 +31,6 @@ import {
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
-  SEND_DEADLINE_MS,
   SendStoppedError,
   type Unseen,
   unseenUnderANewKey,

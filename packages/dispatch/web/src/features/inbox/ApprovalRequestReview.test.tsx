@@ -19,13 +19,13 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
+import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import {
   requestRefusalKey,
   takeFormRefusalFocus,
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import {
