@@ -150,7 +150,7 @@ q() { jq -rn --arg v "$1" '$v|@uri'; }
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS -X "$1" -o "$work/body" -w '%{http_code}' -H "@$work/auth" "${data[@]}" \
+  status="$(curl -sS -X "$1" -o "$work/body" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' -H "@$work/auth" "${data[@]}" \
     "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 get() { send GET "$1"; }

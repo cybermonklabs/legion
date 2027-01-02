@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { until } from "@legion/test-fixtures/wait";
 import { framesOf, newInputText, shellStep } from "../../../test/release-one-stack";
 import { createStackHarness, running, stackEnabled } from "./stack-harness";
@@ -140,6 +141,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${dispatch.token}`,
+            ...testCall,
           },
           body: JSON.stringify({ ...input, actor }),
         });

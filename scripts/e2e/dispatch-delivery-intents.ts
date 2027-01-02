@@ -40,7 +40,9 @@
 // cases, in order, so a case that Bazel declares no target for fails every target. A step
 // outside the cases that fails (a registration, the project, a process that will not start)
 // exits 2 naming it.
+
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { testCall } from "@legion/test-fixtures/test-call";
 
 import { connect, nkeyAuthenticator } from "@nats-io/transport-node";
 
@@ -631,7 +633,11 @@ async function call(
 ): Promise<unknown> {
   const response = await fetch(url, {
     body: body === undefined ? null : JSON.stringify(body),
-    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    headers: {
+      ...headers,
+      ...testCall,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     method,
     signal: AbortSignal.timeout(requestTimeoutMs),
   });

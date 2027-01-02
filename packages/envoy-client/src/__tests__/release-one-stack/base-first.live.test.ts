@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { startDispatchStack } from "../../../test/dispatch-stack";
@@ -83,7 +84,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
           );
           const sent = await fetch(`${base.url}/api/v1/agents/${s3.sid}/messages`, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+            headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON, ...testCall },
             body: JSON.stringify({
               body: `Which region is primary ${randomUUID()}`,
               delivery: "btw",

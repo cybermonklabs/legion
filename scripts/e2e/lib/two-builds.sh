@@ -81,7 +81,7 @@ call() {
   local -a data=()
   [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
   out=$(mktemp "$work/call.XXXXXX")
-  status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
+  status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -H 'X-Dispatch-Test-Call: 1' -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
     -H @- "${data[@]}" "$target_url$path") || status=000
   case "$status" in
     2??)

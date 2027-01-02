@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { testCall } from "@legion/test-fixtures/test-call";
 import type { Browser, BrowserContext, BrowserType, Locator, Page } from "@playwright/test";
 import { z } from "zod";
 import { DEVICE_LOGIN_FILE_VAR } from "../../packages/cipher-client/src/device-login-file";
@@ -168,6 +169,7 @@ async function request(
     method,
     headers: {
       ...Object.fromEntries(new Headers(headers)),
+      ...testCall,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

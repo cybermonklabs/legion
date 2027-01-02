@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AGENT_STREAM_LIMITS, DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts";
+import { testCall } from "@legion/test-fixtures/test-call";
 import type { DeliveryMode } from "./delivery-mode";
 import type {
   ConversationPage,
@@ -260,7 +261,7 @@ export function paneHolds(log: string, peerEvent: string, attempt: Fields): Pane
 async function storedPost(rig: Rig, stored: StoredSend): Promise<Fields> {
   const url = new URL(`/api/v1/comments/${encodeURIComponent(stored.id)}`, rig.url);
   const answer = await fetch(url, {
-    headers: { "X-Dispatch-User": rig.person },
+    headers: { "X-Dispatch-User": rig.person, ...testCall },
     signal: AbortSignal.timeout(15000),
   });
   if (!answer.ok) throw new Error(`GET post ${stored.id}: HTTP ${answer.status}`);

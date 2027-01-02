@@ -1,3 +1,4 @@
+import { testCall } from "@legion/test-fixtures/test-call";
 import { includeAnswersTiming } from "./lib/answers-cursor-timing";
 import { dispatchRequestLine } from "./lib/dispatch-request-line";
 import {
@@ -106,7 +107,7 @@ async function readAnswers(label: string, query = "", group = label): Promise<Re
   const agent = `${agentPrefix}${String(reads.length + 1).padStart(2, "0")}-${label}`;
   const path = `/api/v1/agents/${encodeURIComponent(session)}/answers${query}`;
   const response = await fetch(new URL(path, dispatchUrl), {
-    headers: { Authorization: `Bearer ${agentToken}`, "User-Agent": agent },
+    headers: { Authorization: `Bearer ${agentToken}`, "User-Agent": agent, ...testCall },
   });
   const text = await response.text();
   let body: unknown;

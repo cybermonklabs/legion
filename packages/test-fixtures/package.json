@@ -124,6 +124,10 @@
       "types": "./src/temporary-tmpdir.ts",
       "bun": "./src/temporary-tmpdir.ts"
     },
+    "./test-call": {
+      "types": "./src/test-call.ts",
+      "bun": "./src/test-call.ts"
+    },
     "./timer-record": {
       "types": "./src/timer-record.ts",
       "bun": "./src/timer-record.ts"

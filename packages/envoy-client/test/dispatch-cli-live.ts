@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { type DispatchIdentity, dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack";
 
@@ -83,7 +84,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   ): Promise<T> {
     const response = await fetch(`${server().url}${route}`, {
       method,
-      headers: { "Content-Type": "application/json", ...headers },
+      headers: { "Content-Type": "application/json", ...testCall, ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await response.text();

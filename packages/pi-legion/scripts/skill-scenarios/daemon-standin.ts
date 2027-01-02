@@ -37,6 +37,7 @@ import {
   LegionTaskStopRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
@@ -409,6 +410,7 @@ async function dispatchRead<T>(
     answered = await fetch(`${dispatch.url}${route}`, {
       headers: {
         Accept: "application/json",
+        ...testCall,
         ...(dispatch.token === undefined ? {} : { Authorization: `Bearer ${dispatch.token}` }),
       },
     });

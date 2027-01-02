@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { PiHttpGate } from "./host-records-pi-doors";
 import type { PiHost } from "./host-records-pi-host";
 import { untilHeld, whileHeld } from "./host-records-pi-kill-in-save";
@@ -171,7 +172,7 @@ async function uploadedPicture({ relay, rig }: PiScenarios): Promise<string> {
   form.set("file", new File([Buffer.from(PIXEL, "base64")], name, { type: "image/png" }));
   const answer = await fetch(`${rig.dispatch}/api/v2/artifacts?issue=${issue}`, {
     method: "POST",
-    headers: { "X-Dispatch-User": "host-records-proof" },
+    headers: { "X-Dispatch-User": "host-records-proof", ...testCall },
     body: form,
     signal: AbortSignal.timeout(30_000),
   });

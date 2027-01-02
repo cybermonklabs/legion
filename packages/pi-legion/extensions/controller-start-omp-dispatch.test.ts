@@ -7,6 +7,7 @@ import {
 import { type DispatchStack, dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { z } from "zod";
 import {
   createDispatchFixture,
@@ -197,6 +198,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
         headers: {
           Authorization: `Bearer ${minted.token}`,
           "Content-Type": "application/json",
+          ...testCall,
         },
         body: JSON.stringify({ body: peerWords, delivery: "steer" }),
       }

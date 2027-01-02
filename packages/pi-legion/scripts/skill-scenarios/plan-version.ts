@@ -1,3 +1,4 @@
+import { testCall } from "@legion/test-fixtures/test-call";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { blockAttributeText, PlanRequest, positive } from "./scored-runs-contracts";
@@ -57,7 +58,9 @@ export function cutBlocks(
 }
 
 async function dispatchRead<T>(url: string, route: string, schema: z.ZodType<T>): Promise<T> {
-  const answered = await fetch(`${url}${route}`, { headers: { Accept: "application/json" } });
+  const answered = await fetch(`${url}${route}`, {
+    headers: { Accept: "application/json", ...testCall },
+  });
   const text = await answered.text();
   const parsed = answered.ok ? schema.safeParse(parsedJson(text)) : undefined;
   if (parsed === undefined || !parsed.success)

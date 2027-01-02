@@ -1,4 +1,5 @@
 import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
@@ -138,7 +139,11 @@ async function call(
 ): Promise<unknown> {
   const response = await fetch(new URL(path, dispatchUrl), {
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    headers: {
+      ...headers,
+      ...testCall,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     method,
   });
   const text = await response.text();

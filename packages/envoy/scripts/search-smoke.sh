@@ -110,7 +110,7 @@ fi
 
 while IFS= read -r query || [[ -n "$query" ]]; do
   [[ -z "$query" || "$query" == \#* ]] && continue
-  answer="$(curl -fsS -G -H 'X-Dispatch-User: smoke@example.test' "${base}/api/v1/search" \
+  answer="$(curl -fsS -G -H 'X-Dispatch-Test-Call: 1' -H 'X-Dispatch-User: smoke@example.test' "${base}/api/v1/search" \
     --data-urlencode "q=${query}" --data-urlencode "limit=${limit}" --data-urlencode "offset=${offset}")"
   jq -r --arg query "$query" --argjson offset "$offset" --argjson no_snippets "$no_snippets" '
     "== \($query)  total=\(.total // "-") reachable=\(.reachable // "-")",

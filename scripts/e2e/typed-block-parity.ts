@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { ArtifactText, ArtifactUploadResponse, ErrorBody, Issue } from "@legion/contracts";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { maxDirectiveNesting } from "../../packages/proof-editor/src/directive-container.ts";
 import { createHeadlessProof } from "../../packages/proof-editor/src/lib-headless.ts";
 import {
@@ -64,7 +65,8 @@ type Answer<T> =
 
 async function reach(method: string, path: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${origin}${path}`, { ...init, method });
+    const headers = { ...Object.fromEntries(new Headers(init.headers)), ...testCall };
+    return await fetch(`${origin}${path}`, { ...init, headers, method });
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     stop(`${method} ${path}: no answer: ${why}`);

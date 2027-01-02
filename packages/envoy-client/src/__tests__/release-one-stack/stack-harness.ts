@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { restartRowGuard, runnerFrom } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { until } from "@legion/test-fixtures/wait";
 import type { SQL } from "bun";
 import { z } from "zod";
@@ -528,6 +529,7 @@ export function createStackHarness(lane: Lane) {
         "Content-Type": "application/json",
         Cookie: await personsCookie(),
         Origin: running(stack, "the Dispatch stack").url,
+        ...testCall,
       },
       body: JSON.stringify(body),
     });
@@ -673,7 +675,7 @@ export function createStackHarness(lane: Lane) {
     async <T>(method: string, route: string, body?: unknown): Promise<T> => {
       const answer = await fetch(`${url}${route}`, {
         method,
-        headers: { "Content-Type": "application/json", ...(await headers()) },
+        headers: { "Content-Type": "application/json", ...testCall, ...(await headers()) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await answer.text();

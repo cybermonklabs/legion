@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { takesPromptsInATurn } from "./host-records-claude-version";
 import type { Host } from "./host-records-host";
 import {
@@ -117,7 +118,7 @@ async function uploadPicture({ relay, rig }: Scenarios): Promise<string> {
   form.set("file", new File([Buffer.from(PIXEL, "base64")], "pixel.png", { type: "image/png" }));
   const answer = await fetch(`${rig.dispatch}/api/v2/artifacts?issue=${issueKey}`, {
     method: "POST",
-    headers: { "X-Dispatch-User": "host-records-proof" },
+    headers: { "X-Dispatch-User": "host-records-proof", ...testCall },
     body: form,
     signal: AbortSignal.timeout(30_000),
   });

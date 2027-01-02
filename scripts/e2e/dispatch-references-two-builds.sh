@@ -131,7 +131,7 @@ call_alice() {
   local -a data=()
   [ -z "$body" ] || data=(-H 'Content-Type: application/json' -d "$body")
   out=$(mktemp "$work/call.XXXXXX")
-  status=$(curl -sS -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
+  status=$(curl -sS -H 'X-Dispatch-Test-Call: 1' -o "$out" -w '%{http_code}' --max-time "$call_seconds" -X "$method" \
     -b "$work/cookies-alice" -H "Origin: $target_url" "${data[@]}" "$target_url$path") || status=000
   case "$status" in
     2??)

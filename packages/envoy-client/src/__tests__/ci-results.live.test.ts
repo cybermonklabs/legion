@@ -12,6 +12,7 @@ import {
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { settled, type Truthy, until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
@@ -453,6 +454,7 @@ describe.skipIf(!dispatchStackEnabled)(
           "Content-Type": "application/json",
           Authorization: `DPoP ${accessToken}`,
           DPoP: await key.proof({ method: "POST", url, accessToken }),
+          ...testCall,
         },
         body: JSON.stringify({ commit: at, check: PROBE_CHECK, verdict: "pass", observed: "" }),
       });
@@ -497,6 +499,7 @@ describe.skipIf(!dispatchStackEnabled)(
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${running().dispatch.token}`,
+            ...testCall,
           },
           body: JSON.stringify({ commit: at, check: PROBE_CHECK, verdict: "pass", observed: "" }),
         }
@@ -620,7 +623,7 @@ console.log(JSON.stringify(answers));
       );
       const unpaged = await fetch(
         `${dispatch.url}/api/v1/projects/${project}/results?commit=${at}`,
-        { headers: { Authorization: `Bearer ${dispatch.token}` } }
+        { headers: { Authorization: `Bearer ${dispatch.token}`, ...testCall } }
       );
       const { results } = (await unpaged.json()) as { results: StoredResult[] };
 
