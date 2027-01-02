@@ -20,18 +20,48 @@ import (
 )
 
 type asked struct {
-	Topics        []string         `json:"topics,omitempty"`
-	Leaving       []string         `json:"leaving,omitempty"`
-	Role          string           `json:"role,omitempty"`
-	Refused       []TopicRefusal   `json:"refused,omitempty"`
-	Session       string           `json:"session,omitempty"`
-	Conversations []string         `json:"conversations,omitempty"`
-	Lost          string           `json:"lost,omitempty"`
-	CutOff        string           `json:"cut_off,omitempty"`
-	News          []news           `json:"news,omitempty"`
-	Instance      string           `json:"instance,omitempty"`
-	Since         map[string]int64 `json:"since,omitempty"`
-	Removals      []removal        `json:"removals,omitempty"`
+	Topics        []string                `json:"topics,omitempty"`
+	Leaving       []string                `json:"leaving,omitempty"`
+	Role          string                  `json:"role,omitempty"`
+	Refused       []TopicRefusal          `json:"refused,omitempty"`
+	Session       string                  `json:"session,omitempty"`
+	Conversations []string                `json:"conversations,omitempty"`
+	Lost          string                  `json:"lost,omitempty"`
+	CutOff        string                  `json:"cut_off,omitempty"`
+	News          []news                  `json:"news,omitempty"`
+	Instance      string                  `json:"instance,omitempty"`
+	Since         map[string]int64        `json:"since,omitempty"`
+	Removals      []removal               `json:"removals,omitempty"`
+	Closing       map[string]pullClose    `json:"closing_pulls,omitempty"`
+	Reopened      map[string]pullDelivery `json:"reopened_pulls,omitempty"`
+}
+
+type pullDelivery struct {
+	At       int64  `json:"at"`
+	IssuedAt int64  `json:"issued_at"`
+	Stream   string `json:"stream"`
+	Sequence uint64 `json:"sequence"`
+}
+
+func (p pullDelivery) after(previous pullDelivery) bool {
+	if p.At != previous.At {
+		return p.At > previous.At
+	}
+	if p.Stream == previous.Stream {
+		return p.Sequence > previous.Sequence
+	}
+	return p.IssuedAt > previous.IssuedAt
+}
+
+type savedFollow struct {
+	Topic string `json:"topic"`
+	Since int64  `json:"since"`
+}
+
+type pullClose struct {
+	Delivery pullDelivery  `json:"delivery"`
+	Topics   []string      `json:"topics"`
+	Restore  []savedFollow `json:"restore,omitempty"`
 }
 
 type TopicRefusal struct {
@@ -99,10 +129,14 @@ func (s Settings) askedFile() string {
 }
 
 func (a asked) ending() []string {
-	if len(a.Leaving) == 0 {
+	if len(a.Leaving) == 0 && len(a.Closing) == 0 {
 		return nil
 	}
-	return without(forms(a.Leaving), forms(a.Topics))
+	ending := slices.Clone(a.Leaving)
+	for _, closed := range a.Closing {
+		ending = append(ending, closed.Topics...)
+	}
+	return without(forms(ending), forms(a.Topics))
 }
 
 func (a asked) followsIn(registered []string) followSnapshot {
@@ -112,7 +146,7 @@ func (a asked) followsIn(registered []string) followSnapshot {
 			followed = append(followed, topic)
 		}
 	}
-	return followSnapshot{topics: followed, local: a.Topics}
+	return followSnapshot{topics: followed, local: a.Topics, reopened: a.Reopened}
 }
 
 func (l *link) wants() asked {
@@ -127,6 +161,7 @@ func (l *link) change(edit func(*asked)) error {
 	next := l.asked
 	next.Topics, next.Leaving, next.Refused, next.News = slices.Clone(next.Topics), slices.Clone(next.Leaving), slices.Clone(next.Refused), slices.Clone(next.News)
 	next.Conversations, next.Removals, next.Since = slices.Clone(next.Conversations), slices.Clone(next.Removals), maps.Clone(next.Since)
+	next.Closing, next.Reopened = maps.Clone(next.Closing), maps.Clone(next.Reopened)
 	edit(&next)
 	maps.DeleteFunc(next.Since, func(topic string, _ int64) bool { return !slices.Contains(next.Topics, topic) })
 	if err := next.save(l.askedFile()); err != nil {
@@ -208,6 +243,7 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 	}
 	err := l.lose(func(a *asked) {
 		a.Topics = without(a.Topics, gone)
+		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(gone, follow.Topic) })
 		a.Leaving = append(a.Leaving, without(gone, a.Leaving)...)
 		for _, topic := range gone {
 			a.Refused = append(a.Refused, TopicRefusal{topic, said.Reason})
@@ -221,7 +257,7 @@ func (l *link) refusedTopics(why error, asking []string) bool {
 
 func (l *link) leave(ctx context.Context, registered []string) error {
 	was := l.wants()
-	if len(was.Leaving) == 0 {
+	if len(was.Leaving) == 0 && len(was.Closing) == 0 {
 		return nil
 	}
 	var refused []string
@@ -232,29 +268,100 @@ func (l *link) leave(ctx context.Context, registered []string) error {
 	ending := slices.DeleteFunc(was.ending(), func(topic string) bool {
 		return slices.Contains(refused, topic) && !slices.Contains(registered, topic)
 	})
-	if len(ending) == 0 {
-		return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
+	if len(ending) != 0 {
+		var answer listenerwire.UnsubscribeResponse
+		if err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
+			SessionID: l.session, Topics: ending, ClientInstanceID: was.Instance,
+		}, &answer); err != nil {
+			return err
+		}
 	}
-	var answer listenerwire.UnsubscribeResponse
-	if err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
-		SessionID: l.session, Topics: ending, ClientInstanceID: was.Instance,
-	}, &answer); err != nil {
-		return err
-	}
-	return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
+	return l.change(func(a *asked) {
+		a.Leaving = without(a.Leaving, was.Leaving)
+		for pull, closed := range was.Closing {
+			if current, ok := a.Closing[pull]; ok && current.Delivery == closed.Delivery {
+				delete(a.Closing, pull)
+			}
+		}
+	})
 }
 
-func (l *link) endFollows(topics []string, closedAt int64) error {
+func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) error {
 	if err := l.change(func(a *asked) {
+		if reopened, known := a.Reopened[pull]; known && !delivery.after(reopened) {
+			return
+		}
+		if closed, pending := a.Closing[pull]; pending && !delivery.after(closed.Delivery) {
+			return
+		}
+		if a.Closing == nil {
+			a.Closing = make(map[string]pullClose)
+		}
+		closed := a.Closing[pull]
+		closed.Restore = slices.Clone(closed.Restore)
+		closed.Delivery = delivery
+		for _, topic := range without(topics, forms(a.Topics)) {
+			if !slices.Contains(closed.Topics, topic) && !slices.Contains(a.Leaving, topic) {
+				closed.Restore = append(closed.Restore, savedFollow{Topic: topic})
+			}
+		}
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool {
-			return listedAs(topic, topics) && (closedAt == 0 || a.Since[topic] <= closedAt)
+			since := a.Since[topic]
+			if !listedAs(topic, topics) || delivery.At != 0 && since > delivery.At {
+				return false
+			}
+			closed.Restore = append(closed.Restore, savedFollow{Topic: topic, Since: since})
+			return true
 		})
-		a.Leaving = append(a.Leaving, without(topics, a.Leaving)...)
+		closed.Topics = append(slices.Clone(closed.Topics), without(topics, closed.Topics)...)
+		a.Closing[pull] = closed
 	}); err != nil {
 		return err
 	}
 	l.again()
 	return nil
+}
+
+func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
+	var restored bool
+	if err := l.change(func(a *asked) {
+		if previous, known := a.Reopened[pull]; known && !delivery.after(previous) {
+			return
+		}
+		if a.Reopened == nil {
+			a.Reopened = make(map[string]pullDelivery)
+		}
+		a.Reopened[pull] = delivery
+		closed, pending := a.Closing[pull]
+		if !pending || !delivery.after(closed.Delivery) {
+			return
+		}
+		delete(a.Closing, pull)
+		for _, follow := range closed.Restore {
+			if slices.Contains(a.Topics, follow.Topic) {
+				continue
+			}
+			if a.Since == nil {
+				a.Since = make(map[string]int64)
+			}
+			a.Topics = append(a.Topics, follow.Topic)
+			a.Since[follow.Topic] = follow.Since
+			restored = true
+		}
+	}); err != nil {
+		return err
+	}
+	if restored {
+		l.again()
+	}
+	return nil
+}
+
+func (a *asked) forgetClosing(remove func(savedFollow) bool) {
+	for pull, closed := range a.Closing {
+		closed.Restore = slices.DeleteFunc(slices.Clone(closed.Restore), remove)
+		a.Closing[pull] = closed
+	}
 }
 
 const (

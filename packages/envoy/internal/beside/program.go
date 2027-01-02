@@ -126,6 +126,7 @@ func Run(ctx context.Context, s Settings) error {
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, RemovalAsked: l.removalAsked, EveryEvent: s.EveryEvent, Log: s.Log,
 		EndFollows:     l.endFollows,
+		ReopenFollows:  l.reopenFollows,
 		CurrentFollows: func(registered []string) followSnapshot { return l.wants().followsIn(registered) },
 		Pictures:       func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:        func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
@@ -324,8 +325,9 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 		l.mail.prepareFollows(slices.Concat(topics, held), listErr == nil)
 	}
 	own := l.wants()
+	sent := forms(own.Topics)
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(own.Topics), Capabilities: l.capabilities(),
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: sent, Capabilities: l.capabilities(),
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: own.Instance, Delivery: l.mail.Registration(),
 	}}, &answer)
 	if err != nil && l.refusedTopics(err, asking) {
@@ -337,7 +339,8 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		return answer, errors.New("the listener gives the session no consumer")
 	}
-	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
+	topics := append(sent, without(answer.Topics, sent)...)
+	l.mail.Registered(answer.Delivery, without(topics, l.wants().ending()))
 	l.served()
 	pending := l.wants().Removals
 	if err := l.leave(ctx, answer.Topics); err != nil {

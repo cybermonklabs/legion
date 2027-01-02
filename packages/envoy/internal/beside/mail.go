@@ -42,7 +42,8 @@ type MailConfig struct {
 	Reply          func(subject, word string)
 	Pictures       func(text string) []acp.ContentBlock
 	RemovalAsked   func(r removalRequest) error
-	EndFollows     func(topics []string, closedAt int64) error
+	EndFollows     func(pull string, topics []string, delivery pullDelivery) error
+	ReopenFollows  func(pull string, delivery pullDelivery) error
 	CurrentFollows func(registered []string) followSnapshot
 	EveryEvent     bool
 	Log            *slog.Logger
@@ -118,17 +119,18 @@ func (m *Mail) settled(id, refused string) {
 }
 
 type delivery struct {
-	key        string
-	stream     string
-	seq        uint64
-	topic      string
-	replies    []string
-	envelope   listenerwire.Envelope
-	event      dispatchEvent
-	pullView   pullRequestView
-	endPending bool
-	removal    *removalRequest
-	closing    bool
+	key           string
+	stream        string
+	seq           uint64
+	topic         string
+	replies       []string
+	envelope      listenerwire.Envelope
+	event         dispatchEvent
+	pullView      pullRequestView
+	endPending    bool
+	reopenPending bool
+	removal       *removalRequest
+	closing       bool
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -243,6 +245,11 @@ func (m *Mail) show(d *delivery) {
 			follows = m.cfg.CurrentFollows(follows.topics)
 		}
 		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows, m.cfg.EveryEvent)
+		if reopened, known := follows.reopened[d.pullView.Pull]; len(d.pullView.Unfollow) != 0 && known && !d.pullDelivery().after(reopened) {
+			d.pullView.Text, d.pullView.Unfollow = "", nil
+		}
+		d.reopenPending = d.pullView.Reopened && m.cfg.ReopenFollows != nil
+		m.reopenSaved(d)
 	}
 	if d.pullView.Skip {
 		m.close(d)
@@ -297,14 +304,30 @@ func (m *Mail) finishUnfollow(d *delivery) bool {
 		return true
 	}
 	view := d.pullView
-	if m.pulls.reopenedAfter(view.Pull, view.ClosedAt) {
+	if m.pulls.reopenedAfter(view.Pull, view.Position) {
 		return true
 	}
-	if err := m.cfg.EndFollows(view.Unfollow, view.ClosedAt.at); err != nil {
+	if err := m.cfg.EndFollows(view.Pull, view.Unfollow, d.pullDelivery()); err != nil {
 		m.cfg.Log.Warn("a pull request's follows could not be saved as ended", "topic", d.topic, "error", err)
 		return false
 	}
 	m.follows = without(m.follows, view.Unfollow)
+	return true
+}
+
+func (d *delivery) pullDelivery() pullDelivery {
+	return pullDelivery{At: d.pullView.Position.at, IssuedAt: d.envelope.IssuedAt, Stream: d.stream, Sequence: d.seq}
+}
+
+func (m *Mail) reopenSaved(d *delivery) bool {
+	if !d.reopenPending {
+		return true
+	}
+	if err := m.cfg.ReopenFollows(d.pullView.Pull, d.pullDelivery()); err != nil {
+		m.cfg.Log.Warn("a pull request's reopen could not be saved", "topic", d.topic, "error", err)
+		return false
+	}
+	d.reopenPending = false
 	return true
 }
 
@@ -324,7 +347,7 @@ func (m *Mail) close(d *delivery) {
 	if m.open[d.key] != d {
 		return
 	}
-	if !m.removalSaved(d) {
+	if !m.removalSaved(d) || !m.reopenSaved(d) {
 		d.closing = true
 		return
 	}
@@ -347,11 +370,7 @@ func (m *Mail) holding() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, d := range m.open {
-		if d.closing && m.removalSaved(d) {
-			m.close(d)
-			continue
-		}
-		if d.endPending && m.finishUnfollow(d) {
+		if m.removalSaved(d) && m.reopenSaved(d) && (d.closing || d.endPending && m.finishUnfollow(d)) {
 			m.close(d)
 			continue
 		}

@@ -232,6 +232,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 			}
 			a.Since[topic] = now
 		}
+		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(topics, follow.Topic) })
 		a.Leaving = without(a.Leaving, topics)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
 	})
@@ -312,7 +313,13 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	l.changing.Lock()
 	defer l.changing.Unlock()
 	listed, unsure := l.listed(ctx)
-	mine := l.wants().Topics
+	own := l.wants()
+	mine := slices.Clone(own.Topics)
+	for _, closed := range own.Closing {
+		for _, follow := range closed.Restore {
+			mine = append(mine, follow.Topic)
+		}
+	}
 	all := slices.Concat(mine, without(listed.Topics, forms(mine)))
 	if len(topics) == 0 {
 		if unsure != nil {
@@ -331,6 +338,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	err := l.change(func(a *asked) {
 		a.Topics = without(a.Topics, topics)
+		a.forgetClosing(func(follow savedFollow) bool { return slices.Contains(topics, follow.Topic) })
 		a.Leaving = append(a.Leaving, removed...)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
 	})

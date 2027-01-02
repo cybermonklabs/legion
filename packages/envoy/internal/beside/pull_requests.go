@@ -21,7 +21,8 @@ type pullRequestView struct {
 	Text     string
 	Unfollow []string
 	Pull     string
-	ClosedAt lifecyclePosition
+	Position lifecyclePosition
+	Reopened bool
 	Settled  string
 	Result   shownSettlement
 }
@@ -50,56 +51,20 @@ type shownSettlement struct {
 	order uint64
 }
 
-type settlementPosition struct {
-	runs       map[string]uint64
-	at         int64
-	generation *uint64
-	snapshot   string
-}
-
-func (s settlementPosition) follows(previous settlementPosition) bool {
-	var higher, lower bool
-	for name, run := range s.runs {
-		higher = higher || run > previous.runs[name]
-		lower = lower || run < previous.runs[name]
-	}
-	if higher || lower {
-		return higher
-	}
-	if s.generation != nil && previous.generation != nil {
-		return *s.generation > *previous.generation
-	}
-	return (s.snapshot == "" || s.snapshot != previous.snapshot) && s.at >= previous.at
-}
-
-func (s settlementPosition) sameAs(previous settlementPosition) bool {
-	if s.snapshot != previous.snapshot || (s.generation == nil) != (previous.generation == nil) ||
-		s.generation != nil && *s.generation != *previous.generation {
-		return false
-	}
-	for name, run := range s.runs {
-		if run != previous.runs[name] {
-			return false
-		}
-	}
-	return true
-}
-
 type pullRequests struct {
 	clock           uint64
 	heads           remembered[pullRequestHead]
-	knownHeads      remembered[int64]
-	replaced        remembered[lifecyclePosition]
+	replaced        remembered[struct{}]
 	lifecycleEvents remembered[lifecyclePosition]
 	reopened        remembered[lifecyclePosition]
-	orders          remembered[settlementPosition]
 	shown           remembered[shownSettlement]
 	pending         map[string]map[uint64]checkResult
 }
 
 type followSnapshot struct {
-	topics []string
-	local  []string
+	topics   []string
+	local    []string
+	reopened map[string]pullDelivery
 }
 
 func viewPullRequest(seen *pullRequests, e listenerwire.Envelope, subject string, follows followSnapshot, every bool) pullRequestView {
@@ -158,20 +123,11 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, subject string, pr pul
 		}
 		p.lifecycleEvents.put(key, position)
 	}
-	if event.Action == "synchronize" && event.Before != "" && event.HeadSHA != "" && event.Before != event.HeadSHA {
-		key := pull + "@" + event.Before
-		if earlier, known := p.replaced.get(key); !known || position.after(earlier) {
-			p.replaced.put(key, position)
-		}
+	if event.Action == "synchronize" && event.Before != "" && event.Before != event.HeadSHA {
+		p.replaced.put(pull+"@"+event.Before, struct{}{})
 	}
 	if event.HeadSHA != "" {
-		key := pull + "@" + event.HeadSHA
-		if previous, known := p.knownHeads.get(key); !known || previous < position.at {
-			p.knownHeads.put(key, position.at)
-		}
-		if head, known := p.heads.get(pull); !known || position.after(head.position) {
-			p.heads.put(pull, pullRequestHead{event.HeadSHA, position})
-		}
+		p.learnHead(pull, event.HeadSHA, position)
 	}
 	switch event.Action {
 	case "closed":
@@ -183,11 +139,31 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, subject string, pr pul
 		if reopened, known := p.reopened.get(pull); !known || position.after(reopened) {
 			p.reopened.put(pull, position)
 		}
-		return pullRequestView{}
+		return pullRequestView{Pull: pull, Position: position, Reopened: true}
 	case "", "dequeued":
 		return pullRequestView{}
 	default:
 		return pullRequestView{Skip: !every}
+	}
+}
+
+func (p *pullRequests) learnHead(pull, sha string, position lifecyclePosition) {
+	head, known := p.heads.get(pull)
+	_, replaced := p.replaced.get(pull + "@" + sha)
+	switch {
+	case !known:
+		p.heads.put(pull, pullRequestHead{sha, position})
+	case position.at > head.position.at:
+		if head.sha != sha {
+			p.replaced.put(pull+"@"+head.sha, struct{}{})
+		}
+		p.heads.put(pull, pullRequestHead{sha, position})
+	case position.at < head.position.at:
+		if head.sha != sha {
+			p.replaced.put(pull+"@"+sha, struct{}{})
+		}
+	case position.after(head.position) && !replaced:
+		p.heads.put(pull, pullRequestHead{sha, position})
 	}
 }
 
@@ -197,7 +173,7 @@ func (p *pullRequests) reopenedAfter(pull string, closed lifecyclePosition) bool
 }
 
 func closedView(e listenerwire.Envelope, subject string, pr pullRequestTopic, at lifecyclePosition, follows followSnapshot) pullRequestView {
-	view := pullRequestView{Pull: pr.key(), ClosedAt: at, Unfollow: slices.DeleteFunc(slices.Clone(follows.topics), func(topic string) bool {
+	view := pullRequestView{Pull: pr.key(), Position: at, Unfollow: slices.DeleteFunc(slices.Clone(follows.topics), func(topic string) bool {
 		return !pr.namedBy(topic)
 	})}
 	if len(view.Unfollow) == 0 {
@@ -220,20 +196,17 @@ func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullR
 		sum = settlement{truncated: true}
 	}
 	settled := pull + "@" + sum.SHA
-	seenAt, wasHead := p.knownHeads.get(settled)
-	replaced, wasReplaced := p.replaced.get(settled)
-	if head, known := p.heads.get(pull); sum.SHA != "" && known && head.sha != sum.SHA &&
-		(wasHead && seenAt < head.position.at || wasReplaced && !replaced.after(head.position)) {
+	_, replaced := p.replaced.get(settled)
+	if head, _ := p.heads.get(pull); sum.SHA != "" && replaced && head.sha != sum.SHA {
 		return pullRequestView{Skip: true}
 	}
-	result, runs, attempts := sum.result()
+	result, runs := sum.result()
 	names, _ := json.Marshal(sum.failingNames())
 	shown := shownSettlement{checkResult: checkResult{result, sha256.Sum256(names)}}
 	if sum.SHA == "" || sum.cut() {
 		settled = ""
 	} else {
-		incoming := settlementPosition{runs: attempts, at: e.IssuedAt, generation: sum.Generation, snapshot: sum.Snapshot}
-		if !p.acceptPosition(settled, incoming) || p.shownWithNoChange(settled, shown.checkResult) {
+		if p.shownWithNoChange(settled, shown.checkResult) {
 			return pullRequestView{Skip: true}
 		}
 		p.clock++
@@ -252,23 +225,6 @@ func (p *pullRequests) settled(e listenerwire.Envelope, subject string, pr pullR
 		e.Payload += "\nThe settlement text is incomplete. Read the pull request checks on GitHub."
 	}
 	return pullRequestView{Text: cardText(e, subject), Settled: settled, Result: shown}
-}
-
-func (p *pullRequests) acceptPosition(key string, incoming settlementPosition) bool {
-	previous, known := p.orders.get(key)
-	if known && !incoming.follows(previous) {
-		_, shown := p.shown.get(key)
-		return incoming.sameAs(previous) && (incoming.snapshot != "" || !shown)
-	}
-	if incoming.runs == nil {
-		incoming.runs = previous.runs
-	} else {
-		for name, run := range previous.runs {
-			incoming.runs[name] = max(incoming.runs[name], run)
-		}
-	}
-	p.orders.put(key, incoming)
-	return true
 }
 
 func (p *pullRequests) shownWithNoChange(key string, result checkResult) bool {
@@ -323,8 +279,6 @@ type settlement struct {
 	Repo       string
 	Number     string
 	SHA        string
-	Generation *uint64
-	Snapshot   string
 	Superseded bool
 	Failing    []failingCheck
 	Details    json.RawMessage
@@ -345,10 +299,7 @@ func (s *settlement) UnmarshalJSON(raw []byte) error {
 	}
 	*s = settlement{
 		Kind: textOf(fields["kind"]), Repo: textOf(fields["repo"]), Number: textOf(fields["number"]), SHA: textOf(fields["sha"]),
-		Snapshot: textOf(fields["snapshot"]), Superseded: textOf(fields["superseded_settlement"]) == "true", Counts: map[string]int{},
-	}
-	if json.Unmarshal(fields["generation"], &s.Generation) != nil {
-		s.Generation = nil
+		Superseded: textOf(fields["superseded_settlement"]) == "true", Counts: map[string]int{},
 	}
 	for _, marker := range cutMarkers {
 		var flag any
@@ -425,7 +376,7 @@ func (s settlement) failingNames() []string {
 	return names
 }
 
-func (s settlement) result() (checksResult, map[string]int, map[string]uint64) {
+func (s settlement) result() (checksResult, map[string]int) {
 	var details []struct {
 		Name          string          `json:"name"`
 		ID            uint64          `json:"id"`
@@ -443,19 +394,18 @@ func (s settlement) result() (checksResult, map[string]int, map[string]uint64) {
 		RunAttempt    json.RawMessage `json:"run_attempt"`
 	}
 	if json.Unmarshal(s.Details, &details) != nil || len(details) == 0 {
-		return checksUnknown, nil, nil
+		return checksUnknown, nil
 	}
 	runs, current := map[string]int{}, 0
-	ids, attempts := make(map[uint64]bool, len(details)), make(map[string]uint64)
+	ids := make(map[uint64]bool, len(details))
 	for _, run := range details {
 		fields := []json.RawMessage{run.Status, run.Conclusion, run.CheckSuiteID, run.URL, run.Workflow, run.WorkflowPath, run.WorkflowRunID, run.WorkflowEvent}
 		if run.Name == "" || !slices.Contains(runGroups, run.Group) || run.ID == 0 || run.ID > maxSafeInteger || ids[run.ID] ||
 			slices.ContainsFunc(fields, func(raw json.RawMessage) bool { return len(raw) > 0 && raw[0] != '"' }) ||
 			!absentOrSafeInteger(run.AppID, false) || !absentOrSafeInteger(run.RunAttempt, true) {
-			return checksUnknown, nil, nil
+			return checksUnknown, nil
 		}
 		ids[run.ID] = true
-		attempts[run.Name] = max(attempts[run.Name], run.ID)
 		switch run.Disposition {
 		case "current":
 			runs[run.Group]++
@@ -463,20 +413,20 @@ func (s settlement) result() (checksResult, map[string]int, map[string]uint64) {
 		case "unresolved":
 			runs["unresolved"]++
 		default:
-			return checksUnknown, nil, nil
+			return checksUnknown, nil
 		}
 	}
 	switch {
 	case runs["unresolved"] > 0:
-		return checksIncomplete, runs, attempts
+		return checksIncomplete, runs
 	case runs["failed"] > 0 || runs["cancelled"] > 0:
-		return checksFailed, runs, attempts
+		return checksFailed, runs
 	case runs["running"] > 0 || runs["queued"] > 0:
-		return checksIncomplete, runs, attempts
+		return checksIncomplete, runs
 	case runs["passed"] > 0 && runs["passed"]+runs["skipped"] == current:
-		return checksPassed, runs, attempts
+		return checksPassed, runs
 	}
-	return checksUnknown, runs, attempts
+	return checksUnknown, runs
 }
 
 const maxSafeInteger = 1<<53 - 1

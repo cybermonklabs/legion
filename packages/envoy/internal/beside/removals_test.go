@@ -286,6 +286,27 @@ func TestAnUnsubscribeRequestInTheMailStaysOpenUntilItIsSaved(t *testing.T) {
 	require.Equal(t, []string{removedIssue}, l.wants().Leaving)
 }
 
+func TestAQueuedUnsubscribeRequestRetriesItsWriteBeforeTheCardIsSaved(t *testing.T) {
+	t.Parallel()
+	l, _ := startLink(t, t.TempDir(), func(string, map[string]any) (int, any) { return http.StatusOK, registeredAnswer() })
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, removedIssue} }))
+	blocked := l.askedFile() + ".new"
+	require.NoError(t, os.Mkdir(blocked, 0o700))
+	i := startMail(t)
+	i.cfg.RemovalAsked = l.removalAsked
+	payload := fmt.Sprintf(`{"type":"subscription.remove_requested","issue_key":"INFRA-1","payload":{"session_id":%q,"topics":[%q]}}`, ownSession, removedIssue)
+	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "queued-request", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: payload}))
+	i.waitPut("queued-request")
+	require.Equal(t, []string{team, removedIssue}, l.wants().Topics)
+
+	require.NoError(t, os.Remove(blocked))
+	i.holding()
+	require.Equal(t, []string{team}, l.wants().Topics)
+	i.read(func() { require.NotContains(t, i.replies, "reply-1 done") })
+	i.isSaved("queued-request")
+	i.done(1)
+}
+
 func TestOnlyDispatchsCodeForAnUnknownRequestEndsAReport(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

@@ -70,7 +70,11 @@ func removable(topic string) bool {
 
 func (a *asked) followedAfter(topic string, at time.Time) bool {
 	since, known := a.Since[topic]
-	return known && !at.IsZero() && time.UnixMilli(since).After(at.Add(followClockAllowance))
+	return known && followedAfter(since, at)
+}
+
+func followedAfter(since int64, at time.Time) bool {
+	return !at.IsZero() && time.UnixMilli(since).After(at.Add(followClockAllowance))
 }
 
 func (m *Mail) removalSaved(d *delivery) bool {
@@ -103,6 +107,9 @@ func (l *link) removalAsked(r removalRequest) error {
 			return
 		}
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return slices.Contains(named, topic) && !a.followedAfter(topic, r.At) })
+		a.forgetClosing(func(follow savedFollow) bool {
+			return slices.Contains(named, follow.Topic) && !followedAfter(follow.Since, r.At)
+		})
 		a.Leaving = append(a.Leaving, without(named, a.Leaving)...)
 		if r.EventID != "" && l.DispatchURL != "" {
 			a.Removals = append(a.Removals, removal{EventID: r.EventID})
