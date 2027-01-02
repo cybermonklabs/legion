@@ -749,6 +749,13 @@ function sessionOf(work: Workflow, agent: string): string | null {
   return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
 }
 
+// The plan can have an agent of the same role whose task is over, so an agent with an open launch comes first.
+function sessionToTell(work: Workflow, agents: string[]): string | null {
+  const launches = work.attempts
+    .flatMap((attempt) => attempt.launches)
+    .filter((launch) => agents.includes(launch.agent_key ?? "") && launch.session);
+  return (launches.findLast((launch) => !launch.ended_at) ?? launches.at(-1))?.session ?? null;
+}
 function sessionsOf(work: Workflow, agents: string[]): { all: string[]; runs: boolean } {
   const launches = work.attempts
     .flatMap((attempt) => attempt.launches)
@@ -1889,10 +1896,7 @@ async function holderOf(issue: string, role: string): Promise<string | undefined
 
 async function say(issue: string, text: string, role: string) {
   const work = await workOf(issue);
-  const to =
-    agentsIn(work, role)
-      .map((agent) => sessionOf(work, agent))
-      .findLast((session) => session !== null) ?? (await holderOf(issue, role));
+  const to = sessionToTell(work, agentsIn(work, role)) ?? (await holderOf(issue, role));
   if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
@@ -2953,6 +2957,15 @@ async function selfTest() {
   );
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
+  const open = { agent_key: "a", session: "s1" };
+  const over = { agent_key: "b", session: "s2", ended_at: "x" };
+  same(
+    "the session that a message goes to",
+    [launched(open, over), launched({ ...open, ended_at: "x" }, over), launched()].map((work) =>
+      sessionToTell(work, ["a", "b"])
+    ),
+    ["s1", "s2", null]
+  );
   const claimOf = (slot: string, role: string, session?: string) =>
     ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
   same(
