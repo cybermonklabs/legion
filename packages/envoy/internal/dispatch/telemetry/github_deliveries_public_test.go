@@ -65,6 +65,14 @@ func ciCopyOf(t *testing.T, event, fullName, id string, marked bool) contracts.E
 	return copied
 }
 
+func installationOf(fullName, id string) contracts.Envelope {
+	return contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "installation", Delivery: id, EventID: id, Body: map[string]any{
+		"action":       "deleted",
+		"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+		"repositories": []any{map[string]any{"id": float64(5), "full_name": fullName}},
+	}})
+}
+
 func pullRequestOf(fullName, id string) contracts.Envelope {
 	owner, name, _ := strings.Cut(fullName, "/")
 	return contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: id, EventID: id, Body: map[string]any{
@@ -92,11 +100,6 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the snapshot of PV and PB: %v", err)
 	}
-	installation := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "installation", EventID: "installation", Body: map[string]any{
-		"action":       "deleted",
-		"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
-		"repositories": []any{map[string]any{"id": float64(5), "full_name": "Acme/Private"}},
-	}})
 	insert := func(login telemetry.Login, envelopes ...contracts.Envelope) {
 		t.Helper()
 		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t, envelopes...)); err != nil {
@@ -106,7 +109,7 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	insert(telemetrytest.Admin, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker", true),
 		pullRequestOf("Acme/Private", "private-pr"),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy", false), ciCopyOf(t, "check_run", "acme/public", "public-marker", true),
-		pullRequestOf("acme/public", "public-pr"), installation)
+		pullRequestOf("acme/public", "public-pr"), installationOf("Acme/Private", "installation"))
 	seen := func() string {
 		t.Helper()
 		return store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public")
@@ -149,6 +152,37 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 }
 
 const secondMigration = 20261219034609
+
+// On a store with every migration, legion_reader reads a public repository's deliveries alone: no CI
+// copy of a private repository, and no installation, which names the private repository only in its
+// body. Control: the admin login reads each row that the view hides.
+func TestLegionReaderReadsAPublicRepositorysDeliveriesAlone(t *testing.T) {
+	store := migratedStore(t)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
+		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/public"}},
+	}); err != nil {
+		t.Fatalf("store the snapshot of PV and PB: %v", err)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
+		githubLaneRows(t, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker", true),
+			pullRequestOf("Acme/Private", "private-pr"), installationOf("Acme/Private", "installation"),
+			ciCopyOf(t, "check_suite", "acme/public", "public-copy", false), ciCopyOf(t, "check_run", "acme/public", "public-marker", true),
+			pullRequestOf("acme/public", "public-pr"))); err != nil {
+		t.Fatalf("insert the deliveries: %v", err)
+	}
+	for _, read := range []struct {
+		login       telemetry.Login
+		table, want string
+	}{
+		{telemetrytest.Admin, "github_deliveries", "['installation','private-copy','private-marker','private-pr','public-copy','public-marker','public-pr']"},
+		{telemetrytest.Reader, "github_deliveries_public", "['public-copy','public-marker','public-pr']"},
+	} {
+		if got := store.Query(t, read.login, "SELECT arraySort(groupArray(event_id)) FROM events."+read.table); got != read.want {
+			t.Errorf("%s reads %s from events.%s, want %s", read.login.User, got, read.table, read.want)
+		}
+	}
+}
 
 // The first snapshot row opens the public views, and their first form shows the CI copies of a
 // private repository.

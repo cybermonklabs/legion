@@ -54,13 +54,8 @@ func TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView(t *testing.T) {
 		t.Fatalf("store the snapshot of AP and PB: %v", err)
 	}
 	if err := admin.Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+
-		githubLaneRows(t, titledPullRequest("acme/private", "hidden-pr", hiddenValue), titledPullRequest("acme/public", "public-pr", "public title"),
-			ciCopyOf(t, "check_suite", "Acme/Private", "private-copy", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker", true),
-			ciCopyOf(t, "check_suite", "acme/public", "public-copy", false), ciCopyOf(t, "check_run", "acme/public", "public-marker", true))); err != nil {
+		githubLaneRows(t, titledPullRequest("acme/private", "hidden-pr", hiddenValue), titledPullRequest("acme/public", "public-pr", "public title"))); err != nil {
 		t.Fatalf("insert the deliveries: %v", err)
-	}
-	if got, want := store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupArray(event_id)) FROM events.github_deliveries_public"), "['public-copy','public-marker','public-pr']"; got != want {
-		t.Errorf("legion_reader reads %s, want the public repository's rows alone, its CI copies among them, %s", got, want)
 	}
 	for _, view := range rawPublicViews {
 		if view.insert != "" {
