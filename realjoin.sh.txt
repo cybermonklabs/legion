@@ -1,0 +1,11 @@
+# realjoin.sh <main commit> : the join of release 2 with main, from the resolved trial
+set -e
+cd $(cat $TMPDIR/lw/join)/r
+M=$1; TRIAL=$(cat $TMPDIR/lw/join-c); G=${G:-b5a633fe724bb32827e24bff5bead6b779e3412f}; L=$(cat $TMPDIR/lw/links-head)
+git cat-file -t $M > /dev/null 2>&1 || git fetch -q https://github.com/cybermonklabs/legion $M
+echo "main differs from the group in $(git diff --name-only $G $M | wc -l) files"
+R=$(git merge-tree --write-tree --name-only --merge-base=$G $TRIAL $M) || true
+echo "$R" | tail -n +2 | grep -v Auto-merging | head -40
+T=$(echo "$R" | head -1); echo $T > $TMPDIR/lw/real-tree
+printf '%s\n' 'merge: main with the one table of links (INFRA-10504)' '' 'Omp-Session: 01a2cfc3-2a8a-7c38-a8fb-4d9d02c0b330' 'Legion-Role: implementer' > $TMPDIR/lw/msg-real.txt
+git commit-tree $T -p $L -p $M -F $TMPDIR/lw/msg-real.txt | tee $TMPDIR/lw/real-c

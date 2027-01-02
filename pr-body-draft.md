@@ -11,11 +11,13 @@
 
 **Proven by:**
 - `TestBothBuildsSaveTheSameTextsInTurn`: a server of each build saves the same texts in turn, also while `dispatch migrate` runs, and the comparison finds nothing.
+- `TestTheBuildBeforeReadsALinkThatHasNoPosition`: a document that records no event, such as one of a session, gives its links no position. The build before reads them too. Without the two lines of the trigger that the test is about, it reads none.
+- `TestNoStatementNamesAnOldLinkTable` reads the server's code, and `TestOnlyTheTriggersBetweenTheTablesOfLinksNameAnOldOne` the functions, views and policies of the database. Only the copy job, its comparison, `dispatch migrate`, the lists of rights and the triggers name an old table. So a new reader of one fails here, not when the next release drops them.
 - `TestTextLinksWriter` and `TestTextLinksWriterOfADocument`: each kind of text and each change of its links.
 - `TestTheWorkOfAWriteGrowsWithItsListsAlone`: no write of links reads more than its own links, also with statistics that are wrong or missing.
 - The largest document, 208,650 links, on the build cluster (one run with every step right, three for most of them): the job marks the text and builds it in its next round, 213 steps in 8.3 s, the longest 0.06 s. `dispatch migrate` builds it in 15.9 s. A comparison takes 6 to 14 s, and finds nothing after each of them. With a tenth of the links taken out it finds the text, and the repair in `backfills.md` mends it.
 - A save of a text that is still open builds it first. On the cluster, three runs each: 0.1 s for 2,500 links, 0.5 s for 10,000, 1.2 to 1.3 s for 25,000, 2.6 to 2.7 s for 50,000 and 5.8 to 6.4 s for 100,000. So about 55,000 links pass the limit of 3 s.
-- What the triggers from new to old cost a save: see the table under "Verification". The longest statement of a save is the one that gives the links their event. For a new issue with 208,650 links it took 25.0 and 26.5 s of its limit of 150 s, for a comment 13.2 s of 30 s.
+- What the triggers from new to old cost a save: see the table under "Verification". The longest statement of a save is the one that gives the links their event. For a new issue with 208,650 links it took at most 26.5 s of its limit of 150 s, for a comment 13.6 s of 30 s.
 
 **Not proven:**
 - No run on a copy of production's database.
@@ -23,7 +25,7 @@
 - In the roll, a page of one build that reads a server of the other can leave a finding out of "Referenced by", or call it "Artifact".
 - The comparison of one text with 208,650 links that differs holds the lock of that text for 2.7 s. A larger one could pass the limit of 3 s.
 - A row of `block_refs` that names no node, which only a release from before the graph wrote, keeps none and has no fact. `text_links` holds the link, so this build lists it.
-- The trigger leaves `block_refs.to_types` empty. The build before reads it only in a row that names no node, which this release writes only for a block whose address is over 1,024 bytes, or whose node does not stand yet. After a rollback such a block's pointer to a block of a wrong type would be listed.
+- The trigger leaves `block_refs.to_types` empty. The build before reads it only in a row that names no node, which this release writes only for a link that has no position, for a block whose address is over 1,024 bytes, or for one whose node does not stand yet. After a rollback such a block's pointer to a block of a wrong type would be listed.
 - `text_links` has the key columns `project_key`, `owner` and `parties`. They stay empty, as in #21870, and no policy reads them. So the key fill gets no case for the links here: INFRA-10020 adds the stamp, the fill and the policy together.
 
 ## For the reviewer
@@ -55,15 +57,15 @@ Rollout: `dispatch migrate` runs before the new servers serve, as in each releas
 |---|---|---|---|---|
 |document, 1 of 100 links changed|100|34.1 ms (median)|32.5 ms|84 and 96 saves|
 |document, 50 of 100 links changed|100|88.6 ms (median)|63.6 ms|84 and 96 saves|
-|new comment|1,600|0.22 to 0.28 s|0.12 to 0.18 s|3|
-|every link of a comment edited|1,600|0.25 to 0.32 s|0.12 to 0.15 s|3|
-|new issue|7,500|1.6 to 1.7 s|0.7 s|3|
+|new comment|1,600|0.22 to 0.28 s|0.12 to 0.18 s|6|
+|every link of a comment edited|1,600|0.25 to 0.35 s|0.12 to 0.15 s|6|
+|new issue|7,500|1.6 to 1.7 s|0.7 to 0.8 s|6|
 |new comment|25,740|2.7 s|1.3 s|1|
 |every link of a comment edited|25,740|3.7 s|1.8 s|1|
 |new issue|25,740|5.0 s|2.0 s|1|
-|new comment|208,650|25.0 to 25.4 s|11.0 s|3 and 1|
-|every link of a comment edited|208,650|33.2 to 34.2 s|14.6 s|3 and 1|
-|new issue|208,650|40.9 to 45.4 s|13.6 s|3 and 1|
+|new comment|208,650|25.0 to 26.2 s|11.0 s|4 and 1|
+|every link of a comment edited|208,650|33.2 to 34.2 s|14.6 s|4 and 1|
+|new issue|208,650|40.9 to 45.4 s|13.6 s|4 and 1|
 |upload of a document|208,650|1.0 s|1.2 s|1|
 
 The index of an uploaded document runs in a pass after the save. The longest wait for the document's lock in that pass was 2.9 s.
