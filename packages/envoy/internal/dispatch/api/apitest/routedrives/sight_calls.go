@@ -116,6 +116,9 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 				if slices.Contains([]string{"/api/v1/references", "/api/v2/references", "/api/v2/nodes"}, route.Pattern) {
 					for _, value := range named {
 						values = append(values, strings.TrimPrefix(value, "dispatch://"))
+						if route.Pattern == "/api/v2/nodes" {
+							values = append(values, value[strings.LastIndex(value, "/")+1:])
+						}
 					}
 				}
 			}
