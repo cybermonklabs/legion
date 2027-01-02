@@ -492,6 +492,21 @@ func Unanswered(err error) bool {
 	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
+// Denied reports a request the broker's policy refused: a request it denied, or a name its policy
+// does not serve to the caller (PROFILE_REFUSED, SERVED_ONLY_AS_PROFILES) or does not know
+// (UNKNOWN_SECRET). The same request gets the same answer until the policy changes. A refused
+// session, a request held for an approver and an outage are none.
+func Denied(err error) bool {
+	var refusal *SessionRefusal
+	switch {
+	case errors.As(err, new(*RequestDeniedError)):
+		return true
+	case errors.As(err, &refusal):
+		return refusal.Code == "PROFILE_REFUSED" || refusal.Code == "SERVED_ONLY_AS_PROFILES" || refusal.Code == "UNKNOWN_SECRET"
+	}
+	return false
+}
+
 func notLive(err error) bool {
 	var refusal *SessionRefusal
 	return errors.As(err, &refusal) && (refusal.Code == "ENROLLMENT_NOT_LIVE" ||

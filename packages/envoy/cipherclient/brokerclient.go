@@ -117,6 +117,10 @@ func NewPolicyRetry() PolicyRetry { return internal.NewPolicyRetry() }
 // of an outage. A refusal is none, and neither is a certificate that the caller does not trust.
 func Unanswered(err error) bool { return internal.Unanswered(err) }
 
+// Denied reports a request the broker's policy refused, which the same request cannot change until
+// the policy does.
+func Denied(err error) bool { return internal.Denied(err) }
+
 func NewProjectedToken(path string) *ProjectedToken { return internal.NewProjectedToken(path) }
 
 func TrustedBrokerURL(raw string) bool { return internal.TrustedBrokerURL(raw) }

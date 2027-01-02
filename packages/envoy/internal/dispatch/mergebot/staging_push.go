@@ -213,15 +213,23 @@ func (b *Bot) workflowsRetryLater(ctx context.Context, s Staging, push StagingPu
 	if stagingStallReason(s, dbNow) == "" {
 		return false, err
 	}
-	head, readErr := b.StagingGitHub.BranchHead(ctx, s.Repo, push.Ref)
-	if readErr == nil && head == s.SHA {
-		b.log().WarnContext(ctx, "dispatch: merge bot: the workflows push's ref holds the staged commit though its send failed; the push is recorded as sent",
-			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last)
-		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+	if sent, moved, sentErr := b.sentPastBudget(ctx, s, push, last, "refusal", refusal); sent {
+		return moved, sentErr
 	}
-	b.log().WarnContext(ctx, "dispatch: merge bot: the workflows push was not sent within its 30-minute send budget",
-		"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last, "refusal", refusal, "ref_head", head, "ref_read_error", readErr)
 	return b.endWorkflowsRefused(ctx, s, "workflows push not sent within its 30-minute send budget: "+last+"; GitHub had refused the plain push: "+refusal)
+}
+
+func (b *Bot) sentPastBudget(ctx context.Context, s Staging, push StagingPush, last string, attrs ...any) (sent, moved bool, err error) {
+	head, readErr := b.StagingGitHub.BranchHead(ctx, s.Repo, push.Ref)
+	if readErr != nil || head != s.SHA {
+		b.log().WarnContext(ctx, "dispatch: merge bot: the staging push was not sent within its 30-minute send budget",
+			append([]any{"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last, "ref_head", head, "ref_read_error", readErr}, attrs...)...)
+		return false, false, nil
+	}
+	b.log().WarnContext(ctx, "dispatch: merge bot: the staging push's ref holds the staged commit though no send was confirmed; the push is recorded as sent",
+		"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last)
+	moved, err = stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+	return true, moved, err
 }
 
 func (b *Bot) endWorkflowsRefused(ctx context.Context, s Staging, reason string) (bool, error) {
