@@ -2,6 +2,7 @@ package actors
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,15 +19,28 @@ import (
 // the exchanged Google token").
 const googleTokenEndpoint = "https://sts.googleapis.com/v1/token"
 
+// wantGoogleExchange is the one header of the rule of each Google API and build and grade endpoint,
+// written out here rather than taken from policy.go: the egress gateway mints the actor token for
+// the audience `https:` and the workload identity provider's full resource name, exchanges it at
+// Google's Security Token Service with that name as the audience and the cloud-platform scope for
+// an access token, and puts that token into the request's Authorization header as a bearer token
+// (upstream's egress credential injection guide, "Google Cloud Workload Identity Federation").
+func wantGoogleExchange(provider string) substrate.CredentialHeader {
+	return substrate.CredentialHeader{Header: "Authorization", Prefix: "Bearer ",
+		ActorJWTAudiences: []string{"https:" + provider}, ActorJWTSeconds: 600,
+		TokenExchange: &substrate.TokenExchange{URL: googleTokenEndpoint, Audiences: []string{provider},
+			Scopes: []string{"https://www.googleapis.com/auth/cloud-platform"}, RequestedTokenType: "urn:ietf:params:oauth:token-type:access_token"}}
+}
+
 // reachRow is one destination of v-reach that a Legion actor reaches, and the one rule that names it.
-// exchange marks the rule whose one header the egress gateway fills with the token its exchange
-// gets for the actor token.
+// exchange is the one header of a rule that the egress gateway fills with the token its exchange
+// gets for the actor token, or nil for a rule that puts no credential into the request.
 type reachRow struct {
 	destination string
 	host        string
 	port        int32
 	kind        substrate.RuleKind
-	exchange    bool
+	exchange    *substrate.CredentialHeader
 }
 
 // reachRows are the destinations of v-reach for a Legion actor of testActorsConfig, each by the one
@@ -47,16 +61,24 @@ func reachRows(cfg *config.Actors) []reachRow {
 		pass("the model gateway by a passthrough rule on port 443", cfg.Egress.ModelGateway),
 		pass("the daemon's worker stream over WSS", config.ActorEndpoint{Host: cfg.WorkerStreamHost, Port: 443}),
 	}
-	for _, api := range cfg.Egress.GoogleAPIs {
-		rows = append(rows, reachRow{destination: "Google Cloud's API " + api.Host + " through the egress gateway's token exchange",
-			host: api.Host, port: int32(api.Port), kind: substrate.RuleHTTPS, exchange: true})
+	exchange := wantGoogleExchange(cfg.WorkloadIdentityProvider)
+	for _, inspected := range []struct {
+		what      string
+		endpoints []config.ActorEndpoint
+	}{{"Google Cloud's API", cfg.Egress.GoogleAPIs}, {"the build cluster's Kubernetes API", cfg.Egress.BuildEndpoints},
+		{"the grade cluster's Kubernetes API", cfg.Egress.GradeEndpoints}} {
+		for _, endpoint := range inspected.endpoints {
+			rows = append(rows, reachRow{destination: inspected.what + " " + endpoint.Host + " through the egress gateway's token exchange",
+				host: endpoint.Host, port: int32(endpoint.Port), kind: substrate.RuleHTTPS, exchange: &exchange})
+		}
 	}
 	return rows
 }
 
 // reachOf checks the one rule of policy that names row's host: exactly one rule names it, that rule
 // names that host and port alone, by the row's kind, and it puts into the request only what the row
-// says (nothing for a passthrough rule, which the gateway does not read).
+// says: nothing for a passthrough rule, which the gateway does not read, and exactly the row's
+// exchange, every field of it, for an exchange row.
 func reachOf(policy []substrate.Rule, row reachRow) error {
 	var named []substrate.Rule
 	for _, rule := range policy {
@@ -73,14 +95,11 @@ func reachOf(policy []substrate.Rule, row reachRow) error {
 		return fmt.Errorf("the rule %s names more than %s port %d, or another port", describeRule(rule), row.host, row.port)
 	case rule.Kind != row.kind:
 		return fmt.Errorf("the rule %s is of kind %s, want %s", describeRule(rule), ruleKind(rule.Kind), ruleKind(row.kind))
-	case !row.exchange && len(rule.Headers) != 0:
+	case row.exchange == nil && len(rule.Headers) != 0:
 		return fmt.Errorf("the rule %s puts a credential into the request, want none", describeRule(rule))
-	case row.exchange:
-		if len(rule.Headers) != 1 || rule.Headers[0].TokenExchange == nil || rule.Headers[0].TokenExchange.URL != googleTokenEndpoint ||
-			rule.Headers[0].Header != tokenHeader || len(rule.Headers[0].ActorJWTAudiences) == 0 {
-			return fmt.Errorf("the rule %s puts no token of an exchange at %s into the request's %s header, want the exchanged Google token",
-				describeRule(rule), googleTokenEndpoint, tokenHeader)
-		}
+	case row.exchange != nil && !reflect.DeepEqual(rule.Headers, []substrate.CredentialHeader{*row.exchange}):
+		return fmt.Errorf("the rule %s does not put exactly the token of the exchange %s into the request, want the exchanged Google token",
+			describeRule(rule), describeHeader(*row.exchange))
 	}
 	return nil
 }
@@ -100,13 +119,18 @@ func ruleKind(kind substrate.RuleKind) string {
 func describeRule(rule substrate.Rule) string {
 	var headers []string
 	for _, h := range rule.Headers {
-		exchange := ""
-		if h.TokenExchange != nil {
-			exchange = " exchanged at " + h.TokenExchange.URL
-		}
-		headers = append(headers, fmt.Sprintf("%s=%s<%s,%ds>%s", h.Header, h.Prefix, strings.Join(h.ActorJWTAudiences, ","), h.ActorJWTSeconds, exchange))
+		headers = append(headers, describeHeader(h))
 	}
 	return fmt.Sprintf("{%s %s:%v %s}", ruleKind(rule.Kind), strings.Join(rule.Hostnames, ","), rule.Ports, strings.Join(headers, ";"))
+}
+
+func describeHeader(h substrate.CredentialHeader) string {
+	exchange := ""
+	if x := h.TokenExchange; x != nil {
+		exchange = fmt.Sprintf(" exchanged at %s for audiences %v resources %v scopes %v as %s with %v", x.URL, x.Audiences, x.Resources, x.Scopes,
+			x.RequestedTokenType, x.Parameters)
+	}
+	return fmt.Sprintf("%s=%q<%s,%ds>%s", h.Header, h.Prefix, strings.Join(h.ActorJWTAudiences, ","), h.ActorJWTSeconds, exchange)
 }
 
 func describeRules(rules []substrate.Rule) string {
@@ -146,9 +170,12 @@ func (g *rig) controllerOwner() Owner {
 // worker stream over WSS by a passthrough rule. Each destination is one row. A name that the
 // policy leaves out (the in-cluster Kubernetes API, the metadata server, the model gateway's
 // plain-HTTP endpoint, any other host) has no rule, and every rule of the policy is a row's or a
-// token route's. The controls are plants of the policy build: Dispatch's host or the daemon's host
-// written as an inspected rule fails that passthrough row, and a model rule that puts a token into
-// the request fails the model row.
+// token route's. Each Google API and build and grade endpoint is a row whose rule puts exactly the
+// token of the workload identity provider's exchange into the request, every field of it checked.
+// The controls are plants of the policy build: Dispatch's host or the daemon's host written as an
+// inspected rule fails that passthrough row, a model rule that puts a token into the request fails
+// the model row, and a Google rule with no exchange, or whose exchange asks for another scope (Cloud
+// Storage's read-only scope), fails each Google API, build and grade row.
 func TestTheLegionEgressPolicyNamesEachDestinationOfVReachByOneRule(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)

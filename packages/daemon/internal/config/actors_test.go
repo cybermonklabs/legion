@@ -302,6 +302,25 @@ func TestTheActorsBlockWithNoGoogleAPIOrClusterEndpointNeedsNoWorkloadIdentityPr
 	}
 }
 
+// The block takes the workload identity provider exactly as agent-infra renders it for production
+// and for staging: "//iam.googleapis.com/" and actoridentity.ProviderName of the pool's project
+// number (shared/substrate/actoridentity), the pool ate-actors and its provider oidc. The control is
+// the refusal of the same name in the https: form (TestTheActorsBlockRefusesEachMalformedKey).
+func TestTheActorsBlockTakesTheWorkloadIdentityProviderAgentInfraRenders(t *testing.T) {
+	t.Parallel()
+	for _, number := range []string{"805240912354", "399840966146"} {
+		provider := "//iam.googleapis.com/" + "projects/" + number + "/locations/global/workloadIdentityPools/ate-actors/providers/oidc"
+		cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, actorsProviderName, provider)), noEnv)
+		if err != nil {
+			t.Errorf("the provider of project %s: LoadForValidation: %v", number, err)
+			continue
+		}
+		if got := cfg.Runtime.Actors.WorkloadIdentityProvider; got != provider {
+			t.Errorf("the provider of project %s was read as %q, want %q", number, got, provider)
+		}
+	}
+}
+
 func TestTheActorsBlockNamesTheSameRefusedHostOnEveryLoad(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

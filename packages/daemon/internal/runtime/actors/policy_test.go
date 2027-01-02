@@ -15,10 +15,7 @@ import (
 // provider's exchange into each request to a Google API and to a build or grade endpoint.
 func TestTheEgressPolicyPassesThroughTheStreamAndInjectsEachRoutesActorToken(t *testing.T) {
 	t.Parallel()
-	cfg := testActorsConfig()
-	cfg.Egress.BuildEndpoints = []config.ActorEndpoint{{Host: "build.cluster.example", Port: 443}}
-	cfg.Egress.GradeEndpoints = []config.ActorEndpoint{{Host: "grade.cluster.example", Port: 8443}}
-	rules, err := egressRules(cfg)
+	rules, err := egressRules(testActorsConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,22 +72,26 @@ func TestTheEgressPolicyPassesThroughTheStreamAndInjectsEachRoutesActorToken(t *
 // written.
 func TestTheEgressPolicyRefusesAnInspectedEndpointWithNoWorkloadIdentityProvider(t *testing.T) {
 	t.Parallel()
-	control := testActorsConfig()
-	control.Egress.GoogleAPIs, control.WorkloadIdentityProvider = nil, ""
-	if _, err := egressRules(control); err != nil {
+	none := func() *config.Actors {
+		cfg := testActorsConfig()
+		cfg.Egress.GoogleAPIs, cfg.Egress.BuildEndpoints, cfg.Egress.GradeEndpoints, cfg.WorkloadIdentityProvider = nil, nil, nil, ""
+		return cfg
+	}
+	if _, err := egressRules(none()); err != nil {
 		t.Fatalf("control: egress rules with no Google API, build or grade endpoint and no provider: %v", err)
 	}
 	for name, change := range map[string]func(*config.Actors){
-		"a Google API": func(*config.Actors) {},
+		"a Google API": func(cfg *config.Actors) {
+			cfg.Egress.GoogleAPIs = []config.ActorEndpoint{{Host: "storage.googleapis.com", Port: 443}}
+		},
 		"a build endpoint": func(cfg *config.Actors) {
-			cfg.Egress.GoogleAPIs, cfg.Egress.BuildEndpoints = nil, []config.ActorEndpoint{{Host: "build.cluster.example", Port: 443}}
+			cfg.Egress.BuildEndpoints = []config.ActorEndpoint{{Host: "build.cluster.example", Port: 443}}
 		},
 		"a grade endpoint": func(cfg *config.Actors) {
-			cfg.Egress.GoogleAPIs, cfg.Egress.GradeEndpoints = nil, []config.ActorEndpoint{{Host: "grade.cluster.example", Port: 443}}
+			cfg.Egress.GradeEndpoints = []config.ActorEndpoint{{Host: "grade.cluster.example", Port: 443}}
 		},
 	} {
-		cfg := testActorsConfig()
-		cfg.WorkloadIdentityProvider = ""
+		cfg := none()
 		change(cfg)
 		rules, err := egressRules(cfg)
 		if err == nil || !strings.Contains(err.Error(), "workload identity provider") {

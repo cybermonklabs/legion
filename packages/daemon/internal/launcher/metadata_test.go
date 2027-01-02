@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -742,7 +743,7 @@ func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 	t.Parallel()
 	const address = "127.0.0.1:40001"
 	carried := []string{"PATH=/bin", MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254", "GCE_METADATA_ROOT=metadata.google.internal"}
-	served := metadataEnv(slices.Clone(carried), address)
+	served := MetadataEnv(slices.Clone(carried), address)
 	for _, name := range []string{MetadataHostVariable, MetadataIPVariable, "GCE_METADATA_ROOT"} {
 		if got := shimwire.EnvValue(served, name); got != address {
 			t.Errorf("served: %s=%q, want %q", name, got, address)
@@ -752,7 +753,7 @@ func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 		t.Errorf("served: PATH=%q, want the carried /bin", got)
 	}
 	for _, env := range [][]string{carried, {"PATH=/bin"}} {
-		if got := metadataEnv(slices.Clone(env), ""); !slices.Equal(got, env) {
+		if got := MetadataEnv(slices.Clone(env), ""); !slices.Equal(got, env) {
 			t.Errorf("not served: %q, want %q as it was", got, env)
 		}
 	}
@@ -982,5 +983,57 @@ func TestEveryGenerationIsToldTheMetadataAddressOnlyByALauncherThatListens(t *te
 	}
 	if got := f.toldMetadata(2, nil); got != "unset|unset" {
 		t.Errorf("a generation whose start command named no address ran with %q, want neither variable", got)
+	}
+}
+
+// An actor's launcher serves its roles the pod-local metadata endpoint, whose token is a placeholder
+// that the egress gateway replaces with the token of the workload identity provider's exchange: the
+// actor holds no Google credential, and a client that found none would send no Authorization header,
+// which the gateway then has nothing to replace in. The endpoint answers the placeholder with no
+// exchange, for the default account and for the account actor, which it lists beside default so that
+// the Cloud SDK takes it, and serves the project number of the launcher's environment, which the
+// Cloud SDK reads before it takes the account. It names itself in the launcher's own environment,
+// and each role start's carries it (MetadataEnv). The control is a launcher that is no actor and
+// names no endpoint: it serves none.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (serveMetadata, servedMetadata).
+func TestAnActorsLauncherServesItsRolesAPlaceholderGoogleToken(t *testing.T) {
+	if (Config{}).metadata() != nil {
+		t.Fatal("control: a launcher that is no actor and names no endpoint serves one")
+	}
+	holdMetadataVariables(t, "")
+	t.Setenv(MetadataProjectNumberVariable, "123456789012")
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(c *Config) { c.actorMetadataAddress = "127.0.0.1:0" })
+	received(ctx, t, r.daemon.hellos, r.done, "the actor hello")
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	}
+	if role := received(ctx, t, r.daemon.hellos, r.done, "the controller's hello"); role.Role != "controller" {
+		t.Fatalf("the role hello is %+v, want the controller's", role)
+	}
+	base := "http://" + servedMetadataAddress(t)
+	for _, account := range []string{"default", actorMetadataAccount} {
+		response, body := getMetadata(t, base, metadataPrefix+"instance/service-accounts/"+account+"/token", flavor)
+		var token metadataToken
+		if response.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &token) != nil ||
+			token.AccessToken != actorPlaceholderToken || token.TokenType != "Bearer" || token.ExpiresIn <= 0 {
+			t.Errorf("the token of the account %s answered %d %q, want 200 with the placeholder %q as a Bearer token that expires later",
+				account, response.StatusCode, body, actorPlaceholderToken)
+		}
+	}
+	for path, want := range map[string]string{
+		"instance/service-accounts/":              actorMetadataAccount + "/\ndefault/\n",
+		"instance/service-accounts/default/email": actorMetadataAccount,
+		"project/numeric-project-id":              "123456789012",
+	} {
+		if response, body := getMetadata(t, base, metadataPrefix+path, flavor); response.StatusCode != http.StatusOK || body != want {
+			t.Errorf("%s answered %d %q, want 200 %q", path, response.StatusCode, body, want)
+		}
+	}
+	cancel()
+	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
 	}
 }

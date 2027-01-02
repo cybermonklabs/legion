@@ -81,7 +81,9 @@ func testActorsConfig() *config.Actors {
 			Dispatch: endpoint("dispatch.legion.example"), CipherAPI: endpoint("cipher.legion.example"),
 			CipherAirlock: endpoint("airlock.legion.example"), SessionStore: config.ActorEndpoint{Host: "sessions.legion.example", Port: 6432},
 			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
-			GoogleAPIs: []config.ActorEndpoint{endpoint("storage.googleapis.com")},
+			GoogleAPIs:     []config.ActorEndpoint{endpoint("storage.googleapis.com")},
+			BuildEndpoints: []config.ActorEndpoint{endpoint("build.cluster.example")},
+			GradeEndpoints: []config.ActorEndpoint{{Host: "grade.cluster.example", Port: 8443}},
 		},
 		WorkloadIdentityProvider: testWorkloadIdentityProvider,
 	}

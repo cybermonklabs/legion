@@ -5,7 +5,11 @@ body: >-
   egress gateway exchange the actor's token at Google's Security Token Service with that provider,
   and put the access token of the actor's own federated identity into each request to
   `egress.google_apis`, `egress.build_endpoints` and `egress.grade_endpoints`. A block whose egress
-  names one of those hosts and no provider is refused.
+  names one of those hosts and no provider is refused. The gateway replaces only an `Authorization`
+  header that the request carries, so `legion launcher --actor` now serves its roles the pod-local
+  metadata endpoint with a placeholder token: Google's client libraries, the Cloud SDK and kubectl's
+  `gke-gcloud-auth-plugin` send it, and the gateway puts the exchanged token in its place. An actor's
+  launcher refuses the `--metadata-*` flags.
 time: 2027-01-02T05:14:25Z
 custom:
     Issue: INFRA-9380
