@@ -23,8 +23,17 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { AnalysisLines, AnalysisWords } from "./analyses/AnalysisRow";
+import { DescendantIssue } from "./analyses/DescendantIssue";
+import { descendantOf } from "./analyses/descendant-checks";
 import { lensTargetOf } from "./analyses/LensMenu";
-import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
+import {
+  closedOf,
+  isProposalKind,
+  isRemoved,
+  type TreeRow as Row,
+  type RowKind,
+  rowWaits,
+} from "./assemble";
 import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
@@ -56,7 +65,7 @@ export interface RowHands {
 }
 
 export interface ServedRow {
-  readonly id: string;
+  readonly id?: string;
   readonly words: string;
 }
 
@@ -233,14 +242,18 @@ function CheckLines({
       {serves.length === 0 ? null : (
         <Field name={fieldLabel("serves")}>
           {serves.map((served) => (
-            <span className="block" key={served.id}>
-              <a
-                className="dispatch-inline-link text-page-muted underline decoration-page-hair"
-                data-tree-select={served.id}
-                href={`#${rowDomId(served.id)}`}
-              >
-                {served.words}
-              </a>
+            <span className="block" key={served.id ?? served.words}>
+              {served.id === undefined ? (
+                served.words
+              ) : (
+                <a
+                  className="dispatch-inline-link text-page-muted underline decoration-page-hair"
+                  data-tree-select={served.id}
+                  href={`#${rowDomId(served.id)}`}
+                >
+                  {served.words}
+                </a>
+              )}
             </span>
           ))}
         </Field>
@@ -501,7 +514,7 @@ function TreeRowView({
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
-  const waits = hollow && maySettle;
+  const waits = rowWaits(row, maySettle);
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
   const acts = waits ? (
@@ -590,6 +603,7 @@ function TreeRowView({
         ref={words}
       >
         {row.node.on === undefined ? null : <DocumentQuote on={row.node.on} />}
+        <DescendantIssue row={row} />
         {editing ? (
           <Editor draft={draft} hands={hands} id={row.id} issueKey={issueKey} />
         ) : row.analysis !== undefined ? (
@@ -619,7 +633,7 @@ function TreeRowView({
           </div>
         ) : (
           <Words
-            issueKey={issueKey}
+            issueKey={descendantOf(row.node)?.issue ?? issueKey}
             near={isNear}
             onQuote={quote}
             ref={row.kind === "question" ? setQuestionWords : undefined}

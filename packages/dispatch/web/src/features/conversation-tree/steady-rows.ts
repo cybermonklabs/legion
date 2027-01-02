@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { descendantOf } from "./analyses/descendant-checks";
 import { type AssembledTree, firstLineIn, type TreeRow } from "./assemble";
 import type { ServedRow } from "./TreeRow";
 import type { DrawnItem } from "./tree-lines";
@@ -44,12 +45,14 @@ export function servedRowsOf(tree: AssembledTree): ReadonlyMap<string, readonly 
   const served = new Map<string, readonly ServedRow[]>();
   for (const row of tree.rows.values()) {
     if (row.kind !== "check") continue;
+    const below = descendantOf(row.node);
     served.set(
       row.id,
-      (row.node.serves ?? []).flatMap((address) => {
+      (below?.others ?? row.node.serves ?? []).flatMap((address) => {
         const id = tree.byAddress.get(address);
         const target = id === undefined ? undefined : tree.rows.get(id);
-        if (target === undefined || target.id === row.parent) return [];
+        if (target === undefined) return below === undefined ? [] : [{ words: address }];
+        if (target.id === row.parent) return [];
         return [{ id: target.id, words: firstLineIn(tree, target, 60) }];
       })
     );

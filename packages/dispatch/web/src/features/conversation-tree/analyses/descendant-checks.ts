@@ -1,0 +1,93 @@
+import type { DisplayTree } from "@legion/contracts";
+import {
+  type ConversationNode,
+  type IssueTreeServingCheck,
+  nodeAddress,
+} from "../conversation-wire";
+import { rowIdOf } from "../row-id";
+
+export interface Descendant {
+  readonly issue: string;
+  readonly row: string;
+  readonly others: readonly string[];
+}
+
+interface DescendantNode extends ConversationNode {
+  readonly descendant: Descendant;
+}
+
+type Given = { readonly [Field in keyof IssueTreeServingCheck]?: unknown };
+
+const CHECK = "dispatch://check/";
+
+function isDescendantNode(node: ConversationNode): node is DescendantNode {
+  return "descendant" in node && typeof node.descendant === "object" && node.descendant !== null;
+}
+
+export function descendantOf(node: ConversationNode): Descendant | undefined {
+  return isDescendantNode(node) ? node.descendant : undefined;
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function placed(given: unknown, statement: ConversationNode): DescendantNode | undefined {
+  if (typeof given !== "object" || given === null) return undefined;
+  const { address, attributes, author, issue, made_at, revision, serves, state, text, text_tree } =
+    given as Given;
+  const id = isString(address) && address.startsWith(CHECK) ? address.slice(CHECK.length) : "";
+  if (id === "" || !isString(issue) || issue === "" || !isString(text)) return undefined;
+  if (state !== "proposed" && state !== "settled") return undefined;
+  const here = nodeAddress(statement);
+  const listed = Array.isArray(serves) ? serves.filter(isString) : [];
+  return {
+    attributes: attributes as ConversationNode["attributes"],
+    author: Array.isArray(author) ? author : [],
+    child_count: 0,
+    descendant: {
+      issue,
+      others: [...new Set(listed)].filter((each) => each !== here),
+      row: `${rowIdOf("check", id)}/${rowIdOf(statement.kind, statement.id)}`,
+    },
+    id,
+    issue,
+    kind: "check",
+    made_at: isString(made_at) ? made_at : null,
+    parent: {
+      first_line: statement.text.split("\n")[0] ?? "",
+      id: statement.id,
+      kind: statement.kind,
+      supertag: statement.supertag,
+    },
+    rank: null,
+    ...(isString(revision) ? { revision } : {}),
+    role: "tree",
+    serves: [here],
+    state,
+    supertag: "check",
+    text,
+    ...(typeof text_tree === "object" && text_tree !== null
+      ? { text_tree: text_tree as DisplayTree }
+      : {}),
+    visibility: "project",
+  };
+}
+
+export function withDescendantChecks(
+  nodes: readonly ConversationNode[]
+): readonly ConversationNode[] {
+  const made: DescendantNode[] = [];
+  const rows = new Set<string>();
+  for (const node of nodes) {
+    const listed: unknown = node.served_by_descendants;
+    if (node.kind !== "requirement" || !Array.isArray(listed)) continue;
+    for (const given of listed) {
+      const check = placed(given, node);
+      if (check === undefined || rows.has(check.descendant.row)) continue;
+      rows.add(check.descendant.row);
+      made.push(check);
+    }
+  }
+  return made.length === 0 ? nodes : [...nodes, ...made];
+}

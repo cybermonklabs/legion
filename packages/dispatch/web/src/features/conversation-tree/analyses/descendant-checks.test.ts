@@ -1,0 +1,187 @@
+import { expect, test } from "bun:test";
+import {
+  type AssembledTree,
+  assembleTree,
+  checksServingOnly,
+  firstLineIn,
+  rowWaits,
+  type TreeRow,
+} from "../assemble";
+import type { ConversationNode, IssueTreeServingCheck } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
+import { servedRowsOf } from "../steady-rows";
+import { AGENT, IDS, nodeId, sampleNodes, treeNode } from "../tree-fixtures";
+import { kindsUnder } from "../tree-lines";
+import { verificationEntries } from "../views/tree-views";
+import { CHILD_CHECK, CHILD_KEY, servingCheck } from "./analysis-fixtures";
+import { withAnalyses } from "./analysis-nodes";
+import { descendantOf, withDescendantChecks } from "./descendant-checks";
+
+const R1 = `dispatch://requirement/${IDS.r1}`;
+const R3 = `dispatch://requirement/${IDS.r3}`;
+const ABOVE = `dispatch://requirement/${nodeId(401)}`;
+const R1_ROW = rowIdOf("requirement", IDS.r1);
+const R3_ROW = rowIdOf("requirement", IDS.r3);
+const C1_ROW = rowIdOf("check", IDS.c1);
+const C2_ROW = rowIdOf("check", IDS.c2);
+const BOTH = [R1, R3, ABOVE];
+
+function nodesWith(served: {
+  readonly r1?: readonly IssueTreeServingCheck[];
+  readonly r3?: readonly IssueTreeServingCheck[];
+}): ConversationNode[] {
+  return sampleNodes().map((node) => {
+    const listed = node.id === IDS.r1 ? served.r1 : node.id === IDS.r3 ? served.r3 : undefined;
+    return listed === undefined ? node : { ...node, served_by_descendants: listed };
+  });
+}
+
+const both = (partial: Partial<IssueTreeServingCheck> = {}) =>
+  nodesWith({ r1: [servingCheck(BOTH, partial)], r3: [servingCheck(BOTH, partial)] });
+
+const drawn = (nodes: readonly ConversationNode[]) => assembleTree(withAnalyses(nodes));
+
+const placed = (tree: AssembledTree): readonly string[] =>
+  tree.order.filter((id) => tree.rows.get(id)?.address === CHILD_CHECK);
+
+function rowOf(tree: AssembledTree, id: string | undefined): TreeRow {
+  const row = id === undefined ? undefined : tree.rows.get(id);
+  if (row === undefined) throw new Error(`the tree holds no row ${id}`);
+  return row;
+}
+
+test("a child issue's check that serves two statements stands under each of them, as the check's one node marked with its issue", () => {
+  const tree = drawn(both());
+  const ids = placed(tree);
+  expect(ids).toHaveLength(2);
+  expect(new Set(ids).size, "two places of the check share a row id").toBe(2);
+  expect(ids.map((id) => rowOf(tree, id).parent)).toEqual([R1_ROW, R3_ROW]);
+  expect(rowOf(tree, R1_ROW).children).toEqual([C1_ROW, ids[0]]);
+  expect(rowOf(tree, R3_ROW).children).toEqual([C2_ROW, ids[1]]);
+  const given = servingCheck(BOTH);
+  for (const id of ids) {
+    const row = rowOf(tree, id);
+    expect(row).toMatchObject({
+      address: CHILD_CHECK,
+      at: given.made_at,
+      by: AGENT,
+      kind: "check",
+      state: "settled",
+      text: given.text,
+    });
+    expect(row.node.id, "the node is not named by the check's graph node").toBe(nodeId(400));
+    expect(row.node.issue).toBe(CHILD_KEY);
+    expect(row.node.attributes).toEqual(given.attributes);
+    expect(descendantOf(row.node)?.issue).toBe(CHILD_KEY);
+  }
+  expect(descendantOf(rowOf(tree, C1_ROW).node), "a check of this issue").toBeUndefined();
+});
+
+test("each place serves only the statement it stands under, and names the check's other parents: a drawn statement by its row, another by its address", () => {
+  const tree = drawn(both());
+  const [first, second] = placed(tree);
+  expect(rowOf(tree, first).node.serves).toEqual([R1]);
+  expect(rowOf(tree, second).node.serves).toEqual([R3]);
+  const named = servedRowsOf(tree);
+  const words = (id: string) => firstLineIn(tree, rowOf(tree, id), 60);
+  expect(named.get(first ?? "")).toEqual([{ id: R3_ROW, words: words(R3_ROW) }, { words: ABOVE }]);
+  expect(named.get(second ?? "")).toEqual([{ id: R1_ROW, words: words(R1_ROW) }, { words: ABOVE }]);
+  expect(named.get(C1_ROW), "a check of this issue names what it did").toEqual([]);
+});
+
+test("Verification lists it under each statement it serves, and each statement counts it once, as a check of this issue", () => {
+  for (const nodes of [
+    both(),
+    nodesWith({
+      r1: [servingCheck(BOTH), servingCheck(BOTH)],
+      r3: [servingCheck(BOTH)],
+    }),
+  ]) {
+    const tree = drawn(nodes);
+    const [first, second] = placed(tree);
+    expect(placed(tree)).toHaveLength(2);
+    const checks = new Map(verificationEntries(tree).map((entry) => [entry.requirement, entry]));
+    expect(checks.get(R1_ROW)?.checks).toEqual([C1_ROW, first]);
+    expect(checks.get(R3_ROW)?.checks).toEqual([C2_ROW, second]);
+    expect(checks.get(rowIdOf("requirement", IDS.r2))?.checks).toEqual([]);
+  }
+});
+
+test("a node with no served_by_descendants, with none in it, or with only a gone or malformed one keeps the read as it is", () => {
+  const plain = sampleNodes();
+  expect(withDescendantChecks(plain)).toBe(plain);
+  expect(withAnalyses(plain)).toBe(plain);
+  const empty = nodesWith({ r1: [], r3: [] });
+  expect(withDescendantChecks(empty)).toBe(empty);
+  expect(withAnalyses(empty)).toBe(empty);
+  const malformed = [
+    servingCheck(BOTH, { state: "gone" as IssueTreeServingCheck["state"] }),
+    servingCheck(BOTH, { address: R3 }),
+    servingCheck(BOTH, { address: `dispatch://check/` }),
+    servingCheck(BOTH, { issue: "" }),
+    { ...servingCheck(BOTH), text: 7 },
+    null,
+  ] as unknown as IssueTreeServingCheck[];
+  const wrong = nodesWith({ r1: malformed });
+  expect(withDescendantChecks(wrong)).toBe(wrong);
+  const notListed = sampleNodes().map((node) =>
+    node.id === IDS.r1
+      ? ({ ...node, served_by_descendants: {} } as unknown as ConversationNode)
+      : node
+  );
+  expect(withDescendantChecks(notListed)).toBe(notListed);
+  const onAPost = sampleNodes().map((node) =>
+    node.id === IDS.post ? { ...node, served_by_descendants: [servingCheck(BOTH)] } : node
+  );
+  expect(withDescendantChecks(onAPost)).toBe(onAPost);
+  expect(assembleTree(withAnalyses(plain)).order).toEqual(assembleTree(plain).order);
+});
+
+test("a field of the wrong shape costs only that field, and the check keeps its place", () => {
+  const given = {
+    ...servingCheck(BOTH),
+    attributes: { run: "bun test", when: 1 },
+    author: null,
+    made_at: 5,
+    serves: [7, R3],
+  } as unknown as IssueTreeServingCheck;
+  const tree = drawn(nodesWith({ r1: [given] }));
+  const [only] = placed(tree);
+  expect(rowOf(tree, only)).toMatchObject({ at: null, by: undefined, parent: R1_ROW });
+  expect(rowOf(tree, only).node.attributes).toEqual({ run: "bun test" });
+  expect(servedRowsOf(tree).get(only ?? "")).toEqual([
+    { id: R3_ROW, words: firstLineIn(tree, rowOf(tree, R3_ROW), 60) },
+  ]);
+});
+
+test("it is no row under the child issue's own row", () => {
+  const child = treeNode({ id: CHILD_KEY, kind: "issue", text: "The child issue." });
+  const tree = drawn([...both(), child]);
+  const childRow = rowIdOf("issue", CHILD_KEY);
+  expect(rowOf(tree, childRow).children).toEqual([]);
+  expect(placed(tree).map((id) => rowOf(tree, id).parent)).toEqual([R1_ROW, R3_ROW]);
+});
+
+test("the check's address lands on its first place", () => {
+  const tree = drawn(both());
+  const [first, second] = placed(tree);
+  expect(first).not.toBe(second);
+  expect(tree.byAddress.get(CHILD_CHECK)).toBe(first ?? "");
+});
+
+test("rejecting a statement takes no child issue's check with it", () => {
+  const tree = drawn(nodesWith({ r3: [servingCheck([R3])] }));
+  expect(placed(tree)).toHaveLength(1);
+  expect(checksServingOnly(tree, R3_ROW)).toEqual([C2_ROW]);
+});
+
+test("a child issue's check takes no write here: it waits for no Accept or Reject, and no row is written under it", () => {
+  const tree = drawn(both({ state: "proposed" }));
+  const [first] = placed(tree);
+  const row = rowOf(tree, first);
+  expect(row.state).toBe("proposed");
+  expect(rowWaits(row, true)).toBe(false);
+  expect(rowWaits(rowOf(tree, C1_ROW), true), "a proposed check of this issue").toBe(true);
+  expect(kindsUnder(row)).toEqual([]);
+  expect(kindsUnder(rowOf(tree, C1_ROW))).toEqual(["post", "question"]);
+});

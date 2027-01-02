@@ -12,6 +12,7 @@ import {
   analysisAddress,
   analysisOf,
 } from "./analyses/analysis-nodes";
+import { descendantOf } from "./analyses/descendant-checks";
 import {
   type ConversationNode,
   type NodeAnswer,
@@ -119,7 +120,7 @@ function draftOf(node: ConversationNode): Draft {
   return {
     answer: false,
     children: [],
-    id: rowIdOf(node.kind, node.id),
+    id: descendantOf(node)?.row ?? rowIdOf(node.kind, node.id),
     kind: rowKindOf(node.kind),
     node,
     parent: null,
@@ -254,7 +255,7 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
       const row = finish(draft, depth);
       rows.set(id, row);
       order.push(id);
-      if (row.address !== undefined) byAddress.set(row.address, id);
+      if (row.address !== undefined && !byAddress.has(row.address)) byAddress.set(row.address, id);
       walk(draft.children, depth + 1);
     }
   };
@@ -287,7 +288,9 @@ export function checksServingOnly(tree: AssembledTree, requirement: string): rea
   const only: string[] = [];
   for (const id of tree.order) {
     const row = tree.rows.get(id);
-    if (row?.kind !== "check" || isRemoved(row.state)) continue;
+    if (row?.kind !== "check" || isRemoved(row.state) || descendantOf(row.node) !== undefined) {
+      continue;
+    }
     const serves = row.node.serves ?? [];
     if (!serves.includes(address)) continue;
     if (serves.every((each) => each === address || !live(each))) only.push(id);
@@ -343,7 +346,12 @@ export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): st
 }
 
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
-  return maySettle && isProposalKind(row.kind) && row.state === "proposed";
+  return (
+    maySettle &&
+    isProposalKind(row.kind) &&
+    row.state === "proposed" &&
+    descendantOf(row.node) === undefined
+  );
 }
 
 function liveRequirement(row: TreeRow): boolean {

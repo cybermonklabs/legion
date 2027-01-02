@@ -46,9 +46,29 @@ export interface TreeReading {
   readonly state: LensRead["state"];
 }
 
+export interface IssueTreeServingCheck {
+  readonly address: string;
+  readonly issue: string;
+  readonly text: string;
+  readonly text_tree?: DisplayTree;
+  readonly author: readonly Actor[];
+  readonly made_at: string | null;
+  readonly state: "proposed" | "settled";
+  readonly revision: string;
+  readonly serves: readonly string[];
+  readonly attributes: Readonly<Record<string, string>>;
+}
+
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "failed_deliveries" | "resolution" | "serves" | "lenses" | "readings"
+  | "text_tree"
+  | "answer"
+  | "failed_deliveries"
+  | "resolution"
+  | "serves"
+  | "lenses"
+  | "readings"
+  | "served_by_descendants"
 > & {
   readonly failed_deliveries?: readonly CommentDelivery[];
   readonly text_tree?: DisplayTree;
@@ -57,6 +77,7 @@ export type ConversationNode = Omit<
   readonly serves?: readonly string[];
   readonly lenses?: readonly LensRead[];
   readonly readings?: readonly TreeReading[];
+  readonly served_by_descendants?: readonly IssueTreeServingCheck[];
 };
 
 export type NodePlace = NonNullable<ConversationNode["on"]>;

@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The issue page draws each check of an issue below that serves a statement of this issue under
+  that statement, in Conversation and in Verification. A check that serves two statements here
+  stands under both. Each place shows the check's words, its author and time, and the key of its
+  issue as a link to that issue, and its field Serves names the other statements it serves: a link
+  to the row of one drawn here, and the address of one that is not. It counts for each statement it
+  stands under, as a check of this issue does. It takes no write on this page: no Accept, no
+  Reject, no edit, no move, no delete and nothing written under it, and a proposed one does not
+  wait for the reader. A link to its address lands on its first place. An issue that no check below
+  serves draws as before.
+time: 2027-01-02T12:22:41.987194Z
+custom:
+  Issue: INFRA-4066

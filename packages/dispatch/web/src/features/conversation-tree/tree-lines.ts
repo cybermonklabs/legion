@@ -1,5 +1,6 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
+import { descendantOf } from "./analyses/descendant-checks";
 import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
@@ -140,7 +141,7 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
     case "requirement":
       return ["post", "question", "check"];
     case "check":
-      return ["post", "question"];
+      return descendantOf(parent.node) === undefined ? ["post", "question"] : [];
     case "constraint":
       return ["post", "question", "requirement"];
     case "lens":

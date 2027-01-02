@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { DescendantIssue } from "../analyses/DescendantIssue";
 import { checkFields } from "../check-fields";
 import { verificationEntries } from "./tree-views";
 import {
@@ -31,6 +32,7 @@ function Check({ id }: { readonly id: string }): ReactNode {
       : fields.find((field) => field.name === "when");
   return (
     <Item data-view-check={id} row={row}>
+      <DescendantIssue row={row} />
       <Words row={row} tone="text-page-ink" />
       <div className="mt-1 text-xs text-page-muted" data-view-fails="">
         <span className="font-semibold text-page-quiet">{VIEW_WORDS.failsWhen}</span>{" "}
