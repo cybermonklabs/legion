@@ -4,6 +4,7 @@ package requests_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,10 +81,16 @@ func TestARefusedStatusWriteStoresAnUnsettledQuestionOnce(t *testing.T) {
 			refused, key := closing(), uuid.NewString()
 			send("the close over an unsettled question", key, refused, http.StatusConflict, write.settled)
 			send("its repeat", key, refused, http.StatusConflict, nil)
-			send("a new close with the new sequence", uuid.NewString(), closing(), http.StatusOK, map[string]int{"event_write_ids": 1, "artifact_versions": 1, "doc_updates": 1})
+			send("a new close with the new sequence", uuid.NewString(), closing(), http.StatusOK, map[string]int{"event_write_ids": 1})
 			closed, err := api.ServerLoadIssueForTest(served, t.Context(), database.Pool, issue.Key)
 			if err != nil || closed.Status != "done" {
 				t.Fatalf("the issue after the new close: %q, %v, want done", closed.Status, err)
+			}
+			if _, version := testserver.DocumentTexts(t, handler, issue.Document); !strings.Contains(version, "Which way does the block go?") || strings.Contains(version, "state=") {
+				t.Fatalf("the newest version after the new close reads:\n%s\nwant the question, with no state", version)
+			}
+			if withdrawn := apitest.CountRows(t, database, `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn'`); withdrawn != 1 {
+				t.Fatalf("the new close withdrew %d asks, want the question's", withdrawn)
 			}
 		})
 	}

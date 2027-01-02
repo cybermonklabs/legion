@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,44 +29,30 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker, ask := seedClosedBootRepair(t, ctx, database)
-	var document string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('TEST-1', 'TEST', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`).Scan(&document); err != nil {
-		t.Fatalf("seed the stored document: %v", err)
-	}
-	tree, err := pmdoc.Parse("Before.\n")
-	if err != nil {
-		t.Fatalf("parse the initial document: %v", err)
-	}
-	stored := crdt.New()
-	fragment := stored.GetXmlFragment("prosemirror")
-	if err := stored.TransactE(func(transaction *crdt.Transaction) error {
-		return pmdoc.Update(transaction, fragment, tree)
-	}); err != nil {
-		t.Fatalf("write the initial document: %v", err)
-	}
-	if _, err := docs.NewPgVersioned(database).AppendUpdate(ctx, document, crdt.EncodeStateAsUpdateV1(stored, nil)); err != nil {
-		t.Fatalf("store the initial document: %v", err)
-	}
-	if err := docs.AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-		callout := crdt.NewYXmlElement("callout")
-		fragment.InsertElement(transaction, 0, callout)
-		callout.SetAttributeValue(transaction, pmdoc.BlockIDAttr, "boot-private-value")
-		callout.SetAttributeValue(transaction, "kind", address)
-		callout.InsertElement(transaction, 0, crdt.NewYXmlElement("paragraph"))
-		return nil
-	}); err != nil {
-		t.Fatalf("store the private enum value: %v", err)
-	}
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	deps := core.Deps{Store: database, Docs: documents, Events: broker}
-	_, refusal := documents.Text(ctx, document)
+	server := usecases.Of(&core.Server{Deps: deps})
+	if repair, _, _, err := server.RepairIssueAsks(ctx, nil, nil); err != nil || repair.Withdrawn != 1 {
+		t.Fatalf("the repair of the closed issue = %+v, %v, want its ask withdrawn", repair, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		with document as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('TEST-1', 'TEST', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+			returning id
+		), saved as (
+			insert into artifact_versions (artifact_id, number, markdown)
+			select id, number, markdown from document, (values (1, 'Before.'), (2, $1)) as version (number, markdown)
+		)
+		insert into artifact_reviews (artifact_id, version, state, actor) select id, 1, 'approved', '{"kind":"user","id":"alice"}' from document
+	`, ":::callout{#boot-private-value kind=\""+address+"\"}\nAfter.\n:::\n"); err != nil {
+		t.Fatalf("seed an approved document whose newest version holds a value that this build does not know: %v", err)
+	}
+	reopenIssueUnrepaired(t, ctx, database, broker)
+	_, _, _, refusal := server.RepairIssueAsks(ctx, nil, nil)
 	if !errors.Is(refusal, docs.ErrDocNewerContent) || !strings.Contains(refusal.Error(), address) {
-		t.Fatalf("document read returned %v, want the full refusal quoting the stored value", refusal)
+		t.Fatalf("the repair of the reopened issue returned %v, want the full refusal quoting the stored value", refusal)
 	}
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
@@ -133,7 +120,29 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 		t.Errorf("logged %d leased repair errors and %d shared repair errors, want one of each", repairs, shared)
 	}
 	var state string
-	if err := database.Pool.QueryRow(ctx, `select state from asks where id = $1::uuid`, ask).Scan(&state); err != nil || state != "open" {
-		t.Fatalf("the refused leased repair left state=%q err=%v, want the ask left open", state, err)
+	if err := database.Pool.QueryRow(ctx, `select state from asks where id = $1::uuid`, ask).Scan(&state); err != nil || state != "resolved" {
+		t.Fatalf("the refused leased repair left state=%q err=%v, want the ask left withdrawn", state, err)
+	}
+}
+
+func reopenIssueUnrepaired(t *testing.T, ctx context.Context, database *store.Store, broker *events.Broker) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null where key = 'TEST-1'`); err != nil {
+		t.Fatalf("reopen the issue: %v", err)
+	}
+	issueKey := "TEST-1"
+	if _, err := broker.Append(ctx, tx, model.Event{
+		IssueKey: &issueKey, Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issueKey, Status: "todo"}},
+	}); err != nil {
+		t.Fatalf("append the reopen's event: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
