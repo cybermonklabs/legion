@@ -92,8 +92,8 @@ func (r *SpecResultsRig) wholePage(t *testing.T, path string) *httptest.Response
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
-	if page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, response); page.Total != len(page.Items) {
-		t.Fatalf("GET %s: the page holds %d of %d items, want all", path, len(page.Items), page.Total)
+	if page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, response); page.Items == nil || page.Total != len(page.Items) {
+		t.Fatalf("GET %s: the page holds %d of %d items in %s, want all", path, len(page.Items), page.Total, response.Body.String())
 	}
 	return response
 }
