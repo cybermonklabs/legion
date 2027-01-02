@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Activity chart (`view=hours`) counts a session on an issue also while Dispatch shows that the
+  session held the issue's claim, not only through a span tie of the event store. Dispatch passes
+  the claims of the scope's issues with their periods, and a claim counts only the part of each
+  hour inside it. Each hour of a session counts once in an issue and once in the scope, however many
+  ties and claims cover it. One store read passes at most 500 claims; a part with more is read in
+  halves, and one hour with more is listed in `hours.missing_hours`.
+time: 2027-01-02T11:48:47Z
