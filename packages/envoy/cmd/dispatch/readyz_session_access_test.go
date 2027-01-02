@@ -40,7 +40,11 @@ func (p *dispatchProcess) awaitRefused(t *testing.T, names ...string) {
 
 func (h *rightHub) dropPresenceBucket(t *testing.T) {
 	t.Helper()
-	if err := testnats.JetStreamContext(t, h.Admin(t)).DeleteKeyValue(native.PresenceBucket); err != nil {
+	js, err := h.Admin(t).JetStream()
+	if err == nil {
+		err = js.DeleteKeyValue(native.PresenceBucket)
+	}
+	if err != nil {
 		t.Fatalf("drop the bucket of the presence records: %v", err)
 	}
 }

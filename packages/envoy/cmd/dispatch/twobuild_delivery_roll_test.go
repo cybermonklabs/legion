@@ -24,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,6 +45,7 @@ const (
 	rollPace        = 250 * time.Millisecond
 	rollKinds       = 4
 	rollOfEachSort  = 50
+	rollRoles       = int64(5)
 
 	rollRoutedSession   = "roll-routed"
 	rollFollowerSession = "roll-follower"
@@ -115,11 +118,23 @@ type rollListener struct {
 func startRollListener(t *testing.T) *rollListener {
 	t.Helper()
 	l := &rollListener{held: make(chan struct{}, 1)}
-	server := httptest.NewServer(http.HandlerFunc(l.answer))
+	stand := envoytest.New(t)
+	stand.Anyone(func(id string) envoytest.Session { return envoytest.Live(id, id, "steer", "aside", "btw") })
+	for n := range rollRoles {
+		role := rollRole(n)
+		stand.Hold(role, rollHolderOf(role))
+	}
+	stand.Landed(func(_ context.Context, send envoytest.Send) error {
+		l.intentListener.answer(send.Key, send.Session)
+		return nil
+	})
+	server := httptest.NewServer(apitest.EachBuildsEnvoy(stand, http.HandlerFunc(l.answer)))
 	t.Cleanup(server.Close)
 	l.url = server.URL
 	return l
 }
+
+func rollRole(n int64) string { return fmt.Sprintf("roll-role-%d", n) }
 
 func rollHolderOf(role string) string { return "holder-of-" + role }
 
@@ -483,7 +498,7 @@ func (l *rollLoad) post(process *dispatchProcess, build string, n int64) {
 			"ask_id": l.question, "actor": map[string]string{"kind": "session", "id": rollWriterSession},
 		}, agentBearer(), repeat)
 	case 2:
-		role := fmt.Sprintf("roll-role-%d", round%5)
+		role := rollRole(round % rollRoles)
 		l.mention(process, build, "role:"+role, rollHolderOf(role), repeat)
 	case 3:
 		l.comment(process, build, l.threads, rollFollowerSession, map[string]any{"reply_to": l.roots}, asUser(dispatchTestLogin), repeat)
