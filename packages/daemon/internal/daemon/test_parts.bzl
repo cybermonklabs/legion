@@ -71,6 +71,7 @@ _TASK_LAUNCH_ROLES = [
     "TestARestoredPlanRoleKeepsOnlyASessionOfItsType",
     "TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart",
     "TestAnImportedPlanRoleStartsOnTheRoleItsPlanRegistered",
+    "TestAnImportedStartWhoseWorkerTheBootExhaustedTellsTheArchitect",
     "TestCommittedTaskImportRestoresOnlyItsRecordedRole",
     "TestSessionFitUsesTheRoleSelectedForTheTask",
 ]
