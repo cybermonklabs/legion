@@ -1,7 +1,8 @@
-import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { COPY_THE_COMMAND } from "../../../components/CopiedRun";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { checkFields } from "../check-fields";
 import type { ConversationNode } from "../conversation-wire";
@@ -141,6 +142,39 @@ test("each check says where it looks and what it runs, as the outline does, and 
     ).toHaveLength(0);
   } finally {
     view.unmount();
+  }
+});
+
+test("a check's command is drawn as code with a control that copies it whole, and where it looks is not", async () => {
+  const user = userEvent.setup();
+  const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
+  const clipboard = navigator.clipboard;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const command = "bun test outline-rows --timeout 30000";
+  const nodes = viewNodes().map((node) =>
+    node.id === VIEW_IDS.c1
+      ? { ...node, attributes: { ...node.attributes, run: command, surface: "the outline" } }
+      : node
+  );
+  const view = drawView("verification", { nodes });
+  try {
+    const check = view.part("data-view-check", VIEW_ROWS.c1);
+    const run = check.querySelector<HTMLElement>('[data-view-field="run"]');
+    const surface = check.querySelector('[data-view-field="surface"]');
+    if (run === null || surface === null) throw new Error("the check draws no run or no surface");
+    expect(
+      [...run.querySelectorAll("code")].map((code) => code.textContent),
+      "the check's command is drawn as other than code"
+    ).toEqual([command]);
+    expect(surface.querySelectorAll("code"), "where the check looks is drawn as code").toHaveLength(
+      0
+    );
+    await user.click(within(run).getByRole("button", { name: COPY_THE_COMMAND }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
+    expect(writeText).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
   }
 });
 
