@@ -103,7 +103,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly mail: () => Promise<
     Pick<
       SessionMailHostSetup,
-      "binding" | "records" | "held" | "hold" | "startsFirst" | "isRecordNew" | "recordOf"
+      "binding" | "records" | "held" | "hold" | "startsFirst" | "isRecordNew" | "hasNoPast" | "recordOf"
     >
   >;
   readonly removals: NativeRemovalHost;
