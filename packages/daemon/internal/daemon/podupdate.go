@@ -432,7 +432,7 @@ func (h roundHolds) refusal() string {
 }
 
 func (s *supervision) readRoundHolds(group []supervise.Claim, round string, clock roundClock) roundHolds {
-	holds := roundHolds{working: workingClaims(group)}
+	holds := roundHolds{}
 	for _, c := range group {
 		name := roundClaimName(c.Role, c.Token)
 		if m, ok := s.supervisor.Machine(c.Token); ok && m.Deciding() != nil {
