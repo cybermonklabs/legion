@@ -841,6 +841,7 @@ export function ThreadCard({
                       armHeldClick(event);
                       onAction(root.id, "reopen");
                     }}
+                    pending={pending}
                     variant="link"
                   >
                     Reopen
