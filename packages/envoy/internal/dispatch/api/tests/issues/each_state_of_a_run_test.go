@@ -849,6 +849,7 @@ func TestEachReaderGivesARunInEachStateAlike(t *testing.T) {
 				Key  string       `json:"key"`
 				Runs []stepAnswer `json:"runs"`
 			} `json:"child_issues"`
+			Incomplete bool `json:"signs_incomplete"`
 		} `json:"timeline"`
 	}
 	withoutPull := func(shown *toldRun) *toldRun {
@@ -899,7 +900,16 @@ func TestEachReaderGivesARunInEachStateAlike(t *testing.T) {
 			t.Helper()
 			for _, reader := range readers {
 				var answer timelineAnswer
-				read(t, reader, "/api/v2/issues/"+f.parent+"?exclude=artifacts&include=timeline", &answer)
+				for range 30 {
+					answer = timelineAnswer{}
+					read(t, reader, "/api/v2/issues/"+f.parent+"?exclude=artifacts&include=timeline", &answer)
+					if !answer.Timeline.Incomplete {
+						break
+					}
+				}
+				if answer.Timeline.Incomplete {
+					t.Fatalf("%s, for %s: none of 30 answers read all the children's runs in the route's budget", when, reader.login)
+				}
 				if len(answer.Timeline.Children) != len(all) {
 					t.Fatalf("the timeline has %d children, want %d", len(answer.Timeline.Children), len(all))
 				}
