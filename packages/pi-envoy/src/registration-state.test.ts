@@ -20,7 +20,6 @@ import {
   createRegistrationState,
   type RegistrationState,
   type RoleClaimOutcome,
-  type TaskHandle,
 } from "./registration-state";
 import { createRoleTopicFollows, type RoleTopicFollows, readRoleTopics } from "./role-topics";
 import { taskWasAbandoned } from "./task-queue";
@@ -51,11 +50,7 @@ const interestFor = (sessionID: string): Interest => ({
   topics: [],
 });
 
-const grantFor = (sessionID: string, warnings: readonly string[] = []): RoleClaimAnswer => ({
-  claimed: true,
-  interest: interestFor(sessionID),
-  warnings,
-});
+const GRANTED: RoleClaimAnswer = { claimed: true };
 
 const register = (
   state: RegistrationState,
@@ -125,7 +120,7 @@ function createHarness(
     },
     continued: [],
     deadlineMs: 60_000,
-    setRole: async () => grantFor("ses_a"),
+    setRole: async () => GRANTED,
     getRole: async (role) => ({ role, holder: "", last_seen: 1, state: "gone" }),
     getInterest: async (sessionID) => interestFor(sessionID),
     unsubscribe: async () => {},
@@ -826,7 +821,7 @@ describe("a claim that the queue gives up at its deadline", () => {
     const end = Promise.withResolvers<void>();
     control.setRole = async () => {
       events.push("sent");
-      if (events.length > 1) return grantFor("ses_a");
+      if (events.length > 1) return GRANTED;
       sent.resolve();
       await end.promise;
       events.push("ended");
@@ -851,7 +846,7 @@ describe("a claim that the queue gives up at its deadline", () => {
     await turn();
     expect(events).toEqual(["sent"]);
     end();
-    expect(await next).toEqual({ claimed: true, warnings: [] });
+    expect(await next).toEqual({ claimed: true });
     expect(events).toEqual(["sent", "ended", "sent"]);
   });
 
@@ -891,7 +886,7 @@ describe("recordClaimAfterDeadline", () => {
     control.setRole = async () => {
       claiming.resolve();
       await release.promise;
-      return grantFor("ses_a");
+      return GRANTED;
     };
     const running = state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
@@ -953,7 +948,7 @@ describe("adoptClaimAfterSessionMoved", () => {
     control.setRole = async () => {
       claiming.resolve();
       await release.promise;
-      return grantFor("ses_a");
+      return GRANTED;
     };
     const refusals: boolean[] = [];
     const running = state.roleMoves.run(
@@ -1093,7 +1088,7 @@ describe("claimRole", () => {
     control.unsubscribe = async () => {
       throw beaten;
     };
-    expect(await harness.hold("beta", "ses_a")).toEqual({ claimed: true, warnings: [] });
+    expect(await harness.hold("beta", "ses_a")).toEqual({ claimed: true });
     expect(state.heldRole()).toBe("beta");
     expect(handBacks).toEqual([`${ALPHA}@ses_a`]);
     expect(warnings).toEqual([
@@ -1292,7 +1287,7 @@ describe("claimRole", () => {
     });
     expect(state.refusalFor("ses_a")).toBe("alpha");
     state.recordClaimAfterDeadline(ALPHA, "ses_a");
-    control.setRole = async () => grantFor("ses_a");
+    control.setRole = async () => GRANTED;
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.claimRole("alpha", { soft: true });
@@ -1356,30 +1351,6 @@ describe("claimRole", () => {
     );
   });
 
-  test("a claim that landed logs each of the listener's warnings with the role and the session, and answers them", async () => {
-    const { state, control, warnings } = createHarness();
-    const handover =
-      "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals";
-    const edge =
-      "this edge listener hands over no messages: the unread messages of ses_old stay on its own subject, and a claim through a shared listener hands them to this session";
-    control.open = "ses_a";
-    control.setRole = async () => grantFor("ses_a", [handover, edge]);
-    const claimed = await state.roleMoves.run(async (handle) => {
-      handle.actFor("ses_a");
-      return handle.claimRole("alpha", { previousSessionID: "ses_old" });
-    });
-    expect(claimed).toEqual({ claimed: true, warnings: [handover, edge] });
-    expect(warnings).toEqual([
-      {
-        message: "envoy: the listener warned about a role claim",
-        context: { role: "alpha", sessionID: "ses_a", warning: handover },
-      },
-      {
-        message: "envoy: the listener warned about a role claim",
-        context: { role: "alpha", sessionID: "ses_a", warning: edge },
-      },
-    ]);
-  });
 });
 
 // If this test fails because it is brittle, delete it.
@@ -1425,20 +1396,6 @@ describe("reassertRole", () => {
       },
     ]);
     expect(harness.state.heldRole()).toBe("alpha");
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a re-assertion that landed logs each of the listener's warnings with the role and the session", async () => {
-    const harness = createHarness();
-    await harness.hold("alpha", "ses_a");
-    const legacy = "alpha is the old form of ACME.alpha; claim ACME.alpha";
-    harness.control.setRole = async () => grantFor("ses_a", [legacy]);
-    harness.warnings.length = 0;
-    expect(await reassert(harness, false)).toEqual({ decided: true, regain: "reclaimed" });
-    expect(harness.warnings[0]).toEqual({
-      message: "envoy: the listener warned about a role claim",
-      context: { role: "alpha", sessionID: "ses_a", warning: legacy },
-    });
   });
 
   test("a re-assertion refused by this session's own id keeps the role and tells the pane nothing", async () => {
@@ -1627,7 +1584,7 @@ describe("a claim the listener refuses", () => {
     expect(harness.state.refusalFor("ses_a")).toBeUndefined();
     expect(harness.warnings).toEqual([]);
     expect(harness.notices).toEqual([]);
-    harness.control.setRole = async () => grantFor("ses_a");
+    harness.control.setRole = async () => GRANTED;
     await harness.state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.claimRole("alpha", { soft: true });
@@ -1826,7 +1783,7 @@ describe("a claim that is refused naming another holder", () => {
       const { holder } = service;
       if (holder !== undefined && holder !== sessionID) return { claimed: false, holder };
       service.holder = sessionID;
-      return grantFor(sessionID);
+      return GRANTED;
     };
     control.unsubscribe = async ({ sessionID }) => {
       if (!service.takesHandBacks) throw new EnvoyUnansweredError("the hand-back got no answer: ECONNREFUSED");
@@ -1858,7 +1815,7 @@ describe("a claim that is refused naming another holder", () => {
 
   test("hands the role of an earlier session of this process back again, asks once more and lands", async () => {
     const { harness, service, claimAgain } = await leftWithItsRole();
-    expect(await claimAgain()).toEqual({ claimed: true, warnings: [] });
+    expect(await claimAgain()).toEqual({ claimed: true });
     expect(service.holder).toBe("ses_b");
     expect(harness.handBacks).toEqual([`${ALPHA}@ses_a`]);
     expect(harness.claims).toHaveLength(2);
@@ -1887,7 +1844,7 @@ describe("a claim that is refused naming another holder", () => {
     expect(harness.claims).toHaveLength(1);
 
     service.takesHandBacks = true;
-    expect(await claimAgain()).toEqual({ claimed: true, warnings: [] });
+    expect(await claimAgain()).toEqual({ claimed: true });
     expect(service.holder).toBe("ses_b");
   });
 

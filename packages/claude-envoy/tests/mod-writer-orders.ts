@@ -495,7 +495,7 @@ export function createWorld(
   }
   let { writer, engine } = startProcess()
 
-  const offer = (message: Message, isLookedFor = false): void => {
+  const offer = (message: Message): void => {
     const own = processes
     const { id, kind, words: text } = message
     const isPerson = kind === "person's message"
@@ -528,7 +528,6 @@ export function createWorld(
         sessionId: OWN_SESSION,
         ...(hasRecords && kind !== "card" ? { attributionToken: token } : {}),
         ...(hasRecords && !isPerson ? { recordName: id } : {}),
-        ...(isLookedFor ? { serverVerifiedAbsent: true as const } : {}),
       })
       .then((result) => {
         sent.isAnswered = true
@@ -556,7 +555,7 @@ export function createWorld(
       if (message.state !== "to write" && message.state !== "open") continue
       if (rows().some((row) => holds(row, message))) message.state = "done"
       else if (isServerGone) message.isOwed = true
-      else if (!message.isOwed) offer(message, true)
+      else if (!message.isOwed) offer(message)
     }
   }
 

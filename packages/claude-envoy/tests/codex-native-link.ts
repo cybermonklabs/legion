@@ -1,7 +1,7 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import type { HostWord } from "@legion/envoy-client/host/session-transport"
 import type { GivenItem } from "@legion/envoy-client/test/stand-in-library"
-import type { NativeAnswer, NativeCall, NativeCalls, NativeSeen } from "./codex-native-entry"
+import type { NativeAnswer, NativeCall, NativeCalls, NativeSeen } from "./codex-native-build"
 
 type Result<Name extends keyof NativeCalls> = Awaited<ReturnType<NativeCalls[Name]>>
 

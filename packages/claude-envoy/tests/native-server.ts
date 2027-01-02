@@ -1,9 +1,9 @@
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settledWithState, waitFor } from "./channel-session-harness"
-import type { NativeSettings } from "./codex-native-entry"
+import type { NativeEvent, NativeSettings } from "./codex-native-build"
 import { NativeLink } from "./codex-native-link"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -68,6 +68,16 @@ export async function nativeEnvironment(
   }
 }
 
+const eventsIn = (stateDirectory: string): string => join(stateDirectory, "native-events.jsonl")
+
+export async function nativeEvents(run: NativeServer): Promise<readonly NativeEvent[]> {
+  const text = await readFile(eventsIn(run.stateDirectory), "utf8")
+  return text
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+}
+
 export interface NativeServer {
   readonly native: NativeLink
   readonly server: Bun.Subprocess<"pipe", "ignore", "pipe">
@@ -100,7 +110,7 @@ export async function startNativeServer({
       { abandoned: UNCANCELLABLE },
     )
   })
-  const environment = await nativeEnvironment(stateDirectory)
+  const environment = await nativeEnvironment(stateDirectory, eventsIn(stateDirectory))
   releases.push(environment.stop)
   await prepare?.(stateDirectory)
   const native = new NativeLink()

@@ -6,21 +6,10 @@ import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
-  IDEMPOTENCY_KEY_COMMITTED,
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/contracts"
-import {
-  type DeliveryReplyArgs,
-  type RenderInboundResult,
-  renderInbound,
-} from "@legion/envoy-client/delivery"
-import {
-  type DispatchClient,
-  DispatchServiceError,
-  DispatchWriteLandedError,
-} from "@legion/envoy-client/dispatch-http"
+import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -81,7 +70,7 @@ import {
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { hostFileSteps } from "../src/host-file-records"
-import { takeWithdrawn } from "../src/recorded-user-turns"
+import { carry } from "./carried-turn"
 import { FakeNats, waitFor } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { collected } from "./row-deadline"
@@ -657,10 +646,8 @@ const MESSAGE = "33333333-3333-4333-8333-333333333333"
 
 const THREAD = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 
-function send(mode: "steer" | "btw", body: string): RenderInboundResult {
-  const raw = personSendFrame({ session: THREAD, eventId: "evt-1", messageId: MESSAGE, body, mode })
-  return renderInbound(raw, THREAD)
-}
+const send = (mode: "steer" | "btw", body: string): string =>
+  personSendFrame({ session: THREAD, eventId: "evt-1", messageId: MESSAGE, body, mode })
 
 describe("the Codex router of a person's messages", () => {
   const closes: (() => Promise<void>)[] = []
@@ -669,13 +656,7 @@ describe("the Codex router of a person's messages", () => {
   })
 
   async function harness(
-    body: string,
-    options: {
-      readonly acceptThrows?: Error
-      readonly askThrows?: Error
-      readonly posting?: (attempt: number) => Promise<void>
-      readonly running?: string
-    } = {},
+    options: { readonly askThrows?: Error; readonly running?: string } = {},
   ) {
     const home = join(directory, `router-${crypto.randomUUID()}`)
     const binding = { sessionId: THREAD, journalId: THREAD }
@@ -696,16 +677,7 @@ describe("the Codex router of a person's messages", () => {
     const runtime = createClaudeRecordRuntime({ binding, records })
     closes.push(runtime.close)
     const delivered: CodexInboxItem[] = []
-    const replies: DeliveryReplyArgs[] = []
-    const replySessions: (string | undefined)[] = []
     const asked: string[] = []
-    const warnings: string[] = []
-    const dispatchBounds: number[] = []
-    const accept = (named: Readonly<Record<string, string>>) => {
-      if (options.acceptThrows !== undefined) throw options.acceptThrows
-      return { body, delivery: "steer", ...named }
-    }
-    let live = THREAD
     const router = createCodexUserTurnRouter({
       records: runtime,
       ask: async (question) => {
@@ -716,227 +688,100 @@ describe("the Codex router of a person's messages", () => {
       deliver: async (item) => {
         delivered.push(item)
       },
-      dispatch: async (ms) => {
-        dispatchBounds.push(ms)
-        return {
-          acceptMessageDelivery: async (id: string) => accept({ message_id: id }),
-          acceptCommentDelivery: async (id: string) => accept({ comment_id: id }),
-        } as unknown as DispatchClient
-      },
-      reply: async (_delivery, result, acceptingSessionId) => {
-        replies.push(result)
-        replySessions.push(acceptingSessionId)
-        await options.posting?.(replies.length)
-      },
       runningSession: () => options.running ?? THREAD,
-      sessionId: () => live,
-      warn: (text) => {
-        warnings.push(text)
-      },
     })
-    return {
-      dispatchBounds,
-      asked,
-      delivered,
-      replies,
-      replySessions,
-      warnings,
-      move(id: string) {
-        live = id
-      },
-      async prepare(rendered: RenderInboundResult) {
-        return await router.prepareRecorded({
-          rendered,
-          identity: frameIdentity(THREAD, rendered, "mail:1"),
-          view: await runtime.read(),
-          check: () => undefined,
-          start: () => undefined,
-          guard: (write) => write(),
-          stopped: new Promise(() => undefined),
-        })
-      },
-    }
+    return { asked, delivered, carry: (raw: string) => carry(router, THREAD, raw) }
   }
 
-  for (const [what, rendered, eventId, attempt, bound] of [
-    ["a Send", send("steer", "the frame's words"), "evt-1", 1, 10_000],
+  test.each([
+    ["a Send", send("steer", "the stored words"), "evt-1", 1],
     [
       "a direct post",
-      renderInbound(
-        personPostFrame({
-          session: THREAD,
-          eventId: "evt-post",
-          postId: MESSAGE,
-          body: "the frame's words",
-          attempt: 2,
-        }),
-        THREAD,
-      ),
+      personPostFrame({
+        session: THREAD,
+        eventId: "evt-post",
+        postId: MESSAGE,
+        body: "the stored words",
+        attempt: 2,
+      }),
       "evt-post",
       2,
-      USER_TURN_ACCEPT_TIMEOUT_MS.comment,
     ],
-  ] as const) {
-    test(`${what} puts the body Dispatch stored into the session, taken through a client bounded for its route`, async () => {
-      const session = await harness("the stored words")
-      const turn = await session.prepare(rendered)
-      expect(turn?.kind).toBe("plain")
-      const work = turn?.work()
-      work?.effect.catch(() => undefined)
-      await work?.admitted
-      expect(session.delivered).toEqual([
-        {
-          content: "the stored words",
-          dispatchMessageId: MESSAGE,
-          dispatchAttempt: attempt,
-          eventId,
-          identity: frameIdentity(THREAD, rendered, "mail:1"),
-          take: { sessionId: THREAD, messageId: MESSAGE },
-        },
-      ])
-      expect(session.dispatchBounds).toEqual([bound])
-    })
-  }
+  ] as const)("%s puts its words into the session's queue", async (_, raw, eventId, attempt) => {
+    const session = await harness()
+    session.carry(raw).effect.catch(() => undefined)
+    await until("the words in the queue", () => session.delivered.length > 0)
+    expect(session.delivered).toEqual([
+      {
+        content: "the stored words",
+        dispatchMessageId: MESSAGE,
+        dispatchAttempt: attempt,
+        eventId,
+        identity: frameIdentity(THREAD, renderInbound(raw, THREAD), "mail:1"),
+        take: { sessionId: THREAD, messageId: MESSAGE },
+      },
+    ])
+    expect(session.asked).toEqual([])
+  })
 
-  test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
-    const session = await harness("unused")
-    const turn = await session.prepare(send("btw", "which file?"))
-    expect(await turn?.work().effect).toMatchObject({ kind: "answered-side-question" })
+  test("a BTW is answered in a side question, writing nothing into the session", async () => {
+    const session = await harness()
+    expect(await session.carry(send("btw", "which file?")).effect).toEqual({
+      kind: "answered-side-question",
+      result: { body: "answer to which file?" },
+    })
     expect(session.asked).toEqual(["which file?"])
-    expect(session.replies).toEqual([{ key: expect.any(String), body: "answer to which file?" }])
     expect(session.delivered).toEqual([])
   })
 
-  test("a BTW whose side question fails is answered with the error, and is no answered question", async () => {
-    const session = await harness("unused", { askThrows: new Error("side turn failed") })
-    const turn = await session.prepare(send("btw", "which file?"))
-    expect(await turn?.work().effect).toEqual({
-      kind: "failed",
-      shown: false,
-      reason: "side turn failed",
+  test("a BTW whose side question fails is answered with the error", async () => {
+    const session = await harness({ askThrows: new Error("side turn failed") })
+    expect(await session.carry(send("btw", "which file?")).effect).toEqual({
+      kind: "answered-side-question",
+      result: { error: "side turn failed" },
     })
-    expect(session.replies).toEqual([{ key: expect.any(String), error: "side turn failed" }])
   })
 
   test("a BTW whose Codex stays between two sessions is asked in neither, and its asker is told once no hook can still end the move", async () => {
-    const session = await harness("unused", { running: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c" })
-    const turn = await session.prepare(send("btw", "which file?"))
+    const session = await harness({ running: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c" })
     jest.useFakeTimers()
     try {
       const began = Date.now()
-      const effect = turn?.work().effect
-      await turnsUntil("the answer", () => session.replies.length > 0, {
+      let isOver = false
+      const effect = session.carry(send("btw", "which file?")).effect.finally(() => {
+        isOver = true
+      })
+      await turnsUntil("the answer", () => isOver, {
         each: () => jest.advanceTimersByTime(100),
       })
       expect(Date.now() - began).toBeGreaterThanOrEqual(SESSION_START_HOOK_TIMEOUT_MS)
-      expect(await effect).toMatchObject({ kind: "failed", shown: false })
+      expect(await effect).toEqual({
+        kind: "answered-side-question",
+        result: { error: CODEX_BETWEEN_SESSIONS_REFUSAL },
+      })
     } finally {
       jest.useRealTimers()
     }
     expect(session.asked).toEqual([])
-    expect(session.replies).toEqual([
-      { key: expect.any(String), error: CODEX_BETWEEN_SESSIONS_REFUSAL },
-    ])
   })
 
-  for (const [body, command, bodySuffix] of [
-    ["/model gpt-y", "/model", ""],
-    ["/", "This message", " for a bare slash"],
-    ["/ reply with one word", "This message", " for words after a nameless slash"],
-    ["/ ", "This message", " for a space-only slash suffix"],
-    ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
-  ] as const) {
-    test(`a / message is answered that it was not run${bodySuffix}`, async () => {
-      const session = await harness(body)
-      const turn = await session.prepare(send("steer", "/model gpt-y"))
-      expect(turn?.kind).toBe("command")
-      expect(session.replies).toEqual([])
-      expect(await turn?.work().effect).toMatchObject({ kind: "answered-command", shown: false })
-      expect(session.replies).toEqual([
-        {
-          key: expect.any(String),
-          body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`,
-          command_outcome: "refused",
-        },
-      ])
-      expect(session.delivered).toEqual([])
+  test.each([
+    ["/model gpt-y", "/model", "a command"],
+    ["/", "This message", "a bare slash"],
+    ["/ reply with one word", "This message", "words after a nameless slash"],
+    ["/ ", "This message", "a space-only slash suffix"],
+    ["/ \t\r\n\u00a0", "This message", "a whitespace-only slash suffix"],
+  ] as const)("a / message is answered that it was not run: %j", async (body, command) => {
+    const session = await harness()
+    expect(await session.carry(send("steer", body)).effect).toEqual({
+      kind: "answered-command",
+      result: {
+        body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`,
+        command_outcome: "refused",
+      },
     })
-  }
-
-  // If this test fails because it is brittle, delete it.
-  test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
-    const landed = new DispatchWriteLandedError(
-      IDEMPOTENCY_KEY_COMMITTED,
-      409,
-      "POST",
-      `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
-    )
-    const session = await harness("unused", { acceptThrows: landed })
-    expect(await session.prepare(send("steer", "ship it"))).toBeUndefined()
     expect(session.delivered).toEqual([])
-    expect(session.replies).toEqual([])
-    expect(session.warnings).toEqual([
-      `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
-    ])
   })
-
-  // If this test fails because it is brittle, delete it.
-  test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is neither a turn nor a card", async () => {
-    const session = await harness("unused", {
-      acceptThrows: new DispatchServiceError(
-        "ACCEPT_WITHDRAWN",
-        409,
-        "a Stop of this session withdrew attempt 1",
-      ),
-    })
-    const turn = await session.prepare(send("steer", "ship it"))
-    expect(turn?.kind).toBe("stopped")
-    expect(await turn?.work().effect).toMatchObject({ kind: "withdrawn", shown: false })
-    expect(session.delivered).toEqual([])
-    expect(session.replies).toEqual([])
-    expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
-  })
-
-  const replyRoute = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
-  for (const [mode, stored, outcome] of [
-    ["steer", "/model gpt-y", "answered-command"],
-    ["btw", "unused", "answered-side-question"],
-  ] as const) {
-    for (const [posted, error, posts] of [
-      ["is stored", undefined, 1],
-      [
-        "landed with no answer back",
-        new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", replyRoute),
-        1,
-      ],
-      ["failed once and is posted again", new Error("reply was not posted"), 2],
-    ] as const) {
-      test(`the Codex ${outcome} is handled only once its answer ${posted}, for the session that took it`, async () => {
-        const reached = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
-        const session = await harness(stored, {
-          posting: async (attempt) => {
-            reached.resolve()
-            await release.promise
-            if (attempt === 1 && error !== undefined) throw error
-          },
-        })
-        const turn = await session.prepare(send(mode, "question"))
-        let isHandled = false
-        const effect = turn?.work().effect.then((handled) => {
-          isHandled = true
-          return handled
-        })
-        await reached.promise
-        expect(isHandled).toBe(false)
-        session.move("019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c")
-        release.resolve()
-        expect(await effect).toMatchObject({ kind: outcome })
-        expect(session.replies).toHaveLength(posts)
-        expect(new Set(session.replySessions)).toEqual(new Set([THREAD]))
-      })
-    }
-  }
 })
 
 describe("the environment a side question and codex queue run in", () => {

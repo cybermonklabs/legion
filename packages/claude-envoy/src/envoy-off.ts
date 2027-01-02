@@ -29,7 +29,6 @@ export function inboundOffChannelSession(options: {
   }
   return {
     delivery: { inbox: () => [] },
-    ensureRegistered: async () => undefined,
     topics: () => [],
     role: () => "not known",
     async follow() {
@@ -45,7 +44,6 @@ export function inboundOffChannelSession(options: {
         role: held?.sessionID === identity.id ? held.role : undefined,
       })
     },
-    onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
     messageOf: () => undefined,

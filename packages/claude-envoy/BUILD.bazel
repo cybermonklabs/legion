@@ -315,15 +315,10 @@ _STOP_TESTS = [
     "tests/claude-stop-told.test.ts",
 ]
 
-_STOP_ROWS = {
-    "pod": "on the bridge of a pod, .* stays away after ",
-    "terminal": "on a terminal, .* stays away after ",
-}
-
 _RECORD_TURN_TESTS = [
     "tests/claude-busy-note.test.ts",
     "tests/claude-record-turns.test.ts",
-] + _STOP_TESTS
+]
 
 _CODEX_RECORD_DELIVERY_TESTS = [
     "tests/codex-record-delivery.test.ts",
@@ -419,7 +414,7 @@ _PROGRAM_TESTS = [
 
 _MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _STOP_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
@@ -432,10 +427,7 @@ _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TE
 ]
 
 _CHANNEL_START_TESTS = glob(
-    [
-        "tests/channel-*.test.ts",
-        "tests/envoy-channel-registry.test.ts",
-    ],
+    ["tests/channel-*.test.ts"],
     exclude = _SEPARATE_TESTS,
 )
 
@@ -443,9 +435,7 @@ _CHANNEL_LINK_TESTS = [
     "tests/envoy-channel-follows.test.ts",
     "tests/envoy-channel-live-view-clear.test.ts",
     "tests/envoy-channel-paths.test.ts",
-    "tests/envoy-channel-refused-topics.test.ts",
-    "tests/envoy-channel-relay-loss.test.ts",
-    "tests/envoy-channel-replay.test.ts",
+    "tests/envoy-channel-store-outage.test.ts",
 ]
 
 _CHANNEL_TESTS = glob(
@@ -536,31 +526,14 @@ bun_test(
         name = name,
         size = "small",
         srcs = srcs,
-        bun_args = bun_args,
         data = _TEST_MAIN_DATA,
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
     )
-    for name, srcs, bun_args in [
-        (
-            "bun_test_record_turns",
-            _RECORD_TURN_TESTS,
-            [
-                "-t",
-                "'^(?!.*(%s))'" % "|".join(_STOP_ROWS.values()),
-            ],
-        ),
-    ] + [
-        (
-            "bun_test_record_stops_" + part,
-            _STOP_TESTS,
-            [
-                "-t",
-                "'%s'" % rows,
-            ],
-        )
-        for part, rows in _STOP_ROWS.items()
+    for name, srcs in [
+        ("bun_test_record_turns", _RECORD_TURN_TESTS),
+        ("bun_test_record_stops", _STOP_TESTS),
     ]
 ]
 

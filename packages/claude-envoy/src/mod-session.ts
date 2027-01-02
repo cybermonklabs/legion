@@ -106,7 +106,6 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly dispatchMessageId?: string
     readonly mayWrite?: () => Promise<void>
-    readonly serverVerifiedAbsent?: true
     readonly sessionId?: string
   }): Promise<ShownCard>
   /** Hands the session a status line, which the mod appends as a row and starts no turn for. */
@@ -122,7 +121,6 @@ export interface ModSession extends ModStopSession {
     readonly attempt?: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
-    readonly serverVerifiedAbsent?: true
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
     readonly mayWrite?: () => Promise<void>
@@ -199,7 +197,6 @@ interface WrittenMessage {
   readonly taken?: (endsBefore: number) => void
   readonly takenBy?: (holder: ModHolder) => void
   readonly attributionToken?: string | undefined
-  readonly serverVerifiedAbsent?: true | undefined
   readonly recordName?: string | undefined
   readonly sessionId?: string | undefined
 }
@@ -531,7 +528,6 @@ export function modSession(options: ModSessionOptions): ModSession {
     taken = () => undefined,
     takenBy = () => undefined,
     attributionToken,
-    serverVerifiedAbsent,
     recordName,
     sessionId = options.sessionId?.(),
   }: WrittenMessage): Promise<WriteAnswer> => {
@@ -561,7 +557,6 @@ export function modSession(options: ModSessionOptions): ModSession {
         message,
         ...(eventId === undefined ? {} : { eventId }),
         ...(attributionToken === undefined ? {} : { attributionToken }),
-        ...(serverVerifiedAbsent === true ? { serverVerifiedAbsent: true as const } : {}),
         ...addressed,
       },
       {
@@ -703,7 +698,6 @@ export function modSession(options: ModSessionOptions): ModSession {
           taker = holder
         },
         attributionToken: token,
-        serverVerifiedAbsent: input.serverVerifiedAbsent,
         recordName,
         sessionId: input.sessionId,
       })
@@ -830,7 +824,6 @@ export function modSession(options: ModSessionOptions): ModSession {
             input.takenBy?.(holder)
           },
           attributionToken: token,
-          serverVerifiedAbsent: input.serverVerifiedAbsent,
           sessionId: input.sessionId,
         })
       } catch (error) {

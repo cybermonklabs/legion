@@ -801,12 +801,11 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
-  test("an unread GitHub warning survives leaving and restarting its thread without waking it", async () => {
+  test("an unread GitHub warning of an older build survives leaving and restarting its thread without waking it", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)
-    const cards = codexCardNotifier((item, about) => delivery.deliver(item, undefined, about))
     const content = "Check GitHub for events this session may have missed"
-    await cards.notification({ content, session: "session/1", status: true, githubWithheld: true })
+    await delivery.deliver({ content, status: true, githubWithheld: true })
     await delivery.deliver({ content: "transient status", status: true })
     await discardStatusLines(directory)
     expect((await waitingItems(directory)).map(({ item }) => item.content)).toEqual([content])

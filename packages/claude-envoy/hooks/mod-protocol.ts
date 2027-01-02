@@ -477,7 +477,6 @@ export interface ModCallArguments {
     readonly message: ModUnreadMessage | ModStatusMessage
     readonly attributionToken?: string
     readonly recordName?: string
-    readonly serverVerifiedAbsent?: true
     readonly sessionId?: string
   }
   "session.recorded": { readonly eventId: string }

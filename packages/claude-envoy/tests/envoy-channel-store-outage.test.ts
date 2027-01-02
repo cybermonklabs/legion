@@ -54,22 +54,23 @@ class SavingStore {
     public answers: boolean,
   ) {}
 
+  #view() {
+    return projectRecords({ sessionId: this.sessionId, journalId: this.sessionId }, this.saved)
+  }
+
   follows(): readonly string[] | undefined {
-    const view = projectRecords(
-      { sessionId: this.sessionId, journalId: this.sessionId },
-      this.saved,
-    )
+    const view = this.#view()
     return view.kind === "found" ? savedFollows(view.value).state?.topics : undefined
   }
 
   readonly open: OpenHostRecords = async ({ binding }) => {
     this.isOpened = true
-    const view = projectRecords(binding, this.saved)
+    const view = this.#view()
     if (view.kind !== "found") return view
     const absent = async () => ({ kind: "absent" }) as const
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: async () => projectRecords(binding, this.saved),
+      read: async () => this.#view(),
       findRow: absent,
       findRepeat: absent,
       confirmRow: absent,
@@ -182,8 +183,10 @@ async function inSessionOfRefusingStore(
       })
     return () => word
   }
-  const goTo = (sessionId: string, isFork?: boolean): Promise<void> =>
-    writeSessionHandoff(handoff, sessionId, isFork)
+  const goTo = async (sessionId: string, isFork?: boolean): Promise<void> => {
+    await writeSessionHandoff(handoff, sessionId, isFork)
+    await until(`the change to ${sessionId}`, () => identity.id === sessionId)
+  }
   const end = async (): Promise<void> => {
     let isOver = false
     const ending = session.shutdown().finally(() => {
@@ -231,15 +234,13 @@ test("a save that the store of a left session still refuses is no outage of the 
   )
 }, 30_000)
 
-test("a save that the store of a left session takes at last ends no outage of the next session", async () => {
+test("a save that the store of a left session takes at last ends no outage of the fork after it", async () => {
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: false },
-    async ({ session, left, next, goTo, messageWaits, told, until, passes }) => {
-      await goTo(NEXT)
-      await messageWaits(NEXT)
-      void session.follow([FOLLOWED_LATER])
-      await until("the next session's outage told", () => told("unavailable").length > 0)
+    async ({ left, next, goTo, told, until, passes }) => {
+      await goTo(NEXT, true)
+      await until("the fork's outage told", () => told("unavailable").length > 0)
       expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
 
       left.answers = true
@@ -249,49 +250,48 @@ test("a save that the store of a left session takes at last ends no outage of th
       expect(told("unavailable")).toHaveLength(1)
 
       next.answers = true
-      await until("the next session's follow saved", () => next.saved.length > 0)
-      expect(next.follows()).toEqual([FOLLOWED_LATER])
+      await until("the fork's follow saved", () => next.saved.length > 0)
+      expect(next.follows()).toEqual([FOLLOWED])
       expect(told("restored")).toHaveLength(1)
     },
   )
 }, 30_000)
 
-test("a message that waits in a left session is told of there once that session is open again, and not in the next one", async () => {
-  useRowGuard(30_000)
-  await inSessionOfRefusingStore({ nextAnswers: false }, async (rig) => {
-    const { session, next, goTo, messageWaits, openPathOf, told, until, passes } = rig
-    await messageWaits(LEFT)
-    await goTo(NEXT)
-    await openPathOf(NEXT)
-    void session.follow([FOLLOWED_LATER])
-    await until("a refused save of the next session", () => next.refusals > 0)
-    await passes(62)
-    expect(told("unavailable")).toEqual([])
-
-    await goTo(LEFT)
-    await messageWaits(LEFT)
-    await passes(62)
-    expect(told("unavailable")).toHaveLength(1)
-    expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
-  })
-}, 30_000)
-
-test("a session told that its records do not answer is told that they do once it is open again, and the next one is not", async () => {
+test("the outage of a left fork is told there once that fork is open again, and not in the next session", async () => {
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
-    { nextAnswers: true },
-    async ({ left, goTo, messageWaits, openPathOf, told, until }) => {
-      await messageWaits(LEFT)
-      await until("the first session's outage told", () => told("unavailable").length > 0)
+    { nextAnswers: false },
+    async ({ next, goTo, told, until, passes }) => {
+      await goTo(NEXT, true)
+      await until("a refused save of the fork", () => next.refusals > 0)
+      await goTo(LATER)
+      await passes(62)
+      expect(told("unavailable")).toEqual([])
 
       await goTo(NEXT)
-      await messageWaits(NEXT)
-      left.answers = true
-      await until("the left session's follow saved", () => left.saved.length > 0)
+      await passes(62)
+      expect(told("unavailable")).toHaveLength(1)
+      expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
+    },
+  )
+}, 30_000)
+
+test("a fork told that its records do not answer is told that they do once it is open again, and the next session is not", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: false },
+    async ({ next, goTo, openPathOf, told, until }) => {
+      await goTo(NEXT, true)
+      await until("the fork's outage told", () => told("unavailable").length > 0)
+
+      await goTo(LATER)
+      await openPathOf(LATER)
+      next.answers = true
+      await until("the fork's follow saved", () => next.saved.length > 0)
       expect(told("restored")).toEqual([])
 
-      await goTo(LEFT)
-      await openPathOf(LEFT)
+      await goTo(NEXT)
+      await openPathOf(NEXT)
       expect(told("restored")).toHaveLength(1)
       expect(told("unavailable")).toHaveLength(1)
     },
@@ -308,8 +308,7 @@ test("a session opened again while its store still refuses the follow that it le
       expect(session.topics()).not.toContain(FOLLOWED)
 
       await goTo(LEFT)
-      await openPathOf(LEFT)
-      expect(session.topics()).toContain(FOLLOWED)
+      await until("the follow that it left", () => session.topics().includes(FOLLOWED))
       expect(left.saved).toEqual([])
 
       void session.unfollow([FOLLOWED])

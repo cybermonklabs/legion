@@ -25,22 +25,11 @@ import {
 } from "./task-queue";
 
 export type RoleClaimOutcome =
-  | { readonly claimed: true; readonly warnings: readonly string[] }
+  | { readonly claimed: true }
   | { readonly claimed: false; readonly holder: string };
 
 export interface RegistrationStateLog {
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
-}
-
-function logClaimWarnings(
-  log: RegistrationStateLog,
-  role: string,
-  sessionID: string,
-  warnings: readonly string[]
-): void {
-  for (const warning of warnings) {
-    log.warn("envoy: the listener warned about a role claim", { role, sessionID, warning });
-  }
 }
 
 export interface RegistrationStateDeps {
@@ -402,7 +391,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began while the claim was in flight`
       );
-      if (result.claimed) logClaimWarnings(deps.log, role, id, result.warnings);
       if (!acting() && (!live() || deps.sessionOpen(id))) {
         if (result.claimed) holds.recordEndedHold(topic, id);
         refuse(
@@ -463,7 +451,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
-      return { claimed: true, warnings: result.warnings };
+      return { claimed: true };
     };
 
     const listenerReads = createListenerReads({ guard, client: deps.client });
@@ -544,7 +532,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         return { decided: true, lostTo: result.holder };
       }
       keepHold({ topic, id });
-      logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {
         role,
         sessionID: id,

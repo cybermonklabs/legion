@@ -1075,7 +1075,7 @@ function issueMention(id: string): SessionAnswer {
   }
 }
 
-async function mentionCard(configDir: string, postId: string): Promise<() => Promise<void>> {
+async function mentionAside(configDir: string, postId: string): Promise<() => Promise<void>> {
   const binding = { sessionId: SESSION, journalId: SESSION }
   const transcriptPath = join(configDir, `${SESSION}.jsonl`)
   await writeFile(transcriptPath, "")
@@ -1097,12 +1097,22 @@ async function mentionCard(configDir: string, postId: string): Promise<() => Pro
     runtime.record("hand-over", { identity }),
   ])
   return async () => {
-    await runtime.complete(identity, { kind: "passed-over", shown: false, reason: "shown" })
+    await runtime.complete(identity, {
+      kind: "answered-side-question",
+      shown: true,
+      answer: {
+        kind: "dispatch-answer",
+        resource: "comment",
+        id: postId,
+        attempt: 1,
+        confirmedAt: 1,
+      },
+    })
   }
 }
 
 // If this test fails because it is brittle, delete it.
-test("a card's take of an issue mention is recorded and read", async () => {
+test("a side answer's take of an issue mention is recorded and read", async () => {
   const dispatch = standinDispatch()
   const { home, state, config } = await scratch()
   const env = {
@@ -1117,7 +1127,7 @@ test("a card's take of an issue mention is recorded and read", async () => {
   const items = [mention, answer("ask-kept", "untouched answer", 1)]
   dispatch.route = { kind: "list", items }
   await answersRead(state, dispatch.base, items)
-  const take = await mentionCard(config, mention.id)
+  const take = await mentionAside(config, mention.id)
   const before = await runHook(env, sessionStart("resume", home))
   expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
     "failure",

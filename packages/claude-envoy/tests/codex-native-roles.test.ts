@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { wordsOf } from "./agent-mail"
-import type { NativeSeen } from "./codex-native-entry"
+import type { NativeSeen } from "./codex-native-build"
 import {
   during,
   LAST,

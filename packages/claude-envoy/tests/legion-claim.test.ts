@@ -2,10 +2,8 @@ import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } f
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
-import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
@@ -13,7 +11,6 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { settled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
-import type { RoleRegainHook } from "../src/envoy-channel-server"
 import {
   type Delay,
   endPane,
@@ -26,7 +23,6 @@ import {
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
-import { ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "../src/legion-role-claim"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
@@ -35,7 +31,6 @@ setDefaultTimeout(HANG_GUARD_MS)
 beforeEach(() => useRowGuard(HANG_GUARD_MS))
 
 const SESSION = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
-const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 const firstTurnNow = (started: () => void): void => {
   started()
 }
@@ -58,6 +53,9 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 
 const registeredClaim = await daemonFixture("register.json")
 const registeredController = await daemonFixture("register-controller.json")
+
+const leavesRole = ({ claimToken }: Record<string, unknown>): string =>
+  `this plugin claims no role at Envoy, so ${claimToken} is for envoy-agent to claim`
 
 interface Posted {
   readonly path: string
@@ -162,7 +160,7 @@ test.each(["project folder", "transcript"] as const)(
 )
 
 // If this test fails because it is brittle, delete it.
-test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
+test("registers once the transcript exists, says ready, and leaves the role of its claim to envoy-agent", async () => {
   const configDir = await tempDir()
   const registered = await daemonFixture("register.json")
   const { posted, fetch } = daemonAnswering((path) =>
@@ -170,9 +168,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       ? Response.json(registered)
       : new Response(null, { status: 204 }),
   )
-  const setRoles: SetRoleInput[] = []
-  const remembered: string[] = []
-  let regain: RoleRegainHook | undefined
   const lines: string[] = []
   let stops = 0
   const claim = startLegionClaim({
@@ -182,27 +177,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       pluginContract: PLUGIN_CONTRACT,
       fetch,
     }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input): Promise<SetRoleResult> => {
-        setRoles.push(input)
-        return {
-          claimed: true,
-          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-          warnings: [],
-        }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async (role) => {
-        remembered.push(role)
-      },
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: (hook) => {
-        regain = hook
-      },
-    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -237,18 +211,6 @@ test("registers once the transcript exists, claims the claim token's role soft, 
     },
     { path: "/legion/v1/claims/ready", body: ready },
   ])
-  expect(setRoles).toEqual([
-    {
-      sessionID: SESSION,
-      role: String(registered["claimToken"]),
-      soft: true,
-      retryUnansweredConditionally: true,
-      retryState: { conditioned: false, legacy: false },
-      clientInstanceID: INSTANCE,
-      signal: expect.any(AbortSignal),
-    },
-  ])
-  expect(remembered).toEqual([String(registered["claimToken"])])
   expect(claim.capability()).toEqual({
     sessionID: SESSION,
     tree: String(registered["tree"]),
@@ -260,193 +222,10 @@ test("registers once the transcript exists, claims the claim token's role soft, 
     promptAgents: registered["promptAgents"] as never,
   })
   expect(stops).toBe(0)
-  expect(lines).toEqual([])
-
-  await regain?.("some-other-role", "reclaimed")
-  expect(posted).toHaveLength(2)
-  await regain?.(String(registered["claimToken"]), "reregistered")
-  expect(posted.at(-1)).toEqual({ path: "/legion/v1/claims/ready", body: ready })
-  expect(lines).toEqual([
-    `re-ran claims/ready after role ${registered["claimToken"]} was reregistered`,
-  ])
+  expect(lines).toEqual([leavesRole(registered)])
 })
 
-test.each([
-  "recover",
-  "takeover",
-  "self-then-takeover",
-  "not-sent",
-  "conditional-503",
-  "not-written",
-] as const)("a lost Claude worker claim keeps its holder condition: %s", async (scenario) => {
-  const configDir = await tempDir()
-  const dir = join(configDir, "projects", "-work")
-  await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, `${SESSION}.jsonl`), "{}\n")
-  const registered = await daemonFixture("register.json")
-  const daemon = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(
-          scenario === "not-written" ? { ...registered, replaces: "ses_predecessor" } : registered,
-        )
-      : new Response(null, { status: 204 }),
-  )
-  let holder = scenario === "not-written" ? "ses_predecessor" : ""
-  let stops = 0
-  const paths: string[] = []
-  const remembered: string[] = []
-  const client = createEnvoyClient({
-    baseUrl: "http://listener.test",
-    fetch: async (input, init) => {
-      paths.push(new URL(input.toString()).pathname)
-      const body = JSON.parse(String(init?.body)) as {
-        session_id: string
-        role: string
-        previous_session_id?: string
-      }
-      if (paths.length === 1) {
-        if (scenario === "not-written") {
-          expect(body.previous_session_id).toBe("ses_predecessor")
-          return Response.json(
-            { error: "takeover record not stored", code: "role_claim_not_written" },
-            { status: 503 },
-          )
-        }
-        if (scenario === "not-sent") {
-          throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })
-        }
-        holder = scenario === "takeover" ? "ses_other" : body.session_id
-        throw new Error("connection reset")
-      }
-      if (scenario === "conditional-503" && paths.length === 2) {
-        return Response.json({ error: "service starting" }, { status: 503 })
-      }
-      if (scenario === "self-then-takeover" && paths.length === 2) {
-        return Response.json(
-          { error: "held by another process", role: body.role, holder: SESSION },
-          { status: 409 },
-        )
-      }
-      if (scenario === "self-then-takeover" && paths.length === 3) holder = "ses_other"
-      if (paths.at(-1) === "/v1/roles/set-if-holder" && holder !== body.session_id) {
-        return Response.json({ error: "held", role: body.role, holder }, { status: 409 })
-      }
-      holder = body.session_id
-      return Response.json({ session_id: holder, machine_id: "m", dir: "/w", topics: [] })
-    },
-  })
-  const claim = startLegionClaim({
-    pane: {
-      daemonUrl: "http://daemon.test",
-      bootToken: "boot-1",
-      configDir,
-      launcherSaves: false,
-    },
-    sessionID: SESSION,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: PLUGIN_CONTRACT,
-      fetch: daemon.fetch,
-    }),
-    clientInstanceID: INSTANCE,
-    client,
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async (role) => {
-        remembered.push(role)
-      },
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: new AbortController().signal,
-    log: () => undefined,
-    stop: () => {
-      stops++
-    },
-    onFirstTurn: firstTurnNow,
-    pollMs: 5,
-    roleRetryMs: 5,
-  })
-  await claim.claimed
-  const recovered =
-    scenario === "recover" ||
-    scenario === "not-sent" ||
-    scenario === "conditional-503" ||
-    scenario === "not-written"
-  expect(holder).toBe(recovered ? SESSION : "ses_other")
-  expect(stops).toBe(recovered ? 0 : 1)
-  expect(remembered).toEqual(recovered ? [String(registered["claimToken"])] : [])
-  expect(paths).toEqual(
-    scenario === "self-then-takeover" || scenario === "conditional-503"
-      ? ["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set-if-holder"]
-      : [
-          "/v1/roles/set",
-          scenario === "not-sent" || scenario === "not-written"
-            ? "/v1/roles/set"
-            : "/v1/roles/set-if-holder",
-        ],
-  )
-})
-
-// If this test fails because it is brittle, delete it.
-test("a claim that landed logs each of the listener's warnings about it on the pane's log", async () => {
-  const configDir = await tempDir()
-  await mkdir(join(configDir, "projects", "p"), { recursive: true })
-  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const registered = await daemonFixture("register.json")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 }),
-  )
-  const handover =
-    "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals"
-  const lines: string[] = []
-  const remembered: string[] = []
-  const claim = startLegionClaim({
-    pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
-    sessionID: SESSION,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: PLUGIN_CONTRACT,
-      fetch,
-    }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (): Promise<SetRoleResult> => ({
-        claimed: true,
-        interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-        warnings: [handover],
-      }),
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async (role) => {
-        remembered.push(role)
-      },
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: new AbortController().signal,
-    log: (line) => lines.push(line),
-    stop: () => {
-      throw new Error("a claim that landed stops no pane")
-    },
-    onFirstTurn: firstTurnNow,
-    pollMs: 5,
-  })
-  await claim.claimed
-
-  const role = String(registered["claimToken"])
-  expect(lines).toEqual([
-    `the Envoy listener warned about the claim of role ${role} for session ${SESSION}: ${handover}`,
-  ])
-  expect(remembered).toEqual([role])
-  expect(posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-})
-
-test("a registration the daemon refuses logs the refusal, stops the pane, and claims no role", async () => {
+test("a registration the daemon refuses logs the refusal and stops the pane", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
@@ -454,7 +233,6 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
   const { fetch } = daemonAnswering(() => Response.json(refusal, { status: 409 }))
   const lines: string[] = []
   let stops = 0
-  const setRoles: SetRoleInput[] = []
   const claim = startLegionClaim({
     pane: { daemonUrl: "http://daemon.test", bootToken: "spent", configDir, launcherSaves: false },
     sessionID: SESSION,
@@ -462,19 +240,6 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
       pluginContract: PLUGIN_CONTRACT,
       fetch,
     }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input) => {
-        setRoles.push(input)
-        return { claimed: false, holder: "x" }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -485,255 +250,7 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
   await claim.claimed
   expect(lines).toEqual([`claims/register registration failed (409): ${refusal["error"]}`])
   expect(stops).toBe(1)
-  expect(setRoles).toEqual([])
   expect(claim.capability()).toBeUndefined()
-})
-
-// If this test fails because it is brittle, delete it.
-test("a role another live session holds stops the pane after it has said it is ready, logging why", async () => {
-  const configDir = await tempDir()
-  await mkdir(join(configDir, "projects", "p"), { recursive: true })
-  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const registered = await daemonFixture("register.json")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 }),
-  )
-  const lines: string[] = []
-  let stops = 0
-  const claim = startLegionClaim({
-    pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
-    sessionID: SESSION,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: PLUGIN_CONTRACT,
-      fetch,
-    }),
-    clientInstanceID: INSTANCE,
-    client: { setRole: async () => ({ claimed: false, holder: "ses_other" }) },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: new AbortController().signal,
-    log: (line) => lines.push(line),
-    stop: () => {
-      stops += 1
-    },
-    onFirstTurn: firstTurnNow,
-  })
-  await claim.claimed
-  expect(posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(lines).toEqual([
-    `claim boot failed after claims/register registered ${registered["claimToken"]}; stopping the pane so the daemon launches it again: Envoy role ${registered["claimToken"]} is held by live session ses_other`,
-  ])
-  expect(stops).toBe(1)
-})
-
-// If this test fails because it is brittle, delete it.
-test("a claim refused by a standing claim under this session's own id is asked again, not thrown on", async () => {
-  const configDir = await tempDir()
-  await mkdir(join(configDir, "projects", "p"), { recursive: true })
-  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const registered = await daemonFixture("register.json")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 }),
-  )
-  const setRoles: SetRoleInput[] = []
-  const remembered: string[] = []
-  const lines: string[] = []
-  let stops = 0
-  const claim = startLegionClaim({
-    pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
-    sessionID: SESSION,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: PLUGIN_CONTRACT,
-      fetch,
-    }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input): Promise<SetRoleResult> => {
-        setRoles.push(input)
-        if (setRoles.length < 3) return { claimed: false, holder: SESSION }
-        return {
-          claimed: true,
-          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-          warnings: [],
-        }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async (role) => {
-        remembered.push(role)
-      },
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: new AbortController().signal,
-    log: (line) => lines.push(line),
-    stop: () => {
-      stops += 1
-    },
-    pollMs: 5,
-    roleRetryMs: 5,
-    roleWaitMs: 5_000,
-    onFirstTurn: firstTurnNow,
-  })
-  await claim.claimed
-
-  const token = String(registered["claimToken"])
-  expect(setRoles).toEqual(
-    setRoles.map(() => ({
-      sessionID: SESSION,
-      role: token,
-      soft: true,
-      retryUnansweredConditionally: true,
-      retryState: { conditioned: false, legacy: false },
-      clientInstanceID: INSTANCE,
-      signal: expect.any(AbortSignal),
-    })),
-  )
-  expect(setRoles).toHaveLength(3)
-  expect(remembered).toEqual([token])
-  expect(posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(stops).toBe(0)
-  expect(lines).toEqual([
-    `Envoy role ${token} is claimed under this session by the process this pane replaced; asking again every 5 ms for up to 5000 ms, until nobody has answered for that claim inside the listener's live window`,
-  ])
-})
-
-// If this test fails because it is brittle, delete it.
-test("the wait asks on its own interval until the live window passes, and the grant lands one interval after it", async () => {
-  const configDir = await tempDir()
-  await mkdir(join(configDir, "projects", "p"), { recursive: true })
-  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const registered = await daemonFixture("register.json")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 }),
-  )
-  const setRoles: SetRoleInput[] = []
-  let grantedAt: number | undefined
-  let postedWhenAsked: string[] | undefined
-  let stops = 0
-  const claim = startLegionClaim({
-    pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
-    sessionID: SESSION,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: PLUGIN_CONTRACT,
-      fetch,
-    }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input): Promise<SetRoleResult> => {
-        setRoles.push(input)
-        postedWhenAsked ??= posted.map(({ path }) => path)
-        const at = (setRoles.length - 1) * ROLE_CLAIM_RETRY_MS
-        if (at < SESSION_LIVE_WINDOW_MS) return { claimed: false, holder: SESSION }
-        grantedAt ??= at
-        return {
-          claimed: true,
-          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-          warnings: [],
-        }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: new AbortController().signal,
-    log: () => undefined,
-    stop: () => {
-      stops += 1
-    },
-    pollMs: 5,
-    roleRetryMs: 5,
-    onFirstTurn: firstTurnNow,
-  })
-  await claim.claimed
-
-  expect(postedWhenAsked).toEqual(["/legion/v1/claims/register", "/legion/v1/claims/ready"])
-  expect(stops).toBe(0)
-  expect(setRoles).toHaveLength(SESSION_LIVE_WINDOW_MS / ROLE_CLAIM_RETRY_MS + 1)
-  expect(grantedAt).toBe(SESSION_LIVE_WINDOW_MS)
-  expect(grantedAt).toBeLessThan(ROLE_CLAIM_WAIT_MS)
-  const atHeartbeatCadence =
-    Math.ceil(SESSION_LIVE_WINDOW_MS / SESSION_HEARTBEAT_MS) * SESSION_HEARTBEAT_MS
-  expect(atHeartbeatCadence - (grantedAt ?? Number.NaN)).toBe(60_000)
-  expect(ROLE_CLAIM_WAIT_MS).toBe(SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS)
-})
-
-// If this test fails because it is brittle, delete it.
-test("a claim under this session's own id that is never granted stops the pane once the wait is out", async () => {
-  const configDir = await tempDir()
-  await mkdir(join(configDir, "projects", "p"), { recursive: true })
-  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const registered = await daemonFixture("register.json")
-  const { posted, fetch } = daemonAnswering((path) =>
-    path.endsWith("/claims/register")
-      ? Response.json(registered)
-      : new Response(null, { status: 204 }),
-  )
-  const setRoles: SetRoleInput[] = []
-  const lines: string[] = []
-  let stops = 0
-  const claim = startLegionClaim({
-    pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
-    sessionID: SESSION,
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: PLUGIN_CONTRACT,
-      fetch,
-    }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input) => {
-        setRoles.push(input)
-        return { claimed: false, holder: SESSION }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: new AbortController().signal,
-    log: (line) => lines.push(line),
-    stop: () => {
-      stops += 1
-    },
-    pollMs: 5,
-    roleRetryMs: 5,
-    roleWaitMs: 40,
-    onFirstTurn: firstTurnNow,
-  })
-  await claim.claimed
-
-  const token = String(registered["claimToken"])
-  expect(posted.map(({ path }) => path)).toEqual([
-    "/legion/v1/claims/register",
-    "/legion/v1/claims/ready",
-  ])
-  expect(setRoles.length).toBeGreaterThan(1)
-  expect(lines.at(-1)).toBe(
-    `claim boot failed after claims/register registered ${token}; stopping the pane so the daemon launches it again: Envoy role ${token} is still claimed under this session by another process after 40 ms of asking`,
-  )
-  expect(stops).toBe(1)
 })
 
 // If this test fails because it is brittle, delete it.
@@ -753,14 +270,6 @@ test("a registration the daemon failed (5xx) stops the pane without replaying", 
       pluginContract: PLUGIN_CONTRACT,
       fetch,
     }),
-    clientInstanceID: INSTANCE,
-    client: { setRole: async () => ({ claimed: false, holder: "x" }) },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -807,20 +316,6 @@ async function bootOn(
       pluginContract: PLUGIN_CONTRACT,
       fetch,
     }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (): Promise<SetRoleResult> => ({
-        claimed: true,
-        interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-        warnings: [],
-      }),
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
@@ -846,7 +341,6 @@ async function coldClaim(env: NodeJS.ProcessEnv, registration = registeredClaim)
       : new Response(null, { status: 204 }),
   )
   const polls: PromiseWithResolvers<void>[] = []
-  const roles: SetRoleInput[] = []
   const stop = new AbortController()
   const lines: string[] = []
   let stopped = false
@@ -858,23 +352,6 @@ async function coldClaim(env: NodeJS.ProcessEnv, registration = registeredClaim)
       pluginContract: PLUGIN_CONTRACT,
       fetch,
     }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input): Promise<SetRoleResult> => {
-        roles.push(input)
-        return {
-          claimed: true,
-          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-          warnings: [],
-        }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async () => undefined,
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
     signal: stop.signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -895,7 +372,6 @@ async function coldClaim(env: NodeJS.ProcessEnv, registration = registeredClaim)
     claim,
     posted,
     polls,
-    roles,
     lines,
     transcript,
     stopped: () => stopped,
@@ -939,25 +415,21 @@ test("a launcher socket registers and readies a cold session without a transcrip
         generation: registeredClaim["generation"],
       },
     })
-    expect(pane.roles).toEqual([])
     await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
     jest.advanceTimersByTime(24)
     await turn()
-    expect(pane.roles).toEqual([])
+    expect(pane.lines).toEqual([])
     jest.advanceTimersByTime(1)
     await pane.claim.claimed
-    expect(pane.roles.map(({ role, sessionID }) => ({ role, sessionID }))).toEqual([
-      { role: String(registeredClaim["claimToken"]), sessionID: SESSION },
-    ])
     await expect(stat(pane.transcript)).rejects.toMatchObject({ code: "ENOENT" })
     expect(pane.stopped()).toBe(false)
-    expect(pane.lines).toEqual([])
+    expect(pane.lines).toEqual([leavesRole(registeredClaim)])
   } finally {
     await pane.close()
   }
 })
 
-test("a controller registers and takes its role, though it works for no issue", async () => {
+test("a controller registers, though it works for no issue", async () => {
   const pane = await coldClaim(
     { [LAUNCHER_SOCKET_VARIABLE]: "/tmp/launcher.sock", LEGION_CONTROLLER: "1" },
     registeredController,
@@ -978,9 +450,8 @@ test("a controller registers and takes its role, though it works for no issue", 
     })
     pane.submit()
     await pane.claim.claimed
-    expect(pane.roles.map(({ role }) => role)).toEqual([claimToken])
     expect(pane.stopped()).toBe(false)
-    expect(pane.lines).toEqual([])
+    expect(pane.lines).toEqual([leavesRole(registeredController)])
   } finally {
     await pane.close()
   }
@@ -1057,15 +528,10 @@ test("a pane no launcher keeps registers once the transcript exists, waiting for
 async function registeredPane(options: {
   readonly env: Record<string, string>
   readonly beforeRegistration?: (submitPrompt: () => void) => void
-  readonly registration?: Record<string, unknown>
-  readonly signal?: AbortSignal
-  readonly setRole?: (input: SetRoleInput) => Promise<SetRoleResult>
 }): Promise<{
   readonly submitPrompt: () => void
   readonly claim: LegionClaim
   readonly posted: Posted[]
-  readonly setRoles: SetRoleInput[]
-  readonly remembered: string[]
   readonly lines: string[]
   readonly stops: () => number
 }> {
@@ -1074,11 +540,9 @@ async function registeredPane(options: {
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
   const { posted, fetch } = daemonAnswering((path) =>
     path.endsWith("/claims/register")
-      ? Response.json(options.registration ?? registeredClaim)
+      ? Response.json(registeredClaim)
       : new Response(null, { status: 204 }),
   )
-  const setRoles: SetRoleInput[] = []
-  const remembered: string[] = []
   const lines: string[] = []
   let stops = 0
   let reportFirstTurn: (() => void) | undefined
@@ -1090,27 +554,7 @@ async function registeredPane(options: {
       pluginContract: PLUGIN_CONTRACT,
       fetch,
     }),
-    clientInstanceID: INSTANCE,
-    client: {
-      setRole: async (input): Promise<SetRoleResult> => {
-        setRoles.push(input)
-        if (options.setRole !== undefined) return await options.setRole(input)
-        return {
-          claimed: true,
-          interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
-          warnings: [],
-        }
-      },
-    },
-    session: {
-      ensureRegistered: async () => undefined,
-      rememberRole: async (role) => {
-        remembered.push(role)
-      },
-      whileClaiming: (_role, claim) => claim(),
-      onRoleRegained: () => undefined,
-    },
-    signal: options.signal ?? new AbortController().signal,
+    signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
       stops += 1
@@ -1123,87 +567,27 @@ async function registeredPane(options: {
   })
   options.beforeRegistration?.(submitPrompt)
   await claim.booted
-  return { submitPrompt, claim, posted, setRoles, remembered, lines, stops: () => stops }
+  return { submitPrompt, claim, posted, lines, stops: () => stops }
 }
 
-test("the name is taken at the turn the server signals, not at the boot, and two turns take it once", async () => {
+test("the claim of the role is due at the turn the server signals, not at the boot, and two turns make it due once", async () => {
   const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" } })
 
   expect(pane.posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
   ])
-  expect(pane.setRoles).toEqual([])
+  expect(pane.lines).toEqual([])
 
   pane.submitPrompt()
   pane.submitPrompt()
   await pane.claim.claimed
 
-  const token = String(registeredClaim["claimToken"])
-  expect(pane.setRoles).toEqual([
-    {
-      sessionID: SESSION,
-      role: token,
-      soft: true,
-      retryUnansweredConditionally: true,
-      retryState: { conditioned: false, legacy: false },
-      clientInstanceID: INSTANCE,
-      signal: expect.any(AbortSignal),
-    },
-  ])
-  expect(pane.remembered).toEqual([token])
   expect(pane.stops()).toBe(0)
-  expect(pane.lines).toEqual([])
+  expect(pane.lines).toEqual([leavesRole(registeredClaim)])
 })
 
-test("a registration that replaces a session has the claim name that session as its predecessor", async () => {
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    registration: { ...registeredClaim, replaces: "ses_replaced" },
-  })
-  pane.submitPrompt()
-  await pane.claim.claimed
-
-  expect(pane.setRoles).toEqual([
-    {
-      sessionID: SESSION,
-      role: String(registeredClaim["claimToken"]),
-      soft: true,
-      retryUnansweredConditionally: true,
-      retryState: { conditioned: false, legacy: false },
-      clientInstanceID: INSTANCE,
-      signal: expect.any(AbortSignal),
-      previousSessionID: "ses_replaced",
-    },
-  ])
-  expect(pane.stops()).toBe(0)
-})
-
-test("the server's stop cancels a role claim that is still on its way, and does not stop the pane again", async () => {
-  const stopping = new AbortController()
-  const asked = Promise.withResolvers<AbortSignal | undefined>()
-  const pane = await registeredPane({
-    env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
-    signal: stopping.signal,
-    setRole: async ({ signal }) => {
-      const cancelled = Promise.withResolvers<never>()
-      signal?.addEventListener("abort", () => cancelled.reject(signal.reason), { once: true })
-      asked.resolve(signal)
-      return await cancelled.promise
-    },
-  })
-  pane.submitPrompt()
-  const signal = await settled("the claim to reach the listener", asked.promise)
-  stopping.abort()
-  expect(signal?.aborted).toBe(true)
-  await settled("the claim to end", pane.claim.claimed)
-  expect(pane.setRoles).toHaveLength(1)
-  expect(pane.remembered).toEqual([])
-  expect(pane.lines).toEqual([])
-  expect(pane.stops()).toBe(0)
-})
-
-test("a prompt submitted before the boot registered its step takes no name, the next one does", async () => {
+test("a prompt submitted before the boot registered its step makes no claim due, the next one does", async () => {
   jest.useFakeTimers()
   const pane = await registeredPane({
     env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
@@ -1216,18 +600,18 @@ test("a prompt submitted before the boot registered its step takes no name, the 
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
   ])
-  expect(pane.setRoles).toEqual([])
+  expect(pane.lines).toEqual([])
 
   pane.submitPrompt()
   await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
+  expect(pane.lines).toEqual([leavesRole(registeredClaim)])
   expect(pane.stops()).toBe(0)
 })
 
-test("a pane that submits no prompt takes its name at the bound its environment sets", async () => {
+test("the claim of a pane that submits no prompt is due at the bound its environment sets", async () => {
   const pane = await registeredPane({ env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "5" } })
   await pane.claim.claimed
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
+  expect(pane.lines).toEqual([leavesRole(registeredClaim)])
   expect(pane.stops()).toBe(0)
 })
 
@@ -1238,8 +622,8 @@ test("a bound this pane's environment states badly is warned about on the pane's
   await pane.claim.claimed
   expect(pane.lines).toEqual([
     'warn: legion: LEGION_CLAIM_FIRST_TURN_BOUND_MS is not an integer of 0 or more; using 30000 {"value":"soon"}',
+    leavesRole(registeredClaim),
   ])
-  expect(pane.remembered).toEqual([String(registeredClaim["claimToken"])])
 })
 
 // If this test fails because it is brittle, delete it.

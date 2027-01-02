@@ -351,7 +351,10 @@ test.each([
     expect(shown).toEqual([expect.stringContaining("summary: next")])
     gone = false
     expect(await again).toMatch(/^handled/)
-    expect(shown).toHaveLength(1)
+    expect(shown).toEqual([
+      expect.stringContaining("summary: next"),
+      expect.stringContaining("This may be a repeat"),
+    ])
   },
 )
 

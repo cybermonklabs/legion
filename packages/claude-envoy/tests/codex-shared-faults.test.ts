@@ -4,10 +4,8 @@ import { once } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { dirname, join, resolve } from "node:path"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
   commandLine,
   killProcess,
@@ -15,11 +13,11 @@ import {
   processesWhere,
 } from "@legion/test-fixtures/process-end"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
-import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import * as wait from "@legion/test-fixtures/wait"
 import { z } from "zod"
 import {
@@ -44,10 +42,10 @@ import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-
 import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { waitFor } from "./channel-session-harness"
-import { runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
-import { FakeNatsServer } from "./fake-nats-server"
+import { runStops, type Stop, throwFirst } from "./cleanup-sequence"
+import type { NativeEvent } from "./codex-native-build"
 import { pastTheDeadline } from "./mcp-connect"
-import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+import { nativeEnvironment } from "./native-server"
 
 const root = temporaryDirectory("codex-shared-faults")
 const controlPrefix = "codex-control"
@@ -64,6 +62,11 @@ function standbysOf(bundle: string): Owned[] {
     return args.includes(bundle) && args.includes("--codex-standby")
   })
 }
+
+const eventsIn = (file: string): readonly NativeEvent[] =>
+  existsSync(file)
+    ? completeLines(readFileSync(file, "utf8")).map((line) => JSON.parse(line))
+    : []
 
 describe("a thread's record that cannot be read", () => {
   // If this test fails because it is brittle, delete it.
@@ -504,84 +507,12 @@ describe("a shared owner's standby startup failures", () => {
       transcript_path: "/rollout.jsonl",
     }
     await writeSharedCodexRecord(threadFile, record)
-    const hub = new FakeNatsServer({ host: loopbackHost() })
-    const registrations: string[] = []
-    const registrationInstances: string[] = []
-    const registry = new Map<
-      string,
-      { session_id: string; topics: string[]; client_instance_id?: string }
-    >()
-    const registryHistory: {
-      method: "POST" | "DELETE"
-      instance: string | null
-      registeredInstance: string | null
-    }[] = []
-    const deregistrations: {
-      session: string
-      instance: string | null
-      deleted: boolean
-      registeredInstance: string | null
-    }[] = []
-    const listener = Bun.serve({
-      port: 0,
-      hostname: loopbackHost(),
-      fetch: async (request) => {
-        const url = new URL(request.url)
-        if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
-          const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
-          const instance = url.searchParams.get("client_instance_id")?.trim() || null
-          const current = registry.get(session)
-          const deleted =
-            current !== undefined &&
-            (instance === null ||
-              !current.client_instance_id ||
-              current.client_instance_id === instance)
-          if (deleted) registry.delete(session)
-          const registeredInstance = registry.get(session)?.client_instance_id ?? null
-          deregistrations.push({ session, instance, deleted, registeredInstance })
-          if (session === thread)
-            registryHistory.push({ method: "DELETE", instance, registeredInstance })
-          return Response.json({ deleted })
-        }
-        if (request.method === "GET" && url.pathname.startsWith("/v1/interests/")) {
-          const session = decodeURIComponent(url.pathname.slice("/v1/interests/".length))
-          const current = registry.get(session)
-          return current === undefined
-            ? new Response(null, { status: 404 })
-            : Response.json({ ...current, machine_id: "test" })
-        }
-        if (request.method !== "POST" || url.pathname !== "/v1/interests/subscribe")
-          return new Response(null, { status: 404 })
-        const read = await readStandinBody(request)
-        if (read.refusal !== undefined) return read.refusal
-        const body = read.body as {
-          session_id: string
-          topics: string[]
-          client_instance_id?: string
-        }
-        registrations.push(body.session_id)
-        registry.set(body.session_id, body)
-        if (body.client_instance_id !== undefined)
-          registrationInstances.push(body.client_instance_id)
-        if (body.session_id === thread) {
-          const instance = body.client_instance_id ?? null
-          registryHistory.push({ method: "POST", instance, registeredInstance: instance })
-        }
-        return Response.json({
-          ...body,
-          machine_id: "test",
-          delivery: consumerDelivery(body.session_id),
-        })
-      },
-    })
-    const config = join(directory, "envoy.json")
-    writeFileSync(
-      config,
-      JSON.stringify({
-        dispatch: { enabled: false },
-        envoy: { enabled: true, token: fixtureSecret("standby"), url: listener.url.toString() },
-      }),
-    )
+    const events = join(directory, "native-events.jsonl")
+    const { env, stop } = await nativeEnvironment(directory, events)
+    const servers = (kind: NativeEvent["kind"]): readonly string[] =>
+      eventsIn(events).flatMap((event) =>
+        event.kind === kind && event.session === thread ? [event.process] : [],
+      )
     const modulePath = (name: string) =>
       JSON.stringify(resolve(import.meta.dir, `../src/codex/${name}.ts`))
     writeFileSync(
@@ -598,6 +529,7 @@ describe("a shared owner's standby startup failures", () => {
         import * as standbys from ${modulePath("codex-standby")}
         import { stopOnSignals } from ${modulePath("codex-process-reads")}
         import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
+        import { build } from ${JSON.stringify(resolve(import.meta.dir, "codex-native-build.ts"))}
         import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
 
         // The parent is the test runner rather than the stand-in app-server shell: its command
@@ -609,7 +541,7 @@ describe("a shared owner's standby startup failures", () => {
         // As bin/envoy-channel.ts does in both modes, before the server or the standby starts.
         stopOnSignals()
         if (process.argv[2] === "--codex-standby") {
-          await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
+          await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false, build)
         } else {
           let now = 0
           let mode = ${JSON.stringify(initialMode)}
@@ -735,7 +667,7 @@ describe("a shared owner's standby startup failures", () => {
             resume()
           })
           try {
-            await runCodexEnvoyServer()
+            await runCodexEnvoyServer(build)
           } finally {
             if (shuttingDown) {
               process.send({ attempts, published, warnings, stopped: true })
@@ -761,10 +693,7 @@ describe("a shared owner's standby startup failures", () => {
         TMPDIR: process.env["TMPDIR"] ?? directory,
         PLUGIN_DATA: stateDirectory,
         XDG_RUNTIME_DIR: directory,
-        ENVOY_CONFIG_FILE: config,
-        ENVOY_URL: listener.url.toString(),
-        ENVOY_NATS_URL: hub.url,
-        ...NO_TRANSPILER_CACHE,
+        ...env,
       },
       stdin: "pipe",
       stdout: "ignore",
@@ -796,8 +725,7 @@ describe("a shared owner's standby startup failures", () => {
             () => stderr,
           )
         }
-        listener.stop(true)
-        await wait.settled("the stand-in NATS hub to stop", hub.stop())
+        await wait.settled("the stand-in services to stop", stop())
         return
       } catch (error) {
         failures.push(error)
@@ -809,9 +737,8 @@ describe("a shared owner's standby startup failures", () => {
         for (const standby of standbysOf(bundle)) killProcess(standby)
       } catch (error) {
         failures.push(error)
-      } finally {
-        stopEach([() => hub.stopNow(), () => listener.stop(true)], failures)
       }
+      await stop().catch((error: unknown) => failures.push(error))
       throwFirst(failures)
     })
     const report = <T>(what: string, read: () => T | undefined) =>
@@ -830,18 +757,15 @@ describe("a shared owner's standby startup failures", () => {
       report(`the owner's poll snapshot #${count}`, () => snapshots[count - 1])
     const first = await snapshot(1)
     await waitFor(
-      async () => registrations.includes(thread),
+      async () => servers("opened").length > 0,
       "the live thread registered despite standby startup failure",
       () => stderr,
     )
     return {
       first,
-      registrations,
       thread,
-      registrationInstances,
-      registryHistory,
-      deregistrations,
-      registeredInstance: () => registry.get(thread)?.client_instance_id,
+      opened: () => servers("opened"),
+      closed: () => servers("closed"),
       stderr: () => stderr,
       endWithLoadedSibling: async () => {
         const sibling = "loaded-sibling"
@@ -891,7 +815,7 @@ describe("a shared owner's standby startup failures", () => {
       0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000, 243_000,
     ])
     expect(seen.warnings).toHaveLength(seen.attempts.length)
-    expect(run.registrations).toHaveLength(1)
+    expect(run.opened()).toHaveLength(1)
 
     seen = await run.tick(302_750, { mode: "recover" })
     expect(seen.attempts).toHaveLength(10)
@@ -951,7 +875,7 @@ describe("a shared owner's standby startup failures", () => {
     expect(seen.attempts).toHaveLength(6)
     expect(seen.warnings).toHaveLength(6)
     expect(seen.warnings.at(-1)).toContain("trying again in 32 s")
-    expect(run.registrations).toHaveLength(1)
+    expect(run.opened()).toHaveLength(1)
   }, 30_000)
 
   for (const inFlight of [false, true]) {
@@ -959,7 +883,6 @@ describe("a shared owner's standby startup failures", () => {
       useRowGuard(30_000)
       const run = await ownerFixture(`shutdown-backoff-${inFlight}`, "throw")
       expect(run.first.attempts).toEqual([0])
-      expect(run.registrations).toEqual([run.thread])
       await waitFor(
         () =>
           run.whoami().then(
@@ -967,20 +890,17 @@ describe("a shared owner's standby startup failures", () => {
             () => false,
           ),
         "the original loaded thread's runtime before shutdown",
-        () => JSON.stringify(run.registryHistory),
+        () => run.stderr(),
       )
-      const firstInstance = run.registeredInstance()
-      if (firstInstance === undefined) throw new Error("the original thread has no registration")
-      expect(firstInstance).toMatch(/^[0-9a-f]{32}$/)
+      const [first] = run.opened()
       const stopped = await run.shutdown(inFlight)
       expect(stopped.stopped).toBe(true)
       expect(stopped.attempts).toEqual([0, 250])
       await waitFor(
-        async () => run.registrations.length === 2,
+        async () => run.opened().length === 2,
         "the real shutdown successor to register the loaded thread",
         () => JSON.stringify(stopped),
       )
-      expect(run.registrations).toEqual([run.thread, run.thread])
       await waitFor(
         () =>
           run.whoami().then(
@@ -996,29 +916,19 @@ describe("a shared owner's standby startup failures", () => {
           run.whoami(),
         ),
       ).toMatchObject({ session_id: run.thread })
-      const successorInstance = run.registeredInstance()
-      if (successorInstance === undefined) throw new Error("the successor has no registration")
-      expect(successorInstance).toMatch(/^[0-9a-f]{32}$/)
-      expect(successorInstance).not.toBe(firstInstance)
-      expect(run.registrationInstances).toEqual([firstInstance, successorInstance])
-      expect(run.registryHistory.map(({ registeredInstance }) => registeredInstance)).not.toContain(
-        null,
-      )
-      for (const deletion of run.deregistrations) {
-        expect(deletion).toEqual({
-          session: run.thread,
-          instance: firstInstance,
-          deleted: false,
-          registeredInstance: successorInstance,
-        })
-      }
+      const [, successor] = run.opened()
+      expect(successor).not.toBe(first)
+      expect(run.closed()).toEqual([first])
       expect(
         await wait.settled(
           "the loaded thread's runtime's second answer to envoy_whoami on the shutdown successor",
           run.whoami(),
         ),
       ).toMatchObject({ session_id: run.thread })
-      expect(run.registeredInstance()).toBe(successorInstance)
+      expect({ opened: run.opened(), closed: run.closed() }).toEqual({
+        opened: [first, successor],
+        closed: [first],
+      })
     }, 30_000)
   }
 
@@ -1034,8 +944,6 @@ describe("a shared owner's standby startup failures", () => {
       "the original runtime before the unpublished successor attempt",
       () => run.stderr(),
     )
-    const firstInstance = run.registeredInstance()
-    if (firstInstance === undefined) throw new Error("the original thread has no registration")
     const failures: unknown[] = []
     const stopping = run.shutdown(false, "hold").catch((error: unknown) => {
       failures.push(error)
@@ -1050,16 +958,8 @@ describe("a shared owner's standby startup failures", () => {
     expect(stopped).toMatchObject({ stopped: true, attempts: [0, 250], published: false })
     expect(run.stderr()).toContain("Codex Envoy standby did not publish")
     expect(run.stderr()).toContain("shutdown startup deadline")
-    expect(run.registrations).toEqual([run.thread])
-    expect(run.registeredInstance()).toBeUndefined()
-    expect(run.deregistrations).toEqual([
-      {
-        session: run.thread,
-        instance: firstInstance,
-        deleted: true,
-        registeredInstance: null,
-      },
-    ])
+    expect(run.opened()).toHaveLength(1)
+    expect(run.closed()).toEqual(run.opened())
   }, 30_000)
 
   test("an ended thread deregisters before a loaded sibling's unpublished successor reaches its deadline", async () => {
@@ -1074,8 +974,6 @@ describe("a shared owner's standby startup failures", () => {
       "the original runtime before its end marker",
       () => run.stderr(),
     )
-    const firstInstance = run.registeredInstance()
-    if (firstInstance === undefined) throw new Error("the original thread has no registration")
     await run.endWithLoadedSibling()
     let settled = false
     const stopping = Promise.allSettled([
@@ -1086,18 +984,11 @@ describe("a shared owner's standby startup failures", () => {
     const failures: unknown[] = []
     try {
       await waitFor(
-        async () => settled || run.deregistrations.some(({ deleted }) => deleted),
+        async () => settled || run.closed().length > 0,
         "the ended thread to leave, or the shutdown held on its sibling's successor to settle",
-        () => JSON.stringify(run.registryHistory),
+        () => run.stderr(),
       )
-      expect(run.deregistrations).toEqual([
-        {
-          session: run.thread,
-          instance: firstInstance,
-          deleted: true,
-          registeredInstance: null,
-        },
-      ])
+      expect(run.closed()).toEqual(run.opened())
       expect(settled).toBe(false)
     } catch (error) {
       failures.push(error)
@@ -1116,7 +1007,7 @@ describe("a shared owner's standby startup failures", () => {
 })
 
 describe("a standby still waiting for ownership when Codex stops the app server", () => {
-  const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+  const nativeEntry = resolve(import.meta.dir, "codex-native-entry.ts")
   const stops: Stop[] = []
   afterEach(() => runStops(stops), 30_000)
 
@@ -1159,32 +1050,8 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       processStarted(process.pid) ?? null,
     )
     stops.push(() => unregisterServer(serversDirectory, owner))
-    const deregistrations: { session: string; instance: string | null }[] = []
-    const listener = Bun.serve({
-      port: 0,
-      hostname: loopbackHost(),
-      fetch: (request) => {
-        const url = new URL(request.url)
-        if (request.method !== "DELETE" || !url.pathname.startsWith("/v1/sessions/"))
-          return new Response(null, { status: 404 })
-        deregistrations.push({
-          session: decodeURIComponent(url.pathname.slice("/v1/sessions/".length)),
-          instance: url.searchParams.get("client_instance_id"),
-        })
-        return new Response(null, { status: 200 })
-      },
-    })
-    stops.push(async () => {
-      listener.stop(true)
-    })
-    const config = join(directory, "envoy.json")
-    writeFileSync(
-      config,
-      JSON.stringify({
-        dispatch: { enabled: false },
-        envoy: { enabled: true, token: fixtureSecret("standby"), url: listener.url.toString() },
-      }),
-    )
+    const { env, stop } = await nativeEnvironment(directory)
+    stops.push(stop)
     const waits = join(directory, "waits")
     writeFileSync(waits, "")
     const preload = join(directory, "looks.ts")
@@ -1246,7 +1113,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
         process.execPath,
         "--preload",
         preload,
-        channelEntry,
+        nativeEntry,
         "--codex-standby",
         String(app.pid),
         appServerStart,
@@ -1259,9 +1126,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
           TMPDIR: process.env["TMPDIR"] ?? directory,
           PLUGIN_DATA: stateDirectory,
           XDG_RUNTIME_DIR: directory,
-          ENVOY_CONFIG_FILE: config,
-          ENVOY_URL: listener.url.toString(),
-          ...NO_TRANSPILER_CACHE,
+          ...env,
         },
         stdin: "ignore",
         stdout: "ignore",
@@ -1280,7 +1145,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       for await (const chunk of standby.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
     const state = () =>
-      `deregistrations ${JSON.stringify(deregistrations)}; standby exit ${standby.exitCode}; stderr:\n${stderr}`
+      `registration kept ${existsSync(registration)}; standby exit ${standby.exitCode}; stderr:\n${stderr}`
 
     await waitFor(
       async () => loadedLooks >= 2 && (await hasStandbyServer(serversDirectory, owner)),
@@ -1290,12 +1155,9 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     return {
       app,
       appServerStart,
-      thread,
-      instance,
       registration,
       serversDirectory,
       owner,
-      deregistrations,
       standby,
       stderr: () => stderr,
       state,
@@ -1303,29 +1165,25 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     }
   }
 
-  test("deregisters the loaded thread an owner kept registered for it, then exits", async () => {
+  test("removes the registration record of the loaded thread that an owner kept for it, then exits", async () => {
     const {
       app,
-      thread,
-      instance,
       registration,
       serversDirectory,
       owner,
-      deregistrations,
       standby,
       state,
       waitsAfterTheExit,
     } = await standingBy("app-server-stops")
     expect(await currentOwner(serversDirectory)).toEqual(owner)
-    expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
     expect(standby.exitCode).toBeNull()
 
     app.kill("SIGKILL")
     await app.exited
     await waitFor(
-      async () => deregistrations.length > 0,
-      "the DELETE of the thread the stopped owner kept registered",
+      async () => !existsSync(registration),
+      "the record of the thread the stopped owner kept registered to go",
       state,
     )
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
@@ -1339,18 +1197,15 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       waits.reduce((sum, wait) => sum + Number(wait.split(" ")[1]), 0),
       waits.join(", "),
     ).toBeLessThan(10_000)
-    expect(deregistrations).toEqual([{ session: thread, instance }])
-    expect(existsSync(registration)).toBe(false)
   })
 
-  test("a standby that exits while the app server runs deletes no registration", async () => {
+  test("a standby that exits while the app server runs removes no registration record", async () => {
     const {
       app,
       appServerStart,
       registration,
       serversDirectory,
       owner,
-      deregistrations,
       standby,
       state,
     } = await standingBy("standby-stops-first")
@@ -1358,21 +1213,19 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     standby.kill("SIGTERM")
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
-    expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
     expect(app.exitCode).toBeNull()
     expect(processStarted(app.pid)).toBe(appServerStart)
     expect(await currentOwner(serversDirectory)).toEqual(owner)
   })
 
-  test("a standby that cannot read the app server's start deletes no registration", async () => {
-    const { app, appServerStart, registration, deregistrations, standby, stderr, state } =
+  test("a standby that cannot read the app server's start removes no registration record", async () => {
+    const { app, appServerStart, registration, standby, stderr, state } =
       await standingBy("app-server-start-unreadable")
 
     standby.send(app.pid)
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
-    expect(deregistrations).toEqual([])
     expect(existsSync(registration)).toBe(true)
     expect(app.exitCode).toBeNull()
     expect(processStarted(app.pid)).toBe(appServerStart)

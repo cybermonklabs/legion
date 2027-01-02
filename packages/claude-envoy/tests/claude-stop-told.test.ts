@@ -63,12 +63,11 @@ async function retryReachesOnce(
   machine: Machine,
   process: ClaudeProcess,
   post = false,
-  lines = 0,
 ): Promise<void> {
   const retry = personMail({ attempt: 2, post })
   machine.dispatch.stores(retry)
   expect(await process.settled(process.give(retry, 20))).toBe("handled")
-  expect(await machine.shown()).toBe(lines + 1)
+  expect(await machine.shown()).toBe(1)
 }
 
 async function told(process: ClaudeProcess, error: string, post = false): Promise<void> {
@@ -652,7 +651,7 @@ describe("a Stop of a message that an earlier process took, and whose row is mis
       back.startTurn()
       back.harness("writes its row")
       await staysAway(machine, back, raw, outcome, lines)
-      await retryReachesOnce(machine, back, false, lines)
+      await retryReachesOnce(machine, back)
       expect(back.dispatch.replies).toEqual(notices)
     },
   )
@@ -676,7 +675,6 @@ describe("a withdrawal that was saved and never told is told at the next start",
 
     const third = await restart(machine, back)
     expect(await third.settled(third.give(raw))).toBe("handled-before")
-    expect(third.dispatch.reads).toEqual([])
     expect(third.dispatch.replies).toEqual([])
   })
 

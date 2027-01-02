@@ -150,7 +150,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const name = roleName(role);
       const key = roleKey(name);
       const isClaimedAgain = soft !== true && native.claimUnderWay(name) !== undefined;
-      if (held.has(key) && !isClaimedAgain) return { claimed: true, warnings: [] };
+      if (held.has(key) && !isClaimedAgain) return { claimed: true };
       if (lost.delete(key) && soft === true)
         return { claimed: false, holder: (await giveUp(role)) ?? UNNAMED_HOLDER };
       const isAskedFor = waiting.has(key) && options.awaitsRole?.(name) === true;
@@ -169,7 +169,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
           else if (soft !== true) native.tellGrant(name);
           throw new RoleUnansweredError(role);
         }
-        if (isHeld) return { claimed: true, warnings: [] };
+        if (isHeld) return { claimed: true };
       } finally {
         if (waiting.get(key) === answer) waiting.delete(key);
       }

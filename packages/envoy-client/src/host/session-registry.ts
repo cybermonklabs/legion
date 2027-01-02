@@ -3,11 +3,7 @@ import type { Interest, RoleInfo, SetRoleInput } from "../transport";
 export type RegistrationAnswer = Interest & { readonly subagentDirect?: true };
 
 export type RoleClaimAnswer =
-  | {
-      readonly claimed: true;
-      readonly interest?: Interest;
-      readonly warnings: readonly string[];
-    }
+  | { readonly claimed: true }
   | { readonly claimed: false; readonly holder: string };
 
 export interface UnsubscribeInput {

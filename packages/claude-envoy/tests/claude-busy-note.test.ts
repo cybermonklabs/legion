@@ -1,12 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
-import type { RecordView } from "@legion/envoy-client/host/records"
-import { CLAUDE_STOP_NOT_KNOWN } from "@legion/pi-shared/stop-told"
+import { projectRecords, type RecordView } from "@legion/envoy-client/host/records"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -25,24 +23,19 @@ import {
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
-import {
-  type ClaudeRecordRuntime,
-  createClaudeRecordDelivery,
-  createClaudeRecordRuntime,
-} from "../src/claude-record-delivery"
-import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-takeover"
+import { claudeMailHarness } from "../src/claude-mail-harness"
+import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
-import { createClaudeStop } from "../src/claude-stop"
-import { terminalNotifier } from "../src/envoy-channel-server"
+import { startChannelSession, terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, ModRequestLateError, ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { openDelivery, settled } from "./channel-session-harness"
+import { userTurnStateFile } from "../src/user-turn-state"
+import { sessionOptions, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
+import { StandInEnvoy } from "./stand-in-envoy"
 import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 import { wholeLines } from "./whole-lines"
 
@@ -65,13 +58,13 @@ const STORED: Readonly<Record<string, StoredVersion>> = {
   [MOD_TURN_PROMPT_CLAUDE_VERSION]: "2.1.358",
 }
 
-const runtimes = new Set<ClaudeRecordRuntime>()
+const processes = new Set<{ readonly leaves: () => Promise<void> }>()
 const requests = new Set<ReturnType<typeof setInterval>>()
 afterEach(async () => {
   for (const timer of requests) clearInterval(timer)
   requests.clear()
-  await Promise.all(Array.from(runtimes, (runtime) => runtime.close()))
-  runtimes.clear()
+  await Promise.all(Array.from(processes, ({ leaves }) => leaves()))
+  processes.clear()
 })
 
 interface StoredRow {
@@ -137,11 +130,21 @@ interface ProcessOptions {
   readonly showMs?: number
   readonly holdsRequests?: true
   readonly isIdle?: true
-  readonly isOutsideTmux?: true
   readonly lateRowMs?: number
   readonly link?: Pick<ModLink, "connected" | "request">
-  readonly now?: () => number
-  readonly opened?: RecordView
+}
+
+function untilEnded(records: ClaudeHostRecords, isEnded: () => boolean): ClaudeHostRecords {
+  return new Proxy(records, {
+    get(target, name) {
+      const call: unknown = Reflect.get(target, name)
+      if (typeof call !== "function" || name === "close") return call
+      return (...args: readonly unknown[]) =>
+        isEnded()
+          ? Promise.resolve({ kind: "unavailable", reason: "the process has ended" })
+          : Reflect.apply(call, target, args)
+    },
+  })
 }
 
 const never = (): Promise<never> => new Promise(() => undefined)
@@ -149,20 +152,13 @@ const never = (): Promise<never> => new Promise(() => undefined)
 const REPLACED = "The plugin wrote this line in place of a message."
 
 function busyProcess(at: Conversation, options: ProcessOptions = {}) {
-  const records = createClaudeHostRecords({
+  let isEnded = false
+  const stored = createClaudeHostRecords({
     binding,
     configDir: at.configDir,
     transcriptPath: at.transcriptPath,
   })
-  const runtime = createClaudeRecordRuntime({
-    binding,
-    records: { ...records, ...options.records?.(records) },
-    storeRetryMs: 1,
-    rowPollMs: 5,
-    ...(options.now === undefined ? {} : { now: options.now }),
-    ...(options.opened === undefined ? {} : { opened: options.opened }),
-  })
-  runtimes.add(runtime)
+  const records = untilEnded({ ...stored, ...options.records?.(stored) }, () => isEnded)
   const claudeVersion = options.claudeVersion ?? MOD_MIN_CLAUDE_VERSION
   let appends = 0
   const prompts: WaitingPrompt[] = []
@@ -322,77 +318,77 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     request()
     if (options.holdsRequests !== true) requests.add(setInterval(request, 10))
   }
-  const told: DeliveryReplyArgs[] = []
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    records: runtime,
-    sessionId: () => sessionId,
-    state: userTurnState(join(at.configDir, "unused"), { handled: [], commands: [], rows: [] }),
-    session,
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async (message_id: string) => {
-          const body = bodies.get(message_id) ?? ""
-          if (at.accepted.has(message_id)) {
-            throw new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "accepted before")
-          }
-          at.accepted.set(message_id, body)
-          return { message_id, body, delivery: "steer" }
-        },
-        getMessageThread: async (id: string) => ({
-          message: {
-            id,
-            body: at.accepted.get(id) ?? "",
-            deliveries: at.accepted.has(id)
-              ? [{ attempt: 1, session_id: sessionId, state: "sent", accepted_at: ACCEPTED_AT }]
-              : [],
-          },
-        }),
-      }) as unknown as DispatchClient,
-    reply: async (_target, result) => {
-      told.push(result)
-    },
-    taken: async () => {
-      throw new Error("recorded turns must not write legacy takes")
-    },
-    refreshSettings: () => undefined,
-    effortPicked: () => undefined,
-    warn: () => undefined,
-    lateRowMs: options.lateRowMs ?? 50,
-  })
-  const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
-    runtime: () => runtime,
-    notifier: terminalNotifier(session),
-    router: () => router,
-    reply: async (_target, result) => {
-      told.push(result)
-    },
-    ...(options.isOutsideTmux === true
-      ? {}
-      : {
-          unreadPersonMessages: async (timeoutMs: number) =>
-            (await session.stopState(timeoutMs)).unread,
-        }),
-    stderr: () => undefined,
-  })
   const bodies = new Map<string, string>()
-  const tracked = (what: string, work: Promise<unknown>) => {
-    const state = { done: false, failed: false }
-    const ended = work.then(
-      () => {
-        state.done = true
+  const dispatch = async () =>
+    ({
+      acceptMessageDelivery: async (message_id: string) => {
+        const body = bodies.get(message_id) ?? ""
+        if (at.accepted.has(message_id)) {
+          throw new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "accepted before")
+        }
+        at.accepted.set(message_id, body)
+        return { message_id, body, delivery: "steer" }
       },
-      () => {
-        state.failed = true
+      getMessageThread: async (id: string) => ({
+        message: {
+          id,
+          body: at.accepted.get(id) ?? "",
+          deliveries: at.accepted.has(id)
+            ? [{ attempt: 1, session_id: sessionId, state: "sent", accepted_at: ACCEPTED_AT }]
+            : [],
+        },
+      }),
+    }) as unknown as DispatchClient
+  const envoy = new StandInEnvoy()
+  const opening = startChannelSession(
+    sessionOptions(new SessionIdentity(sessionId, "/tmp"), at.configDir, {
+      native: envoy.options(claudeMailHarness(session)),
+      notifier: terminalNotifier(session),
+      dispatch,
+      router: (reply, runtime) =>
+        createUserTurnRouter({
+          records: runtime,
+          session,
+          dispatch,
+          reply,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+          lateRowMs: options.lateRowMs ?? 50,
+        }),
+      hostRecords: {
+        file: () => at.transcriptPath,
+        async open() {
+          const saved = await stored.read(binding)
+          const view = saved.kind === "absent" ? projectRecords(binding, []) : saved
+          return view.kind === "found"
+            ? { kind: "found", value: { records, view: view.value } }
+            : view
+        },
       },
-    )
-    return {
-      state,
-      get settled(): Promise<void> {
-        return waitSettled(what, ended)
-      },
-    }
+    }),
+  )
+  const opened = opening.then(() =>
+    until("the path to Envoy to open", () => envoy.libraries.length > 0),
+  )
+  const process = {
+    async leaves() {
+      isEnded = false
+      await (await opening).shutdown()
+    },
+  }
+  processes.add(process)
+  let given = 0
+  const give = async (raw: string): Promise<void> => {
+    await opened
+    const word = await envoy.library.give(`m-${++given}`, raw)
+    if (word !== "handled" && word !== "handled-before") throw new Error(`Envoy heard ${word}`)
+  }
+  const view = async (): Promise<RecordView> => {
+    const saved = await stored.read(binding)
+    const read = saved.kind === "absent" ? projectRecords(binding, []) : saved
+    if (read.kind !== "found") throw new Error(JSON.stringify(read))
+    return read.value
   }
   return {
     asked,
@@ -406,113 +402,60 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     reachLimit() {
       for (const reach of limits) void reach()
     },
-    told,
-    delivery,
     session,
     writer,
-    runtime,
+    view,
     send(
       messageId: string,
       words = WORDS,
       sent: Partial<Parameters<typeof personSendFrame>[0]> = {},
     ) {
       bodies.set(messageId, words)
-      const raw = personSendFrame({
-        session: sessionId,
-        eventId: `event-${messageId}`,
-        messageId,
-        body: words,
-        ...sent,
-      })
-      const what = `message ${messageId} to end`
-      return tracked(what, delivery.enqueue({ subject, raw }, openDelivery))
-    },
-    gap: () =>
-      tracked(
-        "the gap's notice to be recorded",
-        recordClaudeGap(
-          runtime,
-          terminalNotifier(session),
-          { kind: "retention_gap", message: "older messages may be missing" },
-          "gap",
-          () => undefined,
-        ),
-      ),
-    gaps: async () => [...(await runtime.read()).gaps.keys()],
-    async card(words: string, eventId = "card") {
-      await delivery.enqueue(
-        {
-          subject,
-          raw: JSON.stringify({
-            source: "agent",
-            source_session: "sender",
-            event_id: eventId,
-            topic: subject,
-            payload_summary: words,
-          }),
+      const state = { done: false, failed: false }
+      const ended = give(
+        personSendFrame({
+          session: sessionId,
+          eventId: `event-${messageId}`,
+          messageId,
+          body: words,
+          ...sent,
+        }),
+      ).then(
+        () => {
+          state.done = true
         },
-        openDelivery,
+        () => {
+          state.failed = true
+        },
       )
-    },
-    request,
-    owed: async () => (await runtime.read()).owed.map(({ identity }) => identity.eventId),
-    outcomes: async () => (await runtime.read()).completions.map(({ outcome }) => outcome.kind),
-    async named(messageId: string): Promise<string | undefined> {
-      return [...(await runtime.read()).personAttributions.values()].find(
-        ({ id }) => id === messageId,
-      )?.uuid
-    },
-    async stop() {
-      session.observe({
-        kind: "hello",
-        sessionId,
-        claudeVersion: "2.1.311",
-        interactive: true,
-      })
-      session.observe({ kind: "turn-start", turnId: TURN })
-      const stopping = createClaudeStop({
-        inboxSocket: undefined,
-        stopSocket: undefined,
-        tmux: {
-          mod: session,
-          pane: {
-            verify: async () => undefined,
-            async key(_, { ready, current, beforeWrite }) {
-              if (!(await ready()) || !current()) return false
-              beforeWrite()
-              for (const prompt of prompts) prompt.drop()
-              void writer.turnEnded(TURN, "aborted").then((stop) =>
-                session.observe({
-                  kind: "turn-complete",
-                  turnId: TURN,
-                  stopReason: "aborted",
-                  ...(stop === undefined ? {} : { stop }),
-                }),
-              )
-              return true
-            },
-          },
+      return {
+        state,
+        get settled(): Promise<void> {
+          return waitSettled(`message ${messageId} to end`, ended)
         },
-        sessionId: () => sessionId,
-        markWaiting: delivery.markWaitingPersonMessages,
-        log: () => undefined,
-      })
-      session.refreshStopState()
-      await turn()
-      const outcome = await stopping.stopTurn(TURN)
-      if (outcome.outcome !== "stopped") throw new Error(JSON.stringify(outcome))
-      const { withdrawn } = outcome
-      return { withdrawn, named: await delivery.savedWithdrawals(withdrawn) }
+      }
     },
-    end: () => runtime.close(),
+    card: (words: string, eventId = "card"): Promise<void> =>
+      give(
+        JSON.stringify({
+          source: "agent",
+          source_session: "sender",
+          event_id: eventId,
+          topic: subject,
+          payload_summary: words,
+        }),
+      ),
+    request,
+    outcomes: async () => (await view()).completions.map(({ outcome }) => outcome.kind),
+    async named(messageId: string): Promise<string | undefined> {
+      return [...(await view()).personAttributions.values()].find(({ id }) => id === messageId)
+        ?.uuid
+    },
+    async end(): Promise<void> {
+      await opened
+      isEnded = true
+    },
   }
-}
-
-async function restarted(at: Conversation, options: ProcessOptions = {}) {
-  const { configDir, transcriptPath } = at
-  const left = await createClaudeHostRecords({ binding, configDir, transcriptPath }).read(binding)
-  if (left.kind !== "found") throw new Error("the ended process left no records")
-  return busyProcess(at, { ...options, opened: left.value })
 }
 
 const saysRepeat = ({ text }: Pick<StoredRow, "text">): boolean => text.includes(MAY_BE_A_REPEAT)
@@ -578,14 +521,14 @@ test.each([
     expect(await at.showing(WORDS)).toHaveLength(written)
     await first.end()
 
-    const second = await restarted(at)
+    const second = busyProcess(at)
     const again = second.send(FIRST)
     await until("the message to be done after the restart", () => again.state.done)
     expect((await at.showing(WORDS)).map(saysRepeat)).toEqual([isRepeat])
     expect(await second.outcomes()).toEqual(["conversation"])
     await second.end()
 
-    const third = await restarted(at)
+    const third = busyProcess(at)
     await third.send(FIRST).settled
     expect(await at.showing(WORDS)).toHaveLength(1)
   },
@@ -634,150 +577,6 @@ test("a message that was never written does not take the row of a later equal on
   expect(rows).toHaveLength(2)
   expect(await third.named(SECOND)).toBe(rows[0]?.uuid)
   expect(await third.outcomes()).toEqual(["conversation", "conversation"])
-})
-
-test("a Stop before the write takes the message back, also after a restart", async () => {
-  const at = await conversation()
-  const saved = Promise.withResolvers<void>()
-  const first = busyProcess(at, {
-    attribute: (host) => async (row) => {
-      await host(row)
-      saved.resolve()
-      return await never()
-    },
-  })
-  const sent = first.send(FIRST)
-  await saved.promise
-  expect(await first.stop()).toEqual({ withdrawn: [FIRST], named: [FIRST] })
-  await sent.settled
-  expect(sent.state.done).toBe(true)
-  expect(first.told).toEqual([])
-  expect(await first.outcomes()).toEqual(["withdrawn"])
-  await first.end()
-
-  const second = busyProcess(at)
-  await second.send(FIRST).settled
-  expect(await at.showing(WORDS)).toHaveLength(0)
-})
-
-test("a Stop while the store cannot save the message never writes it, and its person hears that the outcome is not known", async () => {
-  const at = await conversation()
-  let down = false
-  const running = busyProcess(at, {
-    attribute: (host) => (row) => {
-      down = true
-      return host(row)
-    },
-    records: (records) => ({
-      append: async (address, batch) =>
-        down ? { kind: "unavailable", reason: "down" } : await records.append(address, batch),
-      recordPersonAttempt: async (identity, words) =>
-        down
-          ? { kind: "unavailable", reason: "down" }
-          : await records.recordPersonAttempt(identity, words),
-    }),
-  })
-  const sent = running.send(FIRST)
-  await until("the save before the write to be asked", () => running.asked.length > 0)
-  expect(await running.stop()).toEqual({ withdrawn: [FIRST], named: [] })
-  await until("the person to be told", () => running.told.length > 0)
-  expect(running.told).toEqual([{ error: expect.stringContaining("not known") }])
-  expect(sent.state.done).toBe(false)
-  down = false
-  await sent.settled
-  expect(sent.state.done).toBe(true)
-  expect((await running.outcomes()).at(-1)).toBe("stop-not-known")
-  expect(await at.showing(WORDS)).toHaveLength(0)
-  expect(running.appends()).toBe(0)
-})
-
-test("a Stop after the write names the message, and its one row stays handled", async () => {
-  const at = await conversation()
-  const saving = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const running = busyProcess(at, {
-    attribute: (host) => async (row) => {
-      if (row.phase === "after-write") {
-        saving.resolve()
-        await release.promise
-      }
-      return await host(row)
-    },
-  })
-  const sent = running.send(FIRST)
-  await saving.promise
-  const stopping = running.stop()
-  await until("the withdrawal note", () => running.appends() === 2)
-  release.resolve()
-  expect((await stopping).withdrawn).toEqual([FIRST])
-  await sent.settled
-  expect(sent.state.done).toBe(true)
-  expect((await running.outcomes()).at(-1)).toBe("stop-not-known")
-  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
-  await running.end()
-
-  const second = busyProcess(at)
-  await second.send(FIRST).settled
-  expect(second.appends()).toBe(0)
-})
-
-test("a Stop on a message that is written and not on disk yet tells its person that the outcome is not known", async () => {
-  const at = await conversation()
-  let isOnDisk = false
-  const absent = { kind: "absent" } as const
-  const running = busyProcess(at, {
-    holdsRequests: true,
-    records: ({ findNamedRow, findRow }) => ({
-      findNamedRow: async (...row) => (isOnDisk ? await findNamedRow(...row) : absent),
-      findRow: async (...row) => (isOnDisk ? await findRow(...row) : absent),
-    }),
-  })
-  const sent = running.send(FIRST)
-  await until("the UUID of the message's row to be saved", async () => {
-    const [row] = await at.showing(WORDS)
-    return row !== undefined && (await running.named(FIRST)) === row.uuid
-  })
-  await settled()
-  expect((await running.stop()).withdrawn).toEqual([FIRST])
-  await sent.settled
-  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
-  expect(await running.outcomes()).toEqual(["stop-not-known"])
-  isOnDisk = true
-  await running.end()
-
-  const second = busyProcess(at)
-  await second.send(FIRST).settled
-  expect(second.appends()).toBe(0)
-})
-
-test("a Stop whose note fails while the row's UUID is still being saved tells the person that the outcome is not known", async () => {
-  const at = await conversation()
-  const saving = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  let isSaved = false
-  const running = busyProcess(at, {
-    holdsRequests: true,
-    append: async (store) => {
-      if (running.appends() > 1) throw new Error("the note is not written")
-      return await store()
-    },
-    records: (records) => ({
-      findRow: async (...row) => (isSaved ? await records.findRow(...row) : { kind: "absent" }),
-      recordPersonAttribution: async (...row) => {
-        saving.resolve()
-        await release.promise
-        const answer = await records.recordPersonAttribution(...row)
-        isSaved = true
-        return answer
-      },
-    }),
-  })
-  running.send(FIRST)
-  await saving.promise
-  await expect(running.stop()).rejects.toThrow("did not append the withdrawal note")
-  release.resolve()
-  await until("the person to be told", () => running.told.length > 0)
-  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
 })
 
 test.each(["before-write", "after-write"] as const)(
@@ -920,7 +719,7 @@ test("a card to a busy terminal is saved as handed over before its write, and is
   const handedOver: (string | undefined)[] = []
   const running = busyProcess(at, {
     async append(store) {
-      const { handOvers } = await running.runtime.read()
+      const { handOvers } = await running.view()
       handedOver.push(...handOvers.map(({ eventId }) => eventId))
       return await store()
     },
@@ -945,14 +744,14 @@ test.each([
     await waitSettled("the process to reach its end", cut.reached)
     await first.end()
 
-    const second = await restarted(at)
+    const second = busyProcess(at)
     await waitSettled("the card to end", second.card("the migration is approved"))
     await waitSettled("the card to end", second.card("the release is out", "later"))
     expect((await at.showing("the migration is approved")).map(saysRepeat)).toEqual([isRepeat])
     expect((await at.showing("the release is out")).map(saysRepeat)).toEqual([false])
     await second.end()
 
-    const third = await restarted(at)
+    const third = busyProcess(at)
     await waitSettled("the card to end", third.card("the migration is approved"))
     expect(third.appends()).toBe(0)
   },
@@ -1025,49 +824,6 @@ test.each([
     expect(running.read).toEqual([...running.known])
     expect(await running.outcomes()).toEqual(["conversation"])
     expect(await at.showing(words)).toHaveLength(1)
-  },
-)
-
-test.each([
-  ["a person's message that shows as a card stays away", WORDS, 1],
-  ["an agent's card comes again", CARD_WORDS, 2],
-] as const)("after a Stop of the turn that it started, %s", async (_, words, rows) => {
-  const at = await conversation()
-  const running = busyProcess(at, IDLE)
-  if (words === WORDS) {
-    const identity = personIdentity(binding, FIRST, 1, "steer")
-    const tried = { identity, acceptedAt: running.runtime.now() }
-    await running.runtime.append([running.runtime.record("acceptance-attempt", tried)])
-    running.send(FIRST)
-  } else void running.card(words).catch(() => undefined)
-  await until("the prompt's row", () => running.known.length === 1)
-  const [started = ""] = running.known
-  running.writer.turnStarted(TURN)
-  at.takeBack(started)
-  await running.stop()
-  await running.writer.promptEnters()
-  const shown = (await at.showing(words)).map(({ text }) => text.includes("\n  mark: "))
-  expect(shown).toEqual(Array.from({ length: rows }, () => true))
-})
-
-test.each(["stands", "is gone"] as const)(
-  "a Stop just after a step began calls the outcome of its message not known where its line %s, and the message stays away",
-  async (line) => {
-    const at = await conversation()
-    const running = busyProcess(at, IDLE)
-    const sent = running.send(FIRST)
-    await until("the prompt's row", () => running.known.length === 1)
-    const [started = ""] = running.known
-    running.writer.turnStarted(TURN)
-    running.writer.stepBegins()
-    if (line === "is gone") at.takeBack(started)
-    expect(await running.stop()).toEqual({ withdrawn: [], named: [] })
-    await sent.settled
-    expect(running.read).toEqual([])
-    expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
-    expect(await running.outcomes()).toEqual(["stop-not-known"])
-    await running.writer.promptEnters()
-    expect(await at.showing(WORDS)).toHaveLength(1)
   },
 )
 
@@ -1157,40 +913,6 @@ test("a card that is written again under the next prompt stays open until the mo
   expect(await running.outcomes()).toEqual(["conversation"])
 })
 
-test("a Stop after a request without an answer calls the outcome of a message that came during its turn not known", async () => {
-  const running = busyProcess(await conversation(), IDLE)
-  running.writer.turnStarted(TURN)
-  const sent = running.send(FIRST)
-  await until("the message to wait for the turn", () => running.prompts.length === 1)
-  await running.prompts[0]?.enter()
-  running.writer.stepBegins()()
-  expect(await running.stop()).toEqual({ withdrawn: [], named: [] })
-  await sent.settled
-  expect(running.read).toEqual([])
-  expect(running.told).toEqual([{ error: CLAUDE_STOP_NOT_KNOWN }])
-  expect(await running.outcomes()).toEqual(["stop-not-known"])
-  await running.writer.promptEnters()
-  expect(running.appends()).toBe(0)
-})
-
-test("a gap's notice that waits at an Escape is recorded only once a request carries it", async () => {
-  const at = await conversation()
-  const running = busyProcess(at, { holdsRequests: true })
-  const gap = running.gap()
-  await until("the notice's row", () => running.known.length === 1)
-  running.writer.responded("answer")
-  await running.writer.turnEnded(TURN, "aborted")
-  expect(running.read).toEqual([])
-  expect(await running.gaps()).toEqual([])
-
-  running.writer.turnStarted("next")
-  running.request()
-  await gap.settled
-  expect(gap.state.done).toBe(true)
-  expect(await running.gaps()).toEqual(["gap"])
-  expect(running.appends()).toBe(1)
-})
-
 test.each([
   "<bash-input>ls</bash-input> is what I typed",
   "<local-command-stdout>no output</local-command-stdout> is what I saw",
@@ -1272,7 +994,7 @@ test("a retry in the other mode that shows as a card while the first send waits 
   const at = await conversation()
   const running = busyProcess(at, ENTERS)
   const completed = async () =>
-    (await running.runtime.read()).completions.map(({ identity }) => identity.person?.attempt)
+    (await running.view()).completions.map(({ identity }) => identity.person?.attempt)
   const first = running.send(FIRST, WORDS, { mode: "aside" })
   await until("the message to wait for the turn", () => running.prompts.length === 1)
   const retry = running.send(FIRST, WORDS, { eventId: "retry", attempt: 2, mode: "steer" })
@@ -1302,7 +1024,7 @@ test("a process that ends while the message waits shows it once after the restar
   await first.end()
   expect(await at.showing(WORDS)).toEqual([])
 
-  const second = await restarted(at, ENTERS)
+  const second = busyProcess(at, ENTERS)
   const again = second.send(FIRST)
   await until("the message to wait again", () => second.prompts.length === 1)
   expect(second.prompts[0]?.text).toBe(WORDS)
@@ -1313,7 +1035,7 @@ test("a process that ends while the message waits shows it once after the restar
   expect(await second.outcomes()).toEqual(["conversation"])
   await second.end()
 
-  const third = await restarted(at, ENTERS)
+  const third = busyProcess(at, ENTERS)
   await third.send(FIRST).settled
   expect(third.prompts).toEqual([])
   expect(await at.showing(WORDS)).toHaveLength(1)
@@ -1361,7 +1083,7 @@ test("a process that ends once the UUID is saved, but not the row, still shows t
   await cut.promise
   await first.end()
 
-  const second = await restarted(at, ENTERS)
+  const second = busyProcess(at, ENTERS)
   const again = second.send(FIRST)
   await until("the message to wait again", () => second.prompts.length === 1)
   expect(second.prompts[0]?.text).toBe(`${WORDS}\n${MAY_BE_A_REPEAT}`)
@@ -1373,27 +1095,9 @@ test("a process that ends once the UUID is saved, but not the row, still shows t
   expect(await second.outcomes()).toEqual(["conversation"])
   await second.end()
 
-  const third = await restarted(at, ENTERS)
+  const third = busyProcess(at, ENTERS)
   await third.send(FIRST).settled
   expect(third.prompts).toEqual([])
-})
-
-test("a Stop takes back a message that waits for the turn, also after a restart", async () => {
-  const at = await conversation()
-  const first = busyProcess(at, ENTERS)
-  const sent = first.send(FIRST)
-  await until("the message to wait for the turn", () => first.prompts.length === 1)
-  expect(await first.stop()).toEqual({ withdrawn: [FIRST], named: [FIRST] })
-  await sent.settled
-  expect(sent.state.done).toBe(true)
-  expect(first.told).toEqual([])
-  expect(await first.outcomes()).toEqual(["withdrawn"])
-  await first.end()
-
-  const second = busyProcess(at, ENTERS)
-  await second.send(FIRST).settled
-  expect(second.prompts).toEqual([])
-  expect(await at.showing(WORDS)).toEqual([])
 })
 
 test("a waiting message that an Escape drops becomes one row that names the user, and is handled by that row", async () => {
@@ -1441,7 +1145,7 @@ const RECONNECT_MS = 1_000
 const A_MINUTE_MS = 60_000
 const A_LONG_WAIT_MS = 90_000
 
-async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}) {
+async function overARestart() {
   const { clock, passes } = heldClock()
   const at = await conversation()
   const waiting: { readonly args: PromptSubmitArgs; readonly answer: (text: string) => void }[] = []
@@ -1467,7 +1171,6 @@ async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}
   let link = mod.server
   const options: ProcessOptions = {
     ...ENTERS,
-    ...terminal,
     holdsRequests: true,
     link: {
       connected: () => link.connected(),
@@ -1519,7 +1222,7 @@ async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}
       await link.close()
     },
     async starts(): Promise<void> {
-      server = await restarted(at, options)
+      server = busyProcess(at, options)
       link = await mod.startServer()
       await untilItComes(passes, () => link.connected())
     },
@@ -1594,13 +1297,12 @@ test("a message that Envoy sends again over a minute later, while the plugin sti
 })
 
 test.each([
-  ["once its turn has ended", {}],
-  ["while its turn still runs", {}],
-  ["while its turn still runs, outside tmux", { isOutsideTmux: true }],
+  "once its turn has ended",
+  "while its turn still runs",
 ] as const)(
   "a message whose line came while the plugin's server was away for over a minute, and that is sent again %s, is in the next request once",
-  async (when, terminal) => {
-    const host = await overARestart(terminal)
+  async (when) => {
+    const host = await overARestart()
     const { at, mod } = host
     await host.stops()
     let hasLine = false
@@ -1645,7 +1347,7 @@ test("a message that waited for over a minute, and whose line waits for its save
 
   const again = host.server().send(FIRST)
   await until("the mod's answer to the message that comes again", () => host.taken() === 2)
-  expect((await host.server().runtime.read()).handOvers).toEqual([])
+  expect((await host.server().view()).handOvers).toEqual([])
 
   save.goesOn()
   await line
@@ -1859,93 +1561,3 @@ test.each([
     })
   },
 )
-
-const CARDS = Array.from({ length: 10 }, (_, index) => `peer-card-${index}`)
-
-async function sendCards(running: ReturnType<typeof busyProcess>, cards = CARDS) {
-  const answered = new Set<string>()
-  for (const [index, card] of cards.entries()) {
-    void running.card(`words of ${card}`, card).then(
-      () => answered.add(card),
-      () => undefined,
-    )
-    await until(`the line of ${card}`, () => running.appends() === index + 1)
-  }
-  return answered
-}
-
-test("ten cards during one tool call: the frames of the two oldest are answered once their text is saved, and none is handled before a request", async () => {
-  const at = await conversation()
-  const running = busyProcess(at, { holdsRequests: true })
-  const answered = await sendCards(running)
-  await until("two answers", () => answered.size === 2)
-  expect([...answered]).toEqual(CARDS.slice(0, 2))
-  expect(await running.owed()).toEqual(CARDS.slice(0, 2))
-  expect(await running.outcomes()).toEqual([])
-
-  running.request()
-  await until("all ten answers", () => answered.size === CARDS.length)
-  await until("all ten records", async () => (await running.outcomes()).length === CARDS.length)
-  expect(await running.owed()).toEqual([])
-  expect(running.appends()).toBe(CARDS.length)
-})
-
-test("a saved card whose line a kill took away shows once at the next start, before newer mail", async () => {
-  const at = await conversation()
-  const killed = busyProcess(at, { holdsRequests: true, append: () => Promise.resolve("no-line") })
-  await until("two saved cards", async () => {
-    if (killed.appends() === 0) await sendCards(killed)
-    return (await killed.owed()).length === 2
-  })
-  await killed.end()
-  expect(await at.showing("words of peer-card")).toEqual([])
-
-  const next = await restarted(at)
-  await next.delivery.showOwed()
-  await waitSettled("the card to end", next.card("words of newer mail", "newer"))
-  await until("both saved cards", async () => (await next.owed()).length === 0)
-  const rows = await at.showing("words of")
-  expect(rows.map((row) => [/words of (.*)/.exec(row.text)?.[1], saysRepeat(row)])).toEqual([
-    ["peer-card-0", true],
-    ["peer-card-1", true],
-    ["newer mail", false],
-  ])
-  await next.end()
-
-  const last = await restarted(at)
-  await last.delivery.showOwed()
-  expect(await last.owed()).toEqual([])
-  expect(last.appends()).toBe(0)
-})
-
-test("a saved card that comes again joins the one that waits", async () => {
-  const at = await conversation()
-  const running = busyProcess(at, { holdsRequests: true })
-  const answered = await sendCards(running)
-  await until("two answers", () => answered.size === 2)
-  const again = running.card("words of peer-card-0", "peer-card-0")
-  running.request()
-  await waitSettled("the card that comes again to end", again)
-  expect(running.appends()).toBe(CARDS.length)
-  expect(await at.showing("words of peer-card-0")).toHaveLength(1)
-})
-
-test("a store that cannot save an open card leaves its frame unanswered", async () => {
-  const at = await conversation()
-  let fails = true
-  const running = busyProcess(at, {
-    holdsRequests: true,
-    records: (records) => ({
-      append: (address, batch) =>
-        fails && batch.some(({ kind }) => kind === "owed")
-          ? Promise.resolve({ kind: "unavailable", reason: "no space left" })
-          : records.append(address, batch),
-    }),
-  })
-  const answered = await sendCards(running, CARDS.slice(0, 9))
-  await settled()
-  expect(answered.size).toBe(0)
-  fails = false
-  await until("the first answer", () => answered.size === 1)
-  expect(await running.owed()).toEqual(CARDS.slice(0, 1))
-})

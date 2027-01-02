@@ -1097,7 +1097,7 @@ test.each([
   await desk.world.settle();
   expect(desk.steps).toEqual(["the library starts", "want deployer after undefined"]);
   expect(heard).toEqual([{ claimed: false, holder: HOLDER }]);
-  expect(await registry.setRole(claim)).toEqual({ claimed: true, warnings: [] });
+  expect(await registry.setRole(claim)).toEqual({ claimed: true });
   await desk.transport.close();
 });
 

@@ -1217,16 +1217,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const earlierWrite = async (
     engine: WriterHost,
     { key, session }: WriteName,
-    serverVerifiedAbsent: boolean,
   ): Promise<RecordedWrite | undefined> => {
     const storeKey = recordKey(key, session)
     const stored = recordedWrite(await engine.storeGet(storeKey).catch(() => undefined))
-    if (stored === undefined || writtenEvents.has(key)) return stored
-    if (!serverVerifiedAbsent) {
-      if (stored.as !== "row") return stored
-      const stands = await engine.rowStands(stored.uuid).catch(() => undefined)
-      if (stands !== false) return stored
-    }
+    if (stored?.as !== "row" || writtenEvents.has(key)) return stored
+    const stands = await engine.rowStands(stored.uuid).catch(() => undefined)
+    if (stands !== false) return stored
     await engine.storeDelete(storeKey).catch(() => undefined)
     return undefined
   }
@@ -1244,7 +1240,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (behind !== undefined) await behind.catch(() => undefined)
       const known = name.isRecorded
         ? written.get(key)?.write
-        : await earlierWrite(engine, name, args.serverVerifiedAbsent === true)
+        : await earlierWrite(engine, name)
       const earlier = known ?? standingWrite(engine, name)
       if (earlier !== undefined) return earlier
       const result = await writeMessage(engine, args, session, name)

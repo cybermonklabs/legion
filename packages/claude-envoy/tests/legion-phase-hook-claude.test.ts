@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
@@ -388,7 +387,6 @@ async function runWorker(options: {
       machine_id: "claude-pane-machine",
       dir: workspace,
       topics: [],
-      delivery: consumerDelivery(registering),
     })
   })
 

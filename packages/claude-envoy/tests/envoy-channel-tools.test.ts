@@ -1,7 +1,8 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { EnvelopeSchema } from "@legion/contracts"
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry"
 import { createEnvoyClient, UNRESPONSIVE_RULE } from "@legion/envoy-client/transport"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -12,7 +13,6 @@ import {
   type ChannelToolRuntime,
   channelToolDefinitions,
   executeEnvoyTool,
-  mcpResult,
 } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -20,6 +20,16 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const makeDirectory = temporaryDirectories("claude-envoy-slack")
+
+const unasked = async () => {
+  throw new Error("this session asks for no role and no list")
+}
+const UNASKED: SessionRegistry = {
+  getInterest: unasked,
+  getRole: unasked,
+  setRole: unasked,
+  unsubscribe: unasked,
+}
 
 function sessionWith(followed: string[], stopping = false): ChannelSession {
   return {
@@ -36,18 +46,16 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
     },
     unfollow: async () => ({ removed: [], kept: [] }),
     rememberRole: async () => undefined,
-    ensureRegistered: async () => undefined,
     whileClaiming: (_role, claim) => claim(),
     stopping: () => stopping,
-    onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
     messageOf: () => undefined,
+    registry: () => UNASKED,
     shutdown: async () => undefined,
   }
 }
 const identity = new SessionIdentity("ses_claude", process.cwd())
-const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 test("sends Envoy messages through the shared transport", async () => {
   let body = ""
@@ -74,7 +82,6 @@ test("sends Envoy messages through the shared transport", async () => {
     identity,
     client,
     session: sessionWith(followed),
-    clientInstanceID: INSTANCE,
   }
 
   const result = await executeEnvoyTool(runtime, "envoy_send", {
@@ -143,7 +150,6 @@ test("envoy_send offers three expects_reply values and also reads the spellings 
     identity,
     client,
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
 
   for (const value of [...offered, "false", "none", true, "true"]) {
@@ -190,7 +196,6 @@ test("a send or a publish whose key another sender's message holds is not delive
     identity,
     client,
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
   const notDelivered = (again: string) => ({
     message: `not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
@@ -239,7 +244,6 @@ test("lists the unresponsive sessions too, each with its state and last_seen", a
     identity,
     client,
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
 
   const result = await executeEnvoyTool(runtime, "envoy_sessions", {})
@@ -298,7 +302,6 @@ test("a kept publish says until when it is kept", async () => {
     identity,
     client,
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
   const publish = (topic: string) =>
     executeEnvoyTool(runtime, "envoy_publish", { topic, message: "the worker is stalled" })
@@ -341,36 +344,6 @@ test("a kept publish says until when it is kept", async () => {
   })
 })
 
-test("the role a tool claims names the process claiming it on the wire", async () => {
-  let body = ""
-  const client = createEnvoyClient({
-    baseUrl: "http://envoy.test",
-    fetch: async (_request, init) => {
-      body = String(init?.body)
-      return Response.json({
-        session_id: "ses_claude",
-        machine_id: "devbox",
-        dir: "/work",
-        topics: ["notifications.role.reviewer"],
-      })
-    },
-  })
-  const runtime: ChannelToolRuntime = {
-    identity,
-    client,
-    session: sessionWith([]),
-    clientInstanceID: INSTANCE,
-  }
-
-  await executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })
-
-  expect(JSON.parse(body)).toEqual({
-    session_id: "ses_claude",
-    role: "reviewer",
-    client_instance_id: INSTANCE,
-  })
-})
-
 // If this test fails because it is brittle, delete it.
 test("envoy_role_set once the session is stopping is refused naming the stop, and sends nothing", async () => {
   const sent: string[] = []
@@ -390,60 +363,12 @@ test("envoy_role_set once the session is stopping is refused naming the stop, an
     identity,
     client,
     session: sessionWith([], true),
-    clientInstanceID: INSTANCE,
   }
 
   await expect(executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })).rejects.toThrow(
     "this session is stopping, so it claims no role: role reviewer is not held here",
   )
   expect(sent).toEqual([])
-})
-
-// If this test fails because it is brittle, delete it.
-test("envoy_role_set logs each of the listener's warnings about the claim and returns them to the agent", async () => {
-  const handover =
-    "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals"
-  const legacy = "reviewer is the old form of ACME.reviewer; claim ACME.reviewer"
-  const interest = {
-    session_id: "ses_claude",
-    machine_id: "devbox",
-    dir: "/work",
-    topics: ["notifications.role.reviewer"],
-  }
-  let warnings: string[] = [legacy, handover]
-  const client = createEnvoyClient({
-    baseUrl: "http://envoy.test",
-    fetch: async () => Response.json({ ...interest, warnings }),
-  })
-  const runtime: ChannelToolRuntime = {
-    identity,
-    client,
-    session: sessionWith([]),
-    clientInstanceID: INSTANCE,
-  }
-  const written: string[] = []
-  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    written.push(String(chunk))
-    return true
-  })
-  try {
-    const result = await executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })
-    expect(result).toEqual({ ...interest, warnings: [legacy, handover] })
-    expect(mcpResult(result).content[0]?.text).toContain(JSON.stringify([legacy, handover]))
-    expect(written).toEqual([
-      `envoy-channel: the Envoy listener warned about the claim of role reviewer for session ses_claude: ${legacy}\n`,
-      `envoy-channel: the Envoy listener warned about the claim of role reviewer for session ses_claude: ${handover}\n`,
-    ])
-
-    warnings = []
-    written.length = 0
-    expect(await executeEnvoyTool(runtime, "envoy_role_set", { role: "reviewer" })).toEqual(
-      interest,
-    )
-    expect(written).toEqual([])
-  } finally {
-    stderr.mockRestore()
-  }
 })
 
 test("a send that is not confirmed names its key, and a resend under that key sends it again", async () => {
@@ -473,7 +398,6 @@ test("a send that is not confirmed names its key, and a resend under that key se
     identity,
     client,
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
 
   const failed = await executeEnvoyTool(runtime, "envoy_send", {
@@ -546,7 +470,6 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
         fetch: async () => Response.json({}),
       }),
       session: sessionWith([]),
-      clientInstanceID: INSTANCE,
     }
 
     const result = await executeEnvoyTool(runtime, "slack_post", {
@@ -572,22 +495,23 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
   }
 })
 
-test("envoy_list reports the union of live NATS subscriptions and registry interests", async () => {
-  const client = createEnvoyClient({
-    baseUrl: "http://envoy.test",
-    fetch: async () =>
-      Response.json({
-        session_id: "ses_claude",
-        machine_id: "devbox",
-        dir: "/tmp",
-        topics: ["notifications.agent.ses_claude", "notifications.dispatch.issue.DSP-9.>"],
-      }),
-  })
+test("envoy_list reports the union of the topics that the session follows and those on Envoy's list", async () => {
+  const client = createEnvoyClient({ baseUrl: "http://envoy.test" })
   const runtime: ChannelToolRuntime = {
     identity,
     client,
-    session: sessionWith(["notifications.dispatch.issue.DSP-3.>"]),
-    clientInstanceID: INSTANCE,
+    session: {
+      ...sessionWith(["notifications.dispatch.issue.DSP-3.>"]),
+      registry: () => ({
+        ...UNASKED,
+        getInterest: async () => ({
+          session_id: "ses_claude",
+          machine_id: "devbox",
+          dir: "/tmp",
+          topics: ["notifications.agent.ses_claude", "notifications.dispatch.issue.DSP-9.>"],
+        }),
+      }),
+    },
   }
 
   const result = await executeEnvoyTool(runtime, "envoy_list", {})
@@ -640,7 +564,6 @@ test("envoy_sessions filters by the machine a session runs on and by the listene
     identity,
     client,
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
   const listed = async (machine: string) =>
     (
@@ -675,7 +598,6 @@ function runtimeAnswering(answer: Record<string, unknown>): ChannelToolRuntime {
       fetch: async () => Response.json(answer),
     }),
     session: sessionWith([]),
-    clientInstanceID: INSTANCE,
   }
 }
 

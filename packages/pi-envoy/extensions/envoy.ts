@@ -6812,7 +6812,7 @@ function installReconcile(
     host: string,
     role: string,
     options?: Parameters<TaskHandle["claimRole"]>[1]
-  ): Promise<{ readonly released: string | undefined; readonly warnings: readonly string[] }> => {
+  ): Promise<{ readonly released: string | undefined }> => {
     handle.check();
     const context = vars.activeSessionContext;
     const branch = branchOrWholeJournal(context);
@@ -6833,7 +6833,7 @@ function installReconcile(
           );
         });
       }
-      const claimed = await handle.claimRole(role, options).catch((error: unknown) => {
+      await handle.claimRole(role, options).catch((error: unknown) => {
         if (taskWasAbandoned(error)) {
           owed = [
             ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
@@ -6849,7 +6849,7 @@ function installReconcile(
       if (leaves !== undefined) owed = [...left, leaves];
       await registerRoleTopics(handle, host);
       owed = await giveBackLeft(handle, context, owed, role);
-      return { released: leaves?.role, warnings: claimed.claimed ? claimed.warnings : [] };
+      return { released: leaves?.role };
     } finally {
       closeRoleNote(host, { asked: { role, since }, left }, owed);
     }
@@ -9333,7 +9333,7 @@ function installEnvoyToolExecute(
                 return { released: taken.released, warnings: taken.warnings, following: [] };
               }
               const claimed = await claimNotedRole(handle, target, role);
-              return { ...claimed, following: roleTopicFollows.subjects() };
+              return { ...claimed, warnings: [], following: roleTopicFollows.subjects() };
             },
             (refusal) => {
               claimAdopted = refusal.claimAdopted;

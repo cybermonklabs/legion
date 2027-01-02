@@ -125,7 +125,6 @@ export class Machine {
   readonly asked: string[] = []
   answersWaitFor: Promise<void> | undefined
   dispatch = new RecordedDispatch()
-  takenMsAgo = 0
   startedBy: ProcessIdentity | undefined
 
   constructor() {
@@ -214,10 +213,7 @@ export class Machine {
     const command = rendered.delivery?.body ?? ""
     await runtime.append([
       runtime.record("initialization", { firstUpgradedAt: 1, checkpoint: { sources: [] } }),
-      runtime.record("acceptance-attempt", {
-        identity,
-        acceptedAt: runtime.now() - this.takenMsAgo,
-      }),
+      runtime.record("acceptance-attempt", { identity, acceptedAt: runtime.now() }),
       ...steps.map((step) =>
         step === "withdrawn"
           ? runtime.record("completion", {

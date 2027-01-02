@@ -6,7 +6,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { ServerWebSocket } from "bun"
-import type { NativeCall, NativeSettings } from "./codex-native-entry"
+import type { NativeCall, NativeSettings } from "./codex-native-build"
 import { NativeLink } from "./codex-native-link"
 import { nativeEnvironment } from "./native-server"
 

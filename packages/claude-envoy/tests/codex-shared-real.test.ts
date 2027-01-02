@@ -14,8 +14,6 @@ import { type Server as ControlBridge, createServer } from "node:http"
 import { connect as connectSocket } from "node:net"
 import { basename, join, resolve } from "node:path"
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts"
-import { createConsumerDelivery } from "@legion/envoy-client/consumer-delivery"
-import { createDeliveryLedger } from "@legion/envoy-client/delivery-ledger"
 import {
   type EnvoyStack,
   startEnvoyStack,
@@ -1242,54 +1240,14 @@ async function setup() {
   client = createEnvoyClient({ baseUrl: envoy.envoyUrl, fetch })
   const nats = await connect({ servers: [envoy.natsUrl], name: peer })
   bus = nats
-  const subject = legacyAgentSubject(peer)
-  const ledger = createDeliveryLedger({
-    host: {
-      sessionID: () => peer,
-      followedSubjects: () => [subject],
-      showFailureNotice: async () => undefined,
-      failureNoticeFailed: (_notice, error) => console.error(error),
-      log: (message, error) => console.error(message, error),
-      write: () => undefined,
-    },
-  })
-  const delivery = createConsumerDelivery({
-    sessionID: peer,
-    ledger,
-    host: {
-      deliver: (frame) => {
-        const message = EnvelopeSchema.parse(JSON.parse(frame.data))
-        received.push({ message: message.payload_summary, source: message.source_session })
-        frame.done()
-      },
-      gap: (notice) => {
-        throw new Error(notice.message)
-      },
-      log: (message, error) => console.error(message, error),
-    },
-    publish: (reply, body) => nats.publish(reply, body),
-    persist: () => true,
-  })
-  nats.subscribe(delivery.subject, {
+  nats.subscribe(legacyAgentSubject(peer), {
     callback: (error, message) => {
       if (error) throw error
-      delivery.receive(message)
+      const sent = EnvelopeSchema.parse(message.json())
+      received.push({ message: sent.payload_summary, source: sent.source_session })
     },
   })
   await nats.flush()
-  const answer = await client.subscribe({
-    sessionID: peer,
-    directory: work,
-    topics: [subject],
-    port: 0,
-    title: "Codex verification peer",
-    driving: false,
-    selfSubscribed: true,
-    plugin: { name: "@legion/envoy-client", version: "codex-shared-verification" },
-    transcriptSources: { kind: "none" },
-    delivery: delivery.registration(),
-  })
-  delivery.answered(answer.delivery)
 
   writeFileSync(titleLog, "")
   model = Bun.serve({

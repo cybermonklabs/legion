@@ -222,7 +222,6 @@ import {
 import { nativeDial } from "./native-dial"
 import { NO_CONNECTION } from "./native-stream"
 import { acceptRefused } from "./recorded-user-turns"
-import { logRoleClaimWarnings } from "./role-claim-warnings"
 import {
   type AskedRole,
   askedRoleFile,
@@ -314,7 +313,6 @@ interface ChannelNotificationOf<Block> {
   readonly identity?: HandledIdentity
   readonly blocks?: readonly Block[]
   readonly status?: true
-  readonly githubWithheld?: true
   readonly session?: string
   readonly line?: StatusLine
   readonly carried?: string
@@ -389,9 +387,6 @@ interface ChannelNotifierOf<Notification> {
 
 export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
 
-export type RoleRegainReason = "reclaimed" | "reregistered"
-export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
-
 type ChannelReply = (
   target: DispatchDelivery,
   result: DeliveryReplyArgs,
@@ -449,7 +444,6 @@ interface ChannelTurnStopParts<Host extends object> {
 interface ChannelSessionOf<Event> {
   readonly delivery: ChannelDelivery
   readonly turnStop?: ChannelTurnStop
-  ensureRegistered(): Promise<void>
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<SubscribeAnswer>
   unfollow(topics: readonly string[] | undefined): Promise<UnsubscribeAnswer>
@@ -462,7 +456,6 @@ interface ChannelSessionOf<Event> {
   role(): "held" | "none" | "not known"
   stopping(): boolean
   registry(): SessionRegistry
-  onRoleRegained(hook: RoleRegainHook): void
   capabilitiesChanged(): void
   observe(event: Event): void
   messageOf(row: string): string | undefined
@@ -636,21 +629,19 @@ export async function userTurnDispatchClient(
 
 const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 
-const isDeferred = (error: unknown): boolean => error instanceof StartupDeferral
 const isNotSent = (error: unknown): boolean =>
-  isDeferred(error) || error instanceof ModRequestNotSentError
+  error instanceof StartupDeferral || error instanceof ModRequestNotSentError
 
 async function untilShown(
   show: () => Promise<unknown>,
   stopping: () => boolean,
-  comesAgain = isNotSent,
 ): Promise<void> {
   while (!stopping()) {
     try {
       await show()
       return
     } catch (error) {
-      if (!comesAgain(error)) throw error
+      if (!isNotSent(error)) throw error
     }
     await new Promise((resolve) => setTimeout(resolve, UNREAD_TRANSCRIPT_RETRY_MS))
   }
@@ -731,7 +722,6 @@ interface ChannelSessionStateOf<Records> {
   roleAwaited: AwaitedRole | undefined
   cameFrom: string | undefined
   resumed: string | undefined
-  regained: RoleRegainHook | undefined
   roleTransferFailureReported: boolean
   registrationFailed: boolean
 }
@@ -766,7 +756,6 @@ function newChannelSessionState(
     roleAwaited: undefined,
     cameFrom: undefined,
     resumed: undefined,
-    regained: undefined,
     roleTransferFailureReported: false,
     registrationFailed: false,
   }
@@ -953,18 +942,11 @@ function installChannelSetup<Host extends object>(
     sessionStderr,
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const turnStop = sessionTurnStop({ later, stopHost })
-  const showNotice = async (
-    notice: string,
-    addressed?: string,
-    session = identity.id,
-    comesAgain = isNotSent,
-  ): Promise<void> => {
-    await untilShown(
-      () => delivery.notice(notice, addressed, undefined, session),
+  const showNotice = (notice: string, session: string): Promise<void> =>
+    untilShown(
+      () => delivery.notice(notice, undefined, undefined, session),
       () => vars.shuttingDown,
-      comesAgain,
     )
-  }
   const tellAnswer = async (
     notice: string,
     addressed: string,
@@ -1730,7 +1712,6 @@ function installRoleRecord(
       if (vars.shuttingDown) return false
       const claim = await askForRole({ sessionID: leftUnder, role, soft: true })
       if (!claim.claimed) return claim.holder !== leftUnder
-      logRoleClaimWarnings(warnOnStderr, role, leftUnder, claim.warnings)
     }
     if (isWanted) return true
     if (vars.shuttingDown) return false
@@ -1901,7 +1882,7 @@ function installRoleRecord(
   }
 
   const tellOfRole = (role: string, text: string, sessionID: string): void => {
-    showNotice(text, undefined, sessionID).catch((error: unknown) => {
+    showNotice(text, sessionID).catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: the session could not be told about the role ${role} — ${messageFor(error)}\n`,
       )
@@ -1966,7 +1947,6 @@ function installRoleRecord(
       await removeRoleRecord(file)
       return undefined
     }
-    if (claim.claimed) logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
     const left = await moveToRole(role, asked.client_instance_id, claim.claimed)
     const released = left ?? asked.leaves?.role
     if (released !== undefined && toldRole !== role) {
@@ -2047,24 +2027,11 @@ function installRoleRecord(
       if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
-    logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
     vars.heldRole = persisted.role
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
     await writeRoleRecord(currentFile, ownRecord(persisted.role))
     if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     return "settled"
-  }
-
-  const fireRegained = (role: string, reason: RoleRegainReason): void => {
-    const hook = vars.regained
-    if (hook === undefined) return
-    void Promise.resolve()
-      .then(() => hook(role, reason))
-      .catch((error: unknown) => {
-        sessionStderr(
-          `envoy-channel: role ${role} regain hook failed (${reason}) — ${messageFor(error)}\n`,
-        )
-      })
   }
 
   let roleRefreshFailureReported = false
@@ -2084,7 +2051,7 @@ function installRoleRecord(
     }
   }
 
-  const reassertRole = async (afterOutage: boolean): Promise<void> => {
+  const reassertRole = async (): Promise<void> => {
     if (vars.heldRole === undefined) return
     const client = registry()
     if (client === undefined) return
@@ -2094,7 +2061,6 @@ function installRoleRecord(
     if (vars.shuttingDown) return
     if (roleHeldBy(holding, identity.id, options.clientInstanceID)) {
       await refreshRoleRecord()
-      if (afterOutage && !vars.shuttingDown) fireRegained(role, "reregistered")
       return
     }
     const sessionID = identity.id
@@ -2104,10 +2070,7 @@ function installRoleRecord(
       const { holder } = result
       if (holder === sessionID) await refreshRoleRecord()
       else await loseRole(role, holder, roleStateFile(options.stateDirectory, sessionID))
-      return
     }
-    logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
-    fireRegained(role, "reclaimed")
   }
 
   const hasRoleRecord = async (sessionId: string): Promise<boolean> => {
@@ -2366,16 +2329,6 @@ function watchHandoffFile(context: HandoffWatchContext): () => void {
   }
 }
 
-interface RoleRegainContext {
-  readonly vars: Pick<ChannelSessionState, "regained">
-  readonly hook: RoleRegainHook
-}
-
-function rememberRegainHook(context: RoleRegainContext): void {
-  const { vars, hook } = context
-  vars.regained = hook
-}
-
 interface NativeHostScope extends ChannelSetupPart, FollowsPart, RecordRestorePart {
   readonly later: ChannelSessionLater
   readonly requestHeartbeat: () => void
@@ -2542,6 +2495,11 @@ export async function startChannelSession<Host extends object = never>(
       `envoy-channel: this session receives nothing more here: another process has it now (${reason})\n`,
     )
     endTraffic()
+    void later.native.close().catch((error: unknown) => {
+      process.stderr.write(
+        `envoy-channel: the way to Envoy did not close where another process has the session (${messageFor(error)})\n`,
+      )
+    })
     void closeRecords()
     options.replaced?.()
   }
@@ -2582,7 +2540,7 @@ export async function startChannelSession<Host extends object = never>(
           )
         }
         if (vars.shuttingDown) return
-        await reassertRole(vars.registrationFailed)
+        await reassertRole()
         if (vars.shuttingDown) return
         await giveBackLeft()
       })
@@ -2738,9 +2696,6 @@ export async function startChannelSession<Host extends object = never>(
         error,
       })
     },
-    onRoleRegained(hook) {
-      rememberRegainHook({ vars, hook })
-    },
     capabilitiesChanged() {
       if (!vars.shuttingDown) later.native.deliveryModesChanged()
     },
@@ -2756,9 +2711,6 @@ export async function startChannelSession<Host extends object = never>(
     },
     async whileClaiming(role, claim, sessionID = identity.id) {
       return await moveRole({ role, sessionID }, claim)
-    },
-    async ensureRegistered() {
-      if (!later.native.stands()) await register()
     },
     stopping() {
       return vars.shuttingDown
@@ -2893,12 +2845,10 @@ export async function executeEnvoyTool(
         const result = await registry().setRole({ sessionID, role })
         refuseClaimWhileStopping(runtime.session, role)
         if (!result.claimed) throw new Error(`role ${role} is held by ${result.holder}`)
-        logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
         await runtime.session.rememberRole(role)
         return {
-          ...(result.interest ?? (await registry().getInterest(sessionID))),
+          ...(await registry().getInterest(sessionID)),
           ...(released === undefined ? {} : { released }),
-          ...(result.warnings.length === 0 ? {} : { warnings: result.warnings }),
         }
       })
     }

@@ -41,7 +41,7 @@ import {
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
-import type { LibrarySeen, NativeSettings } from "./codex-native-entry"
+import type { LibrarySeen, NativeSettings } from "./codex-native-build"
 import { NativeLink, type SentFrame } from "./codex-native-link"
 import {
   clientIdOf,

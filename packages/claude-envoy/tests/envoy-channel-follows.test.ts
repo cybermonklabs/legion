@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
-import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
+import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/host/follow-answers"
 import type { HostRecord, Unavailable } from "@legion/envoy-client/host/records"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -75,8 +75,9 @@ async function followingSession() {
   const handoff = sessionHandoffFile(directory, CLAUDE_PID)
   await writeSessionHandoff(handoff, SESSION)
   const saves = heldFollowSaves(directory)
-  const start = async (extra: Parameters<typeof sessionOptions>[2] = {}) => {
+  const start = async (extra: Parameters<typeof sessionOptions>[2] = {}, hasPath = true) => {
     const envoy = new StandInEnvoy()
+    if (!hasPath) envoy.modes = { kind: "pending" }
     const identity = new SessionIdentity(SESSION, "/tmp")
     const session = await startChannelSession(
       sessionOptions(identity, directory, {
@@ -85,7 +86,9 @@ async function followingSession() {
         ...extra,
       }),
     )
-    await waitFor(async () => envoy.libraries.length > 0, "the path to Envoy to open")
+    if (hasPath) {
+      await waitFor(async () => envoy.libraries.length > 0, "the path to Envoy to open")
+    }
     return { envoy, identity, session }
   }
   return {
@@ -148,9 +151,13 @@ const CHANGES = ["follow", "unfollow"] as const
 async function changeBehindASave(
   change: (typeof CHANGES)[number],
   ending: Parameters<typeof sessionOptions>[2] = {},
+  hasPath = true,
 ) {
   const { saves, start, moveTo, teamsAtTheNextStart } = await followingSession()
-  const { envoy, session } = await start({ handoffPid: CLAUDE_PID, heartbeatMs: 25, ...ending })
+  const { envoy, session } = await start(
+    { handoffPid: CLAUDE_PID, heartbeatMs: 25, ...ending },
+    hasPath,
+  )
   if (change === "unfollow") await session.follow([TEAM])
   saves.hold()
   void session.follow([OTHER_TEAM])
@@ -163,6 +170,7 @@ async function changeBehindASave(
     teamsAtTheNextStart,
     async clear() {
       await moveTo(NEXT)
+      saves.open()
       await waitFor(
         async () => envoy.libraries.some(({ options }) => options.session === NEXT),
         "the path of the next session",
@@ -190,8 +198,10 @@ test.each(
   },
 )
 
-test.each(CHANGES)("%s whose save a stop cuts off is told as not saved", async (change) => {
-  const { saves, session, waiting } = await changeBehindASave(change)
+test.each(
+  CHANGES,
+)("%s without a path to Envoy whose save a stop cuts off is told as not saved", async (change) => {
+  const { saves, session, waiting } = await changeBehindASave(change, {}, false)
   const written: string[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
     written.push(String(chunk))
@@ -205,29 +215,4 @@ test.each(CHANGES)("%s whose save a stop cuts off is told as not saved", async (
     stderr.mockRestore()
     saves.open()
   }
-})
-
-test("a follow made while the session changes stays with the session that made it", async () => {
-  const { start, moveTo, teamsAtTheNextStart } = await followingSession()
-  const { envoy, session } = await start({ handoffPid: CLAUDE_PID, heartbeatMs: 25 })
-  const left = Promise.withResolvers<void>()
-  const { library } = envoy
-  library.closesAfter = left.promise
-  library.endsAfter = left.promise
-  try {
-    await moveTo(NEXT)
-    await waitFor(async () => library.isClosed || library.hasEnded, "the session to be left")
-    const following = session.follow([TEAM])
-    left.resolve()
-    await following
-    await waitFor(
-      async () => envoy.libraries.some(({ options }) => options.session === NEXT),
-      "the path of the next session",
-    )
-    expect(session.topics()).not.toContain(TEAM)
-  } finally {
-    left.resolve()
-    await session.shutdown()
-  }
-  expect(await teamsAtTheNextStart()).toEqual([TEAM])
 })

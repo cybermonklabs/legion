@@ -114,7 +114,7 @@ export function programBesideAt(socket: string): ProgramBeside {
 
 export function registryBeside(program: ProgramBeside, session: () => string): SessionRegistry {
   return {
-    setRole: async () => ({ claimed: true, warnings: [] }),
+    setRole: async () => ({ claimed: true }),
     getRole: async (role) => ({
       role,
       holder: session(),

@@ -20,7 +20,7 @@ import {
 } from "../src/claude-record-takeover"
 import { replayStateFile } from "../src/replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
-import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
+import { userTurnStateFile } from "../src/user-turn-state"
 import { blockedPaths } from "./blocked-paths"
 import { STORED_VERSIONS, storedRow } from "./claude-stored-rows"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
@@ -654,7 +654,15 @@ test("a rollback's replay file replaces the follows of the records", async () =>
   expect(result.value.initialization?.firstUpgradedAt).toBe(102)
 })
 
-test("the mark of a started command is no change of an older release, and once that release writes the file, the record of a finished command still holds", async () => {
+const markedStarted = (attempt: string, handled: readonly string[] = []): string =>
+  JSON.stringify({
+    handled,
+    commands: [[attempt, "started"]],
+    rows: [],
+    host_records: [attempt],
+  })
+
+test("the mark of a command that a release with records started is no change of an older release, and once that older release writes the file, the record of a finished command still holds", async () => {
   const f = await setup()
   const turns = userTurnStateFile(f.stateDirectory, sessionId)
   const command = "55555555-5555-4555-8555-555555555555"
@@ -682,11 +690,7 @@ test("the mark of a started command is no change of an older release, and once t
       payload: { identity, command: "/version", state: "started" },
     },
   ])
-  await markCommandStarted(turns, `${command}#1`)
-  expect(JSON.parse(await readFile(turns, "utf8"))).toMatchObject({
-    handled,
-    commands: [[`${command}#1`, "started"]],
-  })
+  await writeFile(turns, markedStarted(`${command}#1`, handled))
 
   const own = await takeOverClaudeRecords({ ...f, now: () => 200 })
   if (own.kind !== "found") throw new Error(JSON.stringify(own))
@@ -729,10 +733,10 @@ test("the mark of a started command is no change of an older release, and once t
   })
 })
 
-test("a file that holds only marks of this build is no source of a takeover", async () => {
+test("a file that holds only marks of a release with records is no source of a takeover", async () => {
   const f = await setup()
   expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
-  await markCommandStarted(userTurnStateFile(f.stateDirectory, sessionId), `${message}#1`)
+  await writeFile(userTurnStateFile(f.stateDirectory, sessionId), markedStarted(`${message}#1`))
   const result = await takeOverClaudeRecords({ ...f, now: () => 200 })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   expect(result.value.initialization?.firstUpgradedAt).toBe(100)

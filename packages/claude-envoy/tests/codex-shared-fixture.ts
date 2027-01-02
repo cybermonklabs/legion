@@ -45,7 +45,7 @@ import {
 } from "../src/codex/codex-session-record"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-sequence"
-import type { NativeEvent, NativeSettings } from "./codex-native-entry"
+import type { NativeEvent, NativeSettings } from "./codex-native-build"
 import { NativeLink, type SentFrame } from "./codex-native-link"
 import { queueAppServer, queuedCalls } from "./codex-queue-standin"
 import type { TokenRequest } from "./codex-record-fixture"

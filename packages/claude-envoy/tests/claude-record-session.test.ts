@@ -20,9 +20,7 @@ import {
 } from "../src/envoy-channel-server"
 import { roleStateFile, SessionIdentity, writePersistedRole } from "../src/session-identity"
 import {
-  noInterest,
   noMod,
-  recordingClient,
   sessionOptions,
   settled,
   storeCalls,
@@ -89,7 +87,7 @@ test("the files of a session's records are private to their user", async () => {
   }
 })
 
-test("an abort ends a startup whose takeover waits on a store that never answers", async () => {
+test("an abort ends the wait of a startup for a store that never answers, and no path to Envoy opens", async () => {
   const asked = Promise.withResolvers<void>()
   const keeper: ClaudeKeeper = {
     capability() {
@@ -100,18 +98,18 @@ test("an abort ends a startup whose takeover waits on a store that never answers
     acknowledgeTakeover: never,
   }
   const booting = new AbortController()
+  const envoy = new StandInEnvoy()
   const starting = startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+      native: envoy.options(claudeMailHarness(noMod())),
       startSignal: booting.signal,
       hostRecords: { configDir: scratch(), requiresKeeper: true, keeper },
     }),
-  ).then(
-    () => "started",
-    () => "ended",
   )
   await asked.promise
   booting.abort()
-  expect(await starting).toBe("ended")
+  await (await starting).shutdown()
+  expect(envoy.libraries).toEqual([])
 })
 
 test("a store that stays closed is reported once for each reason, not at each retry", async () => {
@@ -237,25 +235,6 @@ function startsOn(pod: Pod, keeper: ClaudeKeeper, extra: Partial<ChannelSessionO
 
 const opened = ({ libraries }: StandInEnvoy): Promise<unknown> =>
   until("the path to Envoy to open", () => libraries.length > 0)
-
-test("a follow that only the listener's row still names is saved at the start, and outlives that row", async () => {
-  const topic = "notifications.team.deploys"
-  const pod = await launcherPod()
-  const followedOver = async (row: string[]): Promise<readonly string[]> => {
-    const { envoy, starting } = startsOn(pod, pod.keeper, {
-      client: recordingClient([], {
-        getInterest: async (sessionID) => ({ ...noInterest(sessionID), topics: row }),
-      }),
-    })
-    const session = await starting
-    await opened(envoy)
-    const topics = session.topics()
-    await session.shutdown()
-    return topics
-  }
-  expect(await followedOver([legacyAgentSubject(FIRST), topic])).toContain(topic)
-  expect(await followedOver([])).toContain(topic)
-})
 
 test("a message is answered only after its completion is saved off the pod", async () => {
   const pod = await launcherPod()
@@ -614,7 +593,7 @@ async function sessionWithHeldStore() {
   )
   if (runtime === undefined) throw new Error("the session opened no records")
   const openRuntime = runtime
-  let left: { readonly running: number; readonly afterMs: number } | undefined
+  let left: { readonly running: number } | undefined
   return {
     release: release.resolve,
     left: () => left,
@@ -625,9 +604,8 @@ async function sessionWithHeldStore() {
       void openRuntime.read().catch(() => {
         ended = true
       })
-      const began = Date.now()
       void session.shutdown().then(() => {
-        left = { running, afterMs: Date.now() - began }
+        left = { running }
       })
       return { recordsEnded: () => ended }
     },
@@ -650,9 +628,13 @@ test("a shutdown waits for the store call that still runs", async () => {
 test("a store call that never ends holds a shutdown no longer than its limit", async () => {
   const f = await sessionWithHeldStore()
   f.stop()
-  await turnsUntil("the shutdown to return", () => f.left() !== undefined, eachMs)
+  const limit = Date.now() + SHUTDOWN_SETTLE_MS
+  await turnsUntil("the shutdown to return", () => f.left() !== undefined, {
+    each: () => {
+      if (Date.now() < limit) jest.advanceTimersByTime(1)
+    },
+  })
   expect(f.left()?.running).toBe(1)
-  expect(f.left()?.afterMs).toBeLessThanOrEqual(SHUTDOWN_SETTLE_MS)
   f.release()
 })
 
@@ -727,6 +709,7 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
   let isFirst = true
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
+      heartbeatMs: 25,
       hostRecords: {
         file: (sessionId) => claudeHostRecordsFile(configDir, sessionId),
         async open({ binding, listenerTopics, steps }) {
@@ -751,7 +734,6 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
       },
     }),
   )
-  session.capabilitiesChanged()
   await opening.promise
   await session.shutdown()
   release.resolve()
@@ -800,44 +782,21 @@ test("a message that showed as a card shows as a card again when its person send
 })
 
 test.each([
-  [45_000, "as the person's own words", true],
-  [150_000, "as a card", false],
+  ["words", () => personMail(), WORDS, []],
+  ["a command", command, "/version", ["queued"]],
 ] as const)(
-  "words that an earlier process took %d ms ago and never showed come %s",
-  async (takenMsAgo, _, isOwn) => {
+  "%s that an earlier process took and never showed come as a card, and run nothing",
+  async (_, mail, words, steps) => {
     const machine = await new Machine().create()
-    machine.takenMsAgo = takenMsAgo
-    const raw = personMail()
+    const raw = mail()
     machine.dispatch.storesAccepted(raw)
-    await machine.begun(raw)
+    await machine.begun(raw, ...steps)
     const process = await claudeProcess(machine)
     expect(await process.settled(process.give(raw))).toBe("handled")
-    const texts = await machine.texts()
-    expect(texts).toEqual([isOwn ? WORDS : expect.stringContaining(WORDS)])
-    expect(texts.includes(WORDS)).toBe(isOwn)
-  },
-)
-
-test.each([
-  [30_000, ["version"], ["ran"]],
-  [61_000, [], ["not_sent"]],
-] as const)(
-  "a command that an earlier process took %d ms ago and never started is answered once by the next one",
-  async (takenMsAgo, ran, told) => {
-    const machine = await new Machine().create()
-    machine.takenMsAgo = takenMsAgo
-    const raw = command()
-    machine.dispatch.storesAccepted(raw)
-    await machine.begun(raw, "queued")
-    const process = await claudeProcess(machine)
-    for (const word of ["handled", "handled-before"] as const) {
-      expect(await process.settled(process.give(raw))).toBe(word)
-      await until("the answer", () => outcomesTold(machine).length > 0)
-      expect({ ran: process.ran, told: outcomesTold(machine) }).toEqual({
-        ran: [...ran],
-        told: [...told],
-      })
-    }
+    expect(await process.settled(process.give(raw))).toBe("handled-before")
+    expect(await machine.texts()).toEqual([expect.stringMatching(/^\s*envoy:/)])
+    expect(await machine.shown(words)).toBe(1)
+    expect({ ran: process.ran, prompts: process.prompts }).toEqual({ ran: [], prompts: [] })
   },
 )
 
