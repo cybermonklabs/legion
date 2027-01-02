@@ -61,9 +61,3 @@ export function useBlockQuestion(ask: BlockQuestionAsk): string | undefined {
   );
   return useQuery({ ...blockQuestionRead(ask), select }).data;
 }
-
-export function useBlockQuestionHeld(ask: BlockQuestionAsk): boolean {
-  const read = blockQuestionRead(ask);
-  const { isFetched } = useQuery(read);
-  return read.enabled && !isFetched;
-}

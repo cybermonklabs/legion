@@ -87,9 +87,10 @@ function openPlace(inPane: boolean) {
             {inPane ? (
               <DocumentPane
                 anchoredThread={undefined}
+                around={(document) => document}
                 artifactId={artifact.id}
                 blockId="budget"
-                fallback={<p>{FALLBACK}</p>}
+                fallback={() => <p>{FALLBACK}</p>}
                 issueKey={null}
                 item="ask-1"
                 loadingName={artifact.name}

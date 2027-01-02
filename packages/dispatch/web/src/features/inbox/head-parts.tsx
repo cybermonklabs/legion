@@ -92,7 +92,6 @@ export interface HeadMore {
   readonly label: string;
   readonly namesQuestion: boolean;
   readonly onNextChange?: () => void;
-  readonly onShowInDocument?: () => void;
   readonly onSkipToAnswer?: () => void;
   readonly openPage: string | undefined;
   readonly reference: DispatchReferenceRoute | undefined;

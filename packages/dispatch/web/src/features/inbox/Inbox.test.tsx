@@ -11496,26 +11496,20 @@ test("a refused hand-on from the column's decision block keeps the row, with the
   } as never);
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns().mockImplementation(() => handOn.promise);
-  const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
+  const { unmount } = renderInbox("/?item=ask-mine", {
+    runtime: withAskBlocksDrawn(fake.runtime, [["block-a", mine.question]]),
+  });
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(fake.connections).toHaveLength(1));
     act(() => fake.sync());
     await waitFor(() => expect(fake.editors).toHaveLength(1));
-    const editor = fake.editors[0];
-    if (editor === undefined) throw new Error("the column mounted no editor");
-    const nodeViews = editor.viewProps.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
-    act(() => {
-      editor.root.append(construct(askBlockNode("block-a", mine.question)).dom);
-    });
     await afterFrameAndTasks();
     const card = await within(pane).findByTestId("ask-ask-mine");
+    await waitFor(() =>
+      expect(card.querySelector('[data-dispatch-ask-block="block-a"]')).not.toBeNull()
+    );
 
     await handOnFromMenu(user, card, "bob");
     await waitFor(() =>

@@ -40,7 +40,6 @@ export interface AskCardHead {
     openPage?: string;
     dismissThread?: MyReplyRow;
     onNextChange?: () => void;
-    onShowInDocument?: () => void;
     onSkipToAnswer?: () => void;
     shownDocument?: string;
     oneQuestion?: boolean;
@@ -203,7 +202,6 @@ export function AskFrameHead({
             more: {
               ...more,
               onNextChange: actions?.onNextChange,
-              onShowInDocument: actions?.onShowInDocument,
               onSkipToAnswer: actions?.onSkipToAnswer,
               openPage: actions?.openPage,
               reference,

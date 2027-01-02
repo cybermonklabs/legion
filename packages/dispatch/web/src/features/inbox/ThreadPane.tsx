@@ -1,16 +1,15 @@
 import type { MyReplyRow, MyReplyThreadRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { type ReactNode, useContext } from "react";
-import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
 import { ListedAskContext } from "../writes/read-hold";
-import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
+import { ASK_CARD_FRAME, AskCard, type AskCardHead, type AskCardProps } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { ListedReadContext, useListedRead } from "./listed-read";
-import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
+import { DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
@@ -120,66 +119,6 @@ function ThreadBodyPane({
   );
 }
 
-function ThreadDocumentBody({
-  anchoredThread,
-  around,
-  askHead,
-  artifactId,
-  blockId,
-  body,
-  frame,
-  hostedBlockId,
-  issueKey,
-  loadingName,
-  thread,
-  turnActions,
-}: {
-  anchoredThread: ProofDocumentProps["anchoredThread"];
-  // biome-ignore lint/plugin/free-element-prop: PaneDocument hands the drawn document to this callback, which wraps it in the card with a head read from the document (at); a typed place would make PaneDocument build the ask card
-  around: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
-  askHead?: AskCardHead;
-  artifactId: string;
-  blockId: string;
-  body: Extract<ThreadPaneBody, "ask" | "document">;
-  frame?: AskThreadFrame;
-  hostedBlockId?: string;
-  issueKey: string | null;
-  loadingName: string;
-  thread: MyReplyThreadRow;
-  turnActions?: TurnActions;
-}): ReactNode {
-  return (
-    <DocumentPane
-      after={frame?.after}
-      anchoredThread={anchoredThread}
-      artifactId={artifactId}
-      blockId={blockId}
-      fallback={
-        body === "ask" ? (
-          <ThreadBodyContent askHead={askHead} body={body} carded fallback quote thread={thread} />
-        ) : (
-          <ThreadPaneCard thread={thread}>
-            <ThreadBodyContent
-              body={body}
-              fallback
-              quote
-              thread={thread}
-              turnActions={turnActions}
-            />
-          </ThreadPaneCard>
-        )
-      }
-      around={around}
-      hostedBlockId={hostedBlockId}
-      issueKey={issueKey}
-      item={thread.thread_id}
-      label={frame?.label ?? "Selected thread"}
-      loadingName={loadingName}
-      paneBody={body}
-    />
-  );
-}
-
 export function AskThreadPane({
   frame,
   thread,
@@ -210,50 +149,56 @@ export function AskThreadPane({
     "ask"
   );
   if (decision) {
+    const card = (
+      place: Pick<AskCardProps, "decisionDocument" | "documentFailure">,
+      skip?: () => void
+    ) => (
+      <AskCard
+        {...place}
+        approvalState={<ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />}
+        ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
+        headFrame={AskCardHeadFrame}
+        head={{ ...head, actions: { ...head.actions, onSkipToAnswer: skip } }}
+        initialThread={read.data}
+        key={ask.id}
+        markRead
+        threadOn={threadOwner(thread)}
+        unread={unreadWrites(thread, read.data?.replies ?? [])}
+        variant="full"
+      />
+    );
     return (
       <KeptPaneFocus item={thread.thread_id}>
-        <ThreadDocumentBody
+        <DocumentPane
+          after={frame?.after}
           anchoredThread={undefined}
           around={(document, at) => (
             <HeadedThread value={thread}>
-              <HeadedQuestion
-                question={at.ready ? ask.question : undefined}
-                threadId={thread.thread_id}
-              >
-                <AskCard
-                  approvalState={
-                    <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-                  }
-                  ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
-                  documentPanel={document}
-                  documentLoading={!at.ready}
-                  headFrame={AskCardHeadFrame}
-                  head={{
-                    ...head,
-                    actions: {
-                      ...head.actions,
-                      onShowInDocument: at.ready && at.showsDocument ? at.skipToBlock : undefined,
-                    },
-                  }}
-                  initialThread={read.data}
-                  key={ask.id}
-                  markRead
-                  threadOn={threadOwner(thread)}
-                  unread={unreadWrites(thread, read.data?.replies ?? [])}
-                  variant="full"
-                />
+              <HeadedQuestion question={undefined} threadId={thread.thread_id}>
+                {card(
+                  { decisionDocument: { drawn: document, slots: at.slots } },
+                  at.slots === undefined ? undefined : at.skipToBlock
+                )}
               </HeadedQuestion>
             </HeadedThread>
           )}
-          askHead={head}
           artifactId={ask.block_artifact.id}
           blockId={ask.block_id}
-          body="ask"
-          frame={frame}
-          hostedBlockId={ask.block_id}
+          fallback={(failure) => (
+            <div className={PANE_FILL} data-inbox-pane-body="ask" data-inbox-pane-fallback="">
+              <HeadedThread value={thread}>
+                <HeadedQuestion question={ask.question} threadId={thread.thread_id}>
+                  {card({ documentFailure: failure })}
+                </HeadedQuestion>
+              </HeadedThread>
+            </div>
+          )}
+          hosted
           issueKey={ask.issue_key}
+          item={thread.thread_id}
+          label={frame?.label ?? "Selected thread"}
           loadingName={thread.document?.name ?? "the document"}
-          thread={thread}
+          paneBody="ask"
         />
       </KeptPaneFocus>
     );
@@ -309,7 +254,7 @@ function ThreadPaneContent({
   const inDocument = row.kind === "comment" && anchor !== undefined;
   if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined) {
     return (
-      <ThreadDocumentBody
+      <DocumentPane
         anchoredThread={{
           blockId,
           children: (
@@ -338,14 +283,25 @@ function ThreadPaneContent({
         )}
         artifactId={anchor.artifact_id}
         blockId={blockId}
-        body="document"
+        fallback={() => (
+          <ThreadPaneCard thread={row}>
+            <ThreadBodyContent
+              body="document"
+              fallback
+              quote
+              thread={row}
+              turnActions={turnActions}
+            />
+          </ThreadPaneCard>
+        )}
         issueKey={row.issue?.key ?? null}
+        item={row.thread_id}
+        label="Selected thread"
         loadingName={
           row.document?.name ??
           (row.issue === undefined ? "the document" : `${row.issue.key}'s document`)
         }
-        thread={row}
-        turnActions={turnActions}
+        paneBody="document"
       />
     );
   }

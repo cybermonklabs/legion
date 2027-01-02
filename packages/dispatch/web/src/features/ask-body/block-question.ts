@@ -1,4 +1,4 @@
-import type { Ask, AskOption, TextRewrite, TextWording } from "@legion/contracts";
+import type { Ask, TextRewrite, TextWording } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   createContext,
@@ -11,23 +11,15 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { compareTimestamps } from "../../lib/timestamps";
-import type { DocumentWitness } from "../doc/typed-block-drawing";
+import {
+  type AskBlockQuestion,
+  type EditorQuestion,
+  questionText,
+} from "../doc/typed-block-drawing";
 import { renderWithEngine } from "../refs/markdown-engine";
 import { QuestionScroll } from "./question-scroll";
 
-interface EditorQuestion {
-  readonly blockId: string;
-  readonly document: ProseMirrorNode;
-  readonly multiple: boolean;
-  readonly options: readonly AskOption[];
-  readonly text: string;
-  readonly witness: DocumentWitness | undefined;
-}
-
-export const BlockQuestionSlot = createContext<{
-  readonly slot: HTMLElement | null;
-  readonly editorQuestion: EditorQuestion;
-} | null>(null);
+export const BlockQuestionSlot = createContext<AskBlockQuestion | null>(null);
 
 function comparable(text: string): string {
   return text
@@ -35,6 +27,10 @@ function comparable(text: string): string {
     .normalize("NFC")
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+function questionWords(parsed: ProseMirrorNode): string {
+  return comparable(questionText(parsed));
 }
 
 function drawnQuestion(content: Element): string {
@@ -83,10 +79,7 @@ export function useBlockDraws(
     const stop =
       editorQuestion === undefined
         ? renderWithEngine(wording, undefined, "space", "text", ({ parsed }) => {
-            wanted =
-              parsed === undefined
-                ? undefined
-                : comparable(parsed.textBetween(0, parsed.content.size, " ", " "));
+            wanted = parsed === undefined ? undefined : questionWords(parsed);
             check();
           })
         : undefined;
@@ -175,6 +168,24 @@ function useEditorWording(document: ProseMirrorNode | undefined, saved: string |
     });
   }, [document, saved]);
   return drawn?.document === document && drawn?.saved === saved ? drawn : undefined;
+}
+
+export function useRecordWording(
+  editor: EditorQuestion | undefined,
+  question: string
+): string | undefined {
+  const text = editor?.text;
+  const [compared, setCompared] = useState<{ text: string; question: string; differs: boolean }>();
+  useLayoutEffect(() => {
+    if (text === undefined) return undefined;
+    return renderWithEngine(question, undefined, "space", "text", ({ parsed }) => {
+      if (parsed === undefined) return;
+      setCompared({ text, question, differs: questionWords(parsed) !== comparable(text) });
+    });
+  }, [question, text]);
+  return compared?.text === text && compared?.question === question && compared?.differs === true
+    ? question
+    : undefined;
 }
 
 const noWitness = () => () => {};

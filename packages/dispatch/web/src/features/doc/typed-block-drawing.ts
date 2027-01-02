@@ -365,6 +365,30 @@ export interface DocumentWitness {
   subscribe(listener: () => void): () => void;
 }
 
+export interface EditorQuestion {
+  readonly blockId: string;
+  readonly document: ProseMirrorNode;
+  readonly multiple: boolean;
+  readonly options: readonly AskOption[];
+  readonly text: string;
+  readonly witness: DocumentWitness | undefined;
+}
+
+export function questionText(question: ProseMirrorNode): string {
+  return question.textBetween(0, question.content.size, " ", (leaf) =>
+    leaf.type.name === "hardbreak" ? "\n" : ""
+  );
+}
+
+export interface AskBlockQuestion {
+  readonly editorQuestion: EditorQuestion;
+  readonly slot: HTMLElement | null;
+}
+
+export type AskBlockSlots = Pick<AskBlockHost, "footer" | "header"> & {
+  readonly question: AskBlockQuestion | undefined;
+};
+
 type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;
   readonly "data-dispatch-ask-state": string;
