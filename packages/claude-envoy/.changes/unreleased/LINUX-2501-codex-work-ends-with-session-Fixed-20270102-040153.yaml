@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In the live view of a Codex session, a command that still runs in the background when the session
+  ends now reads incomplete with the time of that end, as the session's subagents already did. Codex
+  stops a thread's background commands when it shuts the thread down. Before, a view that stayed
+  open showed the command running for good. A move to another Codex session ends nothing, since
+  Codex keeps the commands of the thread it left running.
+time: 2027-01-02T04:01:53Z
+custom:
+  Issue: LINUX-2501

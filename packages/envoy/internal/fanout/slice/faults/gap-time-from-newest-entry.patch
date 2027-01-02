@@ -23,6 +23,6 @@ diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/inte
  	switch {
 -	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq && g.at >= m.StoredAt }),
 +	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq && p.last >= m.StoredAt }),
- 		p.before >= at && p.before != 0:
+ 		p.before >= m.StoredAt && p.before != 0:
  		return given
  	}

@@ -289,7 +289,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v1/results/{id}/retract: reason", retractionReason("/api/v1", http.StatusCreated)},
 		{"PUT /api/v2/results/{id}/state retracted: reason", retractionReason("/api/v2", http.StatusOK)},
 		{"PUT /api/v2/results/{id}/state retracted again over a reason stored with a raw CR: no change", retractionRetried},
-		{"POST /api/v1/projects/{key}/results: observed", specObserved},
+		{"POST " + testserver.SpecCheckResultsPath("{key}") + ": observed", specObserved},
 		{"POST /api/v1/issues/{key}/constraints: reference", constraintReference("/api/v1")},
 		{"POST /api/v2/issues/{key}/constraints: reference", constraintReference("/api/v2")},
 		{"POST /api/v1/issues/{key}/constraints: value and taken_where", constraintValue("/api/v1")},

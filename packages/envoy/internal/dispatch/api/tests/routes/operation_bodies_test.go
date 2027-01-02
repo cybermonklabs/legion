@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +70,6 @@ type writtenInput[B any] struct {
 func writing[B any](noun string) routing.Binding {
 	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[writtenInput[B], testserver.PaintOutput]) {
 		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/"+noun, routing.OnlyV2
-		operation.Policy.Refusals = append(slices.Clip(operation.Policy.Refusals), core.ValueInvalidRefusal)
 	}), testserver.Paints, routing.Hooks{Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil }})
 }
 

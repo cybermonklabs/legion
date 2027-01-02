@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In an agent's live view, an Oh My Pi `bash` or `eval` call whose job still runs in the background
+  when the session ends now reads incomplete, with the time the session ended. Oh My Pi cancels a
+  session's jobs when the session ends. A job that ended just before reads the end Oh My Pi lists for
+  it. Before, such a call read in progress for good in a view that stayed open.
+time: 2027-01-02T03:54:56Z
+custom:
+    Issue: LINUX-2501

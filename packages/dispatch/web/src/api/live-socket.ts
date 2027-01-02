@@ -507,6 +507,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   const open = () => {
     cancelReconnect = undefined;
+    // arch: sends id=web-live in="Dispatch web page" to="Dispatch server" via="WebSocket (ws or wss)" crosses="Subscriptions, live Legion issue views, Dispatch events, and agent output" direction="two-way"
+    // arch: sends id=web-dispatch-frontdoor in="Dispatch web page" to="Other outside services" via="HTTP or HTTPS, and ws or wss" crosses="Browser page requests, API requests, and socket upgrades" direction="two-way" when="listener or publicOrigin"
     const next = new WebSocket(liveSocketUrl());
     roundTrip?.end();
     const measured = createSocketRoundTrip();

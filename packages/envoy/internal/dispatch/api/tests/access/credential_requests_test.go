@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -293,6 +294,9 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 	t.Parallel()
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	broker, login := cipherfake.New(), cipherfake.NewMachineLogin("alice", "box.example", time.Now().Add(apitest.PastTheRun))
+	login.Code = "ABCD-1234"
+	broker.SetMachineLogins(login)
 	for body, want := range map[string]struct {
 		status int
 		sent   string
@@ -313,11 +317,21 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
 			continue
 		}
+		lookup := httptest.NewRequest(http.MethodPost, "/v1/machine-logins/lookup", strings.NewReader(body))
+		lookup.Header.Set("Authorization", "Bearer "+apitest.CredentialTestAccountToken)
+		answer := httptest.NewRecorder()
+		broker.ServeHTTP(answer, lookup)
+		if answer.Code != want.status {
+			t.Errorf("the broker answers the lookup %q %d %s, want %d", body, answer.Code, answer.Body.String(), want.status)
+			continue
+		}
 		if want.status == http.StatusOK {
 			continue
 		}
-		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != apicode.InvalidLookup.Name() {
-			t.Errorf("the lookup %q is refused as %s, want the broker's %s", body, code, apicode.InvalidLookup.Name())
+		for from, refused := range map[string]*httptest.ResponseRecorder{"Dispatch": response, "the broker": answer} {
+			if code := apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code; code != apicode.InvalidLookup.Name() {
+				t.Errorf("%s refuses the lookup %q as %s, want %s", from, body, code, apicode.InvalidLookup.Name())
+			}
 		}
 	}
 }

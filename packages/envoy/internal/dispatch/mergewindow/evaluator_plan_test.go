@@ -144,8 +144,9 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.publication.repo+" "+p.create.verdict.Head)
 	}
 	want := []string{
-		"create success o/r z-front-group",
+		"create failure o/s s-revoked",
 		"create failure o/q q-revoked",
+		"create success o/r z-front-group",
 		"create success o/q g-group",
 		"create success o/r g-group",
 		"create success o/q e-20",
@@ -153,7 +154,6 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 		"create success o/r c-30",
 		"create success o/r a-40",
 		"create failure o/q h-held",
-		"create failure o/s s-revoked",
 		"create failure o/q i-unread",
 	}
 	if !slices.Equal(got, want) {
@@ -226,16 +226,22 @@ func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
 	}
 }
 
-// A success that clears a failure posted at its head posts before the other new verdicts of its
-// installation, whatever its delivery rank, after two writes that keep their place: the merge-group
-// acknowledgements, by queue position, and each repository's holds that revoke a recorded pass,
-// just before that repository's first success. Among themselves the clearing successes keep the
-// rank order. Here o/r's clearing success has no Dispatch issue, so it ranks below o/r's new success
-// at place 10; a clearing success at a merge-group head keeps its queue position; and o/q's first
-// success is a clearing success, so o/q's revoking hold posts just before it.
-// Negative control: ordering the successes at ordinary heads by delivery rank alone, as before,
-// puts o/r's place 10 ahead of each clearing success at an ordinary head, and the test fails.
-func TestEvaluatorPlansClearingSuccessesBeforeTheOtherNewVerdicts(t *testing.T) {
+// An installation's new runs post in four classes, whatever the delivery ranks across them: the
+// holds that revoke a recorded pass; the merge groups' runs, by queue position; the first runs at
+// heads with no recorded run; and last the runs that change the conclusion recorded at a head. In
+// each class the successes post before the other verdicts, and among the last class's successes
+// those that clear a recorded failure or action_required post first, by rank. Here o/r's and o/q's
+// new successes at places 10 and 40 and o/r's new hold at place 5 post before every clearing
+// success and before o/q's hold at place 1, which replaces a recorded action_required with a
+// failure; o/r's clearing success has no Dispatch issue, so it ranks below the other clearing
+// successes; a clearing success at a merge-group head keeps its queue position; and o/q's revoking
+// hold at place 50 posts before every merge group's run and every first run.
+// Negative controls: posting the clearing successes before the other successes, as before, puts
+// o/q's place 30 ahead of o/r's new place 10; posting the holds that change a recorded conclusion
+// by rank among the first runs' holds puts o/q's place 1 ahead of o/r's new place 5; posting a
+// repository's revoking holds only before its first success puts o/q's after the merge groups.
+// Each fails the test.
+func TestEvaluatorPlansFirstRunsBeforeTheChangedRuns(t *testing.T) {
 	t.Parallel()
 	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
 		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
@@ -261,27 +267,30 @@ func TestEvaluatorPlansClearingSuccessesBeforeTheOtherNewVerdicts(t *testing.T) 
 	)
 	first.snapshot.Queue = []QueueEntry{{Group: "z-group-clear", Position: 2}, {Group: "a-group", Position: 1}}
 	second := planOf("o/q", map[string]verdictRow{
-		"f-clear-30": recorded("failure", "f-clear-30"),
-		"h-revoked":  recorded("success", "h-revoked"),
+		"f-clear-30":  recorded("failure", "f-clear-30"),
+		"h-revoked":   recorded("success", "h-revoked"),
+		"i-refail-01": recorded("action_required", "i-refail-01"),
 	},
 		verdict("f-clear-30", "success", plannedRank("ACME", 30)),
 		verdict("g-40", "success", plannedRank("ACME", 40)),
 		verdict("h-revoked", "failure", plannedRank("ACME", 50)),
+		verdict("i-refail-01", "failure", plannedRank("ACME", 1)),
 	)
 	third := planOf("o/s", map[string]verdictRow{"s-clear-60": recorded("failure", "s-clear-60")},
 		verdict("s-clear-60", "success", plannedRank("ACME", 60)),
 	)
 	want := []string{
 		"create failure o/r d-revoked",
+		"create failure o/q h-revoked",
 		"create success o/r a-group",
 		"create success o/r z-group-clear",
-		"create failure o/q h-revoked",
-		"create success o/q f-clear-30",
-		"create success o/s s-clear-60",
-		"create success o/r c-clear-no-issue",
 		"create success o/r b-10",
 		"create success o/q g-40",
 		"create failure o/r e-held",
+		"create success o/q f-clear-30",
+		"create success o/s s-clear-60",
+		"create success o/r c-clear-no-issue",
+		"create failure o/q i-refail-01",
 	}
 	for _, input := range []string{"forward_input", "reversed_input"} {
 		t.Run(input, func(t *testing.T) {

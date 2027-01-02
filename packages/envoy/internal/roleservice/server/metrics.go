@@ -34,6 +34,7 @@ const (
 	noAnswer              = "no_answer"
 	tooManySends          = "too_many_sends"
 	storesUnavailable     = "stores_unavailable"
+	storesMaybeStored     = "stores_maybe_stored"
 	listenerServes        = "listener_serves"
 	unreadableAnswer      = "unreadable_answer"
 	listenerUnavailable   = "listener_unavailable"
@@ -57,7 +58,7 @@ var sendReasons = map[string][]string{
 	},
 	native.RoleSendOutcomeUnavailable: {
 		noConnection, noListener, noAnswer, tooManySends, unreadableAnswer, native.RoleUnavailableSenderRateLimited,
-		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable, listenerServes,
+		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable, storesMaybeStored, listenerServes,
 	},
 	native.RoleSendOutcomeEnded: {rolelease.EndExpired, rolelease.EndRefused},
 	outcomeError:                {invalidRequest, foreignReply, listenerRefused},
