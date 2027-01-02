@@ -343,7 +343,7 @@ func TestMeInboxIsAConditionalRead(t *testing.T) {
 	if again.Code != http.StatusNotModified || again.Header().Get(contracts.DispatchAsOfHeader) == "" || again.Header().Get("ETag") != tag {
 		t.Fatalf("a re-read naming %s: status=%d headers %v, want 304 with Dispatch-As-Of and the same tag", tag, again.Code, again.Header())
 	}
-	if stated, has := again.Result().Header["Content-Type"]; has || again.Body.Len() != 0 {
+	if stated, has := again.Header()["Content-Type"]; has || again.Body.Len() != 0 {
 		t.Errorf("the 304 has the Content-Type %q and %d bytes, want neither", stated, again.Body.Len())
 	}
 	issue := apitest.CreateIssueAsk(t, handler, "CORE-1", "Something new?")
