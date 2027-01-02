@@ -34,7 +34,7 @@ import { commentReplyMentions } from "../conversation/composer-draft";
 import { agentThreadOf, replyTargets } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
-import type { CommentDeliveryAttempt } from "../conversation/delivery";
+import type { CommentDeliveryAttempt, TargetAgents } from "../conversation/delivery";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
