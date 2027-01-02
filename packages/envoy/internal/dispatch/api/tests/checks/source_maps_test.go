@@ -124,7 +124,8 @@ func requireSourceMapRefusal(t *testing.T, what string, response *httptest.Respo
 		t.Fatalf("%s: answered %d %s, want %d %s", what, response.Code, response.Body.String(), status, code.Name())
 	}
 	if media := response.Header().Get("Content-Type"); media != apirefusal.ProblemContentType || problem.Status != status ||
-		problem.Type != dispatchwire.ProblemType(problem.Code) || problem.Detail == "" || problem.Detail != problem.Error {
+		problem.Type != dispatchwire.ProblemType(problem.Code) || problem.Title != apirefusal.Title(code, status) ||
+		problem.Detail == "" || problem.Detail != problem.Error {
 		t.Errorf("%s: answered %s as %q, want the whole problem of %d %s as %s", what, response.Body.String(), media, status, code.Name(), apirefusal.ProblemContentType)
 	}
 	if kept := response.Header().Get("Cache-Control"); status != http.StatusUnauthorized && kept != knownCallersRefusalCache {

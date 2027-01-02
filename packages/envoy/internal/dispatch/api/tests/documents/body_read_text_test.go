@@ -163,22 +163,21 @@ func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 	ask := apitest.CreateIssueAsk(t, handler, testserver.CreateTestIssue(t, handler, "TEST", "An issue with a question"), "Which store keeps the records?")
 	cut := errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary)
 	const daemon = "/api/v2/projects/{key}/legion/daemon"
-	readers := map[string]string{daemon: "/api/legion/settings_legion.go:", "/api/v2/asks/{id}/rewrites": "/asks/routes/rewriting.go:"}
 	for _, write := range []struct {
-		method, route string
-		caller        http.Header
+		method, route, reader string
+		caller                http.Header
 	}{
-		{http.MethodPut, "/api/v2/settings/delivery", apitest.AsUser("alice")},
-		{http.MethodPut, daemon, apitest.AsUser("alice")},
-		{http.MethodDelete, daemon, apitest.WithBearer(testserver.PersonalTokenHolding(t, database, model.ScopeSettings))},
-		{http.MethodPost, "/api/v2/asks/{id}/rewrites", apitest.AsUser("alice")},
+		{http.MethodPut, "/api/v2/settings/delivery", "/api/delivery/settings_delivery.go:", apitest.AsUser("alice")},
+		{http.MethodPut, daemon, "/api/legion/settings_legion.go:", apitest.AsUser("alice")},
+		{http.MethodDelete, daemon, "/api/legion/settings_legion.go:", apitest.WithBearer(testserver.PersonalTokenHolding(t, database, model.ScopeSettings))},
+		{http.MethodPost, "/api/v2/asks/{id}/rewrites", "/asks/routes/rewriting.go:", apitest.AsUser("alice")},
 	} {
 		for place, start := range map[string]string{"inside its JSON": `{"actor":`, "after its JSON": `{} `, "behind a syntax error": `{] `} {
 			t.Run(write.method+" "+write.route+" "+place, func(t *testing.T) {
 				request := httptest.NewRequest(write.method, strings.NewReplacer("{key}", "CUTS", "{id}", ask).Replace(write.route), &bodyCutMidway{start: start, cause: cut})
 				request.Header = write.caller.Clone()
 				request.Header.Set("Content-Type", "application/json")
-				holdUnreadableBody(t, logged, handler, request, canary, write.method+" "+write.route, readers[write.route])
+				holdUnreadableBody(t, logged, handler, request, canary, write.method+" "+write.route, write.reader)
 			})
 		}
 	}
