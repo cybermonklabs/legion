@@ -110,12 +110,16 @@ test("bold in an ask inside a comment stays bare beside a letter", async () => {
   });
 });
 
-test("an emoji beside bold words that end in punctuation is written as it stands", async () => {
-  await onThePage("Done!😀", ({ view, handle }) => {
-    view.dispatch(view.state.tr.addMark(1, 6, view.state.schema.marks.strong.create()));
-    expect(handle.getMarkdown()).toBe("**Done!**😀\n");
-  });
-});
+test.each([
+  ["words that end in punctuation", "Done!😀", 6, "**Done!**😀"],
+  ["code", "`a`😀", 2, "**`a`**😀"],
+  ["a picture", "![x](y)😀", 2, "**![x](y)**😀"],
+] as const)("an emoji beside bold %s is written as it stands", (_, seed, end, written) =>
+  onThePage(seed, ({ view, handle }) => {
+    view.dispatch(view.state.tr.addMark(1, end, view.state.schema.marks.strong.create()));
+    expect(handle.getMarkdown()).toBe(`${written}\n`);
+  })
+);
 
 test("a space made bold on the page between two letters is read back bold", async () => {
   await onThePage("a b", ({ view, handle }) => {
