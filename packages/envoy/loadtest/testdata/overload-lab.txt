@@ -29,9 +29,8 @@ sed -i '/^DISPATCH_CONNECTION_REQUEST_SHARE=/d' "$OV"/server-[012].env; o series
 o report
 d="$RUNS/series-head"; "$LOADGEN" overload-judge -run "$d" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" -pools "$OV/pools.jsonl" -logs "$OV/servers-head/server-0.log,$OV/servers-head/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" >"$d/judge-again.log" 2>&1 || true; note "lab: series-head judged again:"; sed 's/^/  | /' "$d/overload-judge.md" >&2
 look series-head
-for i in 0 1 2; do printf '%s\n' DISPATCH_CONNECTION_REQUEST_SHARE=1 DISPATCH_CONNECTION_WAIT_FIRST=1s >>"$OV/server-$i.env"; done; o install head; note "lab: a first wait of 1 s, the limit at the pool's size"
-RUN_WARMUP=5m o run lab-13 6.95 search=2m@1
-RUN_WARMUP=1m o run lab-14 9.922 reference=5m@1,overload=3m@2,after=6m@1
-session_rows; look lab-14
-sleep 60; for i in 0 1; do curl -fsS -m 10 "http://127.0.0.1:$(server_port $i)/metrics" | grep '^dispatch_db_request_places_' | sed "s/^/server $i: /"; done
-sed -i '/^DISPATCH_CONNECTION_WAIT_FIRST=/d;/^DISPATCH_CONNECTION_REQUEST_SHARE=/d' "$OV"/server-[012].env
+mv "$RUNS/series-head" "$RUNS/series-head-cdd3f42d"; o rebuild head 25c13e53dbdc8b57069291acaa312f1abba512eb
+state_set '.load = 9.922' && o series head # 25c13e53d
+sleep 60; for i in 0 1; do curl -fsS -m 10 "http://127.0.0.1:$(server_port $i)/metrics" | grep '^dispatch_db_request_places_' | sed "s/^/server $i: /"; done # 25c13e53d
+look series-head # 25c13e53d
+o report # 25c13e53d
