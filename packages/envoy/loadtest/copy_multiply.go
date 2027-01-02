@@ -814,6 +814,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		if err := mp.pauseQuietTriggers(ctx); err != nil {
 			return err
 		}
+		if err := mp.pauseAutovacuum(ctx); err != nil {
+			return err
+		}
 	}
 	for r := 1; r < mp.rec.Multiple; r++ {
 		began := time.Now()
@@ -894,6 +897,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		}
 	}
 	if err := mp.vacuumLarge(ctx, logger, cmp.Or(opts.VacuumFrom, copyWriteShardBytes)); err != nil {
+		return err
+	}
+	if err := mp.resumeAutovacuum(ctx); err != nil {
 		return err
 	}
 	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {
