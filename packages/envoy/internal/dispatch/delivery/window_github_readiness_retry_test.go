@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -548,21 +549,25 @@ func TestATestMergeOfAnOlderCommitOfAnotherBaseBranchStaysPending(t *testing.T) 
 // with baseRefOid at a commit that the branch has left and no test merge at the tip. On 2027-01-01
 // such answers made 17 members of 8 stagings leave as not_mergeable, though each head merged clean
 // on main as it stood when its staging ended. A CONFLICTING answer counts only at the tip that the
-// read saw: GitHub names that tip as baseRefOid, or as the first parent of its test merge. Any
-// other CONFLICTING answer is pending, as UNKNOWN is: the sweep covers the pull request, the repair
-// asks again within seconds, and GitHub's answer at the tip decides.
+// read saw: GitHub names that tip as baseRefOid, or as the first parent of its test merge of the
+// current head. Any other CONFLICTING answer is pending, as UNKNOWN is: the sweep covers the pull
+// request, the repair asks again within seconds, and GitHub's answer at the tip decides. A conflict
+// at the tip is read in full, with its rules and head checks, since the merge bot judges a staged
+// member by them where its own merge of the head is clean.
 //
-// Fails where the read stores each CONFLICTING answer as a conflict at the tip that it read.
+// Fails where the read stores each CONFLICTING answer as a conflict at the tip that it read, or
+// stores a conflict at the tip without its rules and head checks.
 func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		baseRefOID, mergeParent string
-		pending                 bool
+		baseRefOID, mergeParent, mergeHead string
+		pending                            bool
 	}{
-		"older_base_and_no_test_merge":    {baseRefOID: "older-base", pending: true},
-		"older_base_and_older_test_merge": {baseRefOID: "older-base", mergeParent: "older-base", pending: true},
-		"tip_as_base":                     {baseRefOID: "base"},
-		"test_merge_on_the_tip":           {baseRefOID: "older-base", mergeParent: "base"},
+		"older_base_and_no_test_merge":             {baseRefOID: "older-base", pending: true},
+		"older_base_and_older_test_merge":          {baseRefOID: "older-base", mergeParent: "older-base", pending: true},
+		"test_merge_on_the_tip_of_an_earlier_head": {baseRefOID: "older-base", mergeParent: "base", mergeHead: "head-6", pending: true},
+		"tip_as_base":           {baseRefOID: "base"},
+		"test_merge_on_the_tip": {baseRefOID: "older-base", mergeParent: "base"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -573,6 +578,9 @@ func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
 			if c.mergeParent == "" {
 				pull["potentialMergeCommit"] = nil
 			}
+			if c.mergeHead != "" {
+				pull["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": c.mergeParent}, map[string]any{"oid": c.mergeHead}}}
+			}
 			pull["baseRefOid"] = c.baseRefOID
 			fake.pulls = []map[string]any{pull}
 			primeReadiness(t, r)
@@ -582,6 +590,9 @@ func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
 				if got["conflict"] != "CONFLICTING" || got["mergeability_pending"] != nil || got["base"] != "base" ||
 					admission.Reason != "GitHub answers that #7 conflicts with main" {
 					t.Fatalf("GitHub's CONFLICTING at the tip that the read saw did not keep #7 out as a conflict: %v, %+v", got, admission)
+				}
+				if got["non_candidate"] != nil || got["rules"] == nil || got["head_checks"] == nil {
+					t.Fatalf("the read of a conflict at the tip left out the rules or the head checks, which the bot judges a staged member by after its own merge: %v", got)
 				}
 				return
 			}
@@ -607,5 +618,37 @@ func TestAConflictGitHubAnsweredAtAnOlderBaseIsPending(t *testing.T) {
 				t.Fatalf("GitHub's answer at the tip did not replace the pending one: %v", got)
 			}
 		})
+	}
+}
+
+// A conflict at the tip counts as read only with its rules and head checks, as a MERGEABLE answer
+// does: the merge bot judges a staged member by them where its own merge of the head is clean. A
+// read whose rules fail leaves the census incomplete, and the next read completes it.
+//
+// Fails where the census counts a conflict at the tip as read without its rules.
+func TestACensusCountsAConflictAtTheTipOnlyWithItsRules(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pull := readinessTestPull("CONFLICTING", "base")
+	pull["baseRefOid"] = "base"
+	fake.mu.Lock()
+	fake.pulls, fake.readinessRulesFail = []map[string]any{pull}, true
+	fake.mu.Unlock()
+	clearReadinessCoverage(t, r)
+	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readinessCoverage(t, r) != nil {
+		t.Fatalf("a read of a conflict at the tip whose rules failed = %v with coverage %v; want the census incomplete", err, readinessCoverage(t, r))
+	}
+	fake.mu.Lock()
+	fake.readinessRulesFail = false
+	fake.mu.Unlock()
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readinessCoverage(t, r) == nil {
+		t.Fatalf("a read of a conflict at the tip with its rules = %v with coverage %v; want the census complete", err, readinessCoverage(t, r))
+	}
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "CONFLICTING" || got["rules"] == nil || got["head_checks"] == nil {
+		t.Fatalf("the census completed on a conflict at the tip without its rules or head checks: %v", got)
 	}
 }

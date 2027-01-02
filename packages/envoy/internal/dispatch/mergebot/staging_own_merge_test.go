@@ -13,14 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// ownMergeCase is GitHub's conflict result for a staged member and what the bot's own merge of
-// its head on its base answers.
 type ownMergeCase struct {
-	// pending is a conflict result that GitHub has not computed at the base (UNKNOWN, or a
-	// CONFLICTING answer at an older base, which the readiness read stores as pending); else
-	// GitHub answers CONFLICTING at the base.
-	pending bool
-	// conflict is whether the bot's own merge of the head on the base conflicts.
+	pending  bool
 	conflict bool
 }
 
@@ -33,7 +27,6 @@ func ownMergeCases() map[string]ownMergeCase {
 	}
 }
 
-// answer sets GitHub's conflict result for pr as c gives it, and the bot's own merge's answer.
 func (c ownMergeCase) answer(r *stagingRig, pr *mergewindow.PullRequest) {
 	o := pr.GitHubReadiness
 	o.MergeChecks = nil
@@ -49,14 +42,20 @@ func (c ownMergeCase) answer(r *stagingRig, pr *mergewindow.PullRequest) {
 	}
 }
 
-// ownMerged is whether the bot merged number's head on base with its own worker and pushed
-// nothing.
 func ownMerged(r *stagingRig, number int, head, base string) bool {
+	return ownMerges(r, number, head, base) > 0
+}
+
+func ownMerges(r *stagingRig, number int, head, base string) int {
 	r.builder.mu.Lock()
 	defer r.builder.mu.Unlock()
-	return slices.ContainsFunc(r.builder.merged, func(req conflicts.StageRequest) bool {
-		return req.Base == base && !req.Push && slices.Equal(req.Members, []conflicts.StageMember{{Number: number, Head: head}})
-	})
+	n := 0
+	for _, req := range r.builder.merged {
+		if req.Base == base && !req.Push && slices.Equal(req.Members, []conflicts.StageMember{{Number: number, Head: head}}) {
+			n++
+		}
+	}
+	return n
 }
 
 // GitHub's answer that a member conflicts with its base can be wrong for the base its staging ends
@@ -133,6 +132,50 @@ func TestALandingMemberLeavesForAConflictOnlyWhereTheBotsOwnMergeConflicts(t *te
 			}
 			if !ownMerged(r, 2, pr.Head, "base") {
 				t.Fatalf("the landing kept #2 without the bot's own merge of %s on base: %+v", pr.Head, r.builder.merged)
+			}
+		})
+	}
+}
+
+// The window gives no admission to a member whose conflict result GitHub has not answered. Where
+// that result is the one fact the window has not read, a clean own merge stands for it, and the
+// landing merges the member. Where the window has not read other facts too, the landing waits for
+// the next step, as it waits for any fact not read, and it merges the same head on the same base
+// once only.
+//
+// Fails where a clean own merge ends the landing as "no current window admission", or where each
+// step merges the same head again.
+func TestALandingWaitsOrLandsWhereTheWindowGaveAPendingMemberNoAdmission(t *testing.T) {
+	t.Parallel()
+	for name, otherUnread := range map[string]bool{"only_its_conflict_result_unread": false, "other_facts_unread": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRig(t)
+			s, e := &r.readiness.Snapshot, &r.readiness.Evaluation
+			pr := &s.PullRequests[slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+			ownMergeCase{pending: true}.answer(r, pr)
+			fact := mergewindow.AdmissionReadiness(*s, *pr, pr.GitHubReadiness.Base).Unread
+			if fact == "" {
+				t.Fatalf("setup: the window's readiness of #2 reads no unread conflict result: %+v", mergewindow.AdmissionReadiness(*s, *pr, pr.GitHubReadiness.Base))
+			}
+			unread := []string{fact}
+			if otherUnread {
+				unread = append(unread, "the queue of #2")
+			}
+			e.Admissions = slices.DeleteFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 2 })
+			e.Heads = append(e.Heads, mergewindow.HeadVerdict{Head: pr.Head, PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: mergewindow.NotJudged, Unread: unread}}})
+			r.landSteps(t, g, 4)
+			st := r.first(t)
+			if otherUnread {
+				if got := departures(t, r, st.ID); len(g.merges()) != 0 || len(got) != 0 || !st.EndedAt.IsZero() || ownMerges(r, 2, pr.Head, "base") != 1 {
+					t.Fatalf("a landing member with other facts unread = merges %v, departures %+v, staging %+v, own merges %d; want the landing to wait with no merge and one own merge; %s",
+						g.merges(), got, st, ownMerges(r, 2, pr.Head, "base"), r.logs.String())
+				}
+				return
+			}
+			if len(g.merges()) != len(r.group.Members) || !landed(t, r) || !ownMerged(r, 2, pr.Head, "base") {
+				t.Fatalf("a landing member whose one unread fact is its conflict result, with a clean own merge = merges %v, staging %+v, own merged %t; want it landed; %s",
+					g.merges(), st, ownMerged(r, 2, pr.Head, "base"), r.logs.String())
 			}
 		})
 	}
