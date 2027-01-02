@@ -53,16 +53,22 @@ Use this when one of the nine is lost, but not when the lost ones are `envoy_rol
 These two hold the same keys, so a lost one comes back alone while the other stands: a reviewed change sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:<name>`, and the deploy makes that store again.
 Delete nothing then.
 
-**When both are lost and the other seven stand,** delete nothing either, because the seven hold good leases and unread mail.
+**When both are lost and the other seven stand,** delete none of the seven, because they hold good leases and unread mail.
+The one exception is in step 2.
 On two sets of servers that is the loss of both on today's servers while the new ones stand:
 
 1. Make the two again with a login of your deployment that may, in the form that [Connections and stores](../../cmd/role-service/README.md#connections-and-stores) lists.
 
-2. Write the record of each group with the side that served it last, as [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records) says.
+2. If the listeners' bucket `envoy_roles` was lost too, delete `KV_envoy_role_leases`, although it is whole.
+   A claim that a listener took without the records can be newer than the lease, and the service would go by the older lease.
+   Do this before step 3, because the service uses the leases again as soon as the records stand.
+
+3. Write the record of each group with the side that served it last, as [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records) says.
    Until then each call for a role hears `unavailable`.
 
-3. If the listeners' bucket `envoy_roles` was lost too, go on as after a loss of the leases ([When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost)).
-   A claim that a listener took without the records can have a higher epoch than the lease, and each agent then claims anew above both.
+4. If you deleted the leases in step 2, give both commands of step 3 `--leases-lost` as well.
+   Make the bucket again once both have said `The store can be made now.`, in the form of step 1.
+   Each agent then claims its role anew, above the old lease and above the claim at the listener.
 
 The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
 Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.

@@ -230,6 +230,7 @@ A call on the servers of `NATIVE_NATS_URLS` can find nobody who takes it, and it
 **A store on the servers of `NATIVE_NATS_URLS` that is missing or unfit** keeps a new process from taking requests, and `/readyz` names the store.
 A process that has started goes on without those servers and stays ready.
 Its log and the metric `envoy_role_service_servers_connected` tell it.
+A login there that the hub never ends, or ends later than 10 minutes, counts as a server that is away, and not as a missing store.
 
 **While the hub's rule refuses the build of a server of `NATIVE_NATS_URLS`,** `/readyz` answers 503.
 A new process takes no request then, and one that has started goes on without those servers.
@@ -457,8 +458,10 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 
 2. Make the buckets that are missing.
 
-3. Write each missing record, with `change-group --group small --side <side> --roles <list>` and `change-group --group rest --side <side>`.
-   Every process follows them then, but for one that has read a `number` above the present time (`--number`).
+3. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
+   The time of an earlier restore is lost with the records, so `--store-lost` gives them the present one: each holder then hears of a gap that it may have missed.
+   Each command waits 30 seconds after it has written, as after any loss.
+   Every process follows the records then, but for one that has read a `number` above the present time (`--number`).
 
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
