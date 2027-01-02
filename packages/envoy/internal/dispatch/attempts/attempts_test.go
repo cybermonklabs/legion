@@ -383,7 +383,7 @@ func TestAnOutcomeIsStoredWhileTheAttemptHasNone(t *testing.T) {
 		return err
 	})
 	after := r.row(attempt)
-	r.wants("the outcome", before, after, "state", "envelope_id", "session_id")
+	r.wants("the outcome", before, after, "state", "envelope_id", "session_id", "reached_at")
 
 	failure := "too late"
 	outcome.State, outcome.Error = model.DeliveryStateFailed, &failure

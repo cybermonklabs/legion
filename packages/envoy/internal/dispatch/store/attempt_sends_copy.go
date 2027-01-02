@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -122,14 +123,19 @@ var beforeEachAttempt = attemptPlace{Post: "00000000-0000-0000-0000-000000000000
 
 func (s attemptSendsStep) run(ctx context.Context, pool *Pool, patience time.Duration) (written int64, err error) {
 	after, pause, moved := beforeEachAttempt, attemptSendsPause, time.Now()
+	var deadlock error
 	for {
 		held, err := s.batch(ctx, pool, after)
-		if err != nil && !ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
-			return written, err
+		if err != nil {
+			if !ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+				return written, err
+			}
+			deadlock = err
+			slog.Info("dispatch: a batch of the copy of the sends ended in a deadlock; the copy takes its attempts again", "error", err)
 		}
 		if len(held) > 0 {
 			written += int64(len(held))
-			after, pause, moved = held[len(held)-1], attemptSendsPause, time.Now()
+			after, pause, moved, deadlock = held[len(held)-1], attemptSendsPause, time.Now(), nil
 		}
 		if len(held) == attemptSendsBatch {
 			continue
@@ -139,6 +145,9 @@ func (s attemptSendsStep) run(ctx context.Context, pool *Pool, patience time.Dur
 			return written, err
 		}
 		if time.Since(moved) >= patience {
+			if deadlock != nil {
+				return written, fmt.Errorf("no batch got through to %s for %s, and the last one that failed ended in a deadlock: %w", busy, patience, deadlock)
+			}
 			return written, fmt.Errorf("another transaction has held %s for %s", busy, patience)
 		}
 		if err := clock.Real().Sleep(ctx, pause); err != nil {

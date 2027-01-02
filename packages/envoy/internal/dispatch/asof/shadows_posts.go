@@ -357,7 +357,8 @@ func commentsShadow(cut string) string {
 // created_at. An attempt no event at the cut dates holds a state the records cannot give (reason
 // E): its state is the empty string and every column a send or a Retry writes is its default
 // (delivery the empty string; session_id, envelope_id, error, resolve_error, reply_id and
-// requested_by null; duplicate false), but for the send_* columns, which the row dates itself.
+// requested_by null; duplicate false), but for the columns that the row dates itself: send_*,
+// reached_at and the write receipt's.
 // claimed_at is a sender's lease, which no record dates; it is null.
 //   - accepted_at and accepted_as: the row's when the take is at or before the cut. The take writes
 //     accepted_at as its transaction's now(), the time its comment.accepted takes.
@@ -420,7 +421,12 @@ func commentDeliveriesShadow(cut string) string {
 		case when d.send_ended_at <= ` + cut + ` then d.send_ended_at end as send_ended_at,
 		case when d.send_ended_at <= ` + cut + ` then d.send_outcome end as send_outcome,
 		case when d.send_ended_at <= ` + cut + ` then d.send_receipt_event_id end as send_receipt_event_id,
-		null::jsonb as send_ended_envelopes
+		null::jsonb as send_ended_envelopes,
+		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt
+			when d.write_receipt_promised_at <= ` + cut + ` then 'pending' end as write_receipt,
+		case when d.write_receipt_at <= ` + cut + ` then d.write_receipt_at
+			when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_at,
+		case when d.write_receipt_promised_at <= ` + cut + ` then d.write_receipt_promised_at end as write_receipt_promised_at
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

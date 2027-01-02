@@ -8,6 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func AttemptIsFor(attemptSession, session string) bool {
+	return attemptSession != "" && attemptSession == session
+}
+
 func LoadCommentDelivery(ctx context.Context, q core.Queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
 	attempt, err := attempts.Scan(q.QueryRow(ctx, `
 		select `+attempts.Columns+`

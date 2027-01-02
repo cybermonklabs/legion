@@ -42,7 +42,7 @@ const AskReplyChains = `
 // this list.
 const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, ` +
 	`null::text, null::text, null::text, null::text, added_at, null::jsonb, null::timestamptz, null::text, ` +
-	`null::timestamptz, null::text, null::boolean, null::text, null::boolean`
+	`null::timestamptz, null::text, null::boolean, null::text, null::boolean, null::text, null::timestamptz`
 
 // CommentMentionAtCut keeps a mention written with its comment or added by an edit at or
 // before the cut ($2). A null cut keeps every mention.

@@ -39,7 +39,7 @@ import (
 // arm of conversationkit's scopedCommentSideTablesQuery stand in one union with it, so they list the same columns.
 const Columns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
-	`connected_only is not null, command_outcome, queues_unknown_session`
+	`connected_only is not null, command_outcome, queues_unknown_session, write_receipt, write_receipt_at`
 
 // Scan reads an attempt that a statement selected by Columns, and after it the columns that extra points at.
 func Scan(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
@@ -49,7 +49,7 @@ func Scan(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
 		&attempt.ReplyID, &attempt.CreatedAt, &attempt.RequestedBy, &attempt.AcceptedAt, &attempt.AcceptedAs,
 		&attempt.WithdrawnAt, &attempt.Urgency, &attempt.ConnectedOnly, &attempt.CommandOutcome,
-		&attempt.QueuesUnknownSession,
+		&attempt.QueuesUnknownSession, &attempt.WriteReceipt, &attempt.WriteReceiptAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err
