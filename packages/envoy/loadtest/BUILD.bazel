@@ -3702,6 +3702,7 @@ go_test(
     name = "loadtest_mix_test",
     size = "medium",
     srcs = [
+        "zz_same_requests_test.go",
         "api_transport_test.go",
         "copied_fixture_test.go",
         "copy_lock_room_test.go",
