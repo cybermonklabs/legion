@@ -348,6 +348,14 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	if state := testserver.StoredNodeOf(t, rig.Database, ownOnly.Address).State; state != graphstore.StateOvertaken {
 		t.Fatalf("the first agent's lens %s reads %s after it marked it overtaken", ownOnly.Address, state)
 	}
+	another := agentLens(map[string]any{})
+	if marked := asSecond(routes.State(issue.Key, another.Address, graphstore.StateOvertaken)); marked.Code != http.StatusOK {
+		t.Fatalf("the second agent marks the first agent's live lens %s overtaken: status=%d body=%s, want 200", another.Address, marked.Code, marked.Body.String())
+	}
+	if newest := newestStateTuple(t, rig.Database, graphstore.KindLens, another.ID); newest.ToID != graphstore.StateOvertaken ||
+		!newest.Who.SameAs(model.Actor{Kind: "session", ID: secondSession}) {
+		t.Fatalf("the newest state tuple of the first agent's lens %s is %s written by %+v, want overtaken written by the second agent", another.Address, newest.ToID, newest.Who)
+	}
 	if taken := routes.WriteStateAs(t, rig.Handler, issue.Key, holding.Address, graphstore.StateGone, "alice"); taken.Code != http.StatusOK {
 		t.Fatalf("alice takes the first agent's lens %s gone: status=%d body=%s, want 200", holding.Address, taken.Code, taken.Body.String())
 	}
