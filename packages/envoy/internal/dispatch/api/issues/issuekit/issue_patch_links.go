@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -21,7 +24,7 @@ import (
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	existingURLs := make(map[string]bool, len(existing))
 	for _, link := range existing {
-		existingURLs[link.URL] = true
+		existingURLs[refs.StoredLink(link.URL)] = true
 	}
 	for _, link := range requested {
 		if !existingURLs[link.URL] {
@@ -29,6 +32,22 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+func storedLinks(typed []model.ExternalLink) []model.ExternalLink {
+	stored := make([]model.ExternalLink, 0, len(typed))
+	for _, link := range typed {
+		link.Kind = lineending.ToLF(link.Kind)
+		if address := refs.StoredLink(link.URL); address != link.URL {
+			holds := func(other model.ExternalLink) bool { return other.URL == address }
+			if slices.ContainsFunc(typed, holds) || slices.ContainsFunc(stored, holds) {
+				continue
+			}
+			link.URL = address
+		}
+		stored = append(stored, link)
+	}
+	return stored
 }
 
 // githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
@@ -136,33 +155,43 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	return nil
 }
 
-// transaction holds its id. RefuseTakenExternalLinks refused a URL another issue held before the
-func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
-	urls := make([]string, len(links))
-	kinds := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
-		kinds[index] = cmp.Or(link.Kind, "url")
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
+	gone := make(map[string]string, len(held))
+	for _, link := range held {
+		gone[link.URL] = link.Kind
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
-		return err
+	var urls, kinds []string
+	for _, link := range links {
+		kind := cmp.Or(link.Kind, "url")
+		if gone[link.URL] == kind {
+			delete(gone, link.URL)
+			continue
+		}
+		urls, kinds = append(urls, link.URL), append(kinds, kind)
 	}
-	if len(links) == 0 {
+	if len(gone) > 0 {
+		if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone))); err != nil {
+			return err
+		}
+	}
+	if len(urls) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `
+	var written []string
+	batch := &pgx.Batch{}
+	batch.Queue(store.LimitSaveLocks)
+	batch.Queue(`
 		insert into issue_external_links (issue_key, url, kind)
 		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
 		order by link.url
 		on conflict (url) do nothing
 		returning url
-	`, key, urls, kinds)
-	if err != nil {
+	`, key, urls, kinds).Query(func(rows pgx.Rows) (err error) {
+		written, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
-	}
-	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
+	})
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return valueLockRefusal(err)
 	}
 	for _, url := range slices.Sorted(slices.Values(urls)) {
 		if !slices.Contains(written, url) {
@@ -170,6 +199,15 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		}
 	}
 	return nil
+}
+
+func valueLockRefusal(err error) error {
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		return err
+	}
+	return core.Errorf(apicode.TransactionTimeout,
+		"a pull request that names what the request stores was being written for longer than %s, so the request was stopped before its commit, nothing was written, and sending it again is safe",
+		store.SaveLockWait)
 }
 
 func (s *Server) leaveRelinkedHeadsUnread(ctx context.Context, changed []string) {

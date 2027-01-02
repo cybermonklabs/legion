@@ -13,14 +13,16 @@ def reference(owner, word):
 
 
 def go_inputs(graph, label):
+    """The source files of the Go test binary label. A go_test_slice (bazel/go/slices.bzl) counts as
+    the files it cuts, so the shards of a go_sliced_test name its tests together, not one by one."""
     if label not in graph.rules:
         return [label] if label.endswith(".go") else []
     attrs = graph.rules[label].attrs
     kind = graph.rules[label].kind
-    if kind not in {"go_test", "go_test_binary", "go_library", "filegroup"}:
+    if kind not in {"go_test", "go_test_binary", "go_library", "go_test_slice", "filegroup"}:
         return []
     inputs = graph.values(label, "srcs")
-    if kind != "filegroup":
+    if kind not in {"filegroup", "go_test_slice"}:
         inputs = (*reversed(values(attrs.get("embed"))), *inputs)
     return [source for child in inputs for source in go_inputs(graph, child)]
 

@@ -76,6 +76,16 @@ func (p ProjectUpdatedEventPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+// OwnRankRevision is the revision of the order that the payload carries, and nil where it carries
+// none. The order is published after the writes that moved it, so the project's stored revision can
+// be a later one at the insert, and a reader refuses an event whose two revisions differ.
+func (p ProjectUpdatedEventPayload) OwnRankRevision() *int64 {
+	if p.RankOrder == nil {
+		return nil
+	}
+	return &p.RankOrder.Revision
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.
@@ -100,38 +110,6 @@ type ProjectAccess struct {
 	SlackChannels          []string   `json:"slack_channels"`
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 	NotSignedIn            []string   `json:"not_signed_in"`
-}
-
-// AccessAnswer is the membership answer the secrets broker reads (access.Answer, served by GET
-// /api/v2/projects/{key}/membership): one project's owner and visibility, the person's member kind
-// (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
-// person see the project at a browser, and the project's Slack channels. It names no
-// repositories: GitHub events carry no project, so no reader needs a project's repositories.
-type AccessAnswer struct {
-	Project                string     `json:"project"`
-	Visibility             string     `json:"visibility" enum:"public,private"`
-	Owner                  string     `json:"owner"`
-	Person                 string     `json:"person"`
-	MemberKind             string     `json:"member_kind" enum:"full,restricted,none"`
-	Visible                bool       `json:"visible"`
-	SlackChannels          []string   `json:"slack_channels"`
-	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
-	Holder                 *bool      `json:"holder,omitempty"`
-}
-
-// PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
-// served by GET /api/v2/access/person), with Holder as AccessAnswer carries it. AsOf is the
-// database time of the read the answer rests on. Held is whether Dispatch holds the person's
-// personal tokens and broker credentials until they sign in again: the route answers false, since
-// this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
-// served under IAP identity, is left absent.
-type PersonAnswer struct {
-	Person       string     `json:"person"`
-	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
-	Holder       *bool      `json:"holder,omitempty"`
-	Held         *bool      `json:"held,omitempty"`
-	AsOf         time.Time  `json:"as_of"`
-	NotHeldUntil *time.Time `json:"not_held_until,omitempty"`
 }
 
 // The member kinds the membership answer spells: MemberKind's two, and MemberAnswerNone for a

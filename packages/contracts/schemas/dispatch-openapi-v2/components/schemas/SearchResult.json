@@ -24,6 +24,9 @@
       "format": "date-time",
       "type": "string"
     },
+    "file_bytes_searched": {
+      "type": "integer"
+    },
     "href": {
       "type": "string"
     },

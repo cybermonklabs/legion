@@ -1,7 +1,7 @@
 // Package approvals declares three writes by which a version of a document comes to stand approved: the
 // request that asks a person, the plan review of a plan, and the approval of a child's design by the
-// architect of its parent. Packages documents and issues of internal/dispatch/api hold the handlers
-// (documents.ApprovalOperations and issues.ParentApprovalOperations).
+// architect of its parent. Packages documents and issues/plans of internal/dispatch/api hold the
+// handlers (documents.ApprovalOperations and plans.ParentApprovalOperations).
 package approvals
 
 import (
@@ -90,7 +90,8 @@ var ApproveChild = routing.Declare(Operations, routing.Operation[ApproveChildInp
 			"Use it only when both issues belong to the same project. " +
 			"You can approve requirements that only divide work already approved for the parent. " +
 			"You can approve a test plan that keeps the child's last approved checks at least as strong. " +
-			"The test plan can add new checks. " +
+			"The test plan can add new checks and edit approved ones: you decide whether an edited check is still as strong. " +
+			"A check that you map to a parent check must match it, but it can add subject or program marks. " +
 			"A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check. " +
 			"A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
 			"Use the child issue's key in the path. " +
@@ -113,7 +114,6 @@ var ApproveChild = routing.Declare(Operations, routing.Operation[ApproveChildInp
 			"404 ARTIFACT_NOT_FOUND for a missing spec and 409 NO_VERIFICATION_DOCUMENT for a missing test plan. " +
 			"If a person must approve one of the versions you give, Dispatch records no new approval for either document. " +
 			"Dispatch reports the document, its version, and why it needs a person's approval. " +
-			"A person must decide if Dispatch cannot tell whether an edited check is still as strong. " +
 			"If a person requests changes, Dispatch blocks parent approval until a person approves the document. " +
 			"A parent approval leaves any open request for a person's approval unchanged. " +
 			"Use dispatch request-approval on the child issue to ask the person to approve that version. " +

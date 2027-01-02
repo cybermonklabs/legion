@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type FollowPayload, hostRecord } from "./records";
-import { savedFollows, takeFollowsOfEnvoyAgent } from "./saved-follows";
+import { type FollowPayload, type HostRecord, hostRecord } from "./records";
+import { deterministicStore, found, BINDING as STORED, T0 } from "./records-test-fixtures";
+import { savedFollows, saveRepeatedAsk, takeFollowsOfEnvoyAgent } from "./saved-follows";
 
 const KEPT = "notifications.team.kept";
 const LEFT = "notifications.team.left";
@@ -58,7 +59,11 @@ function session(asked: object | string | undefined, saved = true) {
           if (row instanceof Error) throw row;
           return row;
         },
-        save,
+        save: async (change) => {
+          await save(change);
+          return true;
+        },
+        read: async () => view(),
         log: (message) => logged.push(message),
       }),
   };
@@ -305,6 +310,74 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
   });
 });
 
+describe("the save of a repeated ask", () => {
+  const followed = { added: { topics: [NEW], asked: [NEW] }, removed: {} };
+  const left = { added: {}, removed: { topics: [NEW] } };
+  const sent = (kind: "follow" | "unfollow") => ({
+    added: {},
+    removed: {},
+    native: { changes: [{ id: kind, topic: NEW, kind }] },
+  });
+  test.each([
+    {
+      where: "the saved ask is older",
+      askedAt: T0 + 2,
+      changes: [followed],
+      lines: 1,
+      time: T0 + 2,
+    },
+    { where: "a line has its time already", askedAt: T0, changes: [followed], lines: 0, time: T0 },
+    {
+      where: "the topic was left meanwhile",
+      askedAt: T0 + 2,
+      changes: [followed, left],
+      lines: 0,
+      time: undefined,
+    },
+    {
+      where: "the topic was left meanwhile, before Envoy's first list",
+      askedAt: T0 + 2,
+      changes: [sent("follow"), { added: { asked: [NEW] }, removed: {} }, sent("unfollow")],
+      lines: 0,
+      time: undefined,
+    },
+  ])("writes $lines lines where $where", async ({ askedAt, changes, lines, time }) => {
+    const records = deterministicStore(false).open();
+    const saved = changes.map((change) =>
+      hostRecord(STORED, "follow-change", { operation: "change", ...change }, T0)
+    );
+    await records.append(STORED, saved);
+    await saveRepeatedAsk({ binding: STORED, records }, [NEW], askedAt);
+    const view = found(await records.read(STORED));
+    expect({
+      lines: view.records.length - saved.length,
+      time: savedFollows(view).lastAskAt.get(NEW),
+    }).toEqual({ lines, time });
+  });
+
+  test.each([
+    {
+      where: "was left meanwhile",
+      changes: [
+        { added: { topics: [KEPT, NEW], asked: [KEPT, NEW] }, removed: {} },
+        { added: {}, removed: { topics: [KEPT] } },
+      ],
+    },
+    { where: "was never saved", changes: [followed] },
+  ])("saves the ask for each other name of the call where one $where", async ({ changes }) => {
+    const records = deterministicStore(false).open();
+    await records.append(
+      STORED,
+      changes.map((change) =>
+        hostRecord(STORED, "follow-change", { operation: "change", ...change }, T0)
+      )
+    );
+    await saveRepeatedAsk({ binding: STORED, records }, [KEPT, NEW], T0 + 2);
+    const { asked, lastAskAt } = savedFollows(found(await records.read(STORED)));
+    expect([asked, lastAskAt.get(NEW), lastAskAt.get(KEPT)]).toEqual([[NEW], T0 + 2, undefined]);
+  });
+});
+
 describe("the time of the agent's last ask for a topic", () => {
   const ISSUE = "notifications.dispatch.issue.CORE-1";
   const WIDE = `${ISSUE}.>`;
@@ -318,14 +391,14 @@ describe("the time of the agent's last ask for a topic", () => {
   const wish = (topic: string) => ({
     native: { changes: [{ id: `follow ${topic}`, topic, kind: "follow" as const }] },
   });
-  const askTimesAt = (...lines: readonly (readonly [at: number, change: FollowPayload])[]) => {
-    const records = lines.map(([at, payload]) => ({
-      raw: "",
-      record: hostRecord(BINDING, "follow-change", payload, at),
-    }));
-    const { lastAskAt } = savedFollows({ records });
+  const askTimesIn = (...records: readonly HostRecord[]) => {
+    const { lastAskAt } = savedFollows({ records: records.map((record) => ({ raw: "", record })) });
     return [ISSUE, WIDE, FULL].map((topic) => lastAskAt.get(topic));
   };
+  const lineAt = (at: number, payload: FollowPayload) =>
+    hostRecord(BINDING, "follow-change", payload, at);
+  const askTimesAt = (...lines: readonly (readonly [at: number, change: FollowPayload])[]) =>
+    askTimesIn(...lines.map(([at, payload]) => lineAt(at, payload)));
   const askTimes = (...changes: readonly FollowPayload[]) =>
     askTimesAt(...changes.map((change, at) => [at + 1, change] as const));
   const asked = [
@@ -349,6 +422,40 @@ describe("the time of the agent's last ask for a topic", () => {
     expect(askTimes(line)).toEqual([undefined, undefined, undefined]);
   });
 
+  test("is that of the line also for a topic that was asked for without a name, in either spelling", () => {
+    expect(askTimes(change({ topics: [WIDE], unnamed: [WIDE] }))).toEqual([undefined, 1, 1]);
+  });
+
+  const leaves = (...topics: readonly string[]) => ({
+    changes: topics.map((topic) => ({ id: `leave ${topic}`, topic, kind: "unfollow" as const })),
+  });
+  const dropped = change({ unfollowed: [ISSUE, WIDE] }, { topics: [ISSUE, WIDE] });
+
+  test.each([
+    ["the relay", {}, [undefined, undefined, undefined]],
+    [
+      "the agent or a person on the native path",
+      leaves(ISSUE, WIDE),
+      [undefined, undefined, undefined],
+    ],
+    ["such an unfollow in the other spelling", leaves(FULL), [2, undefined, undefined]],
+    ["Envoy's list", { answered: [] }, [2, 2, 2]],
+  ] as const)(
+    "goes with the topic where that left by %s, and not where Envoy's list lacks it",
+    (by, native, times) => {
+      const line = by === "the relay" ? dropped : { ...dropped, native };
+      expect(askTimes(...asked, line)).toEqual([...times]);
+    }
+  );
+
+  test("goes also by an unfollow while Envoy's list lacks the topic", () => {
+    const records = [...asked, { ...dropped, native: { answered: [] } }].map((line, at) =>
+      lineAt(at + 1, line)
+    );
+    const left = hostRecord(BINDING, "native-session", leaves(ISSUE, WIDE), 4);
+    expect(askTimesIn(...records, left)).toEqual([undefined, undefined, undefined]);
+  });
+
   test("is the latest one where a later line has the time of an earlier ask", () => {
     const line = change({ topics: [ISSUE, WIDE], asked: [WIDE] });
     expect(askTimesAt([9, line], [5, line])).toEqual([9, 9, 9]);
@@ -356,6 +463,17 @@ describe("the time of the agent's last ask for a topic", () => {
 
   test("is there for each other name where a saved name has no base to follow", () => {
     expect(askTimes(change({ topics: [ISSUE, WIDE], asked: ["foo.>", WIDE] }))).toEqual([1, 1, 1]);
+  });
+
+  test("is the later one where the agent used the name again, and that line changes nothing else", () => {
+    const again = change({ asked: [WIDE] });
+    expect(askTimes(...asked, again)).toEqual([3, 3, 3]);
+    const follows = (...changes: readonly FollowPayload[]) =>
+      savedFollows({
+        records: changes.map((payload, at) => ({ raw: "", record: lineAt(at + 1, payload) })),
+      });
+    const { lastAskAt: _, ...before } = follows(...asked);
+    expect(follows(...asked, again)).toMatchObject(before);
   });
 
   test("stays at a later line that brings the topic once more", () => {

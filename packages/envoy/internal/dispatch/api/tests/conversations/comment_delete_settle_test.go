@@ -40,7 +40,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	notesInsert := apitest.DecodeBody[model.Comment](t, created)
 
 	specRef := "dispatch://" + issue.Key + "/spec"
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	if len(blocks) != 1 {
 		t.Fatalf("the spec lists the blocks %#v, want its one paragraph", blocks)
 	}

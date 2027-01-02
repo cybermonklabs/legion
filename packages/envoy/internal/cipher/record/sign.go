@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 )
 
 func Sign(key *ecdsa.PrivateKey, audience string, details []AuthorizationDetail, reason, loginHint string, lifetimeSeconds *int, now time.Time) (string, error) {
@@ -27,7 +27,7 @@ func sign(key *ecdsa.PrivateKey, audience string, details []AuthorizationDetail,
 	if err != nil {
 		return "", err
 	}
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	thumbprint, err := sessionproof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		return "", err
 	}

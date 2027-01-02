@@ -35,7 +35,7 @@ import {
 } from "./records";
 import type { RecordsOutage } from "./records-outage";
 import { createFollowWriter, type FollowWriter, type Removal } from "./removals";
-import { relayPosition, savedFollows } from "./saved-follows";
+import { type AskedAt, relayPosition, savedFollows } from "./saved-follows";
 import { answeredByListener } from "./session-mail-news";
 
 const ROW_WAIT_FIRST_MS = 25;
@@ -137,6 +137,7 @@ export interface RecordRuntimeOptions {
   readonly journal: RecordJournal;
   readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
   readonly outage: RecordsOutage;
+  readonly lastAskAt: AskedAt;
 }
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
@@ -266,25 +267,23 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   let savedTimes = "";
   let givenTimes = "";
   let timesSaving: Promise<void> | undefined;
-  const follows = createFollowWriter({
-    binding,
-    now: Date.now,
-    inOrder,
-    saved: async () => savedFollows(await view()).state,
-    current: async () => savedFollows(await view()),
-    append: (lines) =>
-      saveAll(
-        lines.map(({ change, askedAt = Date.now() }) =>
-          hostRecord(binding, "follow-change", change, askedAt)
-        )
-      ),
-    async appendIf(batch, may) {
-      const { kind } = await settled<{ readonly kind: string }>(() =>
-        store.appendIf(binding, batch, may)
-      );
-      return kind !== "refused";
+  const follows = createFollowWriter(
+    {
+      binding,
+      now: Date.now,
+      inOrder,
+      saved: async () => savedFollows(await view()).state,
+      current: async () => savedFollows(await view()),
+      append: saveAll,
+      async appendIf(batch, may) {
+        const { kind } = await settled<{ readonly kind: string }>(() =>
+          store.appendIf(binding, batch, may)
+        );
+        return kind !== "refused";
+      },
     },
-  });
+    options.lastAskAt
+  );
 
   return {
     binding,

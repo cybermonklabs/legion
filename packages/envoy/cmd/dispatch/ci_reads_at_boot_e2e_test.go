@@ -63,7 +63,6 @@ var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
 	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
 	{"the GitHub rate reading", logLine("github_rate_reading"), false},
-	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
 	{"the merge window reconcile", bootReadsWindowPassLine, true},
 	{"the merge window evaluator", logLine("dispatch: merge window pass"), true},
 }

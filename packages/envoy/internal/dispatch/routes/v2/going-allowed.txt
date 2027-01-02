@@ -151,7 +151,6 @@ GET /api/v1/references
 GET /api/v1/references/questions
 GET /api/v1/related-checks
 GET /api/v1/repositories/{owner}/{repo}/snippet
-GET /api/v1/request-keys/{key}/received
 GET /api/v1/search
 GET /api/v1/search-records
 GET /api/v1/search/coverage
