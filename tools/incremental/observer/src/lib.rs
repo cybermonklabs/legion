@@ -446,6 +446,12 @@ impl Watched {
         self.world.read_now()
     }
 
+    /// What was used outside the units by families of processes, where the client accepts [`PLUG_IN`]. A unit's record has
+    /// only what its own family used of it. A value that such a process handed to a unit can come from any of these.
+    pub fn beside(&self) -> Vec<Fact> {
+        self.world.beside()
+    }
+
     /// What belongs to no unit, for a process that marks nothing. The client answers for the paths in `parts` and for all
     /// below them, so no gap is about them.
     pub fn whole(&self, parts: &[PathBuf]) -> Seen {

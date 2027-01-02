@@ -1361,6 +1361,13 @@ impl Spans {
         self.units.contains_key(unit)
     }
 
+    /// What families of processes used outside the units.
+    pub fn beside(&self) -> Vec<Item> {
+        let families = (GONE + 1..self.targets.len()).filter(|one| self.is_family(*one));
+        let mut seen = HashSet::new();
+        families.flat_map(|one| &self.targets[one].items).filter(|item| seen.insert(*item)).cloned().collect()
+    }
+
     /// Notes what was not seen.
     pub fn gap(&mut self, target: usize, kind: &'static str, at: &[u8], what: String) {
         *self.targets[target].gaps.entry(Gap { kind, at: at.to_vec(), what }).or_default() += 1;
@@ -1472,8 +1479,7 @@ mod tests {
             assert_eq!(spans.target(tid), GONE);
             assert!(!spans.lines.contains_key(&tid), "{:?}", spans.lines.keys());
             spans.note(GONE, Item::Path(0, FILE), UNKNOWN);
-            assert_eq!(spans.shared_with(SHARED).0, [SHARED]);
-            assert!(spans.targets[GONE + 1..].iter().all(|family| family.items.is_empty()));
+            assert_eq!((spans.shared_with(SHARED).0, spans.beside()), (vec![SHARED], Vec::new()));
             assert_eq!(spans.target(std::process::id().cast_signed()), SHARED, "this one is there, whoever it is");
         }
         // The kernel says something else of a process of another user, and that one is there.

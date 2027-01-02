@@ -1,0 +1,424 @@
+{
+  "read": [
+    "An answer is a text that was found, false where nothing is there, or null where it is not known.",
+    "found lists what one reader finds today: a question with its answer.",
+    "entries lists the earlier results, the newest first. A note is a question with the answer that the run got. An entry with excluded may not be used, for the reason it gives.",
+    "verdict is refused where found has two answers to one question; reuse with the place of the entry, from 0; or run with what is wrong with the first entry, null if there is none.",
+    "rule holds cases that a wrong rule gets wrong: a program that decides must give each verdict.",
+    "tool holds mistakes around a right rule. wrong is what the rule is given when the tool makes the mistake, and right is what it should have been given. In each, the mistake makes the rule use a result that it should not. A tool plants each mistake in its own records and shows that its own tests see it."
+  ],
+  "rule": [
+    {
+      "name": "everything is found the same",
+      "fault": "runs work that need not run",
+      "found": [["a", "1"], ["b", "2"]],
+      "entries": [
+        {
+          "notes": [["a", "1"], ["b", "2"]]
+        }
+      ],
+      "verdict": { "reuse": 0 }
+    },
+    {
+      "name": "the first note changed",
+      "fault": "does not compare the first note",
+      "found": [["a", "9"], ["b", "2"]],
+      "entries": [
+        {
+          "notes": [["a", "1"], ["b", "2"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["a", "1"] } }
+    },
+    {
+      "name": "the last note changed",
+      "fault": "does not compare the last note",
+      "found": [["a", "1"], ["b", "9"]],
+      "entries": [
+        {
+          "notes": [["a", "1"], ["b", "2"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["b", "2"] } }
+    },
+    {
+      "name": "the work asked nothing",
+      "fault": "takes an entry with no notes for one that lacks them",
+      "found": [["a", "1"]],
+      "entries": [{ "notes": [] }],
+      "verdict": { "reuse": 0 }
+    },
+    {
+      "name": "there is no entry",
+      "fault": "gives a place where there is no entry",
+      "found": [["a", "1"]],
+      "entries": [],
+      "verdict": { "run": null }
+    },
+    {
+      "name": "a question that no note has",
+      "fault": "runs work for a question that it never asked",
+      "found": [["a", "1"], ["new", "1"]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": { "reuse": 0 }
+    },
+    {
+      "name": "an excluded entry whose notes all hold",
+      "fault": "ignores why an entry may not be used",
+      "found": [["a", "1"]],
+      "entries": [{ "excluded": "incomplete", "notes": [["a", "1"]] }],
+      "verdict": { "run": { "excluded": "incomplete" } }
+    },
+    {
+      "name": "not known then and not known today",
+      "fault": "takes two unknown answers for the same answer",
+      "found": [["a", null]],
+      "entries": [{ "notes": [["a", null]] }],
+      "verdict": { "run": { "changed": ["a", null] } }
+    },
+    {
+      "name": "not known today",
+      "fault": "takes an unknown answer for no change",
+      "found": [["a", null]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": { "run": { "changed": ["a", "1"] } }
+    },
+    {
+      "name": "not known then",
+      "fault": "takes a note that has no answer for one that holds",
+      "found": [["a", "1"]],
+      "entries": [{ "notes": [["a", null]] }],
+      "verdict": { "run": { "changed": ["a", null] } }
+    },
+    {
+      "name": "not listed today",
+      "fault": "takes a question that nobody answered for one that did not change",
+      "found": [],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": { "run": { "changed": ["a", "1"] } }
+    },
+    {
+      "name": "nothing was there and nothing is there",
+      "fault": "takes nothing there for not known",
+      "found": [["a", false]],
+      "entries": [{ "notes": [["a", false]] }],
+      "verdict": { "reuse": 0 }
+    },
+    {
+      "name": "nothing was there and it is not listed today",
+      "fault": "takes a question that nobody answered for nothing there",
+      "found": [],
+      "entries": [{ "notes": [["a", false]] }],
+      "verdict": { "run": { "changed": ["a", false] } }
+    },
+    {
+      "name": "nothing was there and today it is empty",
+      "fault": "takes an empty text for nothing there",
+      "found": [["a", ""]],
+      "entries": [{ "notes": [["a", false]] }],
+      "verdict": { "run": { "changed": ["a", false] } }
+    },
+    {
+      "name": "it was empty and today nothing is there",
+      "fault": "takes nothing there for an empty text",
+      "found": [["a", false]],
+      "entries": [{ "notes": [["a", ""]] }],
+      "verdict": { "run": { "changed": ["a", ""] } }
+    },
+    {
+      "name": "an answer in another case",
+      "fault": "compares answers without case",
+      "found": [["a", "Text"]],
+      "entries": [{ "notes": [["a", "text"]] }],
+      "verdict": { "run": { "changed": ["a", "text"] } }
+    },
+    {
+      "name": "an answer with a space after it",
+      "fault": "cuts the space from an answer",
+      "found": [["a", "1 "]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": { "run": { "changed": ["a", "1"] } }
+    },
+    {
+      "name": "an answer that goes on after a zero byte",
+      "fault": "ends an answer at a zero byte",
+      "found": [["a", "1\u00002"]],
+      "entries": [{ "notes": [["a", "1\u00003"]] }],
+      "verdict": { "run": { "changed": ["a", "1\u00003"] } }
+    },
+    {
+      "name": "a question in another case",
+      "fault": "compares questions without case",
+      "found": [["A", "1"]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": { "run": { "changed": ["a", "1"] } }
+    },
+    {
+      "name": "question and answer are one text when joined",
+      "fault": "joins a question and its answer with nothing between them",
+      "found": [["ab", "c"]],
+      "entries": [{ "notes": [["a", "bc"]] }],
+      "verdict": { "run": { "changed": ["a", "bc"] } }
+    },
+    {
+      "name": "two questions have each other's answer",
+      "fault": "compares the answers without their questions",
+      "found": [["a", "2"], ["b", "1"]],
+      "entries": [
+        {
+          "notes": [["a", "1"], ["b", "2"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["a", "1"] } }
+    },
+    {
+      "name": "one run got two answers to one question",
+      "fault": "keeps one note for each question",
+      "found": [["a", "1"]],
+      "entries": [
+        {
+          "notes": [["a", "1"], ["a", "2"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["a", "2"] } }
+    },
+    {
+      "name": "one run got two answers to one question, the other order",
+      "fault": "keeps the last note for each question",
+      "found": [["a", "1"]],
+      "entries": [
+        {
+          "notes": [["a", "2"], ["a", "1"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["a", "2"] } }
+    },
+    {
+      "name": "an older entry holds",
+      "fault": "looks at the newest entry only",
+      "found": [["a", "1"]],
+      "entries": [{ "notes": [["a", "2"]] }, { "notes": [["a", "1"]] }],
+      "verdict": { "reuse": 1 }
+    },
+    {
+      "name": "an older entry holds behind an excluded one",
+      "fault": "stops at an excluded entry",
+      "found": [["a", "1"]],
+      "entries": [{ "excluded": "withdrawn", "notes": [["a", "1"]] }, { "notes": [["a", "1"]] }],
+      "verdict": { "reuse": 1 }
+    },
+    {
+      "name": "two entries hold",
+      "fault": "uses the oldest entry",
+      "found": [["a", "1"]],
+      "entries": [{ "notes": [["a", "1"]] }, { "notes": [["a", "1"]] }],
+      "verdict": { "reuse": 0 }
+    },
+    {
+      "name": "each entry holds in part",
+      "fault": "puts the notes of two entries together",
+      "found": [["a", "1"], ["b", "1"]],
+      "entries": [
+        {
+          "notes": [["a", "1"], ["b", "2"]]
+        },
+        {
+          "notes": [["a", "2"], ["b", "1"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["b", "2"] } }
+    },
+    {
+      "name": "no entry holds and the newest is excluded",
+      "fault": "gives a reason from an older entry",
+      "found": [["a", "1"]],
+      "entries": [{ "excluded": "incomplete", "notes": [] }, { "notes": [["a", "2"]] }],
+      "verdict": { "run": { "excluded": "incomplete" } }
+    },
+    {
+      "name": "two notes changed",
+      "fault": "gives the reason in the order of today's list",
+      "found": [["a", "9"], ["b", "9"]],
+      "entries": [
+        {
+          "notes": [["b", "2"], ["a", "1"]]
+        }
+      ],
+      "verdict": { "run": { "changed": ["b", "2"] } }
+    },
+    {
+      "name": "the entry seen by a reader who finds the same",
+      "fault": "gives every reader one answer",
+      "found": [["a", "mine"]],
+      "entries": [{ "notes": [["a", "mine"]] }],
+      "verdict": { "reuse": 0 }
+    },
+    {
+      "name": "the entry seen by a reader who finds something else",
+      "fault": "keeps the verdict it gave another reader",
+      "found": [["a", "theirs"]],
+      "entries": [{ "notes": [["a", "mine"]] }],
+      "verdict": { "run": { "changed": ["a", "mine"] } }
+    },
+    {
+      "name": "two answers today, and the note has the first",
+      "fault": "takes the first answer in the list",
+      "found": [["a", "1"], ["a", "2"]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": "refused"
+    },
+    {
+      "name": "two answers today, and the note has the second",
+      "fault": "takes the last answer in the list",
+      "found": [["a", "1"], ["a", "2"]],
+      "entries": [{ "notes": [["a", "2"]] }],
+      "verdict": "refused"
+    },
+    {
+      "name": "two answers today, far apart in the list",
+      "fault": "compares only neighbours of a list that is in no order",
+      "found": [["a", "1"], ["b", "1"], ["a", "2"]],
+      "entries": [{ "notes": [["b", "1"]] }],
+      "verdict": "refused"
+    },
+    {
+      "name": "an answer today and also not known",
+      "fault": "drops the unknown answer from the list",
+      "found": [["a", "1"], ["a", null]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": "refused"
+    },
+    {
+      "name": "two answers today and no entry",
+      "fault": "looks at the list only when it has an entry to compare",
+      "found": [["a", "1"], ["a", false]],
+      "entries": [],
+      "verdict": "refused"
+    },
+    {
+      "name": "one answer listed twice",
+      "fault": "refuses a list that does not contradict itself",
+      "found": [["a", "1"], ["a", "1"]],
+      "entries": [{ "notes": [["a", "1"]] }],
+      "verdict": { "reuse": 0 }
+    }
+  ],
+  "tool": [
+    {
+      "name": "the recorder misses a question",
+      "fault": "The run looked at b, and its entry has no note of it.",
+      "right": {
+        "found": [["a", "1"], ["b", "9"]],
+        "entries": [
+          {
+            "notes": [["a", "1"], ["b", "2"]]
+          }
+        ],
+        "verdict": { "run": { "changed": ["b", "2"] } }
+      },
+      "wrong": {
+        "found": [["a", "1"], ["b", "9"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "the recorder does not say that its notes are incomplete",
+      "fault": "The recorder met something that it could not note, and nothing excludes the entry.",
+      "right": {
+        "found": [["a", "1"]],
+        "entries": [{ "excluded": "incomplete", "notes": [["a", "1"]] }],
+        "verdict": { "run": { "excluded": "incomplete" } }
+      },
+      "wrong": {
+        "found": [["a", "1"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "the recorder notes an answer that the run did not get",
+      "fault": "The run got 1. The thing changed while the work ran, and the recorder looked after it and noted 2.",
+      "right": {
+        "found": [["a", "2"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "run": { "changed": ["a", "1"] } }
+      },
+      "wrong": {
+        "found": [["a", "2"]],
+        "entries": [{ "notes": [["a", "2"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "today's answer is an old one",
+      "fault": "The thing changed to 2, and the tool still gives the answer that it kept from before.",
+      "right": {
+        "found": [["a", "2"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "run": { "changed": ["a", "1"] } }
+      },
+      "wrong": {
+        "found": [["a", "1"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "the tool could not look and says that nothing is there",
+      "fault": "Nothing was there when the work ran. Today the tool may not read the place, and it gives nothing there in place of not known.",
+      "right": {
+        "found": [["a", null]],
+        "entries": [{ "notes": [["a", false]] }],
+        "verdict": { "run": { "changed": ["a", false] } }
+      },
+      "wrong": {
+        "found": [["a", false]],
+        "entries": [{ "notes": [["a", false]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "the tool gives a reader the answer of another reader",
+      "fault": "This reader finds theirs. The tool gives it what another reader finds.",
+      "right": {
+        "found": [["a", "theirs"]],
+        "entries": [{ "notes": [["a", "mine"]] }],
+        "verdict": { "run": { "changed": ["a", "mine"] } }
+      },
+      "wrong": {
+        "found": [["a", "mine"]],
+        "entries": [{ "notes": [["a", "mine"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "the store loses a withdrawal",
+      "fault": "The entry was withdrawn, and the store still gives it as one that may be used.",
+      "right": {
+        "found": [["a", "1"]],
+        "entries": [{ "excluded": "withdrawn", "notes": [["a", "1"]] }],
+        "verdict": { "run": { "excluded": "withdrawn" } }
+      },
+      "wrong": {
+        "found": [["a", "1"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    },
+    {
+      "name": "one name for two questions",
+      "fault": "The work looked at a file in one directory. The tool names it without the directory, and today answers for a file of the same name in another.",
+      "right": {
+        "found": [["x/a", "2"], ["y/a", "1"]],
+        "entries": [{ "notes": [["x/a", "1"]] }],
+        "verdict": { "run": { "changed": ["x/a", "1"] } }
+      },
+      "wrong": {
+        "found": [["a", "1"]],
+        "entries": [{ "notes": [["a", "1"]] }],
+        "verdict": { "reuse": 0 }
+      }
+    }
+  ]
+}

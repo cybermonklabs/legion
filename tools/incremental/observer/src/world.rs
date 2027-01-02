@@ -4188,6 +4188,12 @@ impl World {
         found.into_iter().map(|path| self.named(path)).collect()
     }
 
+    /// What families of processes used outside the units.
+    pub fn beside(&self) -> Vec<Fact> {
+        let items = self.state().spans.beside();
+        self.facts(&items, SHARED, &[]).0
+    }
+
     /// Each look of a unit at a place that somebody beside it changed: the path, the kind and the unit that did it. An empty name
     /// is what belongs to no unit.
     fn looks_beside(&self, state: &State, target: usize, more: &[usize]) -> Vec<(Vec<u8>, u8, String)> {
