@@ -586,7 +586,8 @@ export function legionToolDescription(host: {
     "A kept volume stays with its Sandbox through the round, but a reset or a change of its disk shape still deletes it, so push first there too. " +
     "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
     "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
-    "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
+    "The call ends no phase. The daemon holds your next task while the round is open. " +
+    "If a notice says the round was withdrawn for cluster room, your pod stays and you can continue your work.\n\n" +
     "`declare_wait` does not complete a step. For a worker wait, give `waiting_on` and `wake_at`. " +
     "Use an RFC 3339 time with seconds. Give a time at most 24 hours ahead. A past time is due immediately.\n\n" +
     "Only the issue's architect can declare or acknowledge a wait on a person. " +

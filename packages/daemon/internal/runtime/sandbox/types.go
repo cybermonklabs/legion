@@ -218,6 +218,7 @@ type Options struct {
 	Contracts                                Contracts
 	VolumeReported                           runtime.VolumeReported
 	RoundPodEnds                             runtime.RoundPodEnds
+	RoundPodLastWord                         runtime.RoundPodLastWord
 	LaunchTakes                              runtime.LaunchTakes
 	LaunchTook                               runtime.LaunchTook
 	LaunchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)

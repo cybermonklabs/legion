@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -52,7 +53,8 @@ type supervisor struct {
 	loading          map[claim.Token]chan struct{}
 	overMoves        uint64
 	// podRounds wakes the orphan sweep's pod update walk before its next tick (wantPodRound).
-	podRounds chan struct{}
+	podRounds        chan struct{}
+	podUpdateNotices issuelock.Locks
 }
 
 type member struct {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -67,8 +66,18 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	pod, split := groupPod(group)
 	open := openPodRound(group)
+	if open != "" {
+		withdrawn, err := s.recoverRoomWithdrawal(ctx, issue, open, group)
+		if err != nil {
+			return api.PodUpdateResponse{}, nil, err
+		}
+		if withdrawn {
+			return refusePodUpdate(api.PodUpdatePodChanging,
+				"the update round %s of %s was withdrawn for cluster room and its claims are settling. Nothing was opened", open, issue)
+		}
+	}
 	round := supervise.PodRound(pod)
-	alreadyOpen := open != "" && (split || pod == "" || open == round)
+	alreadyOpen := open != "" && (split || pod == "" || supervise.PodOfRound(open) == pod)
 	var told, asked []supervise.Claim
 	if !alreadyOpen {
 		switch {
@@ -101,8 +110,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	if !split {
 		checkedPod, checkedRound := pod, round
-		if alreadyOpen && pod == "" {
-			checkedPod, checkedRound = strings.TrimPrefix(open, supervise.PodRoundPrefix), open
+		if alreadyOpen {
+			checkedPod, checkedRound = supervise.PodOfRound(open), open
 		}
 		if reason := s.podUpdateVolumeBlock(issue, checkedPod, group, checkedRound, now); reason != "" {
 			if open == checkedRound {
@@ -125,7 +134,14 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
 	clock := s.roundClockAt(now)
+	sweep.roomWaits, sweep.roomErr = s.clusterRoomWaits()
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	if step.roomErr != nil {
+		return api.PodUpdateResponse{}, nil, step.roomErr
+	}
+	if step.roomHeld {
+		return refusePodUpdate(api.PodUpdateBusy, "%s; nothing was opened. Ask again after room returns", podUpdateRoomReason)
+	}
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"the project was paused after the request read it as running, and no update round opens while the project is paused. Nothing was opened. Ask again after the project's resume")
@@ -138,9 +154,9 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	}
 	if step.opened {
 		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
-			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked))
+			"issue", issue, "round", step.round, "pod", pod, "roles", namesOf(asked))
 	}
-	return api.PodUpdateResponse{Round: round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
+	return api.PodUpdateResponse{Round: step.round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
 }
 
 func refusePodUpdateDisk(issue, pod, reason string) (api.PodUpdateResponse, []claim.Token, error) {

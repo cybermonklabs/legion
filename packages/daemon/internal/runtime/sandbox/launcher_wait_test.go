@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -113,6 +114,124 @@ func TestALauncherReportWakesTheRoleStart(t *testing.T) {
 			t.Fatalf("role start returned %v after launcher %s reported in Sandbox %s (pod %s)", err, loc.Claim, loc.Sandbox.Name, loc.Sandbox.PodUID)
 		}
 	})
+}
+
+const measuredCapacityReason = "0/465 nodes are available: 192 Insufficient cpu, 192 Insufficient memory, 2 node(s) were unschedulable, 227 node(s) had untolerated taint(s), 44 node(s) didn't match Pod's node affinity/selector."
+
+func unscheduledBecause(age time.Duration, reason string) func(*corev1.Pod) {
+	return func(p *corev1.Pod) {
+		p.Spec.NodeName = ""
+		p.Status = unscheduledFor(age)
+		p.Status.Conditions[0].Message = reason
+	}
+}
+
+func TestIssueLaunchWaitsForClusterRoomAndKeepsItsPod(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		name := "retained role"
+		if native {
+			name = "converted task"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			podFailures := make(chan runtime.PodFailure, 4)
+			g := newRig(t, nil, withTestBootTimeout(), withOptions(func(o *Options) {
+				o.PodFailed = func(_ context.Context, failure runtime.PodFailure) error {
+					podFailures <- failure
+					return nil
+				}
+			}))
+			g.autoStart.Store(false)
+			fc := clocktest.New(rigNow)
+			spec := workerSpec(t)
+			if native {
+				spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return nil }
+				start, err := g.r.prepare(spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := g.r.ensureSandbox(g.ctx, start); err != nil {
+					t.Fatal(err)
+				}
+				g.eventually("the empty Sandbox suspended", func() bool {
+					s := g.sandbox(start.name).condition(conditionSuspended)
+					return s != nil && s.Status == metav1.ConditionTrue
+				})
+			}
+			l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
+			g.update(g.pod(l.name), unscheduledBecause(0, measuredCapacityReason))
+			g.eventually("the scheduler report in the runtime's pod store", func() bool {
+				pod := g.r.storedPod(l.name)
+				c := podCondition(pod, corev1.PodScheduled)
+				return c != nil && c.Message == measuredCapacityReason
+			})
+			uid := g.pod(l.name).UID
+			g.advance(g.r.bootTimeout)
+			g.stepTo(fc, l.began.Add(g.r.bootTimeout), l.ended)
+			if l.ended() {
+				t.Fatalf("launch returned at the threshold, before the scheduler report qualified: %v", <-l.result)
+			}
+			g.advance(recheckInterval)
+			g.step(fc, l.ended)
+			err := testwait.Receive(t, "the launch waiting for cluster room", l.result)
+			if !errors.Is(err, supervise.ErrLaunchWaits) || errors.Is(err, runtime.ErrPodFailed) ||
+				!strings.Contains(err.Error(), measuredCapacityReason) {
+				t.Fatalf("start with the cluster full = %v, want the scheduler wait and no pod failure", err)
+			}
+			if native && !errors.Is(err, runtime.ErrTaskPodHeld) {
+				t.Fatalf("converted task start = %v, want the issue recheck for a held pod", err)
+			}
+			retry := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(g.ctx, spec); retry <- err }()
+			if err := testwait.Receive(t, "second start while still full", retry); !errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), measuredCapacityReason) {
+				t.Fatalf("second start while still full = %v, want the same scheduler wait", err)
+			}
+			if got := g.pod(l.name); got == nil || got.UID != uid || g.sandbox(l.name).mode() != modeRunning {
+				t.Fatalf("the capacity wait did not keep pending pod %s and its running Sandbox: pod=%v", uid, got)
+			}
+			if len(podFailures) != 0 {
+				t.Fatalf("the capacity wait recorded a pod failure: %+v", <-podFailures)
+			}
+			g.launcherConnects(spec.Claim, l.name)
+			g.autoStart.Store(true)
+			loc := g.spawn(spec)
+			if loc.Sandbox.PodUID != string(uid) {
+				t.Fatalf("the first launch after scheduling ran in %s, not the waiting pod %s", loc.Sandbox.PodUID, uid)
+			}
+		})
+	}
+}
+
+func TestIssueLaunchStartsAfterAShortSchedulingDelay(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withTestBootTimeout())
+	g.autoStart.Store(false)
+	fc := clocktest.New(rigNow)
+	spec := workerSpec(t)
+	l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
+	g.update(g.pod(l.name), unscheduledBecause(time.Second, measuredCapacityReason))
+	g.eventually("the scheduler report in the runtime's pod store", func() bool {
+		c := podCondition(g.r.storedPod(l.name), corev1.PodScheduled)
+		return c != nil && c.Message == measuredCapacityReason
+	})
+	g.step(fc, l.ended)
+	if l.ended() {
+		t.Fatalf("launch returned during a short scheduling delay: %v", <-l.result)
+	}
+	g.update(g.pod(l.name), func(p *corev1.Pod) { p.Spec.NodeName = unstartedNode })
+	g.eventually("the assigned node in the runtime's pod store", func() bool {
+		return g.r.storedPod(l.name).Spec.NodeName == unstartedNode
+	})
+	g.advance(g.r.bootTimeout)
+	g.stepTo(fc, l.began.Add(g.r.bootTimeout), l.ended)
+	if l.ended() {
+		t.Fatalf("launch ran out of start time after scheduling succeeded: %v", <-l.result)
+	}
+	g.launcherConnects(spec.Claim, l.name)
+	if err := testwait.Receive(t, "the launch that scheduled during the initial wait", l.result); err != nil {
+		t.Fatalf("start after a short scheduling delay = %v, want the launch to succeed", err)
+	}
 }
 
 func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) {
@@ -316,7 +435,10 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
 			status := notReadyToStart(g.now.Load().Add(tc.reported))
 			if tc.scheduledBefore > 0 {
-				status = func(p *corev1.Pod) { p.Status = unscheduledFor(0) }
+				status = func(p *corev1.Pod) {
+					p.Status = unscheduledFor(0)
+					p.Status.Conditions[0].Reason = "SchedulingGated"
+				}
 			}
 			g.pendingPod(name, status)
 			g.eventually("the store to hold the pod's status", func() bool {

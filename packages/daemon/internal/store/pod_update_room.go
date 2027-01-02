@@ -1,0 +1,103 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+type PodUpdateRoom struct {
+	Since       time.Time
+	ActiveFor   time.Duration
+	Withdrawals int
+	ExpirySeen  bool
+}
+
+func (s *Store) PodUpdateRoomRequests(ctx context.Context, project string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `select pod_uid from pod_update_room where project = $1 and requested`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	requests := map[string]bool{}
+	for rows.Next() {
+		var pod string
+		if err := rows.Scan(&pod); err != nil {
+			return nil, err
+		}
+		requests[pod] = true
+	}
+	return requests, rows.Err()
+}
+
+func (s *Store) ReadPodUpdateRoom(ctx context.Context, project, issue, pod string, now time.Time) (PodUpdateRoom, error) {
+	var room PodUpdateRoom
+	var pausedMicros int64
+	err := s.pool.QueryRow(ctx, `select room.began_at, room.withdrawals, room.expiry_seen,
+		coalesce((select (extract(epoch from sum(greatest(interval '0',
+			least(coalesce(p.ended_at, $4::timestamptz), $4) - greatest(p.began_at, room.began_at)))) * 1000000)::bigint
+			from project_pauses p where p.project = upper(room.project) and p.began_at < $4
+			and (p.ended_at is null or p.ended_at > room.began_at)), 0)
+		from pod_update_room room where room.project = $1 and room.issue = $2 and room.pod_uid = $3`,
+		project, issue, pod, now).Scan(&room.Since, &room.Withdrawals, &room.ExpirySeen, &pausedMicros)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PodUpdateRoom{}, nil
+	}
+	room.ActiveFor = now.Sub(room.Since) - time.Duration(pausedMicros)*time.Microsecond
+	return room, err
+}
+
+func (s *Store) PodUpdateWithdrawn(ctx context.Context, project, issue, round string) (bool, error) {
+	pod := supervise.PodOfRound(round)
+	if pod == "" {
+		return false, nil
+	}
+	var withdrawals int
+	err := s.pool.QueryRow(ctx, `select withdrawals from pod_update_room
+		where project = $1 and issue = $2 and pod_uid = $3`, project, issue, pod).Scan(&withdrawals)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return withdrawals > 0 && round != supervise.PodRoundAfter(pod, withdrawals), err
+}
+
+func (s *Store) StartPodUpdateRoom(ctx context.Context, project, issue, pod string, now time.Time) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into pod_update_room (project, issue, pod_uid, began_at) values ($1, $2, $3, $4)
+			on conflict (project, issue, pod_uid) do nothing`, project, issue, pod, now)
+		return err
+	})
+}
+
+func (s *Store) WithdrawPodUpdateForRoom(ctx context.Context, project, issue, pod string, withdrawals int, requested bool,
+	enqueue func(context.Context, pgx.Tx) error) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update pod_update_room set withdrawals = withdrawals + 1, requested = $5
+			where project = $1 and issue = $2 and pod_uid = $3 and withdrawals = $4`, project, issue, pod, withdrawals, requested)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return enqueue(ctx, tx)
+	})
+}
+
+func (s *Store) RecordPodUpdateRoomExpiry(ctx context.Context, project, issue, pod string) (bool, error) {
+	var first bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update pod_update_room set expiry_seen = true
+			where project = $1 and issue = $2 and pod_uid = $3 and not expiry_seen`, project, issue, pod)
+		first = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return first, err
+}
+
+func (s *Store) ForgetPodUpdateRoom(ctx context.Context, project, issue, pod string) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from pod_update_room where project = $1 and issue = $2 and pod_uid = $3`, project, issue, pod)
+		return err
+	})
+}

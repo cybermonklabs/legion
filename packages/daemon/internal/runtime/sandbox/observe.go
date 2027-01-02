@@ -53,6 +53,36 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+// WaitingForClusterRoom counts current issue pods of this project that cannot be scheduled.
+func (r *Runtime) WaitingForClusterRoom() (int, error) {
+	if err := r.callersInStep(); err != nil {
+		return 0, err
+	}
+	now := r.now()
+	waiting := 0
+	for _, obj := range r.pods.GetStore().List() {
+		pod := obj.(*corev1.Pod)
+		if pod.Labels[labelProject] != r.project || pod.Labels[labelIssue] == "" ||
+			!r.schedulingBlock(pod).waitingForRoom(now, r.bootTimeout) {
+			continue
+		}
+		s, err := r.storedSandbox(pod.Name)
+		if err != nil {
+			return 0, err
+		}
+		if r.currentIssuePod(s, pod) {
+			waiting++
+		}
+	}
+	return waiting, nil
+}
+
+func (r *Runtime) currentIssuePod(s *sandbox, pod *corev1.Pod) bool {
+	return s != nil && s.DeletionTimestamp == nil && s.mode() == modeRunning && s.Labels[labelProject] == r.project &&
+		s.Labels[labelIssue] != "" && s.Labels[labelProbe] == "" && s.Labels[labelCache] == "" &&
+		pod.Labels[labelProject] == r.project && pod.Labels[labelIssue] == s.Labels[labelIssue] && ownedBy(pod, s.UID)
+}
+
 // FindTaskProcess looks for the process of a launch that the claim does not name. A launcher that does not
 // answer proves nothing, except in a pod that the daemon ends: no process of that pod goes on, and the next
 // start waits until the pod is gone. So a pod that does not answer is ended here too: nothing else looks at it.
@@ -311,13 +341,14 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	if blocked := r.keptPodBlocked(pod); blocked != "" {
 		return observe(runtime.Uncertain, "%s", blocked)
 	}
-	if scheduled := podCondition(pod, corev1.PodScheduled); pod.Status.Phase == corev1.PodPending && scheduled != nil &&
-		scheduled.Status == corev1.ConditionFalse {
-		since := scheduled.LastTransitionTime.Time
-		if since.IsZero() {
-			since = pod.CreationTimestamp.Time
+	if r.currentIssuePod(v.sandbox, pod) {
+		if block := r.schedulingBlock(pod); block.waitingForRoom(r.now(), r.bootTimeout) {
+			return observe(runtime.Uncertain, "%s", block.roomDetail(pod))
 		}
-		if unscheduled := r.now().Sub(since); unscheduled > r.bootTimeout {
+	}
+	if scheduled := podCondition(pod, corev1.PodScheduled); pod.Status.Phase == corev1.PodPending && pod.Spec.NodeName == "" &&
+		scheduled != nil && scheduled.Status == corev1.ConditionFalse {
+		if unscheduled := r.now().Sub(scheduledSince(pod, scheduled)); unscheduled > r.bootTimeout {
 			return observe(runtime.Gone, "pod %s (uid %s) unscheduled for %s, past the boot timeout %s (PodScheduled=False %s: %s); events: %s",
 				name, pod.UID, unscheduled.Round(time.Second), r.bootTimeout, scheduled.Reason, scheduled.Message, r.events(ctx, pod))
 		}

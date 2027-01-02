@@ -1044,8 +1044,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
+  A pod that Kubernetes still cannot schedule after the boot timeout uses none of its launch budget; the launcher reports the scheduler's reason.
+  A scheduling wait in this project's pods holds new update rounds before they use an opening slot.
+  Immediately before replacing a pod, the runtime reads that wait under the pod's launch turn.
+  A round that would replace a pod then withdraws, tells its roles, and releases held tasks without stopping the pod.
+  When room returns, the first eligible sweep can open a fresh round for that pod.
+  If the wait continues, the hold expires after three unpaused hours from the first hold on that pod, including across a restart.
+  The expiry does not remove any other hold.
 
-- An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
+- An open round replaces its pod once nothing holds the pod, and no hold for work in the pod has a time limit.
   A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
   The round asks no agent anything and reads no workspace.
   An agent holds the pod while it has begun a task that is unfinished, between turns and in a declared wait too, until Dispatch takes the task's report, another attempt replaces the task, the task leaves the plan or the agent's process ends; this is so for an agent that the launcher runs as for one that uses the plugin.

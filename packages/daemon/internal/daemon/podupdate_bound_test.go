@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -106,6 +107,67 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	}
 	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("the machine of %s is in a decision", holdName(t, claim.RoleTester)))
 	rig.awaitReplacement(1, "once the tester's machine has decided")
+}
+
+type podRoomAtReplacement struct {
+	*fake.Runtime
+	waiting int
+}
+
+func (r *podRoomAtReplacement) WaitingForClusterRoom() (int, error) { return r.waiting, nil }
+
+func TestPodUpdateLastWordReadsRoomUnderThePodTurn(t *testing.T) {
+	t.Parallel()
+	rig := answeredBeforeTheBound(t)
+	rt := &podRoomAtReplacement{Runtime: rig.rt}
+	rig.s.runtime = rt
+	rt.HoldReplacePod(func() { rt.waiting = 1 })
+
+	rig.tick()
+	if refused, made := len(rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
+		t.Fatalf("after room disappeared at the pod turn: %d refusals and %d replacements, want one refusal and no replacement", refused, made)
+	}
+	rig.awaitClaim(claim.RoleImplementer, "the capacity withdrawal", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
+	})
+	rig.settleAll()
+
+	rt.HoldReplacePod(nil)
+	rt.waiting = 0
+	rig.clock.advance(time.Minute + time.Second)
+	sweepCapacityRound(rig)
+	fresh := wantUnaskedRound(t, rig, claim.RoleImplementer)
+	if fresh.UpdateRound == podUpdateRound || podOf(fresh.Locator) != podUpdatePod {
+		t.Fatalf("the reopened round is %q on pod %q; want a new round on the kept pod", fresh.UpdateRound, podOf(fresh.Locator))
+	}
+	rig.reportsNothingRunning(claim.RoleImplementer)
+	rig.reportsNothingRunning(claim.RoleTester)
+	rig.awaitReplacement(1, "through the replacement fence of the reopened round")
+}
+
+func TestARoundIsWithdrawnWhenRoomDisappearsAfterTheLaunchRecordsReplacement(t *testing.T) {
+	t.Parallel()
+	rig := podlessBreakingRound(t)
+	rig.ownsKeptVolume(roundPodMadeAt)
+	rt := &podRoomAtReplacement{Runtime: rig.rt}
+	rig.s.runtime = rt
+	token := rig.tokens[claim.RoleImplementer]
+	ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository)
+	if !ends || err != nil || rig.replacementRecords() != 1 {
+		t.Fatalf("the launch did not record one otherwise-due replacement: ends=%t, error=%v, records=%d", ends, err, rig.replacementRecords())
+	}
+	rt.waiting = 1
+	err = rig.s.roundPodLastWordAtLaunch(rig.ctx, token, podUpdatePod)
+	if !errors.Is(err, supervise.ErrLaunchWaits) || rig.replacementRecords() != 0 {
+		t.Fatalf("the launch at its last word returned %v and kept %d replacement records, want an uncharged wait and no replacement record", err, rig.replacementRecords())
+	}
+	rig.awaitClaim(claim.RoleImplementer, "the capacity withdrawal after the launch's last word", func(c supervise.Claim) bool {
+		return c.UpdateRound == ""
+	})
+	if notices := rig.rows(record.OutboxKindRoleMessage); len(notices) != 1 {
+		t.Fatalf("the withdrawal queued %d role notices, want one", len(notices))
+	}
+	wantNoCapacityPodAction(t, rig)
 }
 
 func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *testing.T) {
