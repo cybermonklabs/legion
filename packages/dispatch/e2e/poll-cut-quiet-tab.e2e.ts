@@ -115,6 +115,38 @@ test("a quiet issue page receives no body: every agents, credential and count re
     const page = await alice.newPage();
     await page.clock.install();
     const reads = await recordWireReads(page);
+    const probe = await page.context().newCDPSession(page);
+    const lines: string[] = [];
+    const urls = new Map<string, string>();
+    const began = Date.now();
+    const say = (line: string) => lines.push(`${Date.now() - began} ${line}`);
+    const header = (headers: Record<string, string>, name: string) =>
+      (Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1] ?? "none").slice(0, 14);
+    await probe.send("Network.enable");
+    await probe.send("Runtime.enable");
+    probe.on("Network.requestWillBeSent", (event) => {
+      if (!/^https?:/.test(event.request.url) || urls.has(event.requestId)) return;
+      urls.set(event.requestId, `#${urls.size + 1}`);
+      const url = new URL(event.request.url);
+      say(`${urls.get(event.requestId)} ${event.request.method} ${url.pathname}${url.search.slice(0, 40)}`);
+    });
+    probe.on("Network.requestWillBeSentExtraInfo", (event) => {
+      if (urls.has(event.requestId)) say(`${urls.get(event.requestId)} asks ${header(event.headers, "if-none-match")}`);
+    });
+    probe.on("Network.responseReceivedExtraInfo", (event) => {
+      if (urls.has(event.requestId)) say(`${urls.get(event.requestId)} answered ${event.statusCode} ${header(event.headers, "etag")}`);
+    });
+    probe.on("Network.loadingFailed", (event) => {
+      if (urls.has(event.requestId)) say(`${urls.get(event.requestId)} failed ${event.errorText} canceled ${event.canceled}`);
+    });
+    probe.on("Network.loadingFinished", (event) => {
+      if (urls.has(event.requestId)) say(`${urls.get(event.requestId)} finished ${event.encodedDataLength} B`);
+    });
+    probe.on("Network.webSocketClosed", () => say("socket closed"));
+    probe.on("Network.webSocketCreated", () => say("socket created"));
+    probe.on("Runtime.exceptionThrown", (event) => say(`exception ${event.exceptionDetails.text}`));
+    const rate = [1, 2, 4, 8][test.info().repeatEachIndex % 4] ?? 1;
+    await probe.send("Emulation.setCPUThrottlingRate", { rate });
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const reviewerTurn = await openedTurnThread(page, messageTurn(page, reviewed.id));
@@ -134,6 +166,8 @@ test("a quiet issue page receives no body: every agents, credential and count re
     );
     await reads.settle(RECORDED);
     const loaded = reads.mark();
+    const afterLoad = lines.length;
+    say(`loaded at mark ${loaded}`);
 
     const from = await pageNow(page);
     for (
@@ -142,17 +176,20 @@ test("a quiet issue page receives no body: every agents, credential and count re
       round += 1
     ) {
       if ((await pageNow(page)) - from >= WAIT_MS) break;
+      say(`round ${round} at ${(await pageNow(page)) - from}`);
       await setLiveSessions([builder, reviewer, round % 2 === 1 ? joining : leaving, ...roster]);
       await page.clock.fastForward(POLL_MS);
       await page.clock.runFor(1);
       await reads.settle(RECORDED);
     }
 
+    say("hide");
     await setHidden(page, true);
     await page.clock.fastForward(HIDDEN_MS);
     await page.clock.runFor(1);
     await reads.settle(RECORDED);
     const shown = reads.mark();
+    say("show");
     await setHidden(page, false);
     await expect
       .poll(() =>
@@ -177,6 +214,12 @@ test("a quiet issue page receives no body: every agents, credential and count re
         return [pathname, { answers: answers.length, bytes, statuses }];
       })
     );
+    const states = reads.answers(STATES, loaded);
+    const odd = states.length !== 4 || recorded.some((read) => read.status !== 304);
+    console.log(`PROBE2 rate ${rate} states ${states.map((read) => read.status).join(",")} ${odd ? "ODD" : "even"}`);
+    if (odd || test.info().repeatEachIndex < 4) {
+      console.log(lines.slice(Math.max(0, afterLoad - 30)).map((line) => `PROBE2 r${test.info().repeatEachIndex} ${line}`).join("\n"));
+    }
     console.log(JSON.stringify({ check: "c-quiet-tab", routes: figures }));
     console.log(`c-quiet-tab: every answer after the first load\n${describeReads(recorded)}`);
 
