@@ -1,8 +1,7 @@
+import type { InboxRow } from "@legion/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
 import { readState } from "../../api/page-error";
 import { inboxKey } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { approvalDocuments } from "../doc/approval-documents";
 import {

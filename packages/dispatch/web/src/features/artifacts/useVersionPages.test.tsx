@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Version } from "@legion/contracts";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
@@ -13,7 +13,6 @@ import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Version } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SpecToolbar } from "../issue/SpecToolbar";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

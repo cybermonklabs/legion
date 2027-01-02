@@ -1,10 +1,10 @@
 import { expect, spyOn } from "bun:test";
+import type { Artifact, Ask, Comment, InboxRow, IssueDetails } from "@legion/contracts";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { documentPage } from "../../__tests__/document-page";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -14,7 +14,6 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { signedInHolding } from "../../__tests__/issue-picks";
 import { expectReplaced } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, Comment, InboxRow, IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { DocumentPage } from "../document/DocumentPage";
 import { mockAskReads } from "../inbox/inbox-fixture";

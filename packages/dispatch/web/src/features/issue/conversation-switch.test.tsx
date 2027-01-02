@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
+import type { Artifact } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { answerRequests } from "../../__tests__/network";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import {
   type TreeIssue,
   useConversationHere,

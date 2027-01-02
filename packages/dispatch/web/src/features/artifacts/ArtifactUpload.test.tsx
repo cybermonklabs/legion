@@ -1,9 +1,9 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Artifact } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file picked in the browser's own dialog sends its input a change alone, which user-event has no form for
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -12,7 +12,6 @@ import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact } from "../../api/types";
 import { heldLanding, SAVED_BEFORE } from "../inbox/held-landing-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issue, specArtifact } from "../margin/margin-fixture";

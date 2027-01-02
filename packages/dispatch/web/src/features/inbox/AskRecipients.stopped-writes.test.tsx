@@ -1,9 +1,9 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { AskFollower } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
@@ -17,7 +17,6 @@ import {
   NetworkError,
   type WriteBounds,
 } from "../../api/client";
-import type { AskFollower } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";

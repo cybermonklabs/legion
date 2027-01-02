@@ -1,3 +1,4 @@
+import type { Artifact } from "@legion/contracts";
 import {
   hashKey,
   notifyManager,
@@ -6,10 +7,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
-
 import { isReviewVersionMoved, writeRequest } from "../../api/client";
 import { readState } from "../../api/page-error";
-import type { Artifact } from "../../api/types";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites, writesOf } from "../writes/useWrites";

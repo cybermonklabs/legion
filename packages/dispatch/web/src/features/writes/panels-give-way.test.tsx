@@ -1,16 +1,15 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, DispatchEvent } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectReplaced } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, DispatchEvent } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { takesText } from "../../hooks/keymap";
 import { ActivityTab } from "../activity/ActivityTab";

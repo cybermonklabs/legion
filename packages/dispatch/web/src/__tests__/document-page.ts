@@ -1,5 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import type { api } from "../api/client";
-import type { Artifact } from "../api/types";
 
 export function documentPage(
   documents: readonly Artifact[]

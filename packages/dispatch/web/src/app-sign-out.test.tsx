@@ -1,5 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { GraphReferences } from "@legion/contracts";
+import type {
+  ArtifactText,
+  AuthenticatedUser,
+  GraphReferences,
+  HandoffBodies,
+} from "@legion/contracts";
+import type { Priority } from "@legion/contracts/dispatch-api-v2";
 import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/testing";
@@ -43,7 +49,6 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { signedInLogin } from "./api/query-client";
-import type { ArtifactText, AuthenticatedUser, HandoffBodies, Priority } from "./api/types";
 import {
   aliceWrite,
   type OtherTab,

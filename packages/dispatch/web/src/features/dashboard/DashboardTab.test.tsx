@@ -1,13 +1,12 @@
 import { expect, type Mock, spyOn, test } from "bun:test";
+import type { LegionIssueResponse } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueQuery } from "../../api/queries";
-import type { LegionIssueResponse } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { ANSWER_LINES, DASHBOARD_WORDS, STATE_LINES } from "../issue-page/page-words";

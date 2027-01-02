@@ -1,8 +1,7 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { type PageRead, usePageRead } from "../../api/page-error";
-import type { Artifact } from "../../api/types";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useShownRowReads } from "../../hooks/row-reads";
 import { useReadAgainOnceBack } from "../../hooks/useReadAgainOnceBack";

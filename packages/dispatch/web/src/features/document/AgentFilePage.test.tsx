@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { ArtifactVersionBlob } from "@legion/contracts";
+import type { ArtifactVersionBlob, ArtifactWithTrees } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { http } from "msw";
@@ -12,7 +12,6 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactWithTrees } from "../../api/types";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { FileView } from "../artifacts/FileView";
 import { DocumentPage } from "../document/DocumentPage";

@@ -1,7 +1,8 @@
 /** @stack real every row writes and then reads its own write: ranks, statuses, labels and
  *  priorities patched through the API and read back through `getIssue`, plus a refused write
  *  retried from the store and an interrupted action finished after a reload */
-import type { Issue } from "../web/src/api/types";
+
+import type { Issue } from "@legion/contracts";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { writer } from "./agent-name";

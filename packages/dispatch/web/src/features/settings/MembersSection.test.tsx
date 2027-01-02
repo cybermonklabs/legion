@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Member } from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
@@ -11,7 +11,6 @@ import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/k
 import { userOnFakeClock } from "../../__tests__/user";
 import { type ApiError, api, notOfferedYetError } from "../../api/client";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
-import type { Member } from "../../api/types";
 import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MembersSection } from "./MembersSection";

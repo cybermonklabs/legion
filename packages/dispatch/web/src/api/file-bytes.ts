@@ -1,9 +1,8 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
-
 import { fileKind } from "../lib/file-kind";
 import { api } from "./client";
 import { type PageRead, usePageRead } from "./page-error";
-import type { Artifact, Version } from "./types";
 
 type BytesRead = "bytes" | "media";
 

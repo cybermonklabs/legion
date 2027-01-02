@@ -1,10 +1,18 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  ArchitectureSource,
+  Ask,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  UserState,
+} from "@legion/contracts";
+import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import { hashKey, onlineManager, type Query } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { changedLines, drawnIn, drawnOutside } from "../../__tests__/drawn-outside";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
@@ -26,15 +34,6 @@ import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueQuery, prioritiesQuery } from "../../api/queries";
 import { trackQueryFetches } from "../../api/query-refresh";
-import type {
-  ArchitectureComponentRead,
-  ArchitectureSource,
-  Ask,
-  Comment,
-  CommentRead,
-  IssueDetails,
-  UserState,
-} from "../../api/types";
 import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";

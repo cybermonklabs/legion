@@ -1,10 +1,9 @@
 import { expect, jest } from "bun:test";
+import type { Issue, UpdateIssueInput } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { ApiError, NetworkError } from "../api/client";
-import type { Issue, UpdateIssueInput } from "../api/types";
 import { realClock, tick } from "./fake-clock";
 import type { answerIssuePatches } from "./send-answers";
 import { stopTheLateWrite } from "./stop-late-write";

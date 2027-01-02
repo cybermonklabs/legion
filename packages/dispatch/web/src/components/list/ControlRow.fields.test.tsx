@@ -9,7 +9,7 @@ import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
 import { usersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DispatchUser } from "../../api/types";
+import type { DispatchUser } from "../../api/read-shapes";
 import { usePeopleRead } from "../../features/inbox/use-people-read";
 import { emulateChromiumFocusFixup } from "../../features/issue-page/chromium-focus-fixup";
 import { useKeymap } from "../../hooks/keymap";

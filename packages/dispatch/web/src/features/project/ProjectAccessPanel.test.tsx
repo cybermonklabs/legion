@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
@@ -16,7 +16,6 @@ import {
 } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
-import type { ProjectAccess } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { ProjectAccessPanel } from "./ProjectAccessPanel";
 

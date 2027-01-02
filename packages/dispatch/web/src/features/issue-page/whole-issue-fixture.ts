@@ -1,14 +1,14 @@
-import { prioritiesAnswer } from "../../__tests__/priorities-answer";
-import type { api } from "../../api/client";
 import type {
   ArtifactBlock,
   Comment,
   DispatchEvent,
   HandoffSummary,
   IssueDetails,
-  PriorityRow,
   UserState,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
+import type { api } from "../../api/client";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import { decision } from "../decision-card/decision-fixture";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
