@@ -737,10 +737,21 @@ func (r *orders) settle() {
 }
 
 func (r *orders) goOn() bool {
+	h := r.picks()
+	if h == nil {
+		return false
+	}
+	r.sleep(time.Millisecond)
+	r.note("  #%d %s %s", h.act.id, h.call.Name, h.call.Key)
+	close(h.goes)
+	return true
+}
+
+func (r *orders) picks() *held {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.waiting) == 0 {
-		return false
+		return nil
 	}
 	slices.SortFunc(r.waiting, func(a, b *held) int {
 		return cmp.Or(cmp.Compare(a.act.id, b.act.id), cmp.Compare(a.call.Name, b.call.Name), cmp.Compare(a.call.Key, b.call.Key))
@@ -748,10 +759,7 @@ func (r *orders) goOn() bool {
 	i := r.rng.IntN(len(r.waiting))
 	h := r.waiting[i]
 	r.waiting = slices.Delete(r.waiting, i, i+1)
-	r.sleep(time.Millisecond)
-	r.note("  #%d %s %s", h.act.id, h.call.Name, h.call.Key)
-	close(h.goes)
-	return true
+	return h
 }
 
 func (r *orders) pass(d time.Duration) {

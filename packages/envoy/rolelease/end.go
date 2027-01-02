@@ -25,7 +25,7 @@ type Notice struct {
 }
 
 // NoticeOf is the notice for the sender of a copy that ended for this reason. It is false if there is
-// nobody to tell.
+// nobody to tell, and for each reason but EndExpired and EndRefused: who reads of an end takes the message for lost.
 func NoticeOf(c CopyRecord, reason string) (Notice, bool) { return c.Sent("", "").Notice(reason) }
 
 // Sent is what an outcome keeps of a message, so that its sender can be told of the end without the copy. DedupeKey is
@@ -62,7 +62,7 @@ func (s Sent) check() error {
 
 // Notice is NoticeOf for the copy of the message.
 func (s Sent) Notice(reason string) (Notice, bool) {
-	if s.NoticeTo == "" {
+	if s.NoticeTo == "" || reason != EndExpired && reason != EndRefused {
 		return Notice{}, false
 	}
 	n := Notice{Reader: s.From.Kind, Subject: s.NoticeTo, ID: string(native.LaneMessageIDNoticeRole) + "." + s.NoticeID, EventID: s.NoticeEventID, Reason: reason}
