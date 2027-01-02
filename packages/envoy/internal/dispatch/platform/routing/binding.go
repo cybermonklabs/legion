@@ -565,8 +565,9 @@ type Answer[O any] struct {
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
 // content type; a Body that is an any into the first of the forms that op states for the status that has
-// every member of the answer; a stream into its frames, each ending at a blank line. An answer 204 or 304
-// has no body, and the output's stays empty.
+// every member of the answer, and where none has, for Call alone, into the first that fits without them; a
+// stream into its frames, each ending at a blank line. An answer 204 or 304 has no body, and the output's
+// stays empty.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	return op.decode(status, header, body, true)
 }
