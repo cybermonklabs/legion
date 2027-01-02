@@ -36,17 +36,16 @@ func sessionRead(store activity.Store, include ...string) SessionRead {
 }
 
 func withFieldsNotRead(d SessionDetail) SessionDetail {
-	dispatchRecord := activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
-	classifier := activity.NewUnknown(ReasonNotRead, "The source of this session's states over time is not read yet, so this field has no value.")
 	d.BucketMs, d.Buckets = activity.TimelineBucketMs(d.Window), activity.TimelineBucketCount
-	d.LastEventAtUnknown, d.NowUnknown = dispatchRecord, dispatchRecord
-	d.Events, d.EventsUnknown = []activity.TimelineMark{}, dispatchRecord
-	d.Activity, d.ActivityUnknown = []activity.TimelineBucket{}, classifier
-	d.TimeByStateUnknown = classifier
-	d.LongestToolCalls, d.LongestToolCallsUnknown = []SessionToolCall{}, classifier
+	d.LastEventAtUnknown = dispatchRecordNotRead()
+	d.Now, d.NowUnknown = nil, nowNotKnown()
+	d.Events, d.EventsUnknown = []activity.TimelineMark{}, dispatchRecordNotRead()
+	d.Activity, d.ActivityUnknown = []activity.TimelineBucket{}, spansNotRead()
+	d.TimeByStateUnknown = spansNotRead()
+	d.LongestToolCalls, d.LongestToolCallsUnknown = []SessionToolCall{}, spansNotRead()
 	for i := range d.Subagents {
-		d.Subagents[i].NowUnknown = dispatchRecord
-		d.Subagents[i].Activity, d.Subagents[i].ActivityUnknown = []activity.TimelineBucket{}, classifier
+		d.Subagents[i].NowUnknown = nowNotKnown()
+		d.Subagents[i].Activity, d.Subagents[i].ActivityUnknown = []activity.TimelineBucket{}, spansNotRead()
 	}
 	return d
 }
@@ -922,12 +921,15 @@ func TestTheFieldsThisPartDoesNotReadYetCarryTheirReason(t *testing.T) {
 		t.Fatalf("read: %v", err)
 	}
 	for name, unknown := range map[string]*activity.Unknown{
-		"last_event_at": got.LastEventAtUnknown, "now": got.NowUnknown, "events": got.EventsUnknown,
+		"last_event_at": got.LastEventAtUnknown, "events": got.EventsUnknown,
 		"activity": got.ActivityUnknown, "time_by_state": got.TimeByStateUnknown, "longest_tool_calls": got.LongestToolCallsUnknown,
 	} {
 		if unknown == nil || unknown.Reason != ReasonNotRead {
 			t.Errorf("%s beside %+v, want not_read", name, unknown)
 		}
+	}
+	if got.NowUnknown == nil || got.NowUnknown.Reason != ReasonNowNotKnown {
+		t.Errorf("now beside %+v, want now_not_known", got.NowUnknown)
 	}
 	if got.LastEventAt != nil || got.Now != nil || got.TimeByState != nil {
 		t.Errorf("a field with no source holds a value: last_event_at %v now %v time_by_state %v", got.LastEventAt, got.Now, got.TimeByState)
@@ -942,7 +944,7 @@ func TestTheFieldsThisPartDoesNotReadYetCarryTheirReason(t *testing.T) {
 		t.Fatal("the fixture has sessions below this one")
 	}
 	for _, agent := range got.Subagents {
-		if agent.NowUnknown == nil || agent.NowUnknown.Reason != ReasonNotRead || agent.Now != nil ||
+		if agent.NowUnknown == nil || agent.NowUnknown.Reason != ReasonNowNotKnown || agent.Now != nil ||
 			agent.ActivityUnknown == nil || agent.Activity == nil || len(agent.Activity) != 0 {
 			t.Errorf("the session %s below this one: now %+v beside %+v, activity %v beside %+v", agent.SessionID, agent.Now, agent.NowUnknown, agent.Activity, agent.ActivityUnknown)
 		}

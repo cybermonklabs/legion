@@ -265,19 +265,34 @@ func (r *sessionRun) readVisits(ctx context.Context) error {
 const ReasonNotRead = "not_read"
 
 func (r *sessionRun) partsNotRead(d *SessionDetail) {
-	dispatchRecord := activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
-	classifier := activity.NewUnknown(ReasonNotRead, "The source of this session's states over time is not read yet, so this field has no value.")
 	d.BucketMs, d.Buckets = activity.TimelineBucketMs(r.read.Window), activity.TimelineBucketCount
-	d.LastEventAtUnknown, d.NowUnknown = dispatchRecord, dispatchRecord
-	d.Events, d.EventsUnknown = []activity.TimelineMark{}, dispatchRecord
-	d.Activity, d.ActivityUnknown = []activity.TimelineBucket{}, classifier
-	d.TimeByStateUnknown = classifier
-	d.LongestToolCalls, d.LongestToolCallsUnknown = []SessionToolCall{}, classifier
+	d.LastEventAtUnknown = dispatchRecordNotRead()
+	d.Now, d.NowUnknown = nil, nowNotKnown()
+	d.Events, d.EventsUnknown = []activity.TimelineMark{}, dispatchRecordNotRead()
+	d.Activity, d.ActivityUnknown = []activity.TimelineBucket{}, spansNotRead()
+	d.TimeByStateUnknown = spansNotRead()
+	d.LongestToolCalls, d.LongestToolCallsUnknown = []SessionToolCall{}, spansNotRead()
+}
+
+// ReasonNowNotKnown is the reason of what a session does at the cut. A span is written when it
+// ends, so a step that runs now is in no span, and this answer never guesses one.
+const ReasonNowNotKnown = "now_not_known"
+
+func dispatchRecordNotRead() *activity.Unknown {
+	return activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
+}
+
+func spansNotRead() *activity.Unknown {
+	return activity.NewUnknown(ReasonNotRead, "The spans of this session are not read yet, so this field has no value.")
+}
+
+func nowNotKnown() *activity.Unknown {
+	return activity.NewUnknown(ReasonNowNotKnown, "A span is written when it ends, so what this session does now is not known.")
 }
 
 func agentPartsNotRead(agent *SessionAgent) {
-	agent.NowUnknown = activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
-	agent.Activity, agent.ActivityUnknown = []activity.TimelineBucket{}, activity.NewUnknown(ReasonNotRead, "The source of this session's states over time is not read yet, so this field has no value.")
+	agent.NowUnknown = nowNotKnown()
+	agent.Activity, agent.ActivityUnknown = []activity.TimelineBucket{}, spansNotRead()
 }
 
 func (r *sessionRun) header() SessionDetail {
