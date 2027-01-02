@@ -102,6 +102,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
 			"capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
 			"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold." +
+			apiissues.IssueTimelineText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +

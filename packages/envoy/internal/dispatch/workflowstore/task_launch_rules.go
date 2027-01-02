@@ -141,8 +141,13 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return false
 	}
 	if a.Report == nil {
-		return (latest == nil || latest.Retired) &&
+		return (latest == nil || latest.Retired || latest.Session == "") &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
+	}
+	if w.returnableAttempt(a) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Failed, a.ID) && w.roundInputsCurrent(round)
+	}) {
+		return false
 	}
 	if a.PassStands {
 		return false
@@ -162,7 +167,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	// both it can never settle, so it no longer holds the slot. A changed check also releases it to
 	// run again.
 	member := slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
-		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID)
+		return slices.Contains(round.Members, a.ID) && !slices.Contains(round.Released, a.ID) && w.roundInputsCurrent(round)
 	})
 	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a) || !w.InputsCurrent(a) && !member)
 }
