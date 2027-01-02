@@ -21,6 +21,7 @@ let scratch: string;
 let right: string;
 let wrong: string;
 let headless: string;
+let adds: string;
 let base: string;
 let heading: string;
 
@@ -43,6 +44,17 @@ beforeAll(() => {
   };
   headless = copied("headless", "writer.js");
   copyFileSync(join(right, "gen", "headless-writer.js"), join(headless, "gen", "writer.js"));
+  adds = copied("page-adds-a-letter", "page-writer.js");
+  copyFileSync(join(right, "gen", "headless-writer.js"), join(adds, "gen", "writer.js"));
+  writeFileSync(
+    join(adds, "gen", "page-writer.js"),
+    `import { createWriter as whole } from ${JSON.stringify(join(right, "gen", "page-writer.js"))};
+export async function createWriter(blockSchema) {
+  const write = await whole(blockSchema);
+  return async (doc) => (await write(doc)) + "x";
+}
+`
+  );
   wrong = copied("wrong-editor", "editor.js");
   writeFileSync(
     join(wrong, "gen", "editor.js"),
@@ -103,6 +115,12 @@ export async function createWriter(blockSchema) {
     ...against(headless)
   );
   expect(out).toMatch(/^NEW (editor's text|refused for the editor's text): /m);
+  expect(exitCode).toBe(1);
+});
+
+test("a change to the page's own editor alone fails", () => {
+  const { exitCode, out } = compare("page", adds, ...against(headless));
+  expect(out).toMatch(/^NEW page's own text: /m);
   expect(exitCode).toBe(1);
 });
 

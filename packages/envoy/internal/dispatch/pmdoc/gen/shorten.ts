@@ -1,15 +1,17 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { parseScriptArgs } from "./args.ts";
 import { lines } from "./lines.ts";
 
 const cuts = 12;
 const kindsAtMost = 3;
+const kept = "packages/envoy/internal/dispatch/pmdoc/testdata/diffcorpus";
 const rounds = ["lines", "letters", "letters", "letters"] as const;
 
 interface Fault {
   state: string;
   kind: string;
-  head: { id: string; md: string };
+  head: { id: string; md: string; doc?: object };
 }
 
 interface Shortened {
@@ -45,6 +47,20 @@ function textsByFault(report: string): Map<string, string[]> {
   return found;
 }
 
+export function shortestDocuments(report: string): Shortened[] {
+  const found = new Map<string, string[]>();
+  for (const line of lines(report)) {
+    const { state, kind, head } = JSON.parse(line) as Fault;
+    if (state === "HELD") continue;
+    const fault = `${state} ${kind}`;
+    found.set(fault, [...(found.get(fault) ?? []), head.doc ? JSON.stringify(head.doc) : ""]);
+  }
+  return [...found]
+    .filter(([, documents]) => documents.every(Boolean))
+    .slice(0, kindsAtMost)
+    .map(([fault, documents]) => ({ fault, md: documents.sort(byLength)[0] }));
+}
+
 export function shortened(reports: readonly string[]): Shortened[] {
   const [first, ...later] = reports.map(textsByFault);
   return [...first].slice(0, kindsAtMost).map(([fault, [start]]) => {
@@ -58,26 +74,32 @@ export function shortened(reports: readonly string[]): Shortened[] {
 }
 
 if (import.meta.main) {
-  const [out, ...more] = process.argv.slice(2);
+  const usage = "usage: bun shorten.ts [--keep] <directory of differential.sh>";
+  const { positionals, values } = parseScriptArgs(usage, {
+    options: { keep: { type: "boolean", default: false } },
+    allowPositionals: true,
+  });
+  const [out, ...more] = positionals;
   if (!out || more.length > 0) {
-    console.error("usage: bun shorten.ts <directory>");
+    console.error(usage);
     process.exit(2);
   }
   const reports = [out, ...rounds.map((_, round) => join(out, "shorter", String(round)))]
     .map((at) => join(at, "report.jsonl"))
     .filter((report) => existsSync(report));
-  const round = reports.length - 1;
   const found = shortened(reports);
-  if (round < rounds.length) {
-    const texts = new Set(found.flatMap(({ md }) => shorterTexts(md, round)));
+  if (!values.keep) {
+    const texts = new Set(found.flatMap(({ md }) => shorterTexts(md, reports.length - 1)));
     for (const md of texts) console.log(JSON.stringify({ id: "shorter", md }));
   } else {
+    const quoted = (json: string) => `<<< '${json.replaceAll("'", "\\u0027")}'`;
     for (const { fault, md } of found) {
-      const text = JSON.stringify(md).replaceAll("'", "\\u0027");
       console.log(`${fault}, made shorter: ${JSON.stringify(md)}`);
-      console.log(
-        `  keep it: jq -rj . <<< '${text}' > packages/envoy/internal/dispatch/pmdoc/testdata/diffcorpus/<name>.md`
-      );
+      console.log(`  keep it: jq -rj . ${quoted(JSON.stringify(md))} > ${kept}/<name>.md`);
+    }
+    for (const { fault, md } of shortestDocuments(join(out, "report.jsonl"))) {
+      console.log(`${fault}, only in documents that no text gives`);
+      console.log(`  keep the shortest: jq . ${quoted(md)} > ${kept}/<name>.json`);
     }
   }
 }

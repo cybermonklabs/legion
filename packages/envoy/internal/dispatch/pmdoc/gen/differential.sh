@@ -109,12 +109,12 @@ fi
 
 bundleBase() {
   local root=$out/base-tree package
-  git -C "$repo" archive "$base" packages/proof-editor packages/contracts | tar -x -C "$root"
+  git -C "$repo" archive "$base" packages/proof-editor packages/contracts packages/design | tar -x -C "$root"
   ln -sfn "$repo/node_modules" "$root/node_modules"
-  for package in packages/proof-editor packages/contracts packages/envoy/internal/dispatch/pmdoc/gen; do
+  for package in packages/proof-editor packages/contracts packages/design packages/envoy/internal/dispatch/pmdoc/gen; do
     if [ -d "$repo/$package/node_modules" ]; then cp -a "$repo/$package/node_modules" "$root/$package/"; fi
   done
-  cp "$gen/args.ts" "$gen/lines.ts" "$gen/differential.ts" "$root/packages/envoy/internal/dispatch/pmdoc/gen/"
+  cp "$gen"/{args,differential,headless-writer,lines,page-window,page-writer}.ts "$root/packages/envoy/internal/dispatch/pmdoc/gen/"
   bash "$gen/editor-build.sh" "$root" "$1"
 }
 
@@ -188,8 +188,12 @@ editorReads() {
 }
 
 bothWrite() {
-  local editor=$1 writer=$2 server=$3 texts=$4 into=$5
-  bun "$gen/editor-writes.ts" "$editor/schema/blocks.json" "$writer" "$into/editor.jsonl" "$into/written.jsonl" &
+  local editor=$1 writer=$2 server=$3 texts=$4 into=$5 page=""
+  if [ "$writer" = "$editor/gen/writer.js" ]; then
+    page=$editor/gen/page-writer.js
+    if cmp -s "$page" "$writer"; then page=$writer; fi
+  fi
+  bun "$gen/editor-writes.ts" "$editor/schema/blocks.json" "$writer" "$page" "$texts" "$into/editor.jsonl" "$into/written.jsonl" &
   local pids=($!)
   serverRead "$server" "$texts" "$into/editor.jsonl" "$into"
   waitAll "${pids[@]}"
@@ -234,8 +238,8 @@ for round in 0 1 2 3; do
   shorter=$out/shorter/$round
   mkdir -p "$shorter"
   bun "$gen/shorten.ts" "$out" > "$shorter/corpus.jsonl"
-  [ -s "$shorter/corpus.jsonl" ] || exit 1
+  [ -s "$shorter/corpus.jsonl" ] || break
   compareTexts "$shorter/corpus.jsonl" "$shorter"
 done
-bun "$gen/shorten.ts" "$out"
+bun "$gen/shorten.ts" --keep "$out"
 exit 1

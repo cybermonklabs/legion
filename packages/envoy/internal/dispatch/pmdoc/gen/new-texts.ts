@@ -37,7 +37,7 @@ export function* newTexts(
   count: number,
   corpus: readonly Text[]
 ): Generator<Text & { doc?: DocumentNode }> {
-  const changeable = corpus.filter(({ md }) => md.length < longestChanged);
+  const changeable = corpus.filter(({ md }) => md !== "" && md.length < longestChanged);
   let forms = 0;
   for (let index = 0; index < count; index++) {
     const own = mixed(seed + index);

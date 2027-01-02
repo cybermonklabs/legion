@@ -23,6 +23,7 @@ export interface Reading {
 
 export interface Written {
   text: string | null;
+  page?: string | null;
   refusal: string;
   stored: DocumentNode | null;
   editor: Reading | null;
@@ -184,7 +185,8 @@ function judgeTexts(side: Side, stored: DocumentNode, read: DocumentNode | undef
     kinds.push(...readBack(held, "server", side.textStored, side.textEditor));
   }
   if (!side.written) return kinds;
-  const { text, refusal, stored: writtenStored, editor } = side.written;
+  const { text, page, refusal, stored: writtenStored, editor } = side.written;
+  if (page !== undefined && page !== text) kinds.push("page's own text");
   if (!writtenStored && !refusal) kinds.push("no answer on the editor's text");
   if (text === null) return [...kinds, "no text from the editor"];
   if (!answered(editor)) kinds.push("no answer from the editor on its own text");
@@ -388,6 +390,7 @@ function serverOf(answers: Answers, side: string): (text: Text) => Side {
 interface WrittenLine {
   id: string;
   text: string | null;
+  page?: string | null;
   err?: string;
 }
 
@@ -414,6 +417,7 @@ function writtenOf(answers: Answers, side: string): (read: Side) => Written {
     if (!isReadAgain(line, read)) {
       return {
         text: line.text,
+        page: line.page,
         refusal: line.err ?? read.textRefusal,
         stored: read.textStored,
         editor: read.textEditor,
@@ -422,6 +426,7 @@ function writtenOf(answers: Answers, side: string): (read: Side) => Written {
     const said = server(read.id);
     return {
       text: line.text,
+      page: line.page,
       refusal: said.write ?? "",
       stored: said.stored ?? null,
       editor: editor(read.id).md,

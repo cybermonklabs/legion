@@ -168,6 +168,11 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
     kinds: ["editor's text"],
   },
   {
+    fault: "a text that the page's own editor writes otherwise than the headless one",
+    of: side(read, { written: wrote(read, { page: "b\n" }) }),
+    kinds: ["page's own text"],
+  },
+  {
     fault: "a text of the editor's with another spacing of a list",
     of: side(doc(list(true)), { written: wrote(doc(list(false))) }),
     kinds: ["editor's spacing"],
