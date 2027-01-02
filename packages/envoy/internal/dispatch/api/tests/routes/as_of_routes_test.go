@@ -177,6 +177,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs))
 				}
 			}
+			visits.Add(route)
 			hosted++
 			walked++
 			continue
