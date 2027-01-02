@@ -201,6 +201,14 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}, {Tried, Transaction, documentRoomTxTry}}, unlockSQL: documentRoomUnlock,
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
 	}
+	DocumentWords = Row{
+		Name: "document-words", Key: pair(literal(int64(DocumentWordsNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rows of one document in document_words, and the two columns of document_search that say which rows count. The step that stores rows tries it (Store.StoreDocumentWords), and the trigger of a removed version waits for it (document_words_remove), so no step adds rows to a document whose rows a removal has deleted.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "977b19ca4d5",
+		Statements:    []Statement{{Tried, Transaction, documentWordsTry}},
+		SQLModes:      []SQLMode{{Mode: Exclusive, Function: "document_words_remove", KeyCapturedAt: "977b19ca4d5"}},
+	}
 	DutyLease = Row{
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
 		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease).",

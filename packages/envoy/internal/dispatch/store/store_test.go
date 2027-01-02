@@ -1756,6 +1756,12 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
+func copyOfTestStore(t *testing.T, database *Store) *Store {
+	t.Helper()
+	database.Pool.Close()
+	return openTemplateCopy(t, adminDatabaseURL(t), database.Pool.Config().ConnConfig.Database)
+}
+
 // isolatedDatabase creates a database with JIT off, a copy of template's files or an empty one where
 // template is "", and returns its URL. When the test ends, it reads the kinds that the test left
 // (kindstest.Check) and drops the database.

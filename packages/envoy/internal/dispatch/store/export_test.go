@@ -15,6 +15,7 @@ var (
 	OpenTestStore                = openTestStore
 	OpenEmptyTestStore           = openEmptyTestStore
 	OpenMigratedTestStoreForTest = openMigratedTestStore
+	CopyOfTestStore              = copyOfTestStore
 	MigrateThrough               = migrateThrough
 )
 

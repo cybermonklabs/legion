@@ -137,6 +137,7 @@ const tables = [
   "file_text_search_owed",
   "search_term_queue",
   "document_search",
+  "document_words",
   "search_records",
   "embeddings",
   "embedding_window_states",

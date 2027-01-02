@@ -19,8 +19,9 @@ type VersionWithoutWords struct {
 }
 
 // VersionsWithoutWords is what one read of the document versions without search words found. Others is how many of them
-// the caller did not ask to leave out. Full is whether so many versions or so much text waits, or one for so long, that a
-// save makes its own words (document_version_words_may_wait).
+// the caller did not ask to leave out. Of those it reads the oldest thousand alone, so where more wait, Versions, Others
+// and Bytes say how much waits at least. Oldest is the time of the oldest version that it read. Full is whether so many
+// versions or so much text waits, or one for so long, that a save makes its own words (document_version_words_may_wait).
 type VersionsWithoutWords struct {
 	Versions, Others int
 	Bytes            int64
@@ -29,10 +30,16 @@ type VersionsWithoutWords struct {
 }
 
 const versionsWithoutWordsQuery = `
-	select count(*), count(*) filter (where v.id <> all($1::uuid[])), coalesce(sum(octet_length(v.markdown)), 0),
+	select count(*), count(*) filter (where v.other), coalesce(sum(v.bytes), 0),
 	       coalesce(min(v.created_at), 'epoch'), not document_version_words_may_wait()
-	  from artifact_versions v
-	 where v.search is null and v.mime is null`
+	  from ((select true as other, v.created_at, octet_length(v.markdown) as bytes
+	           from artifact_versions v
+	          where v.search is null and v.mime is null and v.id <> all($1::uuid[])
+	          order by v.created_at limit 1000)
+	        union all
+	        select false, v.created_at, octet_length(v.markdown)
+	          from artifact_versions v
+	         where v.id = any($1::uuid[]) and v.search is null and v.mime is null) v`
 
 // VersionsWithoutWords reads the document versions that stand without their search words, and takes no lock.
 func (s *Store) VersionsWithoutWords(ctx context.Context, beside ...string) (waiting VersionsWithoutWords, err error) {
