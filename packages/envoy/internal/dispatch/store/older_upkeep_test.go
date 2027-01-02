@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const firstOlderUpkeepMigration = 20270101203000
+const firstOlderUpkeepMigration, lastOlderUpkeepMigration = 20270101203000, 20270101203007
 
 const upkeepStateOfAnEmptyDatabase = `select concat_ws('; ',
 	(select 'marking=' || marking || ' active=' || (activated_at is not null) || ' ages filled=' || (ages_filled_at is not null)
@@ -113,7 +113,7 @@ func requireMigrationsRefused(t *testing.T, store *Store, table string) {
 	if err == nil {
 		t.Fatalf("Migrate passed over a database with content in %s and %q", table, standing)
 	}
-	for _, want := range []string{"none applied", "(table " + table + ")", "the " + standing[0], "run legion-envoy-v100.0.0 on it"} {
+	for _, want := range []string{"none applied", "(table " + table + ")", "the " + standing[0], "run legion-envoy-v102.0.0 on it"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q: %v", want, err)
 		}
@@ -259,4 +259,45 @@ func TestADatabaseWithoutTheOlderUpkeepLosesOnlyTheRecordOfEnqueuedTexts(t *test
 	compareCatalogLists(t, catalogDifference(catalog, after), []string{"relation search_upkeep_enqueues"})
 	compareCatalogLists(t, catalogDifference(after, catalog), nil)
 	requireSwitchText(t, store.Pool, "the state, the switch, the key fills and the marks", before, kept)
+}
+
+func TestTheFilesOfTheOlderUpkeepApplyAfterEveryOtherMigration(t *testing.T) {
+	t.Parallel()
+	migrations := shippedMigrations(t)
+	others := slices.DeleteFunc(slices.Clone(migrations), func(m pgmigrate.Migration) bool {
+		return m.Version >= firstOlderUpkeepMigration && m.Version <= lastOlderUpkeepMigration
+	})
+	if own := len(migrations) - len(others); own != 8 {
+		t.Fatalf("%d files between %d and %d, want 8", own, firstOlderUpkeepMigration, lastOlderUpkeepMigration)
+	}
+	const catalog = contractCatalog + `
+		union all
+		select 'definition of ' || oid::regprocedure || ' ' || md5(pg_get_functiondef(oid)) from pg_proc
+		where pronamespace = 'public'::regnamespace and prokind <> 'a'
+		union all
+		select 'definition of ' || pg_get_triggerdef(t.oid) from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`
+	want := catalogList(t, t.Context(), openTestStore(t), catalog)
+	for _, filled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("filled=%t", filled), func(t *testing.T) {
+			t.Parallel()
+			store := openStoreWithTheOlderUpkeep(t)
+			if filled {
+				seedSwitchProject(t, store)
+				insertSwitchIssue(t, store.Pool, 1, "A kept text")
+				switchExec(t, store.Pool, activateUpkeep)
+				retireAsARunningServer(t, store)
+			}
+			applyAbove(t, store, others, firstOlderUpkeepMigration, latestVersion)
+			if err := store.Migrate(t.Context()); err != nil {
+				t.Fatalf("migrate a database that a release without these files has migrated: %v", err)
+			}
+			if standing := olderUpkeepStanding(t, store); len(standing) != 0 {
+				t.Errorf("%q stand, want none", standing)
+			}
+			got := catalogList(t, t.Context(), store, catalog)
+			compareCatalogLists(t, catalogDifference(want, got), nil)
+			compareCatalogLists(t, catalogDifference(got, want), nil)
+		})
+	}
 }

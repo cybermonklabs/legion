@@ -108,17 +108,24 @@ const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
 
 // runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
 // until that release has copied the delivery state of the older events and removed the older search upkeep. The
-// candidate refuses a database that lacks any of these. It leaves d stopped, with its own executable.
+// candidate refuses a database that lacks any of these, and one where the release has begun a key fill and not ended it,
+// so the fill is paused before the release's server starts. It leaves d stopped, with its own executable.
 func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	t.Helper()
 	candidate := d.binary
 	d.binary = os.Getenv(coveredMigrationsDispatchEnv)
-	d.start()
+	if output, err := d.subcommand("migrate").CombinedOutput(); err != nil {
+		t.Fatalf("migrate with the last release that holds the covered migrations: %v\n%s", err, output)
+	}
 	conn, err := pgx.Connect(t.Context(), d.database)
 	if err != nil {
 		t.Fatalf("connect to the database of the last release that holds the covered migrations: %v", err)
 	}
 	defer conn.Close(context.Background())
+	if paused, err := conn.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil || paused.RowsAffected() != 1 {
+		t.Fatalf("pause the key fill of the last release that holds the covered migrations: %d rows, %v", paused.RowsAffected(), err)
+	}
+	d.start()
 	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state and remove the older search upkeep", func() (struct{}, bool) {
 		var done bool
 		if err := conn.QueryRow(t.Context(), `select seeded and to_regclass('public.embedding_issue_sources') is null from event_delivery_rollout`).Scan(&done); err != nil {

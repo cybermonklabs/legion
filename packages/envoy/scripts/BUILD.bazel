@@ -1027,14 +1027,6 @@ dispatch_release_build(
     visibility = ["//scripts:__pkg__"],
 )
 
-dispatch_release_build(
-    name = "dispatch_recipient_order_previous",
-    commit = "89c1dd2d00ca04c3a3efbfb38624b4885f5df174",
-    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
-    source = "@dispatch_recipient_order_previous_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
-
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],

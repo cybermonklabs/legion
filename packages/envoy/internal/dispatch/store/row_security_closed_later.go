@@ -40,6 +40,7 @@ var rowSecurityClosedLater = map[string]string{
 	"search_word_projects":        "a request may still delete from search_items, and the trigger there takes the words off",
 	"text_trees":                  "the pages that show a text read its parsed tree there",
 	"text_trees_legacy":           "the pages that show a text read its parsed tree there",
+	"workflow_run_report_notices": "a worker's report request stores its final refusal and the words of its reason there",
 	"writing_check_events":        "the check of a rewritten question is recorded there",
 }
 

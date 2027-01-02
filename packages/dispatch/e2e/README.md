@@ -93,7 +93,7 @@ A row that saves a message and expects that none is sent first waits until the d
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
-The previous-release floor is `legion-envoy-v100.0.0`.
+The previous-release floor is `legion-envoy-v102.0.0`.
 `build-dispatch-build.sh` holds that floor for a build from a tag; Bazel's release builds come from `--archive` and need only `FLOOR_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt` to be older.
 The five earlier-page cross-build targets, `e2e_cross_build_previous_` with `count_zero`, `deleted_on_return`, `earlier_input`, `returning_tab` or `stale_reconnect`, serve the web page of `EARLIER_PAGE_COMMIT` (`legion-envoy-v44.1.0`, from before the document-delete capability) from B, as a browser tab that stayed open still runs it, also where a run sets another previous release.
 B's server is the previous release there too: only the page is older.

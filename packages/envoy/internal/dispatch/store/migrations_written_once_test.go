@@ -84,6 +84,7 @@ var writtenAgain = map[string]string{
 	"function comment_side_table_watermark":                          "the release that made it answers for a table without error_author, which a later release adds",
 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
 	"function append_controller_feed":                                "the first one records no recipients of the event that it writes, and the outbox looks those of such an event up",
+	"function event_delivery_truncated":                              "the first one also moves the cursor of event_delivery_rollout, which its release still has, and the later one only leaves that out",
 	"function embedding_windows_enqueue":                             "the later one writes the same rows, and only asks no more whether the older search upkeep stands, which the files before it drop",
 	"function events_controller_feed":                                "the first three write their feeds for the same writes to the same projects: the second only asks first whether a controller can receive one, the third names no strategic priority, and the fourth leaves out a feed that told of a deleted one",
 	"function events_controller_feed_lock":                           "the later one only locks fewer projects, and no row keeps a lock",
@@ -124,6 +125,7 @@ var writtenAgainBy = map[string]string{
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
+	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 

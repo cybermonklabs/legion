@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  Dispatch no longer runs the one-time repair of the search windows that an earlier release left with old block IDs. Before you install this release, let a process of the `worker` role of `legion-envoy-v100.0.0` run until `select completed_at from embedding_window_membership_repair` answers a time. A window that the repair did not correct keeps its old block IDs until its document, comment, message or ask is next written. The tables `embedding_window_membership_repair` and `embedding_window_membership_owed` stay in this release, and nothing reads them.
+  Dispatch no longer runs the one-time repair of the search windows that an earlier release left with old block IDs. Before you install this release, let a process of the `worker` role of `legion-envoy-v102.0.0` run until the query of step 6 under "Migrations" in the guide Running Dispatch answers true. A window that the repair did not correct keeps its old block IDs until its document, comment, message or ask is next written. The tables `embedding_window_membership_repair` and `embedding_window_membership_owed` stay in this release, and nothing reads them.
 time: 2027-01-01T22:10:00Z
 custom:
   Issue: INFRA-7301

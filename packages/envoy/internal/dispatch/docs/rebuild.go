@@ -132,6 +132,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			made.from = FromSavedVersion
 		}
 		var tree, stored *pmdoc.Node
+		var written renderedTree
 		var err error
 		switch made.from {
 		case FromStoredUpdates:
@@ -154,7 +155,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if latestErr == nil {
 				stored = latestTree
 			}
-			tree, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			written, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
+			tree = written.tree
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -184,7 +186,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		case FromSavedVersion:
 			made.rendered.markdown, made.rendered.offsets, err = renderTreeWithOffsets(tree)
 		case FromMarkdown:
-			made.rendered, err = wholeDocumentRendering(tree, working)
+			made.rendered, err = wholeDocumentRendering(written, working)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err

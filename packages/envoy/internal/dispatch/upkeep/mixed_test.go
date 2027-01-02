@@ -85,8 +85,6 @@ func requireOneBatchOfMarks(t *testing.T, f *fixture) int {
 	return marks
 }
 
-// requireEmbedderMarks requires the marks the embedder's writes left through the embeddings and
-// queue triggers: the rejected issue's dead mark, a stored issue's vector and a matched window.
 func requireEmbedderMarks(t *testing.T, f *fixture, rejected string) {
 	t.Helper()
 	for _, want := range []struct {
@@ -103,8 +101,6 @@ func requireEmbedderMarks(t *testing.T, f *fixture, rejected string) {
 	}
 }
 
-// stopBeforeCommit stops w's next batch in its before-commit hook, requires that nothing of it
-// committed, and passes the hold to a new worker, which it returns with its hold.
 func (f *fixture) stopBeforeCommit(t *testing.T, w *upkeep.TestWorker, hold *duty.Hold) (*upkeep.TestWorker, *duty.Hold) {
 	t.Helper()
 	marks := number(t, f, ownMarks, upkeep.OwnSources)
@@ -134,9 +130,6 @@ func (f *fixture) stopBeforeCommit(t *testing.T, w *upkeep.TestWorker, hold *dut
 	return next, nextHold
 }
 
-// mixedWrites makes the writes of the mixed run that follow countedWrites, through the API, through
-// SQL fixtures and through the paths that append no event, and returns the windows of the issue's
-// primary document that the source then wants.
 func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemState {
 	t.Helper()
 	doc := "/api/v1/artifacts/" + issue.PrimaryArtifactID
@@ -211,8 +204,6 @@ func (f *fixture) embedding(t *testing.T, embedder embed.Embedder) embedqueue.De
 	return embedqueue.Deps{Store: f.Store, Embedder: embedder, Holder: id, Leases: leases}
 }
 
-// storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
-// and returns the embedder's identity.
 func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
 	t.Helper()
 	dev := badVectorEmbedder{Embedder: embed.NewDev()}
@@ -231,8 +222,6 @@ func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
 	return dev.Identity()
 }
 
-// requireRunKept drains through w and compares every item's embedding state, the head's counts and
-// the coverage of identity with a read of the source.
 func (f *fixture) requireRunKept(t *testing.T, w *upkeep.TestWorker, windows map[itemID]itemState, identity string) {
 	t.Helper()
 	drain(t, w, f)

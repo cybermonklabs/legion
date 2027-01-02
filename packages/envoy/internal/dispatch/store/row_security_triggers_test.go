@@ -34,7 +34,6 @@ func TestASessionTieOlderThanItsSessionTakesTheSessionsProject(t *testing.T) {
 
 const looserIndex = "another index serves only a part of a key that it looks up, and one plan can take that one"
 
-// withoutOnePlan are the key functions that onePlanFunctions leaves out, by the reason why.
 var withoutOnePlan = map[string][]string{
 	looserIndex: {
 		"going_plan_rows_row_security_stamp()",
@@ -65,8 +64,6 @@ var withoutOnePlan = map[string][]string{
 	},
 }
 
-// comparedColumn finds the column of p that an index can serve in a condition. A cast of the column keeps an index out, so a
-// key that is looked up with a cast is not judged, also where another index gives the order that the statement asks for.
 var comparedColumn = regexp.MustCompile(`^\(?p\.(\w+) = | = p\.(\w+)\)?$`)
 
 const looserIndexesOf = `with held as (

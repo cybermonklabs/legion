@@ -446,20 +446,16 @@ The migrations leave a database without content switched and active, and take th
 This release does not read the older objects, and does not remove them where there is content, because some of them can hold the only copy of a waiting text or of a failure.
 Where one of them still stands on such a database, the migrations refuse before they change anything, and the refusal names the release to run first.
 That can be a deployment that skipped that release, or a copy restored from a dump of before the removal.
-To bring such a database to this release:
+To bring such a database to this release, take steps 5 and 6 of the upgrade ([Migrations](/legion/dispatch/running-dispatch/#migrations)):
 
-1. Run `legion-envoy-v100.0.0` on it, with a process of the `worker` role, until its log says `dispatch: retired the older search upkeep`.
-   That release removes the older objects in the background while it serves.
-   It also corrects the search windows that an earlier release left with old block IDs, and has ended that once the last query of step 5 under [Migrations](/legion/dispatch/running-dispatch/#migrations) answers true.
-   A window that it has not corrected keeps its old block IDs until its document, comment, message or ask is next written.
+- `legion-envoy-v91.0.0` takes each text and each failure that waits in the older objects alone into `embedding_queue`, and activates search upkeep.
 
-2. Where that release refuses too, its log names an older release, because `embeddings` still holds a window's waiting text or an item's failure that `embedding_queue` lacks.
-   Run `legion-envoy-v90.0.0` until `select activated_at from search_upkeep_state` answers a time, and then do step 1.
-
-3. Run this release.
+- `legion-envoy-v102.0.0` then removes the older objects, in the background while a `worker` process serves, and its log says `dispatch: retired the older search upkeep` at the end.
+  It also corrects the search windows that an earlier release left with old block IDs.
+  A window that it has not corrected keeps them until its document, comment, message or ask is next written.
 
 **Rolling back.**
-An image rollback needs no schema change, but go back only to the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once), `legion-envoy-v100.0.0`, or a later release: each earlier one reads or writes objects that are gone.
+An image rollback needs no schema change, but go back only to the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once), `legion-envoy-v102.0.0`, or a later release: an earlier one can read or write objects that are gone.
 
 ### Meaning search by project
 
@@ -744,7 +740,7 @@ Keep both parts, though they cancel out in one build: a build that does not judg
 Do not remove the addition alone: a search for `OPEN-1` that names eleven other projects would then count 11 against the ten it lists and the key's own, and a reader who may not see the eleventh would get its record.
 Remove them only together, and only once no build without the rule by the key can serve or be rolled back to.
 The stamp of the record's access keys (`dispatch_stamp_search_record`) takes the key's projects off the count as the rule does, and puts each of them that exists among the keys, so the row policy of search records gives such a record to the readers that the rule lists it to.
-The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search, and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges by the project of the agent's session when the record's keys were stamped (`maker_project_key`) and the rule by every project that the agent has worked in since.
+The policy also gives it to some readers that the rule leaves out: a restricted member who may see the key's project, for their own search, and, to a full member, the search of an agent that has worked in a project the reader may not see, which the policy judges only by the project of the agent's session when the record's keys were stamped (`maker_project_key`), and the rule by that project and by every project that the agent has worked in since.
 That project is the one that the agent had when it searched, or, for a record that `20270101164657` or the key fill stamps, the one that it has at that stamp.
 None of these shows anybody a record: the list of search records keeps the server's rule in its page and its count when it reads on the request role, and the policy is the second protection on top of it.
 The stamp reads the projects when it stores the record, so a project that the key can name and that is made later is not among the keys: the rule then leaves the record out for a reader who may not see that project, and the policy still gives it, though that project had no issue when the search ran.
