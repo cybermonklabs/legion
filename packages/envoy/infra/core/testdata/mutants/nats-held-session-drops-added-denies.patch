@@ -3,12 +3,12 @@
 # must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/protected-consumers
 --- a/packages/envoy/infra/core/permissions.go
 +++ b/packages/envoy/infra/core/permissions.go
-@@ -83,7 +83,7 @@
+@@ -84,7 +84,7 @@
  	kept := Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}
  	switch u.Kind {
  	case KindSession:
--		return u.withDenies(natsgrant.HeldSession()), true
-+		return rules(natsgrant.HeldSession()), true
+-		return u.withDenies(heldSession(u)), true
++		return rules(heldSession(u)), true
  	case KindDaemon:
  		return u.withDenies(natsgrant.HeldDaemon()), true
  	case KindPermissions:
