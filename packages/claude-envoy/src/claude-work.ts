@@ -82,8 +82,8 @@ function isOneNotice(content: string): boolean {
   while (at !== -1 && at !== last - 1) {
     ELEMENT_OPEN.lastIndex = at
     const close = `</${ELEMENT_OPEN.exec(content)?.[1] ?? ""}>`
-    const closes = content.lastIndexOf(close)
-    at = closes > at ? closes + close.length : -1
+    const closes = content.indexOf(`${close}\n`, at)
+    at = closes === -1 ? -1 : closes + close.length
   }
   return at !== -1 && content[at] === "\n"
 }
@@ -98,6 +98,33 @@ function count(value: unknown): number | undefined {
 
 function ids(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => text(id) !== undefined) : []
+}
+
+interface Notice {
+  readonly digest: string
+  readonly status: string
+  readonly task: string | undefined
+  readonly toolCount: number | undefined
+  readonly toolUse: string | undefined
+}
+
+function notices(prompt: string): Notice[] {
+  return prompt
+    .split(NOTIFICATION_OPEN)
+    .slice(1)
+    .map((notification) => {
+      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
+      const status = NOTIFIED_STATUS.exec(element)
+      const head = element.slice(0, status?.index ?? 0)
+      const toolUses = [...element.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
+      return {
+        digest: createHash("sha256").update(element).digest("base64"),
+        status: status?.[1]?.trim() ?? "",
+        task: NOTIFIED_TASK.exec(head)?.[1]?.trim(),
+        toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
+        toolUse: NOTIFIED_TOOL_USE.exec(head)?.[1]?.trim(),
+      }
+    })
 }
 
 function promptText(content: unknown): string | undefined {
@@ -373,7 +400,7 @@ export class ClaudeWork {
         this.#user(row, at)
         break
       case "attachment":
-        this.#notified(taskNotificationText(row, false) ?? "", at)
+        this.#notified(notices(taskNotificationText(row, false) ?? ""), at)
         break
       case "system":
         if (row["subtype"] === "agents_killed" && at !== undefined) {
@@ -390,7 +417,7 @@ export class ClaudeWork {
         const content = text(row["content"])?.trim() ?? ""
         const queued = row["operation"] === "enqueue"
         if (!queued && row["operation"] !== "remove") break
-        if (isOneNotice(content)) this.#notified(content, at, queued)
+        if (isOneNotice(content)) this.#notified(notices(content), at, queued)
         break
       }
     }
@@ -623,7 +650,7 @@ export class ClaudeWork {
       keptLatest(this.#nested, id, { ...launch, parent: agentId }, launchedFirst)
     }
     const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
-    this.#told(taskNotificationText(row, true) ?? "", at)
+    this.#told(notices(taskNotificationText(row, true) ?? ""), at)
     for (const block of Array.isArray(content) ? content : []) {
       const result = fields(block)
       const id = text(result?.["tool_use_id"])
@@ -642,18 +669,13 @@ export class ClaudeWork {
     }
   }
 
-  #told(prompt: string, at: number | undefined): void {
-    for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
-      const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
-      const task = NOTIFIED_TASK.exec(notification)?.[1]?.trim()
-      const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
-      if (named !== undefined && task !== undefined) this.#named.set(named, task)
-      const key = named ?? task
+  #told(found: readonly Notice[], at: number | undefined): void {
+    for (const { digest, status, task, toolCount, toolUse } of found) {
+      if (toolUse !== undefined && task !== undefined) this.#named.set(toolUse, task)
+      const key = toolUse ?? task
+      const state = NOTIFIED_ENDS.get(status)
       if (key === undefined || state === undefined || at === undefined) continue
-      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const id = createHash("sha256").update(element).digest("base64")
-      const toolCount = count(Number([...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]))
-      this.#fact(key, id, { at, state, toolCount })
+      this.#fact(key, digest, { at, state, toolCount })
     }
   }
 
@@ -762,7 +784,7 @@ export class ClaudeWork {
     }
     if (row["turnOrigin"] === undefined && prompt.trimStart().startsWith(COMMAND_OPEN)) return
     this.#subagents.turnEnded()
-    this.#notified(taskNotificationText(row, false) ?? "", at)
+    this.#notified(notices(taskNotificationText(row, false) ?? ""), at)
     this.#mark(this.#subagents.turnStarted())
     this.#change({ kind: "turn" }, at)
   }
@@ -837,29 +859,23 @@ export class ClaudeWork {
     )
   }
 
-  #notified(prompt: string, at: number | undefined, queued = false): void {
-    if (!prompt.includes(NOTIFICATION_OPEN)) return
-    this.#told(prompt, at)
-    for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
-      const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
+  #notified(found: readonly Notice[], at: number | undefined, queued = false): void {
+    this.#told(found, at)
+    for (const { digest, status, task, toolCount, toolUse } of found) {
       const id =
-        named === undefined
-          ? this.#agents.get(NOTIFIED_TASK.exec(notification)?.[1]?.trim() ?? "")
-          : this.#subagents.has(named)
-            ? named
-            : this.#resumes.get(named)
-      const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
+        toolUse === undefined
+          ? this.#agents.get(task ?? "")
+          : this.#subagents.has(toolUse)
+            ? toolUse
+            : this.#resumes.get(toolUse)
+      const state = NOTIFIED_ENDS.get(status)
       if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const notice = createHash("sha256").update(element).digest("base64")
-      const news = named === undefined ? queued : !this.#notices.has(notice)
+      const news = toolUse === undefined ? queued : !this.#notices.has(digest)
       if (news) {
-        if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
-        const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-        const detail = { toolCount: toolUses === undefined ? undefined : count(Number(toolUses)) }
+        if (toolUse !== undefined) rememberBounded(this.#notices, digest, WORK_ROWS_MAX)
         if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
         const record = state === "incomplete" ? undefined : { at }
-        this.#mark(this.#subagents.end(id, state, at, detail, record))
+        this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
       }
       if (queued) this.#subagents.queued(id)
       else this.#subagents.delivered(id)
