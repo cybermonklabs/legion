@@ -106,7 +106,7 @@ func (s *lossStand) privateProject(t *testing.T, members ...member) string {
 	return key
 }
 
-// member is a person with a machine that they logged in, and with a sign-in of their own.
+// member is a person with a machine that they logged in.
 type member struct {
 	*lossStand
 	name, login string

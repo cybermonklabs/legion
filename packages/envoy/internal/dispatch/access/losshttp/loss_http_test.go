@@ -48,9 +48,14 @@ type lossHTTP struct {
 }
 
 type lossCaller struct {
-	proofs         *ciphertokentest.Caller
-	token, project string
-	trade          func(t *testing.T) ciphertest.TokenResponse
+	proofs      *ciphertokentest.Caller
+	token, asks string
+	trade       func(t *testing.T) ciphertest.TokenResponse
+}
+
+func (c lossCaller) aboutItself() lossCaller {
+	c.asks = "/api/v1/whoami"
+	return c
 }
 
 func newLossHTTP(t *testing.T) *lossHTTP {
@@ -136,7 +141,7 @@ func (s *lossHTTP) pod(t *testing.T, account, project string) lossCaller {
 
 func (s *lossHTTP) caller(t *testing.T, key *ecdsa.PrivateKey, project string, form url.Values) lossCaller {
 	t.Helper()
-	who := lossCaller{proofs: ciphertokentest.NewCallerWith(t, key), project: project, trade: func(t *testing.T) ciphertest.TokenResponse {
+	who := lossCaller{proofs: ciphertokentest.NewCallerWith(t, key), asks: "/api/v1/projects/" + project + "/artifacts", trade: func(t *testing.T) ciphertest.TokenResponse {
 		t.Helper()
 		return ciphertest.TokenForm(t, s.broker.URL, key, form)
 	}}
@@ -147,7 +152,7 @@ func (c lossCaller) renewed(t *testing.T) lossCaller {
 	t.Helper()
 	traded := c.trade(t)
 	if traded.Status != http.StatusOK || traded.AccessToken == "" {
-		t.Fatalf("the trade of %s's caller = %d %s, want 200 with an access token", c.project, traded.Status, traded.Body)
+		t.Fatalf("the trade of who asks Dispatch for %s = %d %s, want 200 with an access token", c.asks, traded.Status, traded.Body)
 	}
 	c.token = traded.AccessToken
 	return c
@@ -164,7 +169,7 @@ func (s *lossHTTP) ask(t *testing.T, who lossCaller) map[string]int {
 	t.Helper()
 	answers := map[string]int{}
 	for service, route := range map[string]string{
-		"Dispatch": s.tokensAt + "/api/v1/projects/" + who.project + "/artifacts", "the listener": s.listener.URL + "/v1/sessions",
+		"Dispatch": s.tokensAt + who.asks, "the listener": s.listener.URL + "/v1/sessions",
 	} {
 		signed := who.proofs.Signed(t, http.MethodGet, route, who.token)
 		answer, err := http.DefaultClient.Do(signed.WithContext(testwait.Context(t)))
@@ -200,7 +205,7 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 				s.projectOf(t, ciphertest.OtherProject, ciphertest.ExchangePerson)
 				s.dispatch.MakePrivate(t, ciphertest.OtherProject)
 				s.tellBroker(t)
-				return s.pod(t, ciphertest.OtherProjectAccount, ciphertest.OtherProject)
+				return s.pod(t, ciphertest.OtherProjectAccount, ciphertest.OtherProject).aboutItself()
 			},
 			lose: func(t *testing.T) { s.dispatch.RemovePerson(t, ciphertest.OtherProject, ciphertest.ExchangePerson) },
 		},
@@ -257,7 +262,7 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 			comes: func(t *testing.T) lossCaller {
 				s.dispatch.AddPeople(t, "limited@example.com")
 				s.projectOf(t, "PUBLIC")
-				return s.signsIn(t, "limited@example.com", "PUBLIC")
+				return s.signsIn(t, "limited@example.com", "PUBLIC").aboutItself()
 			},
 			lose: func(t *testing.T) { s.dispatch.Limit(t, "limited@example.com") },
 		},
