@@ -91,21 +91,27 @@ test("Overview serves no open-work route and no check-in page route", async () =
     model.db.run("INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Selected root', 'todo')");
     const handler = createHandler(routes({ model, store, sources: createSources({}, store) }));
     const params = new URLSearchParams({ root: "DEMO-1", ...window });
+    const origin = new URL(local).origin;
     const status = async (path: string) =>
       (
         await handler(
-          new Request(`${local}${path}?${params}`, {
+          new Request(`${origin}${path}?${params}`, {
             headers: { "Tailscale-User-Login": "reader@example.com" },
           })
         )
       ).status;
-    const paths = ["/work", "/work/page", "/work/should-move/page", "/checkin/page"];
+    const paths = [
+      "/api/overview/work",
+      "/api/overview/work/page",
+      "/api/overview/work/should-move/page",
+      "/api/overview/checkin/page",
+    ];
     const statuses = await Promise.all(paths.map(status));
     expect(Object.fromEntries(paths.map((path, i) => [path, statuses[i]]))).toEqual(
       Object.fromEntries(paths.map((path) => [path, 404]))
     );
     // The control: the check-in route beside them still answers.
-    expect(await status("/checkin")).toBe(200);
+    expect(await status("/api/overview/checkin")).toBe(200);
   } finally {
     model.close();
   }
