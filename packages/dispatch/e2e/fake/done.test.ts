@@ -128,3 +128,9 @@ test("the fake's dismissed threads answer an empty page of the contract's shape,
     unanswered: "expected state=dismissed, got inbox",
   });
 });
+
+test("the fake answers the read of Agree marks, which Done sends for its decisions, with none", () => {
+  const answer = answerOf("/api/v1/me/agreements?ask=ask-1&ask=ask-2&limit=200&offset=0");
+  expect(answer.body).toEqual({ limit: 200, offset: 0, rows: [], total: 0 });
+  expect(offContract("GET", "/api/v1/me/agreements", 200, answer.body)).toBeUndefined();
+});

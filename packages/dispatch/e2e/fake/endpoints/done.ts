@@ -8,6 +8,7 @@ import {
   type Ask,
   answers,
   type Endpoint,
+  getEndpoint,
   refusal,
   singleQuery,
   UnmodelledQuery,
@@ -144,4 +145,15 @@ export const myDismissedThreadsV2: Endpoint = {
   queries: ["before", "kind", "label", "limit", "state"],
 };
 
-export const doneEndpoints: readonly Endpoint[] = [myAnswersV2, myDismissedThreadsV2];
+const noAgreeMarks = getEndpoint(
+  "/api/v1/me/agreements",
+  (_world, ask) => ({
+    limit: countOf(ask, "limit", 1, 200, 50),
+    offset: countOf(ask, "offset", 0, Number.MAX_SAFE_INTEGER, 0),
+    rows: [],
+    total: 0,
+  }),
+  ["ask", "limit", "offset"]
+);
+
+export const doneEndpoints: readonly Endpoint[] = [myAnswersV2, myDismissedThreadsV2, noAgreeMarks];
