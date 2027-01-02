@@ -92,7 +92,6 @@ var ownerRunFunctions = []string{
 	"search_upkeep_queue_truncate_refused",
 	"search_upkeep_touch_slots",
 	"search_upkeep_truncated",
-	"user_threads_message",
 }
 
 var (
