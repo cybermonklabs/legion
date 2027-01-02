@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,14 +78,14 @@ func TestAServerThatIsNotHealthyHoldsTheSwitch(t *testing.T) {
 	require.ErrorContains(t, c.Healthy(t.Context()), "503")
 }
 
-// A program that comes back to the old servers is sent away again, an agent's own connection is left alone,
-// and whoever stays at the end is named.
+// A program that comes back to the old servers is sent away again, an agent's own connection and the one the
+// move reads the old stores through are left alone, and whoever else stays at the end is named.
 func TestTheOldServersSendTheProgramsAway(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartClusterConfig(t, 3, `
 accounts {
   $SYS { users: [{user: connection-cut, password: x}] }
-  ALL { jetstream: enabled, users: [{user: anyone, password: x}, {user: dispatch, password: x}, {user: "session/one", password: x}] }
+  ALL { jetstream: enabled, users: [{user: anyone, password: x}, {user: dispatch, password: x}, {user: mover, password: x}, {user: "session/one", password: x}] }
 }
 no_auth_user: anyone
 `)
@@ -98,9 +99,10 @@ no_auth_user: anyone
 	dial(1, "dispatch", nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond), nats.ReconnectHandler(func(*nats.Conn) { back <- struct{}{} }))
 	gone := dial(2, "dispatch", nats.NoReconnect())
 	agent := dial(2, "session/one", nats.NoReconnect())
+	mover := dial(1, "mover", nats.NoReconnect())
 	var mu sync.Mutex
 	var said []string
-	c := &Cluster{System: dial(0, "connection-cut"), LeaveFor: 2 * time.Second, LeaveEvery: 200 * time.Millisecond, Say: func(format string, args ...any) {
+	c := &Cluster{System: dial(0, "connection-cut"), Old: mover, LeaveFor: 2 * time.Second, LeaveEvery: 200 * time.Millisecond, Say: func(format string, args ...any) {
 		mu.Lock()
 		defer mu.Unlock()
 		said = append(said, fmt.Sprintf(format, args...))
@@ -108,6 +110,8 @@ no_auth_user: anyone
 	require.NoError(t, c.Leave(t.Context()))
 	testwait.Until(t, "the program without a way back to be gone", func() (string, bool) { return gone.Status().String(), gone.IsClosed() })
 	require.True(t, agent.IsConnected(), "the agent's connection")
+	require.True(t, mover.IsConnected(), "the move's own connection")
 	require.Greater(t, len(back), 1, "how often the program came back and was sent away again")
 	require.Contains(t, said, `still on the old servers: "dispatch" with 1 connections`)
+	require.NotContains(t, strings.Join(said, "\n"), "mover")
 }

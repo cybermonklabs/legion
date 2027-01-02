@@ -246,7 +246,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	}
 	m.World = &Cluster{
 		Kube: cluster, Namespace: o.namespace, Service: o.service, OldName: o.oldName, NewName: o.newName, Webhooks: o.listener,
-		System: system.Conn, Health: strings.Split(o.health, ","), LeaveFor: o.leaveFor, LeaveEvery: leaveEvery, Say: say,
+		System: system.Conn, Old: old.Conn, Health: strings.Split(o.health, ","), LeaveFor: o.leaveFor, LeaveEvery: leaveEvery, Say: say,
 	}
 	if word == "back" {
 		return m.Back(ctx)
