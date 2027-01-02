@@ -5067,11 +5067,6 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 			}
 		}
 	}
-	if cleared := clearOfRecordedRootClose(snapshot, *root); cleared != nil {
-		w.log.Info("issue worker: Dispatch shows the verified close of the root cleared and the daemon has not readmitted it; its automatic close waits",
-			"issue", snapshot.Issue, "revision", snapshot.Revision, "close_seq", verifiedClose.Seq, "clear_seq", cleared.Seq, "generation", root.Generation)
-		return true, nil
-	}
 	readmitted := root.Readmitted()
 	if readmitted == nil || readmitted.Seq <= 0 {
 		return false, nil
