@@ -306,7 +306,8 @@ const (
 	noReadSeen   = "No read of "
 	sendAgain    = "send it the work again"
 	lookFirst    = rolesend.MayHaveArrivedAdvice
-	inTheLog     = "The details are in the server's log"
+
+	inTheServersLog = "The details are in the server's log"
 )
 
 func TestEachEndOfARoleSendIsTold(t *testing.T) {
@@ -344,7 +345,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 				t.Errorf("the requests of %s are %+v, want one that names its project and the other issue's", eventType, asked)
 			}
 			rig.requireTold(t, eventType, func() int { return len(sent()) },
-				fmt.Sprintf("%san event to the role `%s`. %s, at event %d.", notDelivered, rig.route, inTheLog, ofAnother.ID))
+				fmt.Sprintf("%san event to the role `%s`. %s, at event %d.", notDelivered, rig.route, inTheServersLog, ofAnother.ID))
 		}
 	})
 
@@ -570,7 +571,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
-		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
+		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
 			t.Parallel()

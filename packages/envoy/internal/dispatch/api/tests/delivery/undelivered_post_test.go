@@ -29,6 +29,7 @@ const (
 	servedRole     = "legion-test-planner"
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
+	toTheLog       = "The details are in the server's log."
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
@@ -296,7 +297,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
 			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED. " +
-				sendAgain + " The details are in the server's log."},
+				sendAgain + " " + toTheLog},
 		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},
@@ -369,7 +370,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) 
 					secrets = []string{row.role}
 				}
 				rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, Post: post, Attempts: []int{1}}, strings.NewReplacer(
-					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was first tried at TIME", "LOG", "The details are in the server's log.",
+					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was first tried at TIME", "LOG", toTheLog,
 				).Replace(row.want), secrets...)
 			})
 		}

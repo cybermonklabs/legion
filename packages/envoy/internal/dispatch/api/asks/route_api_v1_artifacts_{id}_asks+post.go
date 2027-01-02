@@ -28,6 +28,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass: routing.ScopeProject,
 	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: displaymodel.AskMentionResponse{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: askroutes.CreatedAsk{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

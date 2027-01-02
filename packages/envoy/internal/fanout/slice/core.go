@@ -443,58 +443,62 @@ func (c *core) waitAtMessage() {
 	c.later(c.apply)
 }
 
-// behindHandover is a session to which a handover at message at leads, and behind which stand names that route does
-// not know: names further on, or names that the slice's own session has replaced with this handover.
+// behindHandover is a handover of session in message m, behind which stand names that route does not know: names
+// further on, or names that session had replaced.
 type behindHandover struct {
 	session string
-	at      uint64
+	m       route.Message
 	asked   bool
 }
 
-// readAhead reads the entries behind the last handover before the next message is routed. One below the slice's
-// start can say that the chain leads nowhere, and then the mail stays with the session that handed over. Each read
-// has its own limit and all together have none, since a session can have replaced a thousand others. Where a name
-// cannot be read, the session at the chain's end is told, since it can lose that name's mail.
+// readAhead reads the entries behind the last handover before the next message is routed. It reads the chains of the
+// session that handed over alone, since the successor's record can name a thousand others that hand over next. An
+// entry below the slice's start can say that the chain leads nowhere, and then the mail stays with that session. Each
+// read has its own limit and all together have none. Where a name cannot be read, the session at the chain's end is
+// told, since it can lose that name's mail, and where the end is not known the one that handed over.
 func (c *core) readAhead() {
 	if c.ahead.asked {
 		return
 	}
 	c.ahead.asked = true
-	session, at := c.ahead.session, c.ahead.at
+	session, m := c.ahead.session, c.ahead.m
 	c.walk(func(ctx context.Context) func() {
-		entries, err := c.d.History.At(ctx, session, native.FanoutBehind{LogID: c.logID, LogSeq: at})
+		entries, err := c.listsBehind(ctx, session, m)
 		return func() {
 			var unread unreadNames
 			switch {
 			case errors.As(err, &unread):
-				slog.ErrorContext(c.ctx, "fanout: a handover leads to a list that cannot be read", "slice", c.cfg.Slice, "session", session, "log_seq", at, "error", err)
+				slog.ErrorContext(c.ctx, "fanout: a handover leads to a list that cannot be read", "slice", c.cfg.Slice, "session", session, "log_seq", m.Seq, "error", err)
 			case err != nil:
-				slog.ErrorContext(c.ctx, "fanout: a slice cannot read the lists behind a handover and waits at it", "slice", c.cfg.Slice, "session", session, "log_seq", at, "error", err)
+				slog.ErrorContext(c.ctx, "fanout: a slice cannot read the lists behind a handover and waits at it", "slice", c.cfg.Slice, "session", session, "log_seq", m.Seq, "error", err)
 				c.ahead.asked = false
 				c.waitAtMessage()
 				return
 			}
 			c.route.Load(entries)
+			c.route.Begin(m.Seq)
 			c.ahead = nil
-			if end := endAmong(entries, session); unread != nil && c.owns(end) {
-				c.tellNotReadable([]string{end})
+			told, known := c.route.End(session, m.StoredAt)
+			if !known {
+				told = session
+			}
+			if unread != nil && c.owns(told) {
+				c.tellNotReadable([]string{told})
 			}
 			c.apply()
 		}
 	})
 }
 
-// endAmong is the end of session's chain by entries that route has yet to take.
-func endAmong(entries []route.ListEntry, session string) string {
-	end, _ := route.EndOf(session, func(name string) (*route.ListEntry, error) {
-		for i := range entries {
-			if entries[i].Session == name {
-				return &entries[i], nil
-			}
-		}
-		return nil, nil
+// listsBehind gives the handover in m for the session's own list, so the session's record has to name neither.
+func (c *core) listsBehind(ctx context.Context, session string, m route.Message) ([]route.ListEntry, error) {
+	handover, err := c.d.Lists.DecodeList(m.Subject, m.Header, m.Data)
+	if err != nil {
+		return nil, err
+	}
+	return c.d.History.At(ctx, session, native.FanoutBehind{
+		LogID: m.LogID, LogSeq: m.Seq + 1, List: m.Data, ListLogID: m.LogID, ListLogSeq: m.Seq, ListCountFrom: m.Seq, ListWriteID: handover.WriteID,
 	})
-	return end
 }
 
 func (c *core) message(m route.Message) error {
@@ -517,7 +521,7 @@ func (c *core) message(m route.Message) error {
 	if named && c.d.History != nil {
 		end, ok := c.route.End(listed, m.StoredAt)
 		if renewed := led && end == before; end != listed && (!ok || c.owns(end) && !renewed) {
-			c.ahead = &behindHandover{session: end, at: m.Seq}
+			c.ahead = &behindHandover{session: listed, m: m}
 		}
 	}
 	if verdict.Forged != "" {
