@@ -6,7 +6,7 @@ _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
     "web/src/__tests__/v2-write-keys.test.ts": ["web/src/", "../contracts/schemas/dispatch-openapi-v2/paths/"],
-    "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
+    "web/src/hooks/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],
     "web/src/theme/theme-tokens.test.ts": ["web/src/"],
@@ -42,6 +42,9 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
     "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
+    "web/src/features/refs/check-in-report-text.test.ts": [
+        "../envoy/internal/dispatch/checkinreport/testdata/page-texts.json",
+    ],
     "web/src/features/refs/code-highlighting-engines.test.ts": ["web/src/features/refs/__fixtures__/code/"],
     "web/src/features/refs/dashboard-pages-file.test.ts": ["../contracts/src/dashboard-pages.json"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],

@@ -7,7 +7,7 @@ import { serveEndpoints } from "../stub/fixtures/fixtured";
 import type { SentRequest } from "../stub/known-misses";
 import { recordedOrigin } from "../stub/origin";
 import type { Har, HarEntry } from "../stub/recording";
-import { replayByRoute } from "../stub/replay";
+import { replayByFetch, replayByRoute } from "../stub/replay";
 
 interface Asked {
   readonly body?: string;
@@ -32,10 +32,77 @@ function answered(method: string, path: string, body?: string): HarEntry {
   };
 }
 
+interface PausedRequest {
+  readonly networkId: string;
+  readonly request: {
+    readonly headers: Readonly<Record<string, string>>;
+    readonly method: string;
+    readonly postDataEntries?: readonly { readonly bytes: string }[];
+    readonly url: string;
+  };
+  readonly requestId: string;
+  readonly resourceType: string;
+}
+
+interface FetchCommand {
+  readonly body?: string;
+  readonly patterns?: readonly { readonly urlPattern: string }[];
+  readonly responseCode?: number;
+}
+
+function takes(urlPattern: string, url: string): boolean {
+  const literals = urlPattern
+    .split("*")
+    .map((part) => part.replaceAll(/[.?+^$(){}|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${literals.join(".*")}$`).test(url);
+}
+
+function fetchSession(origin: string) {
+  let handler: (event: PausedRequest) => Promise<void> = async () => undefined;
+  let patterns: readonly string[] = [];
+  let outcome = "";
+  const session = {
+    on: (_event: string, paused: typeof handler) => {
+      handler = paused;
+    },
+    send: async (command: string, sent: FetchCommand) => {
+      if (command === "Fetch.enable") {
+        patterns = (sent.patterns ?? []).map(({ urlPattern }) => urlPattern);
+      } else if (command === "Fetch.fulfillRequest") {
+        outcome = `${sent.responseCode} ${Buffer.from(sent.body ?? "", "base64")}`;
+      } else {
+        outcome = command === "Fetch.failRequest" ? "aborted" : "reached the static server";
+      }
+    },
+  };
+  const send = async ({ body, method, path }: Asked): Promise<string> => {
+    const url = `${origin}${path}`;
+    if (!patterns.some((pattern) => takes(pattern, url))) return "reached the static server";
+    outcome = "";
+    await handler({
+      networkId: "network-1",
+      request: {
+        headers: {},
+        method,
+        url,
+        ...(body === undefined
+          ? {}
+          : { postDataEntries: [{ bytes: Buffer.from(body).toString("base64") }] }),
+      },
+      requestId: "request-1",
+      resourceType: "Fetch",
+    });
+    return outcome;
+  };
+  return { send, session };
+}
+
 function routedPage(origin: string) {
   type Handler = (route: Route) => Promise<unknown>;
   const handlers: { readonly handler: Handler; readonly matches: RegExp }[] = [];
+  const fetched = fetchSession(origin);
   const page = {
+    context: () => ({ newCDPSession: async () => fetched.session }),
     route: async (matches: RegExp, handler: Handler) => {
       handlers.unshift({ handler, matches });
     },
@@ -67,27 +134,43 @@ function routedPage(origin: string) {
     await handler(route as unknown as Route);
     return outcome;
   };
-  return { page: page as unknown as Page, send };
+  return { page: page as unknown as Page, send, sendFetched: fetched.send };
 }
 
-async function replayed(har: Har, asked: readonly Asked[]) {
-  const { page, send } = routedPage(recordedOrigin);
+async function replayedBy(
+  replay: typeof replayByFetch | typeof replayByRoute,
+  har: Har,
+  asked: readonly Asked[]
+) {
+  const { page, send, sendFetched } = routedPage(recordedOrigin);
   const unanswered: SentRequest[] = [];
-  await replayByRoute(page, {
+  await replay(page, {
     har,
     origin: recordedOrigin,
     refuse: (sent) => unanswered.push(sent),
   });
   const outcomes: string[] = [];
-  for (const one of asked) outcomes.push(await send(one));
+  for (const one of asked) {
+    outcomes.push(await (replay === replayByFetch ? sendFetched : send)(one));
+  }
   return {
     outcomes,
     unanswered: unanswered.map(({ method, url }) => `${method} ${new URL(url).pathname}`),
   };
 }
 
-test("the replay answers a recorded write of either version, and counts each other one as unanswered", async () => {
-  for (const version of ["v1", "v2"]) {
+async function replayed(har: Har, asked: readonly Asked[]) {
+  const routed = await replayedBy(replayByRoute, har, asked);
+  const sent = asked.map(({ method, path }) => `${method} ${path}`).join(", ");
+  expect(
+    await replayedBy(replayByFetch, har, asked),
+    `Chromium's replay of ${sent} answers as the other browsers' does`
+  ).toEqual(routed);
+  return routed;
+}
+
+test("the replay answers a recorded write of each API, and counts each other one as unanswered", async () => {
+  for (const version of ["v1", "v2", "internal"]) {
     for (const method of ["DELETE", "PATCH", "POST", "PUT"]) {
       const path = `/api/${version}/issues/CORE-1`;
       const what = `${method} ${path}`;
@@ -113,8 +196,8 @@ test("the replay answers a recorded write of either version, and counts each oth
   }
 });
 
-test("a typed fixture answers a write of either version, and counts one without an endpoint as unanswered", async () => {
-  for (const version of ["v1", "v2"]) {
+test("a typed fixture answers a write of each API, and counts one without an endpoint as unanswered", async () => {
+  for (const version of ["v1", "v2", "internal"]) {
     const path = `/api/${version}/issues/CORE-1`;
     const endpoint = { answer: () => answers({ key: "CORE-1" }), method: "PATCH", path };
     const live = "http://127.0.0.1:4319";

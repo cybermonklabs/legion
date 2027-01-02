@@ -212,11 +212,33 @@ func (c *core) writeMark(w markWrite) {
 	})
 }
 
-func (c *core) fallBehind(s *session, reason string) {
+// SetAsideCauses are the causes for which a slice sets a session aside, so that the pass over the old log gives the
+// session its mail until it has caught up. Each names what made the slice do so, and the session's oldest open copy can
+// wait for something else.
+var SetAsideCauses = []string{windowFull, mailboxRefuses, copyUnclear, rightsUnreadable}
+
+const (
+	windowFull       = "window_full"
+	mailboxRefuses   = "mailbox_refuses"
+	copyUnclear      = "copy_unclear"
+	rightsUnreadable = "rights_unreadable"
+)
+
+func reasonOf(cause string) string {
+	switch cause {
+	case mailboxRefuses:
+		return native.FanoutBehindMailboxRefuses
+	case rightsUnreadable:
+		return native.FanoutBehindRightsNotReadable
+	}
+	return native.FanoutBehindCopiesInLine
+}
+
+func (c *core) fallBehind(s *session, cause string) {
 	switch b := s.behind; {
 	case b == nil:
 	case b.ending:
-		s.again = reason
+		s.again = cause
 		return
 	case !b.stored:
 		return
@@ -239,7 +261,7 @@ func (c *core) fallBehind(s *session, reason string) {
 	list, _ := s.listAt(first.Seq)
 	mark := native.FanoutBehind{
 		LogID: first.LogID, LogSeq: first.Seq, LogAt: first.StoredAt, List: list.Raw, ListLogSeq: list.Entry.Seq, ListLogID: c.logID,
-		ListWriteID: list.Entry.WriteID, ListCountFrom: list.counts(), Change: list.Entry.Change, Reason: reason,
+		ListWriteID: list.Entry.WriteID, ListCountFrom: list.counts(), Change: list.Entry.Change, Reason: reasonOf(cause),
 	}
 	if s.stood != nil {
 		mark.OwesSince = s.stood.asked.Since
@@ -251,6 +273,7 @@ func (c *core) fallBehind(s *session, reason string) {
 		return
 	}
 	s.behind = &behind{mark: mark}
+	c.r.count.setAside.add(cause)
 	c.d.Writer.TakeBack(s.name)
 	c.marks = append(c.marks, markWrite{s: s})
 }
@@ -482,8 +505,8 @@ func (c *core) markEnded(s *session) {
 	s.behind = nil
 	c.noneCanLand(s)
 	c.r.count.marksEnded.Add(1)
-	if reason := s.again; reason != "" {
+	if cause := s.again; cause != "" {
 		s.again = ""
-		c.fallBehind(s, reason)
+		c.fallBehind(s, cause)
 	}
 }

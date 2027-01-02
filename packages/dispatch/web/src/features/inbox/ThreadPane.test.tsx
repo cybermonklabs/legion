@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type {
-  Artifact,
   Ask,
   CommentRead,
   HandoffSummary,
@@ -11,20 +10,23 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { agentRow as agentCommentRow } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentCommentsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import { PaintMark } from "../../components/list/paint-mark";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -431,7 +433,6 @@ const FAILED = {
   agent: "Could not load this conversation.",
   ask: "Could not load this thread.",
   comment: "Could not load this thread.",
-  message: "Could not load this thread.",
 } as const;
 type ThreadKind = keyof typeof FAILED;
 const STALE_NOTE = "Could not refresh this thread. Showing what was last loaded.";
@@ -457,14 +458,18 @@ const posted = (id: string, body: string, at: string, by = "bob") => ({
   target: null,
 });
 
+type Posted = ReturnType<typeof posted>;
+
+function directRow(root: Posted, replies: readonly Posted[]): AgentCommentRow {
+  const message = { ...root, issue_key: null, target: "session:s1" };
+  return agentCommentRow({ message, replies } as unknown as MessageRead);
+}
+
 function threadRead(kind: ThreadKind, body: string): unknown {
   const root = posted("root-1", body, "2026-10-12T00:00:00Z", "alice");
   const replies = [posted("reply-1", REPLY, "2026-10-12T01:00:00Z")];
   if (kind === "comment") return { comment: root, replies };
-  if (kind === "message") return { message: root, replies };
-  if (kind === "agent") {
-    return [{ message: { ...root, issue_key: null, target: "session:s1" }, replies }];
-  }
+  if (kind === "agent") return [directRow(root, replies)];
   return {
     answers: [],
     ask: issueAsk({
@@ -497,11 +502,9 @@ function holdRead(kind: ThreadKind): HeldRead {
   const mock =
     kind === "comment"
       ? getComment.mockImplementation(read)
-      : kind === "message"
-        ? spyOn(api, "getMessage").mockImplementation(read)
-        : kind === "agent"
-          ? spyOn(api, "listAgentMessages").mockImplementation(read)
-          : spyOn(api, "getAsk").mockImplementation(read);
+      : kind === "agent"
+        ? spyOn(api, "listAgentComments").mockImplementation(read)
+        : spyOn(api, "getAsk").mockImplementation(read);
   const newest = (): Gate => {
     const gate = out.at(-1);
     if (gate === undefined) throw new Error(`no ${kind} read is out`);
@@ -576,7 +579,7 @@ function headings(pane: HTMLElement): string[] {
 
 const LONGER = `${SUBJECT}\n\n1. The primary.\n2. The spare.`;
 
-for (const kind of ["comment", "message", "agent"] as const) {
+for (const kind of ["comment", "agent"] as const) {
   for (const { body, name } of [
     { body: SUBJECT, name: "one line" },
     { body: LONGER, name: "a line and a list" },
@@ -667,7 +670,7 @@ for (const kind of ["comment", "message", "agent"] as const) {
   });
 }
 
-for (const kind of ["comment", "message", "agent"] as const) {
+for (const kind of ["comment", "agent"] as const) {
   test(`an opened ${kind} whose first read failed, retried without a connection, hands the focus on once the read lands`, async () => {
     const read = holdRead(kind);
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -731,36 +734,34 @@ test("an opened comment found gone by a later read offers no Retry, and once the
   }
 });
 
-for (const kind of ["comment", "message"] as const) {
-  test(`an opened ${kind} whose first post is deleted says so while its read is out and when it fails, and never shows the row's words`, async () => {
-    const read = holdRead(kind);
-    const { view } = drawSubject(
-      subjectRow(kind, {
-        deleted_at: "2026-10-12T00:10:00Z",
-        deleted_by: { id: "bob", kind: "user" },
-      })
-    );
-    try {
-      const pane = await screen.findByTestId("inbox-pane");
-      const says = (state: string) => {
-        expect(pane.querySelector("[data-post-deleted]"), state).toHaveTextContent(
-          /^Deleted by bob · /
-        );
-        expect(pane, state).not.toHaveTextContent(SUBJECT);
-        expect(headings(pane), state).toHaveLength(1);
-        expect(headings(pane)[0], state).toStartWith("Deleted by bob");
-        expect(markedWords(pane), state).toHaveLength(1);
-      };
-      says("pending");
-      await read.refuse();
-      await within(pane).findByRole("alert");
-      says("failed");
-    } finally {
-      view.unmount();
-      read.restore();
-    }
-  });
-}
+test("an opened comment whose first post is deleted says so while its read is out and when it fails, and never shows the row's words", async () => {
+  const read = holdRead("comment");
+  const { view } = drawSubject(
+    subjectRow("comment", {
+      deleted_at: "2026-10-12T00:10:00Z",
+      deleted_by: { id: "bob", kind: "user" },
+    })
+  );
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const says = (state: string) => {
+      expect(pane.querySelector("[data-post-deleted]"), state).toHaveTextContent(
+        /^Deleted by bob · /
+      );
+      expect(pane, state).not.toHaveTextContent(SUBJECT);
+      expect(headings(pane), state).toHaveLength(1);
+      expect(headings(pane)[0], state).toStartWith("Deleted by bob");
+      expect(markedWords(pane), state).toHaveLength(1);
+    };
+    says("pending");
+    await read.refuse();
+    await within(pane).findByRole("alert");
+    says("failed");
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
 
 test("before its read lands an opened comment names its writer and that it was edited, and gives no time", async () => {
   const read = holdRead("comment");
@@ -783,13 +784,13 @@ for (const { author, localizes } of [
   { author: { id: "s1", kind: "session" }, localizes: true },
   { author: { id: "alice", kind: "user" }, localizes: false },
 ] as const) {
-  test(`an opened message of a ${author.kind} shows the UTC time in its words ${localizes ? "in the reader's zone" : "as it was written"}, while its read is out and once it lands`, async () => {
+  test(`an opened comment of a ${author.kind} shows the UTC time in its words ${localizes ? "in the reader's zone" : "as it was written"}, while its read is out and once it lands`, async () => {
     const utc = "2026-03-08T06:30:00Z";
     const words = `The restart starts at ${utc}.`;
-    const read = Promise.withResolvers<MessageRead>();
-    const getMessage = spyOn(api, "getMessage").mockReturnValue(read.promise);
+    const read = Promise.withResolvers<CommentRead>();
+    getComment.mockReturnValue(read.promise);
     const { view } = drawSubject(
-      subjectRow("message", {
+      subjectRow("comment", {
         root_author: author,
         subject: words,
         subject_tree: displayTree(words),
@@ -807,15 +808,14 @@ for (const { author, localizes } of [
       await waitFor(() => shown("pending"));
       await act(async () =>
         read.resolve({
-          message: { ...posted("root-1", words, "2026-10-12T00:00:00Z"), author },
+          comment: { ...posted("root-1", words, "2026-10-12T00:00:00Z"), author },
           replies: [posted("reply-1", REPLY, "2026-10-12T01:00:00Z")],
-        } as unknown as MessageRead)
+        } as unknown as CommentRead)
       );
       expect(await within(pane).findByText(REPLY)).toBeVisible();
       await waitFor(() => shown("drawn"));
     } finally {
       view.unmount();
-      getMessage.mockRestore();
     }
   });
 }
@@ -845,12 +845,9 @@ test("an agent message that the conversation already read does not hold shows th
   try {
     const pane = await screen.findByTestId("inbox-pane");
     act(() => {
-      client.setQueryData(agentMessagesQuery(row.session.id).queryKey, [
-        {
-          message: { ...posted("root-0", "Another message.", "2026-10-11T00:00:00Z"), target: "" },
-          replies: [],
-        },
-      ] as never);
+      client.setQueryData(agentCommentsQuery(row.session.id).queryKey, [
+        directRow(posted("root-0", "Another message.", "2026-10-11T00:00:00Z"), []),
+      ]);
     });
     const shownOnce = () =>
       expect([headings(pane), timesShown(pane, SUBJECT)]).toEqual([[SUBJECT], 1]);
@@ -900,7 +897,7 @@ test("a comment on a project document shows its subject over the error when the 
     await read.answer(SUBJECT);
     const failure = await within(pane).findByRole("alert");
     expect(timesShown(pane, SUBJECT)).toBe(1);
-    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as Artifact);
+    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as ArtifactV2);
     await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
     expect(await within(pane).findByText(REPLY)).toBeVisible();
     expect(within(pane).queryByRole("alert")).toBeNull();

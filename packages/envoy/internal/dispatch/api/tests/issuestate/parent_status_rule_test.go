@@ -293,22 +293,21 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 // that parent end the same way in either order, with the rule on. Neither holds a row lock or an
 // owner lock of the other's issues: both lock the parent's issue tree, so one waits for the other
 // and the second reads what the first committed. Each order is made by a transaction of the test's
-// own that does the first write's work and holds the deployment's dependency lock, which each of
-// the two writes takes before the tree. Each wait is on the backend of the write under test
+// own that does the first write's work and holds that tree. Each wait is on the backend of the write under test
 // (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
 // (storetest.QueuedBehind).
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	hold := func(t *testing.T, rig testserver.RuleRig) pgx.Tx {
+	hold := func(t *testing.T, rig testserver.RuleRig, root string) pgx.Tx {
 		t.Helper()
 		tx, err := rig.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the first write: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-		if err := issuekit.LockDeploymentIssueDependenciesForTest(ctx, tx); err != nil {
-			t.Fatalf("take the deployment dependency lock: %v", err)
+		if err := core.LockIssueTreeForTest(ctx, tx, root); err != nil {
+			t.Fatalf("take the issue tree of %s: %v", root, err)
 		}
 		return tx
 	}
@@ -331,7 +330,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewRuleRig(t, true)
 		parent := rig.File(t, "Parent closed before the create", "in_progress", "")
-		first := hold(t, rig)
+		first := hold(t, rig, parent)
 		closeFirst := func() {
 			if _, err := first.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, parent); err != nil {
 				t.Fatalf("run the close's update: %v", err)
@@ -358,7 +357,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 			t.Fatalf("take the child's number: %v", err)
 		}
 		child := fmt.Sprintf("%s-%d", apitest.RuleProject, number)
-		first := hold(t, rig)
+		first := hold(t, rig, parent)
 		createFirst := func() {
 			if _, err := first.Exec(ctx, `
 				insert into issues (key, project_key, number, title, parent_key, created_by, rank)
@@ -544,10 +543,12 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	}
 }
 
-var ruleStatusWriters = []struct {
+type ruleStatusWriter struct {
 	name  string
 	write func(key, status string) apitest.RuleWrite
-}{
+}
+
+var ruleStatusWriters = []ruleStatusWriter{
 	{"the PATCH", func(key, status string) apitest.RuleWrite {
 		return apitest.PatchOf(key, map[string]any{"status": status})
 	}},
@@ -622,6 +623,37 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 						key, events[0].xmin, leaf, written[leaf][0].xmin)
 				}
 			}
+		})
+	}
+}
+
+// TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder: an issue that still has the
+// time of its close beside an open status counts as closed, so a write of that same status reopens it
+// and the closed issue above it. The order then holds both, so an order follows although the status
+// that the write gives changes nothing. Another person than the one who set the status writes it,
+// because the PUT of a state that its own writer set last writes nothing.
+func TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder(t *testing.T) {
+	t.Parallel()
+	const another = "bob"
+	for _, writer := range append(slices.Clone(ruleStatusWriters), ruleStatusWriter{"the PUT of the state", func(key, status string) apitest.RuleWrite {
+		return apitest.RuleWrite{Method: http.MethodPut, Path: "/api/v2/issues/" + key + "/state", Body: map[string]any{"state": status}}
+	}}) {
+		t.Run(writer.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewRuleRig(t, true)
+			parent := rig.File(t, "The closed parent", "in_progress", "")
+			child := rig.File(t, "The child with a closing time and an open status", "done", parent)
+			apitest.SetIssueStatus(t, rig.Handler, parent, "done")
+			apitest.SeedExec(t, rig.Database, "give the closed child an open status", `update issues set status = 'todo' where key = $1`, child)
+			testserver.PublishRankOrders(t, rig.Database)
+			published := len(apitest.RankOrderPublications(t, rig.Database, apitest.RuleProject))
+			write := writer.write(child, "todo")
+			if response := apitest.DispatchRequest(t, rig.Handler, write.Method, write.Path, write.Body, another); response.Code != http.StatusOK {
+				t.Fatalf("%s by %s, where alice set the status: status=%d body=%.400s, want it taken", write, another, response.Code, response.Body.String())
+			}
+			rig.RequireIssue(t, child, "todo", parent)
+			rig.RequireIssue(t, parent, "in_progress", "")
+			testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the reopen", apitest.RuleProject, published+1, parent, child)
 		})
 	}
 }

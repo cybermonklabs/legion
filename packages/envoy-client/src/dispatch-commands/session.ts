@@ -1,11 +1,11 @@
-import type { InboxRow, MyReplyRow, WhoamiResponse } from "@legion/contracts";
+import type { InboxRow, MyReplyRow } from "@legion/contracts";
 import {
   awaitsDecision,
   inboxThreadRow,
   serviceSubjectLabel,
   signInScopes,
 } from "@legion/contracts";
-import type { CredentialPendingRow, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type { CredentialPendingRow, MeInbox, MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
@@ -24,7 +24,7 @@ export async function answersCommand(
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
   const response = await dispatchClient()
-    .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
+    .sessionAnswers(sessionId, { commandOutcomes: true, targetedComments: true }, cut)
     .catch((error: unknown) => {
       if (answeredByOlderBuild(error)) {
         throw new Error(
@@ -45,8 +45,8 @@ export async function answersCommand(
   };
 }
 
-function whoamiPerson(identity: WhoamiResponse): string | null {
-  return identity.kind === "agent" ? identity.owner : identity.login.toLowerCase();
+function whoamiPerson(identity: MeV2): string | null {
+  return identity.kind === "agent" ? identity.person : (identity.person?.toLowerCase() ?? null);
 }
 
 export async function whoamiCommand(context: SessionContext): Promise<DispatchToolResult> {
@@ -55,21 +55,21 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
   const client = dispatchClient();
   const identity = await client.whoami();
   const owner = whoamiPerson(identity);
-  const service = identity.kind === "agent" ? (identity.service ?? null) : null;
-  const proved = identity.kind === "agent" ? (identity.session ?? null) : null;
-  const project = identity.kind === "agent" ? (identity.project ?? null) : null;
-  const projectScope = identity.kind === "agent" ? (identity.project_scope ?? null) : null;
-  const projectLost = identity.kind === "agent" && identity.project_lost === true;
-  const readOnly = identity.scopes?.includes("read") === true;
-  const cut = identity.kind === "agent" ? (identity.cut ?? null) : null;
-  const scopes = identity.scopes ?? null;
+  const {
+    service,
+    session: proved,
+    project,
+    project_scope: projectScope,
+    cut,
+    scopes,
+    sign_in_required: signInNeeded,
+  } = identity;
+  const projectLost = identity.project_lost === true;
+  const readOnly = scopes?.includes("read") === true;
   const session = proved ?? sessionId;
   const unowned =
     "no owner, so an issue you create without an assignee takes its parent's assignee when the parent is in the same project, else the project's default assignee, which every project names, so the issue always has one.";
-  const brokerService = owner === null && service !== null && proved !== null;
-  const answered = identity.kind === "agent" ? identity.sign_in_required : undefined;
-  const signInNeeded = answered ?? brokerService;
-  const writesAsService = brokerService && !signInNeeded;
+  const writesAsService = owner === null && service !== null && proved !== null && !signInNeeded;
   const who =
     owner !== null
       ? `acts for ${owner}`

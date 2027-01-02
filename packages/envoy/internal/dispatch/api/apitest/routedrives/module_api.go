@@ -17,6 +17,13 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/me/marks/{kind}/{id}": {Target: "/api/v2/me/marks/document/$notes", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
 	"GET /api/v2/agents/{session_id}/check-ins": {Target: "/api/v2/agents/$session/check-ins",
 		Statement: apitest.StatementOf(`\bfrom\s+public\.check_ins\s+ci\b`), Volatile: []apitest.VolatileMember{{Path: "now", Reason: apitest.ReadTime}}},
+	"GET /api/v2/issues/{key}/check-in/report-form": {Target: "/api/v2/issues/$checkInIssue/check-in/report-form",
+		Statement: apitest.StatementOf(`\bfrom\s+public\.check_ins\s+ci\s+join\s+public\.issues\s+i\s+on\s+i\.key\s*=\s*ci\.issue_key\s+where\s+ci\.issue_key\s*=\s*\$2\b`),
+		AlsoStatements: []*regexp.Regexp{
+			apitest.StatementOf(`\bfrom\s+public\.people\s+where\s+email\s*=\s*\$1\b`),
+			apitest.StatementOf(`\btransaction_timestamp\(\) from issues where\b`),
+			apitest.StatementOf(`\bselect\s+exists\s+\(select\s+from\s+workflow_task_attempts\s+where\s+issue_key\s*=\s*\$1\)`),
+		}},
 	"GET /api/internal/openapi": {
 		Target: "/api/internal/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	},
@@ -24,7 +31,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	},
 	"GET /api/v1/_test/read-check/{kind}/{id}": {Target: "/api/v1/_test/read-check/message/$message",
-		Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+where\s+m\.id\s*=\s*\$1\b`)},
+		Statement: apitest.StatementOf(`\bfrom\s+comments\s+c\s+where\s+c\.id\s*=\s*\$1\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{

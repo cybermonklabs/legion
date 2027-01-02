@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
@@ -68,17 +69,18 @@ func requireIssueStateReason(t *testing.T, database *store.Store, issue, reason,
 	t.Helper()
 	var count int
 	var body, kind, id string
-	var targeted bool
+	var addressed bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select count(*), coalesce(min(body), ''), coalesce(min(author->>'kind'), ''),
-		       coalesce(min(author->>'id'), ''), coalesce(bool_or(target is not null or in_reply_to is not null), false)
-		from messages where issue_key = $1
-	`, issue).Scan(&count, &body, &kind, &id, &targeted); err != nil {
-		t.Fatalf("read the reason messages of %s: %v", issue, err)
+		       coalesce(min(author->>'id'), ''), coalesce(bool_or(reply_to is not null or exists (
+		           select from comment_mentions m where m.comment_id = comments.id)), false)
+		from comments where issue_key = $1 and author->>'kind' <> 'system'
+	`, issue).Scan(&count, &body, &kind, &id, &addressed); err != nil {
+		t.Fatalf("read the reason comments of %s: %v", issue, err)
 	}
-	if count != 1 || body != reason || kind != "user" || id != author || targeted {
-		t.Fatalf("reason messages of %s = count %d, %q by %s:%s, targeted %t; want one untargeted %q by user:%s",
-			issue, count, body, kind, id, targeted, reason, author)
+	if count != 1 || body != reason || kind != "user" || id != author || addressed {
+		t.Fatalf("reason comments of %s = count %d, %q by %s:%s, addressed %t; want one of its own thread, addressed to nobody, %q by user:%s",
+			issue, count, body, kind, id, addressed, reason, author)
 	}
 }
 
@@ -283,8 +285,8 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			t.Errorf("the already closed child changed sequence from %d to %d", closedSeq, got)
 		}
 		requireIssueStateReason(t, rig.Database, named, "The whole tree is finished.", "alice")
-		if comments := issuestatetest.StoredComments(t, rig.Database, named, child, leaf); len(comments) != 3 {
-			t.Errorf("cascade comments = %v, want one per option move and the named summary", comments)
+		if comments := issuestatetest.StoredComments(t, rig.Database, named, child, leaf); len(comments) != 4 {
+			t.Errorf("cascade comments = %v, want the reason, one per option move and the named summary", comments)
 		}
 	})
 
@@ -387,7 +389,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			return documents
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "STAT", "A pending decision in the atomic close", "Context\n")
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#state-pending urgency=\"high\" multiple=\"false\"}\nShip the atomic change?\n:::\n"}},
 		})
 		apitest.RequireTaken(t, "insert the pending decision", response, http.StatusOK)
@@ -565,15 +567,17 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 		{"a reopen with its parent", reopened, map[string]any{"state": "todo"}},
 		{"a park", rig.File(t, "Parked", "in_progress", ""), map[string]any{"state": "backlog"}},
 	}
-	hold := func() pgx.Tx {
+	hold := func(roots ...string) pgx.Tx {
 		t.Helper()
 		tx, err := rig.Database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-		if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), tx); err != nil {
-			t.Fatal(err)
+		for _, root := range roots {
+			if err := core.LockIssueTreeForTest(t.Context(), tx, root); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return tx
 	}
@@ -584,7 +588,11 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 		}()
 		return answered
 	}
-	held := hold()
+	var still []string
+	for _, put := range apart {
+		still = append(still, put.issue)
+	}
+	held := hold(still...)
 	for _, put := range apart {
 		apitest.RequireTaken(t, put.name, apitest.AwaitAnswer(t, send(put), put.name+" beside another write's dependency lock"), http.StatusOK)
 	}
@@ -592,7 +600,7 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 		t.Fatal(err)
 	}
 	for _, put := range waiting {
-		held := hold()
+		held := hold(put.issue, closed)
 		answered := send(put)
 		apitest.AwaitLockWaiters(t, rig.Database, 1)
 		if err := held.Rollback(t.Context()); err != nil {
@@ -639,7 +647,7 @@ func TestIssueStateIsJudgedByTheProvenSessionsSettingItWaitsFor(t *testing.T) {
 	}
 }
 
-func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
+func TestIssueStateCloseTakesItsIssueTreeOnce(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
@@ -659,8 +667,9 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		since := statements.Mark()
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
-		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
-			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
+		tried := statements.Containing(since, fmt.Sprintf("(%d, ", advisorystore.DependencyTreeLockNamespace))
+		if taken := tried + statements.Count(since, "pg_advisory_xact_lock", fmt.Sprint(advisorystore.DependencyTreeLockNamespace)); taken != 1 {
+			t.Errorf("%s took its issue tree %d times, want once", put.name, taken)
 		}
 	}
 }
@@ -998,8 +1007,8 @@ func requireMovingCloseRefused(
 	for _, child := range children {
 		apitest.CloseCheckStatus(t, rig.Database, child, "todo", false)
 	}
-	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1`, named); messages != 0 {
-		t.Errorf("the refused close stored %d reason messages, want none", messages)
+	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where issue_key = $1 and author->>'kind' <> 'system'`, named); comments != 0 {
+		t.Errorf("the refused close stored %d reason comments, want none", comments)
 	}
 	requireIssueStateAnswer(t, send(), named, "done")
 	for _, issue := range append(children, named) {
@@ -1076,7 +1085,7 @@ func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {
 		{other, "A second process wrote this paragraph.\n"},
 	} {
 		apitest.RequireTaken(t, "write through the document's process", apitest.SessionRequest(t, edit.through, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": edit.text}},
 			}), http.StatusOK)
 	}
@@ -1235,7 +1244,7 @@ func TestIssueStateCloseSharesMatchingPendingSiblingAsks(t *testing.T) {
 	const block = ":::ask{#same-pending urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	for _, document := range []string{issue.PrimaryArtifactID, sibling} {
 		apitest.RequireTaken(t, "append the matching pending block", apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+document+"/edits", map[string]any{
+			"/api/v2/artifacts/"+document+"/edits", map[string]any{
 				"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 			}), http.StatusOK)
 	}

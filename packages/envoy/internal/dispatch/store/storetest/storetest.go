@@ -36,10 +36,12 @@
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them.
-// RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
-// RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
+// RunBesideFrom also makes the templates of its Beside beside the parallel tests, and
+// RunFromBeside the OpenFrom ones it names, from the first test that asks for one, and a test that asks for
 // one before it is made waits for it in a wait the case cap charges to no case. Any other template
 // is made by the first test that asks.
+// Where TemplatesOnDemandEnv is set, none of them is made before the tests: each, Open's among
+// them, is made by the first test that asks.
 //
 // Before that, Main and Run take the binary's slots of the server's test connection budget
 // (testdb.MainSlots): Dispatch test binaries sharing one Postgres server and one slot directory
@@ -120,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -133,6 +136,15 @@ import (
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
+
+// TemplatesOnDemandEnv, where it is set to any value but the empty one, makes Run, RunProcesses,
+// RunEager, RunEagerFrom and RunBesideFrom make no template before the tests or
+// beside them: each one, Open's among them, is made by the first test that asks for it. A test target whose tests need another
+// template beside Open's, or only another one, sets it, so the templates its tests ask for at once
+// are made side by side, and Open's is not made where no test asks for it. Open's template that a
+// declared Bazel snapshot holds is resolved before the tests all the same. Each test of the suite
+// //packages/envoy/internal/dispatch/api/tests:api_release_one_test sets it.
+const TemplatesOnDemandEnv = "DISPATCH_TEST_TEMPLATES_ON_DEMAND"
 
 // WithoutOwableIndexes reports whether store.WithoutOwableIndexesEnv is 1 in this process, for a harness
 // that starts processes on its databases: cmd/dispatch's starts each with the index build job off,
@@ -1395,8 +1407,9 @@ func productionSettings(name, what string, run func(statement string) error) err
 }
 
 // createDatabase creates name from template and sets JIT and the role's statement timeout on
-// one admin connection. It registers the drop as soon as creation succeeds, even if a later
-// setting fails, and returns the connection before its caller reports an error.
+// one admin connection. It registers the drop, and before it the read of the kinds that the test
+// left (kindstest.Check), as soon as creation succeeds, even if a later setting fails, and returns
+// the connection before its caller reports an error.
 func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
@@ -1415,6 +1428,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
+	kindstest.Check(t, databaseURL(shared.server, name))
 	what := "the clone " + name
 	if template == emptyTemplate {
 		what = name
@@ -1540,9 +1554,10 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 //
 // The tests run under the write oracle (UnderWriteOracle).
 //
-// Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
-// (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
-// URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
+// Before run, unless TemplatesOnDemandEnv is set, it finds or makes Open's template on the server
+// DISPATCH_TEST_DATABASE_URL names (resolveOpen), so no test pays for it, and writes one line to
+// stderr, naming the server by the URL's host and port alone: `storetest: Open's template <name> on
+// <host:port> found in <d>`,
 // `storetest: Open's template <name> on <host:port> made in <d>`, or `storetest: Open's template
 // on <host:port> could not be made after <d>: <error>`. A service with a declared Bazel snapshot
 // requires its template before running any cases, even in a lazy suite. On a native server a
@@ -1666,10 +1681,11 @@ func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 // RunFromBeside do: before run, where a test could ask for a database (eagerServer), the take of
 // the binary's slots for its tests and up to most Dispatch processes, no fewer than fewest
 // (testdb.MainSlots), which ends the binary with 1 where MainSlots refuses the run, and
-// makeTemplates where it is given; then run, given the processes the take allows; then the wait
-// for the templates made beside the tests (besideTemplates.end), the drops of the binary's own
-// templates beside its databases', but for one still being made, the wait for all of them under
-// the teardown's bound, and the listing of the server's templates.
+// makeTemplates where it is given and TemplatesOnDemandEnv is not set; then run, given the
+// processes the take allows; then the wait for the templates made beside the tests
+// (besideTemplates.end), the drops of the binary's own templates beside its databases', but for
+// one still being made, the wait for all of them under the teardown's bound, and the listing of
+// the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, makeTemplates func(raw string, atOnce int)) int {
 	shared.main = true
 	observeRequests()
@@ -1685,7 +1701,7 @@ func runPackage(most, fewest int, run func(processes int) int, makeTemplates fun
 				return 1
 			}
 		}
-		if makeTemplates != nil {
+		if makeTemplates != nil && os.Getenv(TemplatesOnDemandEnv) == "" {
 			makeTemplates(raw, max(2, runtime.GOMAXPROCS(0)/2))
 		}
 	}

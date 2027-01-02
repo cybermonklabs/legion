@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -20,7 +21,7 @@ import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import commentThreads from "../features/issue-page/threads/fixtures/comments-in.json";
 import { buildIssuePath } from "../features/refs/page-routes";
-import { focusPageMain } from "../features/shell/roving";
+import { focusPageMain } from "../lib/roving";
 import { ROUTE_LOADERS } from "../route-loaders";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
@@ -28,7 +29,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 
 /**
- * The shell hides a page under its one Suspense fallback while a route's code loads (`app.tsx`)
+ * The shell hides a page under its Suspense fallback while a route's code loads (`app-shell.tsx`)
  * and draws the same tree again where the reader comes back to it, so the page is never mounted
  * again and the browser has dropped the focus of what it held
  * (`features/issue-page/drawing.tsx`).
@@ -137,12 +138,9 @@ function shellAt(
       : reads === "foot"
         ? [spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([decision("untied")]))]
         : [
-            spyOn(api, "listCommentThreads").mockResolvedValue(commentThreads),
-            spyOn(api, "listMessageThreads").mockResolvedValue({
-              before: null,
-              remaining: 0,
-              threads: [],
-            }),
+            spyOn(api, "listCommentThreads").mockResolvedValue(
+              commentThreads as unknown as CommentThreadPage
+            ),
             spyOn(api, "listAskThreads").mockResolvedValue({
               before: null,
               remaining: 0,

@@ -365,6 +365,12 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		"body": "Answering it.", "reply_to": inThread.ID, "reply_to_block": "b1",
 	}, http.StatusCreated)
 
+	write("a comment on the anchored ask's question, mentioning the session", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "On the ask's **question** itself.", "ask_id": ask, "reply_to_block": "b1",
+			"mentions": []map[string]any{{"target": "session:" + apitest.DriveSession}},
+		}, http.StatusCreated)
+
 	write("the open ask reworded over its described options", http.MethodPatch, "/api/v1/asks/"+described.ID, map[string]any{
 		"question": "Which **reading** does the page draw first?",
 		"options": []map[string]string{
@@ -654,7 +660,7 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 		outbox.New(outbox.Deps{
 			Store: w.Raw, Publisher: apitest.AcceptingPublisher{}, Broker: events.NewBroker(),
 			Listen: w.Raw.Pool.Listener, Events: wake, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent,
+			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent, OwnSubjectEvents: api.ServerBackgroundForTest(w.Rig.Served).OwnSubjectEvents,
 		}).Run(ctx)
 	}()
 	defer func() {

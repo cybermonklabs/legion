@@ -11,18 +11,23 @@ import (
 )
 
 const (
-	RoleDeliverySetting  = "DISPATCH_ROLE_DELIVERY"
-	RoleDeliveryListener = "listener"
-	RoleDeliveryService  = "service"
+	DeliveryListener    = "listener"
+	RoleDeliverySetting = "DISPATCH_ROLE_DELIVERY"
+	RoleDeliveryService = "service"
 )
 
-// RoleDelivery is how Dispatch sends to a role: through the Envoy listener, as with the setting unset, or
-// through Envoy's role service. Beside an error it is the value that the error refuses.
+// RoleDelivery is how Dispatch sends to a role: through the Envoy listener or through Envoy's role service.
 func RoleDelivery(environment func(string) (string, bool)) (string, error) {
-	value, _ := environment(RoleDeliverySetting)
-	delivery := cmp.Or(value, RoleDeliveryListener)
-	if delivery != RoleDeliveryListener && delivery != RoleDeliveryService {
-		return delivery, fmt.Errorf("%s=%q (expected %s, %s or unset)", RoleDeliverySetting, delivery, RoleDeliveryListener, RoleDeliveryService)
+	return Delivery(environment, RoleDeliverySetting, RoleDeliveryService)
+}
+
+// Delivery is the value of a setting that is listener, as with the setting unset, or native. Beside an error it
+// is the value that the error refuses.
+func Delivery(environment func(string) (string, bool), setting, native string) (string, error) {
+	value, _ := environment(setting)
+	delivery := cmp.Or(value, DeliveryListener)
+	if delivery != DeliveryListener && delivery != native {
+		return delivery, fmt.Errorf("%s=%q (expected %s, %s or unset)", setting, delivery, DeliveryListener, native)
 	}
 	return delivery, nil
 }

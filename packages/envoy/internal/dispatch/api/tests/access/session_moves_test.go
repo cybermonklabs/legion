@@ -5,21 +5,26 @@ package access_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -195,6 +200,43 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 				apitest.RequireTaken(t, "the current registration reserves its move", reserved, row.status)
 			}
 		})
+	}
+}
+
+func TestASessionMovesBodyThatCannotBeReadAnswersItsOwnCode(t *testing.T) {
+	t.Parallel()
+	box := testserver.NewBrokerCaller(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Oidc: apitest.NewServiceTokenIssuer(t).Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
+	})
+	const token = "box-token-of-the-source"
+	answer := apitest.PersonScopedTokenAnswer(box.Jkt)
+	answer.Machine = "box@project.iam.gserviceaccount.com"
+	rig.Broker.Says(token, answer)
+	canary := apitest.PlantedCanary()
+	for _, row := range []struct {
+		name string
+		body io.Reader
+		code string
+		says string
+	}{
+		{"a read that fails inside the JSON", io.MultiReader(strings.NewReader(`{"sandbox_uid":`), iotest.ErrReader(errors.New(canary))),
+			"REQUEST_BODY_UNREADABLE", "could not read the request body"},
+		{"a read that fails after the JSON", io.MultiReader(strings.NewReader(`{} `), iotest.ErrReader(errors.New(canary))),
+			"REQUEST_BODY_UNREADABLE", "could not read the request body"},
+		{"a body that ends inside its JSON", strings.NewReader(`{"registration_proof":"` + canary), "INVALID_JSON", "invalid session move reservation body"},
+		{"a value of the wrong kind", strings.NewReader(`{"sandbox_uid":5,"registration_proof":"` + canary + `"}`), "INVALID_JSON", "invalid session move reservation body"},
+	} {
+		request := box.Presenting(t, http.MethodPost, "/api/v2/session-moves", token, map[string]string{})
+		request.Body, request.ContentLength = io.NopCloser(row.body), -1
+		refused := rig.Serve(request)
+		problem := apitest.DecodeBody[dispatchwire.Problem](t, refused)
+		if refused.Code != http.StatusBadRequest || problem.Code != row.code || problem.Detail != row.says || refused.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+			t.Errorf("%s: %d %s as %s, want the problem 400 %s saying %q", row.name, refused.Code, refused.Body, refused.Header().Get("Content-Type"), row.code, row.says)
+		}
+		if strings.Contains(refused.Body.String(), canary) {
+			t.Errorf("%s: the answer holds the body's own text or the failure's words: %s", row.name, refused.Body)
+		}
 	}
 }
 

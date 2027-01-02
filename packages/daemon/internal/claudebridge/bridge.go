@@ -1095,6 +1095,7 @@ func (b *bridge) writeUser(text string, blocks []json.RawMessage, uuid string) {
 	if uuid != "" {
 		line["uuid"] = uuid
 	}
+	// arch: sends id=agent-provider-claude in="Agents (their plugins and worker shim)" to="Model providers" via="Local Claude Code input, then HTTP or HTTPS Anthropic Messages API" crosses="Agent prompts, tool context, and streamed model output" direction="two-way" when="worker_backends names claude"
 	b.writeClaude(line)
 }
 

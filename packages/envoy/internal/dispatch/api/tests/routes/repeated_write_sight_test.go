@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -59,7 +60,7 @@ func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	if err := database.Pool.QueryRow(t.Context(), `select array_agg(name) from (
 		select key from projects union all select key from issues union all select title from issues
 		union all select id::text from artifacts union all select id::text from asks
-		union all select id::text from comments union all select body from comments
+		union all select unnest(array[id::text, body]) from comments where issue_key is not null or artifact_id is not null
 	) stored(name) where length(name) > 3`).Scan(&names); err != nil {
 		t.Fatalf("read the names that an answer may not hold: %v", err)
 	}
@@ -82,10 +83,12 @@ var stepsSentByAToken = []string{
 	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/artifacts/{id}/asks: dry run",
+	"POST /api/v2/comments/{id}/direct-replies",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
 	"POST /api/v2/issues/{key}/asks: dry run",
 	"POST /api/v2/issues/{key}/check-in/reminders",
+	"POST /api/v2/issues/{key}/check-in/reports",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
@@ -98,6 +101,7 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/projects/{key}/legion-outages",
 	"POST /api/v2/projects/{key}/spec-check-results",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"PUT /api/v2/going-runs/{id}/state",
@@ -135,6 +139,8 @@ var stepsKeepingTheirAnswer = map[string]string{
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
+// The tour's keyed writes are walked in eight parts, each of every eighth step on a tour of its own: in four
+// parts, a part took up to 59.4 s, near the 60 s case cap.
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
 	repeatHiddenPart(t)
@@ -155,12 +161,36 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
 	repeatHiddenPart(t)
 }
 
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
 func repeatHiddenParts() []func(*testing.T) {
 	return []func(*testing.T){
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3,
 		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8,
 	}
 }
 
@@ -690,14 +720,14 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 		map[string]any{"text": "That way."}, apitest.BrokerTestPerson), http.StatusOK)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
-	reply := map[string]any{"body": "Words.", "reply_to": open.Comment}
+	answer := map[string]any{"body": "Words.", "ask_id": open.Ask}
 	for _, write := range []struct {
 		name, path string
 		body       map[string]any
 	}{
 		{"a rewrite of a closed question", "/api/v2/asks/" + hidden.Ask + "/instructed-rewrites", map[string]any{"instructions": "Shorter."}},
-		{"a reply to a comment of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", reply},
-		{"a reply to a comment of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", reply},
+		{"an answer to a question of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", answer},
+		{"an answer to a question of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", answer},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			key := uuid.NewString()
@@ -785,13 +815,14 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 // whose role has no right on request_keys, so a keyed-layer statement that these writes reach outside the owner rule
 // fails with 42501. They reach the claim and the in-flight read, the settle, the held key's read on a repeat, a
 // takeover, the delete of an expired key, the lookup of a refused command-bar run, the read of an invocation's steps and
-// a release.
+// a release. The server stores no display tree here: text_trees takes one from the server's own pool alone.
 func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	t.Parallel()
 	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	testserver.SeedMember(t, database, deps, apitest.BrokerTestPerson, "full", "")
 	deps.Store = storetest.Request(t, database)
 	requests := testserver.DirectServer(deps)
+	*api.ServerBeforeTreeStoreForTest(requests) = runtime.Goexit
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(requests) {
 		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {

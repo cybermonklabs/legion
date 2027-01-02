@@ -113,9 +113,9 @@ func heartbeatEarlierProcess(t *testing.T, database *store.Store) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	var id string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
-		values (gen_random_uuid(), 'c0', 'build-c0', '{K0}', $1, $2)
-		returning instance::text`, store.OwnerLockProtocol, processes.LegionStateIntake).Scan(&id); err != nil {
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), 'c0', 'build-c0', '{K0}', $1, 25)
+		returning instance::text`, store.OwnerLockProtocol).Scan(&id); err != nil {
 		cancel()
 		t.Fatalf("register a process of an earlier build: %v", err)
 	}

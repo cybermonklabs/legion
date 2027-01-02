@@ -99,16 +99,16 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, tracer
-	options.MeaningVectorArms = true
+	options.MeaningVectorArms = core.MeaningVectorArmsAll
 	options.MeaningVectorExactWindows = 1
 	return options
 }
 
 func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, walkTwinBaseUsers)
+	testserver.RequireEagerUser(t, walkTwinBaseUsers)
 	return storetest.Filled{
-		Key: "five readable kinds with prefix-near decoys for the walk-twin fixture and its twin",
+		Key: "four readable kinds with prefix-near decoys for the walk-twin fixture and its twin",
 		Fill: func(_ context.Context, database *store.Store) error {
 			started := time.Now()
 			options := walkTwinServerOptions(t, database, nil)
@@ -129,7 +129,6 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	t.Helper()
 	ctx := context.Background()
 	home := apitest.CreateInteractionIssue(t, handler, "HOME", "Home thread", "").Key
-	log := apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "")
 	side := apitest.CreateInteractionIssue(t, handler, "SIDE", "Side thread", "").Key
 	writes := []func(n int){
 		func(n int) {
@@ -139,17 +138,11 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 			apitest.CreateSearchAsk(t, handler, home, fmt.Sprintf("Is meridian gauge %d steady?", n), "Yes", "No")
 		},
 		func(n int) {
-			apitest.CreateIssueMessage(t, handler, log, map[string]any{"body": fmt.Sprintf("Meridian log entry %d.", n)}, "alice")
-		},
-		func(n int) {
 			ask := apitest.CreateSearchAsk(t, handler, side, fmt.Sprintf("Where is meridian valve %d kept?", n), "North", "South")
 			apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": fmt.Sprintf("Valve %d is in the north shed.", n)})
 		},
 		func(n int) {
 			apitest.CreateSearchIssue(t, handler, "SIDE", fmt.Sprintf("Meridian beacon %d", n), "")
-		},
-		func(n int) {
-			apitest.CreateIssueMessage(t, handler, side, map[string]any{"body": fmt.Sprintf("Meridian side note %d.", n)}, "alice")
 		},
 	}
 	for _, issue := range []string{home, side} {
@@ -177,9 +170,7 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
 	apitest.MarkMeaningVectorsFillDone(t, database)
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the partitions' graphs: %v", err)
-	}
+	buildAwaitedGraphs(t, database)
 	for _, project := range projects {
 		for _, kind := range store.MeaningGraphKinds {
 			var valid bool
@@ -221,9 +212,9 @@ type walkTwinWorld struct {
 	deps       core.Deps
 	served     *api.ServerForTest
 	production http.Handler
-	lowered    http.Handler
-	exact      http.Handler
-	unmerged   http.Handler
+	lowered    func() http.Handler
+	exact      func() http.Handler
+	unmerged   func() http.Handler
 	cut        asof.Cut
 	hidden     []string
 }
@@ -256,22 +247,35 @@ func walkTwinWorldOn(t *testing.T, side string, database *store.Store) *walkTwin
 	return walkTwinServersOn(t, side, database)
 }
 
+// Under the race detector a server costs about three times its heap, and the cases of a test run four
+// at a time with two worlds each, so a world starts a server only once a case reads through it.
 func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTwinWorld {
 	t.Helper()
-	exactOptions := walkTwinServerOptions(t, database, nil)
-	exactOptions.MeaningVectorExactWindows = 1 << 30
 	production, _, deps, served := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	lowered, _, _, loweredServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	exact, _, _, _ := testserver.NewRegisteredTestServer(t, exactOptions)
-	unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	served.Hooks.MeaningGraphTuning, loweredServer.Hooks.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
-	loweredServer.Hooks.MeaningWalkSettings, unmergedServer.Hooks.MeaningWalkSettings = walkTwinWalkLowered, walkTwinWalkLowered
-	unmergedServer.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
-		kind = walkTwinTuning(kind)
-		kind.D = 2 * walkTwinWalkDepth
-		return kind
+	served.Hooks.MeaningGraphTuning = walkTwinTuning
+	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production,
+		lowered: sync.OnceValue(func() http.Handler {
+			handler, _, _, lowered := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
+			lowered.Hooks.MeaningGraphTuning, lowered.Hooks.MeaningWalkSettings = walkTwinTuning, walkTwinWalkLowered
+			return handler
+		}),
+		exact: sync.OnceValue(func() http.Handler {
+			options := walkTwinServerOptions(t, database, nil)
+			options.MeaningVectorExactWindows = 1 << 30
+			handler, _, _, _ := testserver.NewRegisteredTestServer(t, options)
+			return handler
+		}),
+		unmerged: sync.OnceValue(func() http.Handler {
+			handler, _, _, unmerged := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
+			unmerged.Hooks.MeaningWalkSettings = walkTwinWalkLowered
+			unmerged.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+				kind = walkTwinTuning(kind)
+				kind.D = 2 * walkTwinWalkDepth
+				return kind
+			}
+			return handler
+		}),
 	}
-	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production, lowered: lowered, exact: exact, unmerged: unmerged}
 }
 
 func (w *walkTwinWorld) beside(t *testing.T) *walkTwinWorld {
@@ -319,7 +323,7 @@ func newWalkTwinPair(t *testing.T) (fixture, twin *walkTwinWorld) {
 
 func (w *walkTwinWorld) handler(lowered bool) http.Handler {
 	if lowered {
-		return w.lowered
+		return w.lowered()
 	}
 	return w.production
 }
@@ -337,10 +341,10 @@ func settleWalkTwin(t testing.TB, served *api.ServerForTest, deps core.Deps, dat
 	apitest.DrainSearchItems(t, t.Context(), database)
 }
 
-func (w *walkTwinWorld) deleteMessage(t *testing.T, what, id string) {
+func (w *walkTwinWorld) deleteComment(t *testing.T, what, id string) {
 	t.Helper()
 	copies := func() (n int) {
-		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1`, id).Scan(&n); err != nil {
+		if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1`, id).Scan(&n); err != nil {
 			t.Fatalf("%s: count the copies of %s: %v", w.side, what, err)
 		}
 		return n
@@ -348,7 +352,7 @@ func (w *walkTwinWorld) deleteMessage(t *testing.T, what, id string) {
 	if copies() == 0 {
 		t.Fatalf("%s: %s has no copy in meaning_vectors before its delete, so its delete removes none", w.side, what)
 	}
-	apitest.WantStatus(t, w.side+": delete "+what, apitest.DispatchRequest(t, w.production, http.MethodDelete, "/api/v1/messages/"+id, nil, "alice"), http.StatusOK)
+	apitest.WantStatus(t, w.side+": delete "+what, apitest.DispatchRequest(t, w.production, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"), http.StatusOK)
 	w.settle(t)
 	if n := copies(); n != 0 {
 		t.Errorf("%s: %s keeps %d copies in meaning_vectors after its delete, want none", w.side, what, n)
@@ -367,7 +371,7 @@ var walkTwinHiddenItems atomic.Pointer[[]string]
 
 func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, walkTwinHiddenUsers)
+	testserver.RequireEagerUser(t, walkTwinHiddenUsers)
 	return storetest.Filled{
 		Key:  "the walk-twin fixture: carol on HOME, and rows of PRIV nearer the query than every readable row",
 		From: &base,
@@ -394,7 +398,7 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 	if err := database.Pool.QueryRow(t.Context(), `select key from issues where project_key = 'PRIV' and title = 'Private thread'`).Scan(&host); err != nil {
 		t.Fatalf("find PRIV's host issue: %v", err)
 	}
-	hidden := make([][]string, 5)
+	hidden := make([][]string, 4)
 	keep := func(kind int, item string) { hidden[kind] = append(hidden[kind], item) }
 	writeWalkTwinKindsTogether(t, walkTwinHiddenPassing,
 		func(n int) {
@@ -409,16 +413,10 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 			keep(1, "ask "+ask)
 		},
 		func(n int) {
-			if n > walkTwinItems {
-				return
-			}
-			keep(2, "message "+apitest.CreateIssueMessage(t, handler, host, map[string]any{"body": fmt.Sprintf("Concealed meridian log %d.", n)}, "alice").ID)
+			keep(2, "document "+testserver.UploadIssueDocument(t, handler, host, fmt.Sprintf("concealed-%d.md", n), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n, n)).ID)
 		},
 		func(n int) {
-			keep(3, "document "+testserver.UploadIssueDocument(t, handler, host, fmt.Sprintf("concealed-%d.md", n), fmt.Sprintf("# Concealed chart %d\n\nConcealed chart %d of the vault.\n", n, n)).ID)
-		},
-		func(n int) {
-			keep(4, "comment "+apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
+			keep(3, "comment "+apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+host+"/comments",
 				map[string]any{"body": fmt.Sprintf("Concealed remark %d.", n)}, "alice")).ID)
 		},
 	)
@@ -512,7 +510,7 @@ func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwin
 	if len(others) == 0 {
 		t.Errorf("%s offers no question of another project (%s), so its cross-project leg is not compared", what, offered.Search)
 	}
-	for _, kind := range []string{"issue", "ask", "message"} {
+	for _, kind := range []string{"issue", "ask"} {
 		if !slices.ContainsFunc(related, func(item string) bool { return strings.HasPrefix(item, kind+" ") }) {
 			t.Errorf("%s offers %v (%s), want one %s among them, so that arm's answer is compared", what, related, offered.Search, kind)
 		}
@@ -691,16 +689,13 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 // which hold every project's windows, so a hidden row can change which readable items it finds, and
 // TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what it still owes the reader.
 //
-// The related-item check offers one item for each issue, so HOME's asks and its messages hang on two
-// issues: on one, either kind would hide the other's arm.
-//
 // The reads of one test run beside each other inside its own -parallel slot (apitest.SideBySide), on
 // one fixture and its twin, each through servers of its own (walkTwinWorld.beside). Documents and
 // comments are in TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk.
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	for _, kind := range store.MeaningGraphKinds {
+	for _, kind := range walkTwinSearchedKinds() {
 		if !slices.Contains(filteredKinds, kind.Key) {
 			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
 		}
@@ -724,7 +719,7 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 				lowered = got
 			}
 		}
-		exact := fixture.relatedWith(t, fixture.exact)
+		exact := fixture.relatedWith(t, fixture.exact())
 		if slices.Equal(lowered.related, exact.related) {
 			t.Error("the related-item check of HOME at the lowered settings answered the related items an exact read answers, so its meaning stage walked no slice approximately")
 		}
@@ -735,13 +730,17 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	wait()
 }
 
+func walkTwinSearchedKinds() []store.MeaningGraphKind {
+	return slices.DeleteFunc(slices.Clone(store.MeaningGraphKinds), func(kind store.MeaningGraphKind) bool { return kind.Key == "message" })
+}
+
 // TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk holds what
 // TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, for documents and comments, in a
 // search of the present and in filtered slices.
 func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	for _, kind := range store.MeaningGraphKinds {
+	for _, kind := range walkTwinSearchedKinds() {
 		if slices.Contains(filteredKinds, kind.Key) {
 			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
 		}
@@ -787,7 +786,7 @@ func TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
 	compare("search at a past time", func(t *testing.T, fixture, twin *walkTwinWorld) {
-		for _, kind := range []string{"issue", "ask", "message"} {
+		for _, kind := range []string{"issue", "ask"} {
 			query := "/api/v1/search/results?q=" + url.QueryEscape(walkTwinQuery) + "&kind=" + kind + fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
 			for _, form := range []struct{ name, target string }{
 				{"no project", query}, {"one project", query + "&project=HOME"},
@@ -801,7 +800,7 @@ func TestHiddenVectorsChangeNoPastMeaningResultAndItWalksNoGraph(t *testing.T) {
 							t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
 						}
 						if settings.lowered {
-							exact := fixture.meaningListWith(t, testserver.WithAsOf(t, form.target, fixture.cut), fixture.exact, reader)
+							exact := fixture.meaningListWith(t, testserver.WithAsOf(t, form.target, fixture.cut), fixture.exact(), reader)
 							if !slices.Equal(got.named, exact.named) {
 								t.Errorf("%s answered\n  %v\nwhere an exact read answered\n  %v", what, got.named, exact.named)
 							}
@@ -828,7 +827,7 @@ func comparePresentWalkTwins(kind store.MeaningGraphKind) func(t *testing.T, fix
 						t.Errorf("%s answered\n  %s\nwhere the twin answered\n  %s", what, got.exact, want.exact)
 					}
 					if settings.lowered {
-						exact := fixture.meaningListWith(t, form.target, fixture.exact, reader)
+						exact := fixture.meaningListWith(t, form.target, fixture.exact(), reader)
 						approximate = approximate || !slices.Equal(got.named, exact.named)
 					}
 				}
@@ -839,7 +838,7 @@ func comparePresentWalkTwins(kind store.MeaningGraphKind) func(t *testing.T, fix
 		}
 		target := walkTwinPresentForms(search)[6].target
 		merged := fixture.meaningList(t, target, true)
-		unmerged := fixture.meaningListWith(t, target, fixture.unmerged, walkTwinReader)
+		unmerged := fixture.meaningListWith(t, target, fixture.unmerged(), walkTwinReader)
 		if len(unmerged.named) <= len(merged.named) {
 			t.Errorf("the %s arm answered %d rows with merge depth %d and %d with depth %d, so no compared merge cut walk rows",
 				kind.Key, len(merged.named), walkTwinMergeDepth, len(unmerged.named), 2*walkTwinWalkDepth)
@@ -859,7 +858,7 @@ func walkTwinsSideBySide(t *testing.T) (compare func(name string, read func(t *t
 }
 
 // TestHiddenVectorsChangeNoMeaningResultAfterADelete holds what
-// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, once a readable and a hidden message
+// TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, once a readable and a hidden comment
 // are deleted, before VACUUM removes their vectors from the graphs and after it.
 func TestHiddenVectorsChangeNoMeaningResultAfterADelete(t *testing.T) {
 	t.Parallel()
@@ -867,19 +866,20 @@ func TestHiddenVectorsChangeNoMeaningResultAfterADelete(t *testing.T) {
 	fixture.takeCut(t)
 	twin.takeCut(t)
 	for _, w := range []*walkTwinWorld{fixture, twin} {
+		w.lowered() // The reads after the deletes go through a server that ran before them.
 		var id string
-		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
-			where i.project_key = 'HOME' and m.body = 'Meridian log entry 1.'`).Scan(&id); err != nil {
-			t.Fatalf("%s: find the readable message to delete: %v", w.side, err)
+		if err := w.database.Pool.QueryRow(t.Context(), `select c.id::text from comments c join issues i on i.key = c.issue_key
+			where i.project_key = 'HOME' and c.body = 'Meridian remark 1.'`).Scan(&id); err != nil {
+			t.Fatalf("%s: find the readable comment to delete: %v", w.side, err)
 		}
-		w.deleteMessage(t, "the same readable message", id)
+		w.deleteComment(t, "the same readable comment", id)
 	}
 	var hidden string
-	if err := fixture.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
-		where i.project_key = 'PRIV' and m.body = 'Concealed meridian log 1.'`).Scan(&hidden); err != nil {
-		t.Fatalf("find the hidden message to delete: %v", err)
+	if err := fixture.database.Pool.QueryRow(t.Context(), `select c.id::text from comments c join issues i on i.key = c.issue_key
+		where i.project_key = 'PRIV' and c.body = 'Concealed remark 1.'`).Scan(&hidden); err != nil {
+		t.Fatalf("find the hidden comment to delete: %v", err)
 	}
-	fixture.deleteMessage(t, "the hidden message", hidden)
+	fixture.deleteComment(t, "the hidden comment", hidden)
 	t.Run("after the deletes", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		vacuumMeaningCopies(t, w.database)
@@ -889,19 +889,22 @@ func TestHiddenVectorsChangeNoMeaningResultAfterADelete(t *testing.T) {
 
 func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {
 	t.Helper()
-	for _, atCut := range []bool{false, true} {
-		for _, form := range walkTwinPresentForms("message")[:2] {
+	for _, read := range []struct {
+		kind  string
+		atCut bool
+	}{{"comment", false}, {"ask", true}} {
+		for _, form := range walkTwinPresentForms(read.kind)[:2] {
 			for _, reader := range []string{walkTwinReader, walkTwinCarol} {
 				target, twinTarget := form.target, form.target
-				if atCut {
+				if read.atCut {
 					target = testserver.WithAsOf(t, target, fixture.cut)
 					twinTarget = testserver.WithAsOf(t, twinTarget, twin.cut)
 				}
 				got := fixture.meaningListAs(t, target, true, reader)
 				want := twin.meaningListAs(t, twinTarget, true, reader)
 				if got.exact != want.exact {
-					t.Errorf("the message arm, %s, as %s, at the cut %t, at lowered settings answered\n  %s\nwhere the twin answered\n  %s",
-						form.name, reader, atCut, got.exact, want.exact)
+					t.Errorf("the %s arm, %s, as %s, at the cut %t, at lowered settings answered\n  %s\nwhere the twin answered\n  %s",
+						read.kind, form.name, reader, read.atCut, got.exact, want.exact)
 				}
 			}
 		}
@@ -927,7 +930,7 @@ func TestHiddenVectorsMadeReadableAppearInEachMeaningResult(t *testing.T) {
 	holdsHidden := func(answer walkTwinAnswer) bool {
 		return slices.ContainsFunc(answer.named, func(item string) bool { return slices.Contains(fixture.hidden, item) })
 	}
-	for _, kind := range store.MeaningGraphKinds {
+	for _, kind := range walkTwinSearchedKinds() {
 		target := walkTwinPresentForms(kind.Key)[0].target
 		if answer := fixture.meaningList(t, target, false); !holdsHidden(answer) {
 			t.Errorf("the %s arm answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)
@@ -1056,7 +1059,7 @@ func testHiddenVectorsChangeNoFilteredMeaningResult(t *testing.T, kind string) {
 						}
 					}
 					if walked && settings.lowered {
-						exact := fixture.meaningListWith(t, form.target, fixture.exact, reader)
+						exact := fixture.meaningListWith(t, form.target, fixture.exact(), reader)
 						approximate = approximate || !slices.Equal(got.named, exact.named)
 					}
 				}

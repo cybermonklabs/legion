@@ -17,6 +17,7 @@ import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type Owner, type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
+import { normalizeUUID } from "../uuid";
 import { realZodSchemaApi } from "../zod-schema-api";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
 import {
@@ -46,7 +47,6 @@ import {
   messageIdOf,
   messageIdProblem,
   messageInReplyTo,
-  normalizeUUID,
   refOwnerName,
   replyBlockProblem,
   replyToProblem,
@@ -277,7 +277,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
         ];
         if (paging.length > 0) {
           problems.push(
-            `--all takes every matching issue in one unpaged read, so it cannot be combined with ${paging.join(" or ")}: name --all on its own, or page with --limit and --offset`
+            `--all takes every matching issue, so it cannot be combined with ${paging.join(" or ")}: name --all on its own, or page with --limit and --offset`
           );
         }
       }
@@ -647,8 +647,8 @@ export async function resolveOwnerArguments(
   const { reply_to: replyTo } = args;
   if (
     tool === "dispatch_comment" &&
-    isBareCommentReply(args) &&
-    normalizeUUID(replyTo as string) !== undefined
+    (typeof args["session"] === "string" ||
+      (isBareCommentReply(args) && normalizeUUID(replyTo as string) !== undefined))
   ) {
     return { args, ref, owner: null };
   }

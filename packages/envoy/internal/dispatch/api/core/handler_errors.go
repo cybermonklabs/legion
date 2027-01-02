@@ -190,6 +190,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	var bodyRefusal *BodyRefusal
+	if errors.As(err, &bodyRefusal) {
+		WriteBody(w, r, bodyRefusal.Code, 0, bodyRefusal.Body)
+		return
+	}
 	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
 	var staleEpoch *legion.StaleEpochError
 	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
@@ -548,7 +553,6 @@ func init() {
 		writeSignInUnavailable,
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
-		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
 		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
@@ -557,6 +561,14 @@ func init() {
 		writeErrorAt,
 		WriteBody,
 		writeNodeRefusal,
+		UnreadableBody,
+		ReadBounded,
+		ReadJSONBodyAllowingNUL,
+		ReadJSONBody,
+		DecodeJSONWithin,
+		DecodeJSONBody,
+		DecodeJSON,
+		(*Server).DecodeOptionalJSON,
 	)
 }
 

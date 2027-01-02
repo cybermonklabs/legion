@@ -210,10 +210,6 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
     return seen
 
 
-class MessageNotInThread(SetRefused):
-    """A message that the read of its thread does not hold."""
-
-
 def _item_unavailable(refusal):
     if refusal.status == 410:
         return refusal.code == "ARTIFACT_DELETED"
@@ -229,8 +225,9 @@ class ItemMetadata:
 class ItemReads:
     """Cache item metadata and judge excerpts for this server."""
 
+    # A set's message key names a post that is a comment with the same id, so it reads that comment.
     _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
-               "message": "messages", "ask": "asks"}
+               "message": "comments", "ask": "asks"}
 
     def __init__(self, client, cache):
         self.client = client
@@ -267,22 +264,19 @@ class ItemReads:
 
     def gone(self, key):
         """Why Dispatch no longer returns the item, or None if it does: "deleted" when the item
-        is deleted or its read answers 410 ARTIFACT_DELETED, "not found" when the read answers 404
-        or a message is missing from its thread. Dispatch answers 404 also to a reader who may not
-        see the item's project. A 410 with another code stops the read."""
+        is deleted or its read answers 410 ARTIFACT_DELETED, "not found" when the read answers 404,
+        as Dispatch does also to a reader who may not see the item's project. A 410 with another
+        code stops the read."""
         if key not in self._gone:
             kind, _, identifier = key.partition(":")
             path = self._item_path(key)
             try:
                 row = self._row(path)
-                row = self.record(row, kind, identifier)
                 self._gone[key] = "deleted" if row.get("deleted_at") is not None else None
             except DispatchRefused as error:
                 if not _item_unavailable(error):
                     raise
                 self._gone[key] = {403: None, 404: "not found", 410: "deleted"}[error.status]
-            except MessageNotInThread:
-                self._gone[key] = "not found"
         return self._gone[key]
 
     def prefetch(self, keys, workers=PREFETCH_WORKERS):
@@ -355,12 +349,9 @@ class ItemReads:
 
         try:
             row = self._row(path)
-            row = self.record(row, kind, identifier)
         except DispatchRefused as error:
             if not _item_unavailable(error):
                 raise
-            return ItemMetadata(None, None)
-        except MessageNotInThread:
             return ItemMetadata(None, None)
         if kind == "issue":
             owner = identifier
@@ -380,42 +371,38 @@ class ItemReads:
 
     def text_sources(self, key):
         """The item keys whose text the judge text of key may hold, or None when Dispatch does not have it."""
-        kind, _, identifier = key.partition(":")
+        kind = key.partition(":")[0]
         try:
             row = self._row(self._item_path(key))
             if kind == "issue":
                 return {key} | ({f"doc:{row['primary_artifact_id']}"} if row.get("primary_artifact_id") else set())
             if kind == "doc":
                 return {key} | ({f"issue:{row['issue_key']}"} if row.get("issue_key") else set())
-            record = self.record(row, kind, identifier)
-            owner, _ = self._stands_on(record)
-            documents = {record.get("artifact_id"), (record.get("block_artifact") or {}).get("id"),
-                         (record.get("anchor") or {}).get("artifact_id")} - {None}
+            owner, _ = self._stands_on(row)
+            documents = {row.get("artifact_id"), (row.get("block_artifact") or {}).get("id"),
+                         (row.get("anchor") or {}).get("artifact_id")} - {None}
             return {key} | {f"doc:{document}" for document in documents} | ({f"issue:{owner}"} if owner else set())
         except DispatchRefused as error:
             if not _item_unavailable(error):
                 raise
             return None
-        except MessageNotInThread:
-            return None
 
     def holding_document(self, key):
         """The key of the document whose text holds the ask key, or None when it is not known."""
-        kind, _, identifier = key.partition(":")
         try:
-            record = self.record(self._row(self._item_path(key)), kind, identifier)
+            row = self._row(self._item_path(key))
         except DispatchRefused as error:
             if not _item_unavailable(error):
                 raise
             return None
-        document = record.get("artifact_id") or (record.get("block_artifact") or {}).get("id")
+        document = row.get("artifact_id") or (row.get("block_artifact") or {}).get("id")
         return f"doc:{document}" if document else None
 
-    def _stands_on(self, record):
-        """The issue that a comment, ask or message belongs to, or else the project of its document."""
-        if record.get("issue_key") or not record.get("artifact_id"):
-            return record.get("issue_key"), None
-        artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
+    def _stands_on(self, row):
+        """The issue that a comment or ask belongs to, or else the project of its document."""
+        if row.get("issue_key") or not row.get("artifact_id"):
+            return row.get("issue_key"), None
+        artifact = self._row(self._item_path(f"doc:{row['artifact_id']}"))
         return artifact.get("issue_key"), artifact.get("project")
 
     def ranked_text(self, key, hit, *, fresh=False):
@@ -443,8 +430,6 @@ class ItemReads:
                 if not _item_unavailable(error):
                     raise
                 return None
-            except MessageNotInThread:
-                return None
             if text is None:
                 return None
             self._cache(target, text)
@@ -457,16 +442,6 @@ class ItemReads:
     def _issue_title(self, key):
         row = self._row(self._item_path(f"issue:{key}"))
         return f"{key} [{row['status']}]: {row['title']}"
-
-    @staticmethod
-    def record(row, kind, identifier):
-        """The item itself: a read of a reply to a message answers its whole thread, the root on top."""
-        if kind != "message" or row["id"] == identifier:
-            return row
-        for reply in row["replies"]:
-            if reply["id"] == identifier:
-                return reply
-        raise MessageNotInThread(f"message:{identifier}: message not found in its thread")
 
     def _document(self, identifier, include):
         row = self._row(f"{self._item_path(f'doc:{identifier}')}?include={include}")
@@ -494,23 +469,22 @@ class ItemReads:
             if excerpt is None:
                 return None
             return title, excerpt
-        record = self.record(row, kind, identifier)
-        owner, project = self._stands_on(record)
+        owner, project = self._stands_on(row)
         title = kind.capitalize()
         if owner:
             title += f" on issue {self._issue_title(owner)}"
         elif project:
             title += f" on project {project}"
         if kind in ("comment", "message"):
-            return f"{title}\nAuthor kind: {record['author']['kind']}\n{record['body'][:1500]}"
+            return f"{title}\nAuthor kind: {row['author']['kind']}\n{row['body'][:1500]}"
         option_lines = []
-        for option in record.get("options") or ():
+        for option in row.get("options") or ():
             prefix = f"{option['id']}: " if option.get("id") else ""
             option_lines.append(f"{prefix}{option['label']} {option.get('description') or ''}".rstrip())
         options = "\n".join(option_lines)
-        answer = record.get("answer") or {}
+        answer = row.get("answer") or {}
         selected = ", ".join(answer.get("selected") or ())
-        return (f"{title}\nState: {record['state']}\nQuestion: {record['question']}\n"
+        return (f"{title}\nState: {row['state']}\nQuestion: {row['question']}\n"
                 f"Options:\n{options}\nLatest answer: {selected} {answer.get('text') or ''}").rstrip()[:1500]
 
 

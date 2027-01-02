@@ -151,7 +151,6 @@ type sweepRoute struct {
 	path     func(issue, document string) string
 	body     map[string]any
 	atCommit bool
-	comment  bool
 }
 
 var sweepRoutes = map[string]sweepRoute{
@@ -178,7 +177,6 @@ var sweepRoutes = map[string]sweepRoute{
 			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
 		},
 		atCommit: true,
-		comment:  true,
 	},
 	"a document comment's mention": {
 		path: func(_, document string) string { return "/api/v1/artifacts/" + document + "/comments" },
@@ -186,7 +184,6 @@ var sweepRoutes = map[string]sweepRoute{
 			"body": "@s1 look", "delivery": "steer", "mentions": []map[string]string{{"target": "session:s1"}},
 		},
 		atCommit: true,
-		comment:  true,
 	},
 }
 
@@ -209,11 +206,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			listener := newHoldingListener(t)
 			clock := clocktest.New(time.Now())
 			start := clock.Now()
-			table, column := "message_deliveries", "message_id"
-			if route.comment {
-				table, column = "comment_deliveries", "comment_id"
-			}
-			fresh := newRestampAtFirstRead(table)
+			fresh := newRestampAtFirstRead("comment_deliveries")
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				EnvoyURL: listener.url, Clock: clock, Tracer: fresh, Relay: true,
 			})
@@ -277,8 +270,8 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 			}
 
 			fresh.Arm(func(ctx context.Context) (int64, error) {
-				tag, err := database.Pool.Exec(ctx, `update `+table+` set claimed_at = now()
-					where `+column+` = $1 and claimed_at is not null`, owner)
+				tag, err := database.Pool.Exec(ctx, `update comment_deliveries set claimed_at = now()
+					where comment_id = $1 and claimed_at is not null`, owner)
 				return tag.RowsAffected(), err
 			})
 			repeat := apitest.KeyedRequest(t, handler, http.MethodPost, path, route.body, "alice", "swept")
@@ -292,9 +285,9 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("a repeat inside the claim sent %d frames, want none", sent)
 			}
 
-			if _, err := database.Pool.Exec(context.Background(), `update `+table+`
+			if _, err := database.Pool.Exec(context.Background(), `update comment_deliveries
 				set claimed_at = now() - interval '2 minutes', created_at = now() - interval '2 minutes'
-				where `+column+` = $1`, owner); err != nil {
+				where comment_id = $1`, owner); err != nil {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
@@ -315,15 +308,11 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 					var attempts, receipts int
 					var state string
 					if err := database.Pool.QueryRow(context.Background(),
-						`select count(*), coalesce(min(state), '') from `+table+` where `+column+` = $1`, owner).Scan(&attempts, &state); err != nil {
+						`select count(*), coalesce(min(state), '') from comment_deliveries where comment_id = $1`, owner).Scan(&attempts, &state); err != nil {
 						t.Fatal(err)
 					}
-					receiptType, receiptField := "message.delivery", "message_id"
-					if route.comment {
-						receiptType, receiptField = "comment.delivery", "comment_id"
-					}
 					if err := database.Pool.QueryRow(context.Background(),
-						`select count(*) from events where type = $1 and payload ->> $2 = $3`, receiptType, receiptField, owner,
+						`select count(*) from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1`, owner,
 					).Scan(&receipts); err != nil {
 						t.Fatal(err)
 					}
@@ -430,7 +419,7 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
-	at := newRestampAtFirstRead("message_deliveries")
+	at := newRestampAtFirstRead("comment_deliveries")
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(), Tracer: at})
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
@@ -479,15 +468,15 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	owed := message("5 minutes/5 minutes")
 	at.Arm(func(ctx context.Context) (int64, error) {
 		tag, err := database.Pool.Exec(ctx, `
-			update message_deliveries d set claimed_at = case
-					when d.message_id = $1 then now() - interval '10 seconds'
-					when d.message_id = $2 then now() - interval '1 second'
+			update comment_deliveries d set claimed_at = case
+					when d.comment_id = $1 then now() - interval '10 seconds'
+					when d.comment_id = $2 then now() - interval '1 second'
 					else d.claimed_at end,
 				created_at = case
-					when d.message_id = $1 then now() - interval '2 minutes'
-					when d.message_id = $2 then now() - interval '1 minute'
+					when d.comment_id = $1 then now() - interval '2 minutes'
+					when d.comment_id = $2 then now() - interval '1 minute'
 					else now() end
-			where (d.message_id = $1 and d.attempt = 1) or (d.message_id = $2 and d.attempt = 2) or (d.message_id = $3 and d.attempt = 1)
+			where (d.comment_id = $1 and d.attempt = 1) or (d.comment_id = $2 and d.attempt = 2) or (d.comment_id = $3 and d.attempt = 1)
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
@@ -500,7 +489,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		sent := apitest.KeysOf(sends)
 		return sent, len(sent) > 0
 	})
-	at.requireRestamped(t, "the relay's intent pass", 3)
+	at.requireRestamped(t, "the sweep and the relay's intent pass", 3)
 	if !apitest.EqualStrings(keys, want) {
 		t.Fatalf("the sends were %v, want only the owed %s (live %s, overtaken %s, unclaimed %s, old %s)",
 			keys, owed, live, overtaken, unclaimed, old)
@@ -591,13 +580,8 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	rig.Exec(`
 		update comment_deliveries set state = 'pending', envelope_id = null,
 		       claimed_at = now() - interval '5 minutes', created_at = now() - interval '5 minutes'
-		where comment_id = $1
-	`, closedMention)
-	rig.Exec(`
-		update message_deliveries set state = 'pending', envelope_id = null,
-		       claimed_at = now() - interval '5 minutes', created_at = now() - interval '5 minutes'
-		where message_id = $1
-	`, closedMessage)
+		where comment_id = any($1::uuid[])
+	`, []string{closedMention, closedMessage})
 	apitest.StrandIntentsOf(t, database, closedMention, closedMessage)
 	apitest.ChangeIssue(t, handler, closed, map[string]string{"status": "done"}, "alice")
 	if len(goneMentions) != unsendable || len(documentMentions) != unsendable {
@@ -605,14 +589,14 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			len(goneMentions), len(documentMentions), unsendable)
 	}
 
-	mentionKey, messageKey := closedMention+":session:s1:steer", closedMessage+":steer"
+	mentionKey, messageKey := closedMention+":session:s1:steer", closedMessage+":session:s1:steer"
 	want := []string{mentionKey, mentionKey, messageKey, messageKey}
 	slices.Sort(want)
 	settledCounts := func() map[string]int {
 		return map[string]int{
 			"the closed issue's message attempts sent": rig.Count(`
-				select count(*) from message_deliveries
-				where message_id = any($1::uuid[]) and attempt = 1 and state = 'sent'`,
+				select count(*) from comment_deliveries
+				where comment_id = any($1::uuid[]) and attempt = 1 and state = 'sent'`,
 				[]string{closedMessage, closedKeyed}),
 			"the closed issue's mention attempts sent": rig.Count(`
 				select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'sent'`,
@@ -702,6 +686,7 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
 	}
+	testserver.AwaitSettledDocuments(t, database)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder: %v", err)
@@ -812,13 +797,14 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 // superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
 // rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
 // without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with possiblySentSupersededText, gives its claim back, appends the attempt's one
-// comment.delivery receipt stating that outcome and sends nothing. That pass
+// failed, saying that it may already have been delivered, since no intent tells whether anybody
+// tried it, gives its claim back, appends the attempt's one comment.delivery receipt stating that
+// outcome and sends nothing. That pass
 // (settleSupersededMentions) is one of the two this issue keeps running in production
 // (server.go, SettleDeliveries).
 //
 // The overtaken attempt is left as the build before the delivery intents left it
-// (asAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
+// (apitest.AsAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
 // sweep takes. The Retry's own attempt is sent by this build's relay (relaySeededIntents), as
 // every attempt of this build is (dispatch://INFRA-7343).
 func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
@@ -851,7 +837,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		func(attempts []model.CommentDelivery) bool {
 			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
 		})
-	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != conversations.PossiblySentSupersededTextForTest {
+	if settled[0].State != "failed" || core.DerefForTest(settled[0].Error) != "superseded by a later attempt of this mention; it may already have been delivered" {
 		t.Fatalf("the attempt the Retry overtook = %#v, want the sweep to have settled it superseded: "+
 			"the attempt that overtook it delivered the comment", settled[0])
 	}

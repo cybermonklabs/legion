@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The last seven `/api/v2` operations that answered a refusal as `{code, error}` under
+  `application/json` now answer an RFC 9457 problem under `application/problem+json`, with `type`,
+  `title`, `status` and `detail` beside the same `code` and `error`: a project's Legion board, its
+  Legion observations, the three operations of `/api/v2/projects/{key}/legion/daemon`, and `GET` and
+  `PUT /api/v2/settings/delivery`. A client that reads `code` and `error` needs no change. The
+  refusals that a test hook's route under `/api/v2/_test/` writes keep `{code, error}`.
+
+  A request body whose read fails, such as by a broken connection, answers
+  `REQUEST_BODY_UNREADABLE`, where it answered `INVALID_JSON`, on `PUT /api/v2/settings/delivery`,
+  on `PUT /api/v2/projects/{key}/legion/daemon`, on that route's `DELETE` by a token that proves no
+  session, and on `POST /api/v2/asks/{id}/rewrites` without an `Idempotency-Key`. Both are a 400, and
+  a body that ends in the middle of its JSON keeps `INVALID_JSON`.
+time: 2027-01-01T23:05:00Z
+custom:
+    Issue: INFRA-7350

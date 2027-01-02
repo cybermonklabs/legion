@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("edit-tokens", comparedAlone(editTokenTourSteps)) }
@@ -68,11 +67,14 @@ func editTokenTourSteps() []TourStep {
 			case "the count of deletes":
 				body["delete_count"] = apitest.OutsideRead[struct {
 					DeleteCount int64 `json:"delete_count"`
-				}](t, tour.Handler, "/api/v1/artifacts/"+document+"/text").DeleteCount
+				}](t, tour.Handler, "/api/v2/artifacts/"+document+"?include=text").DeleteCount
 			}
 			if stale {
 				for _, op := range []map[string]any{{"op": "replace", "find": "Nothing yet", "with": "Something now"}, {"op": "delete", "block": "note"}} {
-					apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{"ops": []map[string]any{op}}, http.StatusOK)
+					apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{
+						"ops":          []map[string]any{op},
+						"precondition": map[string]any{"document": apitest.ReadDocumentPrecondition(t, tour.Handler, document).Token},
+					}, http.StatusOK)
 				}
 				AwaitSettled(t, tour.Database, document)
 			}
@@ -127,7 +129,7 @@ func askedTourDocument(t *testing.T, tour *RouteTour) (key, document, table stri
 	apitest.OutsidePerson("alice").Must(t, tour.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
 		map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": apitest.HeldTourQuestion}}}, http.StatusOK)
 	AwaitSettled(t, tour.Database, issue.Spec)
-	for _, block := range apitest.OutsideRead[[]model.ArtifactBlock](t, tour.Handler, "/api/v1/artifacts/"+issue.Spec+"/blocks") {
+	for _, block := range apitest.DocumentBlocks(t, tour.Handler, issue.Spec, "alice") {
 		if block.Type == "table" {
 			return issue.Key, issue.Spec, block.ID
 		}

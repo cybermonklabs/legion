@@ -30,6 +30,7 @@ import {
   readAgentStreamFailure,
   readAgentStreamImages,
   readAgentStreamImagesOmitted,
+  shellCommandFrom,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -1020,11 +1021,14 @@ export function sessionSettingsView(
   };
 }
 
-export interface DispatchTurn {
+interface PostTurn {
   readonly dispatchMessageId: string;
   readonly text: string;
   readonly via: "card" | "turn";
 }
+
+/** A turn that a Dispatch post started: in the post's own words, or by the card of the event that announced it. */
+export type DispatchTurn = PostTurn | { readonly dispatchMessageId: string; readonly via: "event" };
 
 function bodyPictures(body: string): Map<string, number> {
   const written = new Map<string, number>();
@@ -1049,7 +1053,7 @@ function rowLines(text: string, spare: Map<string, number>): string[] | undefine
   return trimmedLines(written);
 }
 
-export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
+export function turnSaysBody(turn: PostTurn, body: string): boolean {
   const lines = comparableLines(body);
   const spare = bodyPictures(body);
   let pictures = 0;
@@ -1069,11 +1073,30 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
 }
 
 export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
-  const report = completedShellOutput(turn.text, body);
-  if (report !== undefined) return report;
-  if (turnSaysBody(turn, body)) return true;
+  if (turn.via === "event") return true;
+  const command = shellCommandFrom(body);
+  for (const said of command === undefined ? [body] : [body, `!${command}`]) {
+    const report = completedShellOutput(turn.text, said);
+    if (report !== undefined) return report;
+    if (turnSaysBody(turn, said)) return true;
+  }
   const carried = dispatchEventBody(body);
   return carried.cut && carried.body === turn.text ? true : undefined;
+}
+
+const DISPATCH_CARD_HEADING = agentStreamDeliveredHeading("dispatch");
+
+const ANNOUNCED_POST =
+  /^(?:`{3,}\n)?envoy:\n(?: .*\n)*? {2}dispatch:\n(?: {4}.*\n)*? {4}type: (?:comment|message)\.created\n(?: {4}.*\n)*? {4}payload:\n(?: {6}.*\n)*? {6}id: ([\w-]+)(?:\n|$)/u;
+
+function announcedPost(message: AgentStreamMessage): string | undefined {
+  const inOnePart = isAgentStreamPiCardId(message.id);
+  if (!inOnePart && !isAgentStreamEventId(message.id)) return undefined;
+  const [first = "", second = ""] = messageTexts(message);
+  const { body, heading } = inOnePart
+    ? splitAgentStreamPiCardText(first)
+    : { body: second, heading: first };
+  return heading === DISPATCH_CARD_HEADING ? ANNOUNCED_POST.exec(body)?.[1] : undefined;
 }
 
 export function dispatchTurns(
@@ -1081,9 +1104,13 @@ export function dispatchTurns(
 ): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
-    if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
-    if (message.state !== undefined) continue;
+    if (message.role !== "user" || message.state !== undefined) continue;
     const { dispatchMessageId } = message;
+    if (typeof dispatchMessageId !== "string") {
+      const post = announcedPost(message);
+      if (post !== undefined) turns.set(message.id, { dispatchMessageId: post, via: "event" });
+      continue;
+    }
     if (message.sender === undefined) {
       turns.set(message.id, {
         dispatchMessageId,

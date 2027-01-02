@@ -23,8 +23,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/accept",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -41,7 +41,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "accepted"
           }
         }
       ],
@@ -151,7 +152,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -161,7 +162,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/agents/session-1/answers?command_outcomes=true",
+          "path": "/api/v1/agents/session-1/answers?command_outcomes=true&targeted_comments=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -877,6 +878,62 @@
       ]
     },
     {
+      "tool": "dispatch_check_in",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/check-in/report-form",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Check-in due for DSP-1 in the thread dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002. alice reads it on a phone. alice knows the goal and this thread, and has not seen your notes, your agents or your task names.",
+        "1. Fill in the form below after each colon. Then run: dispatch check-in --issue DSP-1 --form-file $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt",
+        "2. Start the overall line with an answer to each question below that alice asked and nobody answered, one sentence each.",
+        "3. Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
+        "4. Finished: each thing that alice can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.",
+        "5. Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
+        "6. From you: each decision or act you need from alice now, one line each, with your recommendation. If you need one later, write \"nothing now\", then what comes and when. Else \"nothing\". If alice can decide it today, ask today, also for a fallback.",
+        "7. Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
+        "8. Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what alice can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.",
+        "9. Before you run it, find the note behind each time, name, cause and \"done\". No note: take it out, or say \"I expect\" or \"not known\". A safety margin is not the limit.",
+        "10. One or two short sentences a line; under 150 words above the task lines.",
+        "",
+        "Questions that alice asked in the thread and nobody answered:",
+        "- dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
+        "",
+        "The form, also saved at $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt:",
+        "",
+        "# Check-in for DSP-1: A title",
+        "# Due at: 2026-01-02T03:04:05Z",
+        "# Write after each colon. Keep the two lines above as they are: dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.",
+        "# alice asked in the thread, and nobody answered: dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
+        "Overall: ",
+        "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
+        "Finished: ",
+        "Doing: ",
+        "# One line for each thing that cannot go on: \"Blocked <task or thing>: <what it waits for, who must act>\". If nothing: \"Blocked: nothing\".",
+        "Blocked: ",
+        "# Each thing alice must decide or do now, with your recommendation; or \"nothing now\" and what comes; or \"nothing\".",
+        "From you: ",
+        "",
+        "# One line for each task under way. Dispatch shows the task's name above your line.",
+        "# t1: \"The first task\". Under way by its implement run 1, started 2026-01-02T03:04:05Z by session session-1.",
+        "Task t1: ",
+        ""
+      ]
+    },
+    {
       "tool": "dispatch_claim",
       "call": "valid",
       "args": {
@@ -924,7 +981,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- dispatch comment posts on the issue unless quote anchors it in a document, so document spec would be dropped: add --quote to comment on a passage of it, or name only the issue",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -941,7 +998,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- issue DSP-2 and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --issue DSP-2 alone acts on DSP-2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -958,7 +1015,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- artifact is required when quote is supplied",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -976,7 +1033,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- reply_to and reply_to_ask cannot both be set",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -993,7 +1050,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- reply_to dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1 names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask 'dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1'",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -1009,7 +1066,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- issue is required; supply issue or set LEGION_ISSUE, or give reply_to a whole comment id or a comment reference, which needs neither",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -1026,7 +1083,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- reply_to_ask dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1 names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment --reply-to 'dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1'",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -1043,7 +1100,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- dispatch comment acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -1061,7 +1118,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- issue is required; supply issue or set LEGION_ISSUE",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -1075,7 +1132,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/comments",
+          "path": "/api/v2/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1139,7 +1196,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1214,7 +1271,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1474,7 +1531,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1629,7 +1686,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1835,7 +1892,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/followers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1922,7 +1979,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2161,7 +2218,7 @@
       "outcome": "error",
       "text": [
         "dispatch issues was not called: 1 problem",
-        "- --all takes every matching issue in one unpaged read, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
+        "- --all takes every matching issue, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
         "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --json, --no-json, --help, --dry-run",
         "- Example: dispatch issues --project PROJ --limit 250 --offset 250"
       ]
@@ -2177,7 +2234,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?limit=250&offset=250&project=PROJ",
+          "path": "/api/v2/issues?limit=250&offset=250&project=PROJ",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2233,7 +2290,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
+          "path": "/api/internal/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2406,7 +2463,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/projects/CORE/issues?limit=200&offset=0&status=todo",
+          "path": "/api/v2/issues?limit=200&offset=0&project=CORE&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2426,7 +2483,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/delivery-rank",
+          "path": "/api/v2/delivery-rank",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2452,7 +2509,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2817,7 +2874,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2897,7 +2954,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/coverage",
+          "path": "/api/v2/issues/DSP-1/coverage",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2973,8 +3030,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reject",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2991,7 +3048,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "rejected"
           }
         }
       ],
@@ -3050,8 +3108,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reopen",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3068,7 +3126,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "open"
           }
         }
       ],
@@ -3097,7 +3156,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3506,8 +3565,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/resolve",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3524,7 +3583,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "resolved"
           }
         }
       ],
@@ -3590,7 +3650,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3600,7 +3660,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/checks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3694,7 +3754,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3791,7 +3851,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/spec-sources",
+          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3815,7 +3875,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/runs",
+          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3870,7 +3930,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/comments",
+          "path": "/api/v2/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3956,7 +4016,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers/session-1",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/followers/session-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3990,7 +4050,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4001,7 +4061,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com."
+        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com. Its credential holds the scope person."
       ]
     }
   ]

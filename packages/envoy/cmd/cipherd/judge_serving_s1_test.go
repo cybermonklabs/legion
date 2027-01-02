@@ -235,7 +235,7 @@ func runServingJudgeIssue(t *testing.T) bool {
 	held := newServingJudgeIssue()
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "Bearer "+access {
-			if r.URL.Path == "/api/v2/projects/EX/membership" {
+			if r.URL.Path == "/api/internal/projects/EX/membership" {
 				_, _ = w.Write([]byte(`{"visible":true}`))
 			} else {
 				w.WriteHeader(http.StatusUnauthorized)

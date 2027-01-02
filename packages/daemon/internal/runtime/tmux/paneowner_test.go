@@ -150,7 +150,7 @@ func shimArgv() []string {
 }
 
 func launcherArgv() []string {
-	return []string{"/opt/legion", "pane-host", "launcher", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "claude"}
+	return []string{"/opt/legion", "pane-host", "launcher", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
 }
 
 func sudoArgv() []string { return sudoOf(shimArgv()) }

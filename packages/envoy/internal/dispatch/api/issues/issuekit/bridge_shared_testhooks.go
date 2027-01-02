@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -21,11 +20,6 @@ var ExternalURLForTest = externalURL
 var IntPointersEqualForTest = intPointersEqual
 
 type IssueCloseBlockerForTest = IssueCloseBlocker
-
-func LockDeploymentIssueDependenciesForTest(ctx context.Context, tx pgx.Tx) error {
-	_, err := advisorystore.LockDeploymentIssueDependencies(advisorystore.Exclusive).Exec(ctx, tx)
-	return err
-}
 
 var LockGitHubIssueLinksForTest = lockGitHubIssueLinks
 
@@ -77,3 +71,15 @@ var WriteReasoningNodesForTest = WriteReasoningNodes
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+type ConstraintReadForTest = ConstraintRead
+
+type IssueRoleHolderForTest = IssueRoleHolder
+
+type LensFindingForTest = LensFinding
+
+type LensInvokedForTest = LensInvoked
+
+type NodeStateWrittenForTest = NodeStateWritten
+
+type RiskWrittenForTest = RiskWritten

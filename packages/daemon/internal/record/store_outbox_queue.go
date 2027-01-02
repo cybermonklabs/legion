@@ -108,6 +108,7 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 		statement += enqueueGatewayClassConflictSQL
 	}
 	var id int64
+	// arch: sends id=daemon-pg-outbox in="Legion daemon" to="Postgres" via="Postgres wire protocol" crosses="Pending notifications, deliveries and retry state" direction="two-way"
 	if err := tx.QueryRow(ctx, statement+" returning id", args...).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}

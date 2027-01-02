@@ -41,7 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -134,7 +134,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		requireInternalError(t, answer)
 	})
 
-	for _, kind := range []string{"comment", "message"} {
+	for _, kind := range []string{"comment", "missing comment"} {
 		t.Run("a "+kind+" follower's session-owner read", func(t *testing.T) {
 			t.Parallel()
 			rig := newClientCloseRig(t, testserver.TestServerOptions{})
@@ -145,7 +145,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			if kind == "comment" {
 				id = apitest.CreateReferenceAPIComment(t, rig.handler, issue.Key, "A thread to follow.").ID
 			} else {
-				id = apitest.CreateIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "A message, not a comment thread."}, "alice").ID
+				id = "00000000-0000-4000-8000-000000000001"
 				status = http.StatusNotFound
 			}
 			token := apitest.MintPersonalToken(t, rig.handler, "alice", "thread follower", []string{model.ScopePerson})
@@ -230,7 +230,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if healthy := apitest.SearchResponseOn(t, rig.handler, path, query); len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 			t.Fatalf("search before the hold = %+v, want the issue %s found by its keywords", healthy, issue.Key)
 		}
-		const lock = "lock table message_blocks in access exclusive mode"
+		const lock = "lock table comment_block_texts in access exclusive mode"
 		search := func(ctx context.Context) *http.Request { return apitest.AliceSearch(ctx, path, query) }
 		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
 
@@ -344,10 +344,10 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		rig := newClientCloseRig(t, testserver.TestServerOptions{Settle: time.Hour})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "Documents removed behind a held lock")
-		const lock, route = "lock table user_document_reads in share mode", "/api/v1/artifacts/{id}"
+		const lock, route = "lock table user_document_reads in share mode", "/api/v2/artifacts/{id}"
 		remove := func(document model.Artifact) func(context.Context) *http.Request {
 			return func(ctx context.Context) *http.Request {
-				return apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice").WithContext(ctx)
+				return apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice").WithContext(ctx)
 			}
 		}
 		closed := apitest.EmptyDocument(t, rig.handler, issue.Key, "Closed removal")
@@ -470,7 +470,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 		apitest.CreateReferenceAPIProject(t, rig.handler, "CUTS")
 		issue := apitest.CreateReferenceAPIIssue(t, rig.handler, "CUTS")
 		document := testserver.CreateProjectDocument(t, rig.handler, "CUTS", "Cuts", "A block the references list draws.\n")
-		blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+		blocks := apitest.DocumentBlocks(t, rig.handler, document.ID, "alice")
 		if len(blocks) != 1 {
 			t.Fatalf("the document's blocks are %+v, want one", blocks)
 		}
@@ -545,7 +545,7 @@ func TestAClientsCloseInsideAReadsOwnBoundReadsAsClosedByItsClient(t *testing.T)
 	})
 
 	t.Run("the references closure ending by its own bound while the server's cancel is held", func(t *testing.T) {
-		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+		rig := newHeldCancelRig(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 		apitest.CreateTestProject(t, rig.handler, "TEST")
 		issue := apitest.TitleIssue(t, rig.handler, "An issue whose references are read behind a held lock and a held cancel")
 		read := func(ctx context.Context) *http.Request {

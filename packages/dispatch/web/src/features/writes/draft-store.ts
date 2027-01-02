@@ -1,5 +1,6 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
+import { DRAFT_STORE_NAMES, type DraftStoreName } from "../../contributions/ids.generated";
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../../lib/own-words";
 import { valueStore } from "../../lib/value-store";
@@ -44,10 +45,6 @@ const TEXT_DRAFTS: DraftKind<string> = {
 };
 
 const ENTRY_PREFIX = "dispatch.draft:";
-
-export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
-
-export type StoreName = (typeof STORE_NAMES)[number];
 
 const swept = new WeakSet<Storage>();
 
@@ -95,24 +92,57 @@ export function useDraftsNotKept(): readonly NotKeptReason[] {
   return useSyncExternalStore(notKeptReasons.subscribe, notKeptReasons.get);
 }
 
-function dropUnknownStores(storage: Storage): void {
+const RENAMED_BOXES = [
+  {
+    from: `${ENTRY_PREFIX}unsent:["threads-message",`,
+    to: `${ENTRY_PREFIX}unsent:["threads-reply",`,
+  },
+] as const;
+
+function keepEntry(storage: Storage, entry: string, text: string): boolean {
+  try {
+    storage.setItem(entry, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function renameOlderBoxes(storage: Storage): void {
+  for (const { from, to } of RENAMED_BOXES) {
+    for (const entry of entryNames(storage, from)) {
+      const renamed = `${to}${entry.slice(from.length)}`;
+      const kept = storage.getItem(entry);
+      if (kept === null || storage.getItem(renamed) !== null) continue;
+      if (keepEntry(storage, renamed, kept)) {
+        removeEntry(storage, entry);
+        continue;
+      }
+      removeEntry(storage, entry);
+      if (!keepEntry(storage, renamed, kept)) keepEntry(storage, entry, kept);
+    }
+  }
+}
+
+function sweepOnce(storage: Storage): void {
   if (swept.has(storage)) return;
   swept.add(storage);
-  const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
+  renameOlderBoxes(storage);
+  const known = DRAFT_STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
   for (const entry of entryNames(storage, ENTRY_PREFIX)) {
     if (!known.some((prefix) => entry.startsWith(prefix))) removeEntry(storage, entry);
   }
 }
 
 export function createDraftStore(
-  name: StoreName,
+  name: DraftStoreName,
   storage: Storage | undefined = pageStorage()
 ): DraftStore {
   return draftStore(name, TEXT_DRAFTS, storage);
 }
 
 export function draftStore<D>(
-  name: StoreName,
+  name: DraftStoreName,
   kind: DraftKind<D>,
   storage: Storage | undefined = pageStorage()
 ): DraftStore<D> {
@@ -200,7 +230,7 @@ export function draftStore<D>(
   const load = (login: string): void => {
     const loaded = new Set<string>();
     if (storage !== undefined) {
-      dropUnknownStores(storage);
+      sweepOnce(storage);
       for (const entry of entryNames(storage, prefix)) {
         const key = entry.slice(prefix.length);
         const kept = readEntry(storage, entry);
