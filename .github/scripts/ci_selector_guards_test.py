@@ -569,21 +569,26 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
 
-    def test_a_program_of_scripts_e2e_selects_the_type_check_that_compiles_it(self):
+    def test_a_file_of_scripts_e2e_selects_the_check_one_package_below_that_reads_it(self):
         self.write('.git/info/exclude', '/base\n/query\n/results\n')
         self.write('scripts/e2e/lib/BUILD.bazel')
-        for name in ('program.ts', 'program.sh', 'testdata/program.ts'):
+        for name in ('program.ts', 'program.sh', 'testdata/program.ts', 'testdata/program.sh'):
             self.write('scripts/e2e/' + name)
         self.base = self.commit()
         own = 'source file //scripts:BUILD\nsh_test rule //scripts:bun_test\n'
         compiled = own + 'source file //scripts/e2e/lib:BUILD.bazel\n'
-        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n' for name in ('bun_test', 'typecheck'))
+        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n'
+                            for name in ('bun_test', 'bun_test_start_settings_checkout', 'typecheck'))
+        scan = ['//scripts/e2e/lib:bun_test_start_settings_checkout']
         workspace = self.comparison('')
         for name, text, rows, checks in (
             ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
             ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
             ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
-            ('program.sh', 'changed', own, []),
+            ('program.sh', 'changed', compiled, scan),
+            ('program.sh', None, compiled, scan),
+            ('added.sh', 'new', compiled, scan),
+            ('testdata/program.sh', 'changed', compiled, scan),
             ('testdata/program.ts', 'changed', own, []),
         ):
             with self.subTest(name=name, text=text):
