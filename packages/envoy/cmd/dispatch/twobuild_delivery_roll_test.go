@@ -879,6 +879,84 @@ func (r *deliveryRoll) requireStoredRows(t *testing.T) {
 	}
 }
 
+const rollFillerRows = 120_000
+
+var rollSendIndexes = []string{"comment_deliveries_queued_no_session", "comment_deliveries_send_due", "comment_deliveries_send_event", "comment_deliveries_send_key", "comment_deliveries_send_target"}
+
+func (r *deliveryRoll) fillDeliveriesPastTheBound(t *testing.T, previous *dispatchProcess) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	project := uniqueProjectKey(t, "DF")
+	previous.createProject(t, project, "Filler")
+	issue, _ := previous.createIssueIn(t, project, "Old mentions", "")
+	comment := previous.mention(t, issue, "An old comment with many mentions")
+	if err := storetest.WithoutStatementTimeout(ctx, r.database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`alter table comment_deliveries disable trigger comment_deliveries_watermark`,
+			`set local session_replication_role = replica`,
+			fmt.Sprintf(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, resolve_error, created_at, project_key,
+				target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties)
+				select '%s', 'session:filler-' || n, 1, 'aside', case when n %% 50 <> 0 then 'filler-' || n end, 'envelope-filler-' || n,
+					case when n %% 50 = 0 then 'queued' else 'sent' end, repeat('x', 500), now() - interval '3 days' + n * interval '1 second', '%s',
+					array['%s'], false, '{}', array['%s'], false, '{}' from generate_series(1, %d) n`, comment, project, project, project, rollFillerRows),
+			`alter table comment_deliveries enable always trigger comment_deliveries_watermark`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("%s: %w", statement[:40], err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("fill the table of attempts: %v", err)
+	}
+	if _, err := r.database.Pool.Exec(ctx, `analyze comment_deliveries`); err != nil {
+		t.Fatal(err)
+	}
+	var size int
+	if err := r.database.Pool.QueryRow(ctx, `select pg_total_relation_size('comment_deliveries')`).Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	r.wantAtLeast(t, "attempts_table_bytes", size, 64<<20+1)
+}
+
+func (r *deliveryRoll) validSendIndexes(t *testing.T) int {
+	t.Helper()
+	var valid int
+	if err := r.database.Pool.QueryRow(testwait.Context(t), `select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = any($1) and i.indisvalid and i.indisready`, rollSendIndexes).Scan(&valid); err != nil {
+		t.Fatal(err)
+	}
+	return valid
+}
+
+func (r *deliveryRoll) requireSendBuildsOwed(t *testing.T) {
+	t.Helper()
+	var owed int
+	if err := r.database.Pool.QueryRow(testwait.Context(t), `select count(*) from index_build_declarations d join schema_migrations m on m.version = d.version where d.index_name = any($1)`, rollSendIndexes).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	r.counted(t, "send_builds_declared_by_the_step", owed)
+	valid := r.validSendIndexes(t)
+	r.counted(t, "send_indexes_valid_after_the_step", valid)
+	if owed != len(rollSendIndexes) || valid != 0 {
+		t.Errorf("after the migrate step %d builds are declared and %d indexes are valid, want %d and 0", owed, valid, len(rollSendIndexes))
+	}
+}
+
+func (r *deliveryRoll) awaitSendIndexes(t *testing.T) {
+	t.Helper()
+	untilWithin(t, 2*time.Minute, testwait.Poll, "the background job to make the five indexes valid", func() (int, bool) {
+		valid := r.validSendIndexes(t)
+		return valid, valid == len(rollSendIndexes)
+	})
+	r.counted(t, "send_indexes_valid_after_the_job", len(rollSendIndexes))
+}
+
+func (r *deliveryRoll) currentEnv() map[string]string {
+	env := r.listener.quickSweepEnv()
+	env["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "1s"
+	return env
+}
+
 func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -898,17 +976,21 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	previous := roll.startPreviousAndReadItsKind(t)
 	deadlocks, head := rollDeadlocks(t, roll.database), streamHead(t, js)
 	roll.load = newRollLoad(t, roll.listener, previous)
+	roll.fillDeliveriesPastTheBound(t, previous)
 	roll.ended(t, "start_previous")
 
 	first := roll.load.start(t, previous, "previous", 2*rollOfEachSort)
 	migrating := time.Now()
 	roll.migrateLane(t, roll.executable)
 	migrated, atMigration := time.Now(), roll.rows(t)
+	roll.requireSendBuildsOwed(t)
 	roll.ended(t, "migrate")
-	current := roll.startCurrent(t, roll.listener.quickSweepEnv())
+	current := roll.startCurrent(t, roll.currentEnv())
 	roll.tellTroublesOnFailure(t, current)
 	roll.ended(t, "start_current")
 	beside := roll.load.start(t, current, "current", rollOfEachSort)
+	roll.awaitSendIndexes(t)
+	roll.ended(t, "indexes_built")
 	beside.finish(t)
 	first.finish(t)
 	roll.ended(t, "both_write")
