@@ -135,7 +135,7 @@ func (s *Scheduler) Repair(ctx context.Context) error {
 				and c.test = $1 and c.chain_id = $2 and c.due_version = $3 and c.last_run_sequence = $4
 				and s.enabled and not s.authorization_only and s.default_branch = $5 and s.repo = $8 and e.state in ('preparing', 'active')
 				and not exists (select 1 from codegraph_runs r where r.test = $1 and r.work_key = $6
-				                and r.state = 'open' and r.request->>'Target' = $7)`,
+				                and r.state = 'open' and r.request->>'Target' <> $7)`,
 				chain.Source.Test, chain.ID, chain.dueVersion, chain.lastSequence, chain.Source.DefaultBranch, buildKey(chain.ID), head, chain.Source.Repo)
 			return err
 		})
