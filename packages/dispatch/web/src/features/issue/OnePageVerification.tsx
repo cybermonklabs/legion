@@ -62,10 +62,18 @@ function useLandOnFirstCheck({ active, pending, rows }: ChecksPlace): void {
   });
 }
 
-function ChildChecks({ active, childKey }: { active: boolean; childKey: string }): ReactNode {
+function ChildChecks({
+  active,
+  childKey,
+  documentSettled,
+}: {
+  active: boolean;
+  childKey: string;
+  documentSettled: boolean;
+}): ReactNode {
   const results = useQuery({ ...standingResultsQuery(childKey, true), enabled: active });
   const checks = results.data?.checks ?? [];
-  if (checks.length === 0 && !results.isError) return null;
+  if (!documentSettled || (checks.length === 0 && !results.isError)) return null;
   return (
     <div className="space-y-3" data-testid="verification-child">
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -104,11 +112,24 @@ function ChildChecks({ active, childKey }: { active: boolean; childKey: string }
   );
 }
 
-function ChildrenChecks({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
+function ChildrenChecks({
+  active,
+  documentSettled,
+  issueKey,
+}: {
+  active: boolean;
+  documentSettled: boolean;
+  issueKey: string;
+}): ReactNode {
   const client = useQueryClient();
   const children = useQuery({ ...heldIssueQuery(client, issueKey), enabled: false }).data?.children;
   return (children ?? []).map((child) => (
-    <ChildChecks active={active} childKey={child.key} key={child.key} />
+    <ChildChecks
+      active={active}
+      childKey={child.key}
+      documentSettled={documentSettled}
+      key={child.key}
+    />
   ));
 }
 
@@ -122,7 +143,11 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
         When={WhenWords}
         useLanding={useLandOnFirstCheck}
       />
-      <ChildrenChecks active={props.active ?? true} issueKey={props.issueKey} />
+      <ChildrenChecks
+        active={props.active ?? true}
+        documentSettled={props.documentSettled}
+        issueKey={props.issueKey}
+      />
     </>
   );
 }

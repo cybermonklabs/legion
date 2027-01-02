@@ -1365,6 +1365,41 @@ test("a parent on the one page draws each child's checks after its own, under a 
   expect(getIssueResults.mock.calls.map(([issue]) => issue)).toContain("CORE-4");
 });
 
+test("a parent on the one page draws its children's checks only once the document above them has settled", async () => {
+  const own = [check("c1", [result()])];
+  const { client, getIssueResults, settle, view } = renderTab(
+    verification,
+    own,
+    [],
+    undefined,
+    ONE_PAGE,
+    false
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  getIssueResults.mockImplementation(
+    childResults({ "CORE-1": own, "CORE-2": [childCheck("CORE-2", "k1", "The check of CORE-2")] })
+  );
+  act(() => client.setQueryData(issueQuery("CORE-1").queryKey, parentOf(["CORE-2"])));
+  await waitFor(() =>
+    expect(getIssueResults.mock.calls.map(([issue]) => issue)).toContain("CORE-2")
+  );
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  expect(
+    screen.queryByTestId("verification-child"),
+    "drawn before the document settled"
+  ).toBeNull();
+
+  act(() => settle());
+  expect(screen.getByTestId("verification-checks")).toBeTruthy();
+  expect(screen.getByTestId("verification-child").textContent).toContain("The check of CORE-2");
+});
+
 test("a parent on the one page with no Verification document draws its children's checks under its empty state, and a child's failed read its line with Retry", async () => {
   const { client, getIssueResults, view } = renderTab(undefined, [], [], undefined, ONE_PAGE);
   restore = () => {

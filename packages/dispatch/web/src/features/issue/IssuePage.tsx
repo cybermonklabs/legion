@@ -279,7 +279,7 @@ function RoleDocumentPanel({
           active={active}
           artifact={artifact}
           documentHasWords={waits ? undefined : documentHasWords}
-          documentSettled={artifact !== undefined && settledOn === artifact.id}
+          documentSettled={artifact === undefined || settledOn === artifact.id}
           issueKey={issueKey}
         >
           {artifact === undefined ? null : (
