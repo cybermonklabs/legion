@@ -763,7 +763,7 @@ var (
 	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
+		Guards:        "The publication of fetched files into github_snippet_files, the deletion of a name's files there when the name passes to another repository, and the prune of that cache to its byte bounds.",
 		Why:           "The prune ranks every cached file of every repository against one byte bound, so two publications must not each prune by a ranking the other changes.",
 		KeyCapturedAt: "d1a34bbd",
 		Statements:    []Statement{{Exclusive, Transaction, gitHubSnippetCacheSQL}},

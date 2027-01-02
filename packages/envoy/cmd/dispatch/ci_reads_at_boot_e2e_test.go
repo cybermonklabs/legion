@@ -1177,11 +1177,7 @@ func newPurgeBootReadsServer(t *testing.T, pinned bool) *purgeBootReadsServer {
 	envoybustest.ProvisionURL(t, s.natsURL, 1)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	changes, err := topologyapply.Apply(testwait.Context(t), conn, bootReadsTopology())
-	if err != nil {
-		t.Fatalf("apply the hub's topology before the server starts: %v", err)
-	}
-	for _, change := range changes {
+	for _, change := range envoybustest.ApplyTopology(t, conn, bootReadsTopology()) {
 		t.Logf("the hub's topology: %s", change)
 	}
 	envoybustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
