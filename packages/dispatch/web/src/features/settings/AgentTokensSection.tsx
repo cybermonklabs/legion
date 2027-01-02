@@ -1,11 +1,11 @@
+import type { DispatchTokenScope } from "@legion/contracts";
+import type { AgentToken, CreatedAgentToken } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import { ApiError, api } from "../../api/client";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData, signedInLogin } from "../../api/query-client";
-import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";

@@ -1,6 +1,5 @@
+import type { LegionRoleClaim } from "@legion/contracts";
 import type { LegionClaimState } from "@legion/contracts/legion-api";
-
-import type { LegionRoleClaim } from "../../api/types";
 import { ROLE_STATE_WORDS } from "../issue-page/page-words";
 
 const CLAIM_STATE_WORDS: Readonly<Record<LegionClaimState, keyof typeof ROLE_STATE_WORDS | null>> =
