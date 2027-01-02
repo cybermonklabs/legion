@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -375,6 +376,100 @@ func TestASuccessThatKeepsNoPointOnPurposeGivesItsKeptAnswer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAWriteThatResumesRunsAgainUntilItAnswers: the first request stopped after its point, so its repeat
+// runs the handler, and a repeat after that is answered by the Recovery.
+func TestAWriteThatResumesRunsAgainUntilItAnswers(t *testing.T) {
+	t.Parallel()
+	resumes := func(hooks *routing.Hooks) { hooks.Recovery.Resumes = true }
+	for _, reader := range []string{byTheDecoder, byHuma} {
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			served := newKeptRemarks(t, reader, routing.ReplaysEach, resumes)
+			served.keep = func(_ context.Context, bind func() error) error {
+				if served.handled.Load() > 1 {
+					return nil
+				}
+				return bind()
+			}
+			var written keptRemark
+			if first := served.text(t.Context(), "first"); json.Unmarshal(first.Body.Bytes(), &written) != nil || first.Code != http.StatusCreated {
+				t.Fatalf("the write answered %d %s, want 201 and the remark", first.Code, first.Body)
+			}
+			apitest.LoseAnswer(t, served.database, remarkKey)
+			again := served.text(t.Context(), "first")
+			if runs, replays := served.handled.Load(), served.replayed.Load(); again.Code != http.StatusCreated || runs != 2 || replays != 0 {
+				t.Errorf("the repeat of the stopped write answered %d %s after %d runs and %d replays, want 201 after two runs and no replay", again.Code, again.Body, runs, replays)
+			}
+			repeatAnswered(t, "the repeat of the finished write", served.text(t.Context(), "first"), http.StatusCreated, keptRemark{ID: written.ID, Text: "first"}, true)
+			if runs, replays := served.handled.Load(), served.replayed.Load(); runs != 2 || replays != 1 {
+				t.Errorf("the handler ran %d times and the replay %d, want two and one", runs, replays)
+			}
+		})
+	}
+	t.Run("a success with no point", func(t *testing.T) {
+		t.Parallel()
+		served := newKeptRemarks(t, byTheDecoder, routing.ReplaysEach, resumes)
+		served.keep = noPoint
+		served.text(t.Context(), "first")
+		refusedAs(t, "the repeat", served.text(t.Context(), "first"), apicode.KeyCommitted)
+		served.wroteOnce(t, "after the repeat")
+	})
+}
+
+// TestARecoveryThatRefusesGetsThePointOfTheWrite, where the server read one.
+func TestARecoveryThatRefusesGetsThePointOfTheWrite(t *testing.T) {
+	t.Parallel()
+	type refusedRemark struct {
+		Code  string          `json:"code"`
+		Error string          `json:"error"`
+		Point json.RawMessage `json:"point"`
+	}
+	for _, reader := range []string{byTheDecoder, byHuma} {
+		t.Run(reader, func(t *testing.T) {
+			t.Parallel()
+			served := newKeptRemarks(t, reader, routing.ReplaysEach, func(hooks *routing.Hooks) {
+				hooks.Recovery.Refuse = func(w http.ResponseWriter, r *http.Request, refusal error, point json.RawMessage) {
+					refused, ok := errors.AsType[*apicode.Refused](refusal)
+					if !ok {
+						t.Errorf("the key was refused with %v, want a refusal with a code", refusal)
+						return
+					}
+					core.WriteBody(w, r, refused.Code, 0, func(name string) any {
+						return refusedRemark{Code: name, Error: refusal.Error(), Point: point}
+					})
+				}
+			})
+			var during *httptest.ResponseRecorder
+			served.committed = func() { during = served.text(t.Context(), "first") }
+			var written keptRemark
+			if first := served.text(t.Context(), "first"); json.Unmarshal(first.Body.Bytes(), &written) != nil || first.Code != http.StatusCreated {
+				t.Fatalf("the write answered %d %s, want 201 and the remark", first.Code, first.Body)
+			}
+			another := served.text(t.Context(), "another")
+			served.exec(t, `delete from scratch_remarks`)
+			for _, refused := range []struct {
+				name     string
+				response *httptest.ResponseRecorder
+				code     apicode.Code
+				pointed  bool
+			}{
+				{"a repeat while the first request runs", during, apicode.KeyInFlight, true},
+				{"another remark under the key", another, apicode.KeyReused, false},
+				{"a repeat that the Recovery refuses", served.text(t.Context(), "first"), apicode.NotFound, true},
+			} {
+				refusedAs(t, refused.name, refused.response, refused.code)
+				var point core.DefinitionRecovery
+				var got refusedRemark
+				if err := json.Unmarshal(refused.response.Body.Bytes(), &got); err != nil {
+					t.Errorf("%s: read %s: %v", refused.name, refused.response.Body, err)
+				} else if err := json.Unmarshal(got.Point, &point); err != nil || (point.DefinitionID == written.ID) != refused.pointed {
+					t.Errorf("%s: refused with the point %s (%v), want the point of %s: %t", refused.name, got.Point, err, written.ID, refused.pointed)
+				}
+			}
+		})
 	}
 }
 

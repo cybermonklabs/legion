@@ -211,5 +211,5 @@ const StoredWriter = StoredSuccessorValue + "writer"
 const StoredNoPoint = StoredSuccessorValue + "no recovery point"
 
 type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NoPoint bool
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NoPoint, NeedsPoint bool
 }
