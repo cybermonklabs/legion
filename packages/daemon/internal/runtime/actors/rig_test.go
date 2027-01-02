@@ -522,6 +522,9 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 	}
 	go func() {
 		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+		if slot == claim.Agent("implementer") {
+			time.Sleep(300 * time.Millisecond) // PLANT: the implementer's first state comes late
+		}
 		_ = writer.WriteFrame(shimwire.LauncherState{})
 		var running uint64
 		for {
