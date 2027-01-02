@@ -1756,7 +1756,7 @@ _MEMORY_SMALL_PARTS = {
         ["TestEmptyQuotesWithAFullMarginStayWithinTheMemoryBound"],
     ),
     "dispatch_full_margin_memory_delimiters_test": (
-        "postgres_dispatch",
+        "postgres_dispatch_large",
         ["TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound"],
     ),
     "dispatch_full_margin_memory_four_column_tables_test": (
@@ -1768,7 +1768,7 @@ _MEMORY_SMALL_PARTS = {
         ["TestAutolinksWithAFullMarginStayWithinTheMemoryBound"],
     ),
     "dispatch_full_margin_memory_breaks_footnotes_test": (
-        "postgres_dispatch",
+        "postgres_dispatch_large",
         ["TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound"],
     ),
     "dispatch_memory_decode_cap_test": (
