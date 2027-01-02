@@ -16,8 +16,9 @@ import (
 // TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment, an ask and a
 // message, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
 // statement of the second reads a table whole, or without a column, that the owner's plan searches by. What a function that runs
-// as the owner reads is judged once for each function, not here. One column is excepted: madeThereSQL finds the indexed versions of
-// one document by artifact_id alone, and compares the version in each of that document's rows.
+// as the owner reads is judged once for each function, not here. Two columns are excepted, each of a table that is
+// searched by its document: madeThereSQL compares the version in each row of a document's indexed versions, and linkSources
+// compares the block in each question of a document, by a function that a policy does not let an index answer.
 func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
@@ -114,8 +115,9 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		}
 	}
 	for _, fault := range sent.LostIndexes(t) {
-		versionOfDocument := fault.Table == "document_indexed_versions" && slices.Equal(fault.Without, []string{"version"}) && !fault.Whole && fault.Refused == nil
-		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" && !versionOfDocument {
+		excepted := map[string]string{"document_indexed_versions": "version", "asks": "block_id"}[fault.Table]
+		ofOneDocument := slices.Equal(fault.Without, []string{excepted}) && !fault.Whole && fault.Refused == nil
+		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" && !ofOneDocument {
 			t.Error(fault)
 		}
 	}

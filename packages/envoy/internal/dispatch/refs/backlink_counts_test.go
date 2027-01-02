@@ -814,7 +814,7 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 	}
 
 	stated := slices.Concat(TupleKinds(), pmdoc.LinkKinds(), []string{graphstore.TupleInDocument, graphstore.TupleKeptBy,
-		graphstore.TupleHeldBy, graphstore.TupleOfIssue, graphstore.TupleAnsweredBy, graphstore.TupleRecordedAs})
+		graphstore.TupleHeldBy, graphstore.TupleOfIssue, graphstore.TupleAnsweredBy})
 	slices.Sort(stated)
 	if _, err := pool.Exec(ctx, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)

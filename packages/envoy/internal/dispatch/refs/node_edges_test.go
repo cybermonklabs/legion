@@ -139,6 +139,12 @@ func TestNodeEdgesReadsTheLinksThatTheViewHolds(t *testing.T) {
 	if _, hidden := compare(t, readers(true, "CORE", "OUT"), "links written in bulk", "a request while everything is public", bulk.Pool, request.Pool); hidden != 0 {
 		t.Errorf("a request misses %d links while everything is public", hidden)
 	}
+	if _, err := bulk.Pool.Exec(context.Background(), `
+		update artifacts set issue_key = issue_key where issue_key like 'CORE-%';
+		update asks set issue_key = issue_key where issue_key like 'CORE-%';
+		update comments set issue_key = issue_key where issue_key like 'CORE-%'`); err != nil {
+		t.Fatalf("give the copied rows of CORE the keys that a policy reads: %v", err)
+	}
 	if _, err := bulk.Pool.Exec(context.Background(), `update projects set owner = 'alice', visibility = 'private'`); err != nil {
 		t.Fatalf("make both projects private: %v", err)
 	}
