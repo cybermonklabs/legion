@@ -17,3 +17,10 @@ Runs:
 - `c5aef53665`, the head that holds #11493 (main side `be922da588`). These two runs are the ones to record. All cases: run `20270102T064634Z-c5aef536659d-ccfa`, job `legion-rt-z28ff`. `store_test`: run `20270102T065312Z-c5aef536659d-f495`, job `legion-rt-hjcsg`.
 
 Still to do after them: read each set, give a fresh reader the evidence, record `c-values-kept` once at the head, and hand off.
+
+## State at 2027-01-02 07:45Z, before the pod change
+- Head on GitHub: c5aef53665. Next push: d25a01fdeb = c5aef53665 + 2accf80c81 (repair of search_term_queue_off_migration_test.go) + main a81f3478b3.
+- c-values-kept at c5aef53665: run 20270102T064634Z-c5aef536659d-ccfa, all sets right except kept and its control (my key of 11 characters). Those run again: 20270102T072902Z-c5aef536659d-f43f, job builds/legion-rt-vgnwg, log gs://theorem-build-io/out/legion/20270102T072902Z-c5aef536659d-f43f/pod.log.
+- store_test: ours at c5aef53665 20270102T065312Z-c5aef536659d-f495 (8 red, shard 28 is ours and repaired), plain main be922da588 20270102T072001Z-be922da58872-ff71 (1 red: store_one_source_test), ours at cae0c65691 20270102T061240Z-cae0c656911d-1f9e (52 pass). Their test logs: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.gz. Open: are the seven other reds ours or a slow machine? Compare by test and by time.
+- main be922da588..a81f3478b3 adds no migration; server changes: outbox task wakes, routing answer types, draftstream. Plan: carry c-values-kept if kept passes and an independent reader agrees; run store_test at the new head.
+- Drafts: result/*.final. Open in them: @N1020, @N1023, @SLOW (from the kept run), and the head.
