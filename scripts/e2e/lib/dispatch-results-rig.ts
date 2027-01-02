@@ -2,6 +2,7 @@ import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
 
@@ -30,7 +31,11 @@ export async function dispatchCall(
 ): Promise<unknown> {
   const response = await fetch(new URL(path, base), {
     body: body === undefined ? undefined : JSON.stringify(body),
-    headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
+    headers: {
+      ...headers,
+      ...testCall,
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     method,
   });
   const text = await response.text();

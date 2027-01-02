@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-
 import { type Actor, INBOX_THREAD_KINDS, type InboxRow } from "@legion/contracts";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { SQL } from "bun";
 
 import {
@@ -92,6 +92,7 @@ async function exchange<T>(
     method,
     headers: {
       "Content-Type": "application/json",
+      ...testCall,
       ...(agent ? { Authorization: `Bearer ${token}` } : { Cookie: caller.cookie, Origin: server }),
     },
     ...(body === undefined
@@ -468,7 +469,7 @@ async function read(person: Person, path: string): Promise<Read> {
   const request = `GET ${path} as ${person.letter}`;
   try {
     const response = await fetch(new URL(path, server), {
-      headers: { Cookie: person.cookie },
+      headers: { Cookie: person.cookie, ...testCall },
     });
     return { request, status: response.status, text: (await response.text()).trimEnd() };
   } catch (error) {

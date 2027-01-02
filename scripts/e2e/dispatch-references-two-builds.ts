@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { testCall } from "@legion/test-fixtures/test-call";
 
 type Answer = { status: number; body: string };
 type Reader = { name: string; headers: Record<string, string> };
@@ -137,7 +138,10 @@ function firstDiff(labelA: string, rawA: string, labelB: string, rawB: string) {
 }
 
 async function fetchOne(url: string, headers: Record<string, string>): Promise<Answer> {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(cfg.timeoutMs) });
+  const res = await fetch(url, {
+    headers: { ...headers, ...testCall },
+    signal: AbortSignal.timeout(cfg.timeoutMs),
+  });
   const body = await res.text();
   return { status: res.status, body };
 }

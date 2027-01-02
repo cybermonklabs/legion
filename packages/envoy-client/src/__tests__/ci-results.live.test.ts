@@ -12,6 +12,7 @@ import {
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { settled, type Truthy, until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
@@ -453,6 +454,7 @@ describe.skipIf(!dispatchStackEnabled)(
           "Content-Type": "application/json",
           Authorization: `DPoP ${accessToken}`,
           DPoP: await key.proof({ method: "POST", url, accessToken }),
+          ...testCall,
         },
         body: JSON.stringify({ commit: at, check: PROBE_CHECK, verdict: "pass", observed: "" }),
       });
@@ -497,6 +499,7 @@ describe.skipIf(!dispatchStackEnabled)(
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${running().dispatch.token}`,
+            ...testCall,
           },
           body: JSON.stringify({ commit: at, check: PROBE_CHECK, verdict: "pass", observed: "" }),
         }
@@ -527,7 +530,7 @@ if(!resolution.enabled) throw new Error(resolution.error);
 const answers=[];
 for(const [method,route,body] of ${JSON.stringify(routes)}) {
  const url=resolution.url+route;
- const response=await fetch(url,{method,headers:{...(body===null?{}:{"Content-Type":"application/json"}),...await resolution.credential.headers(method,url)},...(body===null?{}:{body:JSON.stringify(body)})});
+ const response=await fetch(url,{method,headers:{...${JSON.stringify(testCall)},...(body===null?{}:{"Content-Type":"application/json"}),...await resolution.credential.headers(method,url)},...(body===null?{}:{body:JSON.stringify(body)})});
  const text=await response.text();
  const forwarded=response.headers.get("Cipher-Proxy-Forwarded");
  let code=response.headers.get("Cipher-Proxy-Code");
@@ -620,7 +623,7 @@ console.log(JSON.stringify(answers));
       );
       const unpaged = await fetch(
         `${dispatch.url}/api/v1/projects/${project}/results?commit=${at}`,
-        { headers: { Authorization: `Bearer ${dispatch.token}` } }
+        { headers: { Authorization: `Bearer ${dispatch.token}`, ...testCall } }
       );
       const { results } = (await unpaged.json()) as { results: StoredResult[] };
 
@@ -817,6 +820,7 @@ console.log(JSON.stringify({ code, sent }));
           "Content-Type": "application/json",
           Authorization: `DPoP ${placeholder}`,
           DPoP: await key.proof({ method: "POST", url, accessToken: placeholder }),
+          ...testCall,
         },
         body: JSON.stringify({ commit: at, check: PROBE_CHECK, verdict: "pass", observed: "" }),
       });
@@ -948,6 +952,7 @@ console.log(JSON.stringify({ code, sent }));
   "Content-Type": "application/json",
   "Idempotency-Key": crypto.randomUUID(),
   "X-Forwarded-For": "203.0.113.9",
+  ...${JSON.stringify(testCall)},
   ${withPlaceholder ? 'Authorization: "DPoP " + process.env.DISPATCH_RESULTS_TOKEN,' : ""}
  },
  body: ${JSON.stringify(JSON.stringify({ commit: at, check: PROBE_CHECK, verdict: "pass", observed: "A7" }))},

@@ -723,7 +723,7 @@ printf '%s\n' '${captureMultipart.trimEnd()}' >"$R/consolidation.md"
 run_dispatch artifact --issue "$x" --name consolidation.md --path "$R/consolidation.md" --summary 'Capture consolidation'
 alternate=$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$alternate" |
-  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v2/issues/$x" -o /dev/null
+  curl -sS -H 'X-Dispatch-Test-Call: 1' -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v2/issues/$x" -o /dev/null
 if printf '%s\n' "$(<"$S/dispatch-token")" "$alternate" | grep -Fq -f - "$R/dispatch-writes.jsonl"; then
   fail "the writes log contains a bearer value"
 fi

@@ -69,7 +69,7 @@ fetch() {
   answer_count=$((answer_count + 1))
   answer_file=$(printf '%s/answers/%04d-%s.json' "$work" "$answer_count" "${2//,/-}")
   printf '%s\n' "$1" >"$answer_file.url"
-  answer_status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -o "$answer_file" \
+  answer_status=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -H 'X-Dispatch-Test-Call: 1' -o "$answer_file" \
     -D "$answer_file.headers" -w '%{http_code}' --max-time "$call_seconds" -H @- "$1") || answer_status=000
   printf '%s\n' "$answer_status" >"$answer_file.status"
 }
@@ -115,7 +115,7 @@ coverage_reading=''
 owners_lacking=''
 owners_embedded() {
   local body
-  body=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS --max-time "$call_seconds" -H @- \
+  body=$(printf 'Authorization: Bearer %s' "$agent_token" | curl -sS -H 'X-Dispatch-Test-Call: 1' --max-time "$call_seconds" -H @- \
     "$base_url/api/v2/search-coverage") || return 1
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
   coverage_reading=$(printf '%s' "$body" | bun -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const report = JSON.parse(data); console.log(`lacking=${report.total.lacking} failed=${report.total.failed} items=${report.total.items}`); });') || return 1

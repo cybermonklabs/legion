@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { z } from "zod";
 import { DEVICE_LOGIN_FILE_VAR } from "../../packages/cipher-client/src/device-login-file";
 import {
@@ -99,6 +100,7 @@ async function request(target: string, method: string, headers: HeadersInit, bod
     method,
     headers: {
       ...Object.fromEntries(new Headers(headers)),
+      ...testCall,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

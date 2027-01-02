@@ -9,6 +9,7 @@ import {
   withOpenedAsk,
 } from "@legion/dispatch-e2e/api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { until } from "@legion/test-fixtures/wait";
 import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
@@ -58,7 +59,11 @@ export async function fileWorldIssue<Part extends string>(
 export function agentGet<T>(route: string): Promise<T> {
   const dispatch = new ProductionDispatch(
     { url: baseUrl, credential: bearerCredential(e2eAgentToken) },
-    fetch,
+    (url, init) =>
+      fetch(url, {
+        ...init,
+        headers: { ...Object.fromEntries(new Headers(init.headers)), ...testCall },
+      }),
     Bun.sleep
   );
   return dispatch.get(route);
@@ -70,6 +75,7 @@ export async function agentPost(route: string, input: unknown): Promise<void> {
     headers: {
       Authorization: `Bearer ${e2eAgentToken}`,
       "Content-Type": "application/json",
+      ...testCall,
     },
     body: JSON.stringify(input),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

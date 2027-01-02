@@ -1,5 +1,6 @@
 import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { testCall } from "@legion/test-fixtures/test-call";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { NatsConnection, Subscription } from "@nats-io/nats-core";
@@ -476,7 +477,7 @@ class Proof {
   ): Promise<{ status: number; body: StopReply }> {
     const response = await fetch(`${this.rig.dispatchUrl}/api/v2/agents/${session}/interrupts`, {
       body: JSON.stringify({ turn_id: turn }),
-      headers: { "Content-Type": "application/json", ...headers },
+      headers: { "Content-Type": "application/json", ...testCall, ...headers },
       method: "POST",
       signal: AbortSignal.timeout(15_000),
     });
@@ -499,7 +500,7 @@ class Proof {
 
   async post(id: string): Promise<StoredPostRead> {
     const response = await fetch(`${this.rig.dispatchUrl}/api/v1/comments/${id}`, {
-      headers: alice,
+      headers: { ...alice, ...testCall },
       signal: AbortSignal.timeout(15_000),
     });
     expect(response.status === 200, `GET post ${id} answered ${response.status}`);
@@ -1152,7 +1153,7 @@ async function whoMayStop(proof: Proof): Promise<void> {
   );
   const mint = await fetch(`${proof.rig.dispatchUrl}/api/v2/me/agent-tokens`, {
     body: JSON.stringify({ name: "Live Stop person fixture" }),
-    headers: { ...alice, "Content-Type": "application/json" },
+    headers: { ...alice, ...testCall, "Content-Type": "application/json" },
     method: "POST",
     signal: AbortSignal.timeout(15_000),
   });

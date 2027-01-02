@@ -140,14 +140,14 @@ def items_of(messages):
         if in_body:
             block["body"].append(line)
             continue
-        for field in ("kind", "id", "title", "href"):
+        for field in ("kind", "id", "title", "ref"):
             if line.startswith(field + ": ") and field not in block:
                 block[field] = line[len(field) + 2:]
     return found
 
 
 def answer_text(item):
-    """A short answer that links the item by the href the server gave it, and quotes its own text:
+    """A short answer that links the item by the ref the server gave it, and quotes its own text:
     the first sentence of its body, which is neither its title nor the heading that repeats it."""
     quoted = ""
     for line in item["body"]:
@@ -156,7 +156,7 @@ def answer_text(item):
             sentence, stop, _ = stripped.partition(". ")
             quoted = (sentence + "." if stop else sentence)[:200]
             break
-    answer = "Dispatch holds one issue on this: [%s](%s)." % (item["title"], item["href"])
+    answer = "Dispatch holds one issue on this: [%s](%s)." % (item["title"], item["ref"])
     if quoted:
         answer += " Its own text says: %s" % quoted
     return answer
@@ -224,7 +224,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             say("the items this call carried: %s" % [(item.get("kind"), item.get("id")) for item in items])
             refuse("a call whose items named no issue to cite")
             return self.answer(502, "api_error")
-        say("citing %s by the href the server gave it: %s" % (issues[0].get("id"), issues[0].get("href")))
+        say("citing %s by the ref the server gave it: %s" % (issues[0].get("id"), issues[0].get("ref")))
         self.stream(answer_text(issues[0]))
 
 
@@ -371,7 +371,7 @@ printf 'going-smoke: the server serves %s\n' "$base"
 
 readonly person="going-smoke@example.test"
 api() {
-  curl -fsS -H "X-Dispatch-User: ${person}" -H 'Content-Type: application/json' "$@"
+  curl -fsS -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: ${person}" -H 'Content-Type: application/json' "$@"
 }
 
 capability="$(api "${base}/api/v1/going/capability" | tr -d '[:space:]')" ||
@@ -418,7 +418,7 @@ run="$(api -X POST "${base}/api/v2/going-requests" \
 run_id="$(jq -er '.id' <<<"$run")" || refuse "the run answered no id: ${run}"
 printf 'going-smoke: run %s ends_at %s\n' "$run_id" "$(jq -er '.ends_at' <<<"$run")"
 
-if ! curl -fsS -N -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
+if ! curl -fsS -N -H 'X-Dispatch-Test-Call: 1' -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
   "${base}/api/v2/going-requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
   refuse "the stream of run ${run_id} could not be read"
 fi
