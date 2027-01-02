@@ -37,9 +37,20 @@ func (n newSide) MoveEnd(ctx context.Context, sessionID string, request native.M
 				return settings(o)
 			})
 		}
-		reply, err := onItsOwn(ctx, hub, underItsInbox, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-			return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: body})
-		})
+		_ = underItsInbox
+		reply, err := func() (*nats.Msg, error) {
+			conn := hub.conn
+			answers, err := conn.SubscribeSync(natsgrant.CatchupSessionMoveInbox + ".x" + subject[len(subject)-4:])
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = answers.Unsubscribe() }()
+			if err := conn.PublishRequest(subject, answers.Subject, body); err != nil {
+				return nil, err
+			}
+			return answers.NextMsgWithContext(ctx)
+		}()
+		_ = bus.AskDefinitely
 		if deniedOnItsOwn(err) {
 			return nil, fmt.Errorf("%w: %s", sessionmove.ErrDenied, subject)
 		}
