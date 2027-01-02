@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-role-service` serves only on a NATS server whose build the hub's rule passes, and asks for each of its two connections when it makes one. While the rule refuses a build, `/readyz` answers 503 with the reason, each call and each send to a process that has started hears `unavailable`, and the service changes nothing in its stores. The rule is unset in this release, so nothing changes yet.
+time: 2026-12-31T06:10:00Z
+custom:
+  Issue: INFRA-8535

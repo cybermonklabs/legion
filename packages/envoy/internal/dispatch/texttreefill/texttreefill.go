@@ -59,7 +59,6 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 
 const (
 	kindComment     = "comment"
-	kindMessage     = "message"
 	kindBroadcast   = "broadcast"
 	kindAsk         = "ask"
 	kindReview      = "review"
@@ -72,6 +71,8 @@ const (
 	kindLensKind    = graphstore.KindLensKind
 	kindFinding     = graphstore.KindLensBlock
 )
+
+const kindMessage = "message"
 
 const versionKindOfOlderBuilds = "version"
 
@@ -129,7 +130,6 @@ func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) 
 
 var treeSources = withTreeStatements([]treeSource{
 	textSource(kindComment, "comments", "body"),
-	textSource(kindMessage, "messages", "body"),
 	textSource(kindBroadcast, "broadcasts", "body"),
 	{kind: kindAsk, row: `'', stored.id::text`,
 		texts: []string{`stored.question`, `stored.options`, `stored.row_answer`, `stored.row_resolution`},
@@ -403,6 +403,9 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (cursor, err
 		  from text_tree_rebuild where version = $1
 	`, version).Scan(&at.through, &at.kind, &at.owner, &at.id, &at.done); err != nil {
 		return cursor{}, fmt.Errorf("read the display tree fill's cursor at version %d: %w", version, err)
+	}
+	if at.kind == kindMessage {
+		at.kind = kindComment
 	}
 	if at.kind == versionKindOfOlderBuilds {
 		at.kind, at.owner, at.id = kindReview, "", ""

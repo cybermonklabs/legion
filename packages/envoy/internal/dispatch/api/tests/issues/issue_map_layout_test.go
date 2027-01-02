@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apinodes "github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,7 +20,7 @@ var mapSeedTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 
 func mapAt(minutes int) time.Time { return mapSeedTime.Add(time.Duration(minutes) * time.Minute) }
 
-func mapLaneShapes(lanes []issues.IssueMapLaneForTest) []string {
+func mapLaneShapes(lanes []apinodes.IssueMapLaneForTest) []string {
 	shapes := make([]string, 0, len(lanes))
 	for _, lane := range lanes {
 		head := "-"
@@ -40,11 +40,11 @@ func mapLaneShapes(lanes []issues.IssueMapLaneForTest) []string {
 	return shapes
 }
 
-func mapCard(t *testing.T, answer issues.IssueMapResponseForTest, key string) issues.IssueMapCardForTest {
+func mapCard(t *testing.T, answer apinodes.IssueMapResponseForTest, key string) apinodes.IssueMapCardForTest {
 	t.Helper()
 	for _, lane := range answer.Lanes {
 		if lane.Head != nil && lane.Head.Key == key {
-			return *issues.NewIssueMapCardForTest(issues.IssueMapCardFieldsForTest{IssueMapHead: *lane.Head})
+			return *apinodes.NewIssueMapCardForTest(apinodes.IssueMapCardFieldsForTest{IssueMapHead: *lane.Head})
 		}
 		for _, card := range lane.Cards {
 			if card.Key == key {
@@ -53,20 +53,20 @@ func mapCard(t *testing.T, answer issues.IssueMapResponseForTest, key string) is
 		}
 	}
 	t.Fatalf("the map draws no card %s: %v", key, mapLaneShapes(answer.Lanes))
-	return issues.IssueMapCardForTest{}
+	return apinodes.IssueMapCardForTest{}
 }
 
-func requireMapLanes(t *testing.T, answer issues.IssueMapResponseForTest, want ...string) {
+func requireMapLanes(t *testing.T, answer apinodes.IssueMapResponseForTest, want ...string) {
 	t.Helper()
 	if got := mapLaneShapes(answer.Lanes); !slices.Equal(got, want) {
 		t.Fatalf("lanes = %q, want %q", got, want)
 	}
 }
 
-func requireMapArrows(t *testing.T, answer issues.IssueMapResponseForTest, want ...issues.IssueMapArrowForTest) {
+func requireMapArrows(t *testing.T, answer apinodes.IssueMapResponseForTest, want ...apinodes.IssueMapArrowForTest) {
 	t.Helper()
 	if want == nil {
-		want = []issues.IssueMapArrowForTest{}
+		want = []apinodes.IssueMapArrowForTest{}
 	}
 	if answer.Arrows == nil || !slices.Equal(answer.Arrows, want) {
 		t.Fatalf("arrows = %+v, want %+v", answer.Arrows, want)
@@ -84,9 +84,9 @@ func requireMapJSON(t *testing.T, what string, value any, want string) {
 	}
 }
 
-func mapSeed() ([]issues.IssueMapNodeForTest, []issues.IssueMapLinkForTest, map[string]issues.IssueMapOutsideIssueForTest, *model.IssueClaim) {
+func mapSeed() ([]apinodes.IssueMapNodeForTest, []apinodes.IssueMapLinkForTest, map[string]apinodes.IssueMapOutsideIssueForTest, *model.IssueClaim) {
 	claim := &model.IssueClaim{Actor: model.Actor{Kind: "agent", ID: "worker"}, At: mapAt(5)}
-	nodes := []issues.IssueMapNodeForTest{
+	nodes := []apinodes.IssueMapNodeForTest{
 		{Key: "B2a", Parent: "B2", Title: "B2a", Status: "todo", Rank: "f", UpdatedAt: mapAt(9)},
 		{Key: "C1", Parent: "C", Title: "C1", Status: "todo", Rank: "g", UpdatedAt: mapAt(6)},
 		{Key: "B1", Parent: "B", Title: "B1", Status: "done", Rank: "d", UpdatedAt: mapAt(4)},
@@ -96,23 +96,23 @@ func mapSeed() ([]issues.IssueMapNodeForTest, []issues.IssueMapLinkForTest, map[
 		{Key: "B", Parent: "R", Title: "B", Status: "in_progress", Rank: "b", UpdatedAt: mapAt(2)},
 		{Key: "C", Parent: "R", Title: "C", Status: "backlog", Rank: "c", UpdatedAt: mapAt(3)},
 	}
-	links := []issues.IssueMapLinkForTest{
+	links := []apinodes.IssueMapLinkForTest{
 		{Waiter: "B2", Target: "B1"},
 		{Waiter: "C1", Target: "B2a"},
 		{Waiter: "A", Target: "X"},
 	}
-	outside := map[string]issues.IssueMapOutsideIssueForTest{"X": {Key: "X", Title: "Another tree", Status: "in_progress"}}
+	outside := map[string]apinodes.IssueMapOutsideIssueForTest{"X": {Key: "X", Title: "Another tree", Status: "in_progress"}}
 	return nodes, links, outside, claim
 }
 
 func TestLayoutIssueMapSeed(t *testing.T) {
 	t.Parallel()
 	nodes, links, outside, claim := mapSeed()
-	answer := issues.LayoutIssueMapForTest("R", nodes, links, outside)
+	answer := apinodes.LayoutIssueMapForTest("R", nodes, links, outside)
 
 	requireMapLanes(t, answer, "-: A@0", "B: B1@0 B2@1", "C: C1@0")
-	requireMapArrows(t, answer, issues.IssueMapArrowForTest{From: "B1", To: "B2", Links: 1}, issues.IssueMapArrowForTest{From: "B2", To: "C1", Links: 1})
-	if want := []issues.IssueMapOutsideForTest{{Key: "X", Title: "Another tree", Status: "in_progress", WaitedOnBy: []string{"A"}}}; !reflect.DeepEqual(answer.Outside, want) {
+	requireMapArrows(t, answer, apinodes.IssueMapArrowForTest{From: "B1", To: "B2", Links: 1}, apinodes.IssueMapArrowForTest{From: "B2", To: "C1", Links: 1})
+	if want := []apinodes.IssueMapOutsideForTest{{Key: "X", Title: "Another tree", Status: "in_progress", WaitedOnBy: []string{"A"}}}; !reflect.DeepEqual(answer.Outside, want) {
 		t.Fatalf("outside = %+v, want %+v", answer.Outside, want)
 	}
 	if answer.TooMany != nil {
@@ -139,16 +139,16 @@ func TestLayoutIssueMapSeed(t *testing.T) {
 	requireMapJSON(t, "the outside issue X", answer.Outside[0], `{"key":"X","title":"Another tree","status":"in_progress","waited_on_by":["A"]}`)
 }
 
-func mapLoopSeed() ([]issues.IssueMapNodeForTest, []issues.IssueMapLinkForTest) {
-	nodes := []issues.IssueMapNodeForTest{{Key: "L", Parent: "R2", Title: "L", Status: "in_progress", Rank: "l", UpdatedAt: mapAt(1)}}
+func mapLoopSeed() ([]apinodes.IssueMapNodeForTest, []apinodes.IssueMapLinkForTest) {
+	nodes := []apinodes.IssueMapNodeForTest{{Key: "L", Parent: "R2", Title: "L", Status: "in_progress", Rank: "l", UpdatedAt: mapAt(1)}}
 	for _, card := range []string{"P", "Q", "S"} {
-		nodes = append(nodes, issues.IssueMapNodeForTest{Key: card, Parent: "L", Title: card, Status: "todo", Rank: strings.ToLower(card), UpdatedAt: mapAt(2)})
+		nodes = append(nodes, apinodes.IssueMapNodeForTest{Key: card, Parent: "L", Title: card, Status: "todo", Rank: strings.ToLower(card), UpdatedAt: mapAt(2)})
 		for _, n := range []string{"1", "2"} {
 			key := strings.ToLower(card) + n
-			nodes = append(nodes, issues.IssueMapNodeForTest{Key: key, Parent: card, Title: key, Status: "todo", Rank: key, UpdatedAt: mapAt(3)})
+			nodes = append(nodes, apinodes.IssueMapNodeForTest{Key: key, Parent: card, Title: key, Status: "todo", Rank: key, UpdatedAt: mapAt(3)})
 		}
 	}
-	links := []issues.IssueMapLinkForTest{
+	links := []apinodes.IssueMapLinkForTest{
 		{Waiter: "p1", Target: "q1"},
 		{Waiter: "q2", Target: "s1"},
 		{Waiter: "s2", Target: "p2"},
@@ -162,73 +162,73 @@ func TestLayoutIssueMapLoop(t *testing.T) {
 	t.Run("the loop seed", func(t *testing.T) {
 		t.Parallel()
 		nodes, links := mapLoopSeed()
-		answer := issues.LayoutIssueMapForTest("R2", nodes, links, nil)
+		answer := apinodes.LayoutIssueMapForTest("R2", nodes, links, nil)
 		requireMapLanes(t, answer, "L: P@0{Q,S} Q@0{P,S} S@0{P,Q}")
 		requireMapArrows(t, answer,
-			issues.IssueMapArrowForTest{From: "P", To: "Q", Links: 1},
-			issues.IssueMapArrowForTest{From: "P", To: "S", Links: 1},
-			issues.IssueMapArrowForTest{From: "Q", To: "P", Links: 1},
-			issues.IssueMapArrowForTest{From: "S", To: "Q", Links: 1})
+			apinodes.IssueMapArrowForTest{From: "P", To: "Q", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "P", To: "S", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "Q", To: "P", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "S", To: "Q", Links: 1})
 		requireMapJSON(t, "P's card", answer.Lanes[0].Cards[0],
 			`{"key":"P","title":"P","status":"todo","priority":null,"resolved_priority":null,"priority_from":null,"subtree_done":0,"subtree_total":3,"active_at":"2026-12-04T00:03:00Z","column":0,"group":["Q","S"]}`)
 	})
 	t.Run("the loop seed with T waiting on q1", func(t *testing.T) {
 		t.Parallel()
 		nodes, links := mapLoopSeed()
-		nodes = append(nodes, issues.IssueMapNodeForTest{Key: "T", Parent: "L", Title: "T", Status: "todo", Rank: "t", UpdatedAt: mapAt(2)})
-		links = append(links, issues.IssueMapLinkForTest{Waiter: "T", Target: "q1"})
-		answer := issues.LayoutIssueMapForTest("R2", nodes, links, nil)
+		nodes = append(nodes, apinodes.IssueMapNodeForTest{Key: "T", Parent: "L", Title: "T", Status: "todo", Rank: "t", UpdatedAt: mapAt(2)})
+		links = append(links, apinodes.IssueMapLinkForTest{Waiter: "T", Target: "q1"})
+		answer := apinodes.LayoutIssueMapForTest("R2", nodes, links, nil)
 		requireMapLanes(t, answer, "L: P@0{Q,S} Q@0{P,S} S@0{P,Q} T@1")
 		requireMapArrows(t, answer,
-			issues.IssueMapArrowForTest{From: "P", To: "Q", Links: 1},
-			issues.IssueMapArrowForTest{From: "P", To: "S", Links: 1},
-			issues.IssueMapArrowForTest{From: "Q", To: "P", Links: 1},
-			issues.IssueMapArrowForTest{From: "Q", To: "T", Links: 1},
-			issues.IssueMapArrowForTest{From: "S", To: "Q", Links: 1})
+			apinodes.IssueMapArrowForTest{From: "P", To: "Q", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "P", To: "S", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "Q", To: "P", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "Q", To: "T", Links: 1},
+			apinodes.IssueMapArrowForTest{From: "S", To: "Q", Links: 1})
 	})
 }
 
 func TestLayoutIssueMapLinksAdd(t *testing.T) {
 	t.Parallel()
-	nodes := []issues.IssueMapNodeForTest{
+	nodes := []apinodes.IssueMapNodeForTest{
 		{Key: "B", Parent: "R", Title: "B", Status: "todo", Rank: "b"},
 		{Key: "B1", Parent: "B", Title: "B1", Status: "todo", Rank: "c"},
 		{Key: "B2", Parent: "B", Title: "B2", Status: "todo", Rank: "d"},
 		{Key: "B1a", Parent: "B1", Title: "B1a", Status: "todo", Rank: "e"},
 		{Key: "B2a", Parent: "B2", Title: "B2a", Status: "todo", Rank: "f"},
 	}
-	links := []issues.IssueMapLinkForTest{{Waiter: "B2", Target: "B1"}, {Waiter: "B2a", Target: "B1a"}}
-	answer := issues.LayoutIssueMapForTest("R", nodes, links, nil)
-	requireMapArrows(t, answer, issues.IssueMapArrowForTest{From: "B1", To: "B2", Links: 2})
+	links := []apinodes.IssueMapLinkForTest{{Waiter: "B2", Target: "B1"}, {Waiter: "B2a", Target: "B1a"}}
+	answer := apinodes.LayoutIssueMapForTest("R", nodes, links, nil)
+	requireMapArrows(t, answer, apinodes.IssueMapArrowForTest{From: "B1", To: "B2", Links: 2})
 	requireMapLanes(t, answer, "B: B1@0 B2@1")
 }
 
 func TestLayoutIssueMapLinkUnderOneCard(t *testing.T) {
 	t.Parallel()
-	nodes := []issues.IssueMapNodeForTest{
+	nodes := []apinodes.IssueMapNodeForTest{
 		{Key: "B", Parent: "R", Title: "B", Status: "todo", Rank: "b"},
 		{Key: "B1", Parent: "B", Title: "B1", Status: "todo", Rank: "c"},
 		{Key: "b1a", Parent: "B1", Title: "b1a", Status: "todo", Rank: "d"},
 		{Key: "b1b", Parent: "B1", Title: "b1b", Status: "todo", Rank: "e"},
 		{Key: "b1b1", Parent: "b1b", Title: "b1b1", Status: "todo", Rank: "f"},
 	}
-	links := []issues.IssueMapLinkForTest{{Waiter: "b1b1", Target: "b1a"}}
-	answer := issues.LayoutIssueMapForTest("R", nodes, links, nil)
+	links := []apinodes.IssueMapLinkForTest{{Waiter: "b1b1", Target: "b1a"}}
+	answer := apinodes.LayoutIssueMapForTest("R", nodes, links, nil)
 	requireMapArrows(t, answer)
 	requireMapLanes(t, answer, "B: B1@0")
 }
 
 func TestLayoutIssueMapLeafChildren(t *testing.T) {
 	t.Parallel()
-	nodes := []issues.IssueMapNodeForTest{
+	nodes := []apinodes.IssueMapNodeForTest{
 		{Key: "E", Parent: "R", Title: "E", Status: "todo", Rank: "a", UpdatedAt: mapAt(3)},
 		{Key: "D", Parent: "R", Title: "D", Status: "todo", Rank: "b", UpdatedAt: mapAt(2)},
 		{Key: "A", Parent: "R", Title: "A", Status: "done", Rank: "c", UpdatedAt: mapAt(1)},
 	}
-	links := []issues.IssueMapLinkForTest{{Waiter: "D", Target: "A"}, {Waiter: "E", Target: "D"}}
-	answer := issues.LayoutIssueMapForTest("R", nodes, links, nil)
+	links := []apinodes.IssueMapLinkForTest{{Waiter: "D", Target: "A"}, {Waiter: "E", Target: "D"}}
+	answer := apinodes.LayoutIssueMapForTest("R", nodes, links, nil)
 	requireMapLanes(t, answer, "-: A@0 D@1 E@2")
-	requireMapArrows(t, answer, issues.IssueMapArrowForTest{From: "A", To: "D", Links: 1}, issues.IssueMapArrowForTest{From: "D", To: "E", Links: 1})
+	requireMapArrows(t, answer, apinodes.IssueMapArrowForTest{From: "A", To: "D", Links: 1}, apinodes.IssueMapArrowForTest{From: "D", To: "E", Links: 1})
 	if card := mapCard(t, answer, "A"); card.SubtreeDone != 1 || card.SubtreeTotal != 1 || !card.ActiveAt.Equal(mapAt(1)) {
 		t.Errorf("A reads %d of %d done at %v, want 1 of 1 at %v", card.SubtreeDone, card.SubtreeTotal, card.ActiveAt, mapAt(1))
 	}
@@ -236,25 +236,25 @@ func TestLayoutIssueMapLeafChildren(t *testing.T) {
 
 func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 	t.Parallel()
-	nodes := []issues.IssueMapNodeForTest{
+	nodes := []apinodes.IssueMapNodeForTest{
 		{Key: "A", Parent: "R", Title: "A", Status: "todo", Rank: "a"},
 		{Key: "B", Parent: "R", Title: "B", Status: "todo", Rank: "b"},
 		{Key: "B1", Parent: "B", Title: "B1", Status: "todo", Rank: "c"},
 		{Key: "b1x", Parent: "B1", Title: "b1x", Status: "todo", Rank: "d"},
 	}
-	links := []issues.IssueMapLinkForTest{
+	links := []apinodes.IssueMapLinkForTest{
 		{Waiter: "b1x", Target: "Z"},
 		{Waiter: "A", Target: "Z"},
 		{Waiter: "B1", Target: "Y"},
 		{Waiter: "b1x", Target: "Y"},
 		{Waiter: "A", Target: "H"},
 	}
-	outside := map[string]issues.IssueMapOutsideIssueForTest{
+	outside := map[string]apinodes.IssueMapOutsideIssueForTest{
 		"Z": {Key: "Z", Title: "Sibling of the root", Status: "todo"},
 		"Y": {Key: "Y", Title: "Another tree", Status: "done"},
 	}
-	answer := issues.LayoutIssueMapForTest("R", nodes, links, outside)
-	want := []issues.IssueMapOutsideForTest{
+	answer := apinodes.LayoutIssueMapForTest("R", nodes, links, outside)
+	want := []apinodes.IssueMapOutsideForTest{
 		{Key: "Y", Title: "Another tree", Status: "done", WaitedOnBy: []string{"B1"}},
 		{Key: "Z", Title: "Sibling of the root", Status: "todo", WaitedOnBy: []string{"A", "B1"}},
 	}
@@ -267,7 +267,7 @@ func TestLayoutIssueMapOutsideSibling(t *testing.T) {
 
 func TestLayoutIssueMapOrder(t *testing.T) {
 	t.Parallel()
-	nodes := []issues.IssueMapNodeForTest{
+	nodes := []apinodes.IssueMapNodeForTest{
 		{Key: "ACME-10", Parent: "R", Title: "Ten", Status: "todo", Rank: "b"},
 		{Key: "OTHER-1", Parent: "R", Title: "Other", Status: "todo", Rank: "b"},
 		{Key: "ACME-9", Parent: "R", Title: "Nine", Status: "todo", Rank: "a"},
@@ -280,8 +280,8 @@ func TestLayoutIssueMapOrder(t *testing.T) {
 		{Key: "W4", Parent: "ACME-9", Title: "W4", Status: "todo", ResolvedPriority: new(2), Rank: "c"},
 		{Key: "W6", Parent: "ACME-9", Title: "W6", Status: "todo", Priority: new(0), ResolvedPriority: new(0), Rank: "a"},
 	}
-	links := []issues.IssueMapLinkForTest{{Waiter: "W6", Target: "W2"}}
-	answer := issues.LayoutIssueMapForTest("R", nodes, links, nil)
+	links := []apinodes.IssueMapLinkForTest{{Waiter: "W6", Target: "W2"}}
+	answer := apinodes.LayoutIssueMapForTest("R", nodes, links, nil)
 	requireMapLanes(t, answer,
 		"ACME-9: W3@0 W4@0 W5@0 W1@0 W2@0 W6@1",
 		"ACME-10: T1@0",
@@ -290,7 +290,7 @@ func TestLayoutIssueMapOrder(t *testing.T) {
 
 func TestLayoutIssueMapLaneCardAlwaysEncodesColumn(t *testing.T) {
 	t.Parallel()
-	encoded, err := json.Marshal(issues.IssueMapCardForTest{})
+	encoded, err := json.Marshal(apinodes.IssueMapCardForTest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,13 +307,13 @@ func TestLayoutIssueMapFanInUsesLatestColumn(t *testing.T) {
 	t.Parallel()
 	for _, reverse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reversed_links=%t", reverse), func(t *testing.T) {
-			nodes := []issues.IssueMapNodeForTest{
+			nodes := []apinodes.IssueMapNodeForTest{
 				{Key: "A", Parent: "R", Rank: "a"},
 				{Key: "B", Parent: "R", Rank: "b"},
 				{Key: "C", Parent: "R", Rank: "c"},
 				{Key: "D", Parent: "R", Rank: "d"},
 			}
-			links := []issues.IssueMapLinkForTest{
+			links := []apinodes.IssueMapLinkForTest{
 				{Waiter: "B", Target: "A"},
 				{Waiter: "C", Target: "B"},
 				{Waiter: "D", Target: "A"},
@@ -322,13 +322,13 @@ func TestLayoutIssueMapFanInUsesLatestColumn(t *testing.T) {
 			if reverse {
 				slices.Reverse(links)
 			}
-			answer := issues.LayoutIssueMapForTest("R", nodes, links, nil)
+			answer := apinodes.LayoutIssueMapForTest("R", nodes, links, nil)
 			requireMapLanes(t, answer, "-: A@0 B@1 C@2 D@3")
 			requireMapArrows(t, answer,
-				issues.IssueMapArrowForTest{From: "A", To: "B", Links: 1},
-				issues.IssueMapArrowForTest{From: "A", To: "D", Links: 1},
-				issues.IssueMapArrowForTest{From: "B", To: "C", Links: 1},
-				issues.IssueMapArrowForTest{From: "C", To: "D", Links: 1})
+				apinodes.IssueMapArrowForTest{From: "A", To: "B", Links: 1},
+				apinodes.IssueMapArrowForTest{From: "A", To: "D", Links: 1},
+				apinodes.IssueMapArrowForTest{From: "B", To: "C", Links: 1},
+				apinodes.IssueMapArrowForTest{From: "C", To: "D", Links: 1})
 		})
 	}
 }
@@ -336,14 +336,14 @@ func TestLayoutIssueMapFanInUsesLatestColumn(t *testing.T) {
 func TestLayoutIssueMapLoopFollowsItsPrerequisite(t *testing.T) {
 	t.Parallel()
 	nodes, links := mapLoopSeed()
-	nodes = append(nodes, issues.IssueMapNodeForTest{Key: "A", Parent: "L", Rank: "a"})
-	links = append(links, issues.IssueMapLinkForTest{Waiter: "p1", Target: "A"})
-	answer := issues.LayoutIssueMapForTest("R2", nodes, links, nil)
+	nodes = append(nodes, apinodes.IssueMapNodeForTest{Key: "A", Parent: "L", Rank: "a"})
+	links = append(links, apinodes.IssueMapLinkForTest{Waiter: "p1", Target: "A"})
+	answer := apinodes.LayoutIssueMapForTest("R2", nodes, links, nil)
 	requireMapLanes(t, answer, "L: A@0 P@1{Q,S} Q@1{P,S} S@1{P,Q}")
 	requireMapArrows(t, answer,
-		issues.IssueMapArrowForTest{From: "A", To: "P", Links: 1},
-		issues.IssueMapArrowForTest{From: "P", To: "Q", Links: 1},
-		issues.IssueMapArrowForTest{From: "P", To: "S", Links: 1},
-		issues.IssueMapArrowForTest{From: "Q", To: "P", Links: 1},
-		issues.IssueMapArrowForTest{From: "S", To: "Q", Links: 1})
+		apinodes.IssueMapArrowForTest{From: "A", To: "P", Links: 1},
+		apinodes.IssueMapArrowForTest{From: "P", To: "Q", Links: 1},
+		apinodes.IssueMapArrowForTest{From: "P", To: "S", Links: 1},
+		apinodes.IssueMapArrowForTest{From: "Q", To: "P", Links: 1},
+		apinodes.IssueMapArrowForTest{From: "S", To: "Q", Links: 1})
 }

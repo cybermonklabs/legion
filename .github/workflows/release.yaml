@@ -1031,6 +1031,15 @@ jobs:
           name: agent-secrets-assets
           path: agent-secrets-assets/
           if-no-files-found: error
+      - name: Build envoy-follow binaries
+        env:
+          TAG: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_envoy.tag }}
+        run: .github/scripts/release-build-envoy-follow.sh
+      - uses: *upload_archive_action
+        with:
+          name: legion-envoy-follow
+          path: envoy-follow-assets/
+          if-no-files-found: error
       - name: Render the grants of Dispatch and of the listeners
         run: |
           go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"

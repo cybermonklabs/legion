@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
-
+import { appKeymap, DIALOG_SCOPE } from "../../hooks/keymap";
 import { askCardHolds, nearestAskCard, registerAskCardPart } from "../inbox/ask-card";
 import {
   type AskCardActions,
@@ -7,7 +7,6 @@ import {
   registerAskCard,
   useAskCardKeys,
 } from "../inbox/ask-card-keys";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 
 /** The card's keys, for focus in the card or in `part`, a place outside it that draws the card's
  *  own controls (AnswerActionsSlot). */

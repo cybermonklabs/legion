@@ -1,8 +1,8 @@
 import { innermostModal } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
-import { type KeyBinding, useKeymap } from "../features/shell/keymap";
-import { focusOnDocument } from "../features/shell/roving";
+import { type KeyBinding, useKeymap } from "../hooks/keymap";
+import { focusOnDocument } from "../lib/roving";
 import { CONTROL, controlIn } from "./control-names";
 import { firstFocusableIn } from "./focus-place";
 import { panelOf } from "./panel-nesting";

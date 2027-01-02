@@ -379,7 +379,7 @@ func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testi
 
 func listedToTheReader(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	items, err := sessionanswers.List(t.Context(), database.Pool, *model.ServerViewer, laneReader, time.Now().Add(-time.Hour), false)
+	items, err := sessionanswers.List(t.Context(), database.Pool, *model.ServerViewer, laneReader, time.Now().Add(-time.Hour), false, false)
 	if err != nil {
 		t.Fatalf("read the session's answers: %v", err)
 	}

@@ -18,7 +18,7 @@ const (
 )
 
 // BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for it where
-// acp_roles names the role, and is empty for a backend that the launcher does not run.
+// acp_roles names the role.
 type BackendInfo struct {
 	Name         string
 	Roles        []claim.Role
@@ -42,11 +42,12 @@ var Backends = map[Backend]BackendInfo{
 		AgentProgram: shimwire.AgentProgramClaudeCode,
 	},
 	BackendCodex: {
-		Name:       "Codex",
-		Roles:      []claim.Role{claim.RoleImplementer},
-		Why:        "native Codex is enabled for the built-in implementation phase",
-		Runtimes:   []string{"tmux", "kubernetes"},
-		PromptPart: "codex-mechanics.md",
+		Name:         "Codex",
+		Roles:        []claim.Role{claim.RoleImplementer},
+		Why:          "the daemon's own bridge to Codex serves the implementer alone. Every other role runs on it where acp_roles names them",
+		Runtimes:     []string{"tmux", "kubernetes"},
+		PromptPart:   "codex-mechanics.md",
+		AgentProgram: shimwire.AgentProgramCodex,
 	},
 }
 

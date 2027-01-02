@@ -43,7 +43,7 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 		t.Fatalf("thread %s is still unread, want a dismissal to mark it read too", seed.First)
 	}
 	rows := apitest.CountRows(t, database, `
-		select count(*) from user_agent_thread_dismissed where login = 'alice' and message_id = $1
+		select count(*) from user_agent_comment_thread_dismissed where login = 'alice' and comment_id = $1
 	`, seed.Agent)
 	if rows != 1 {
 		t.Fatalf("%d dismissal rows for the agent thread, want the one the request wrote", rows)
@@ -536,8 +536,8 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 		unreadAgain(t, database, threads)
 		mark := testserver.DatabaseNow(t, database.Pool)
 		dismissing := apitest.SetThroughV2("dismissed_through", mark, nil)
-		held := apitest.HoldGateThread(t, database, threads[0])
-		first, second, queued := raceBehindGate(t, round, held,
+		held := apitest.HoldGateThread(t, database)
+		first, second, queued := raceBehindGate(t, round, database, held,
 			[2]string{"the first dismiss", "the second dismiss"},
 			func() *httptest.ResponseRecorder {
 				return apitest.PatchMarksV2(t, handler, "alice", dismissing)

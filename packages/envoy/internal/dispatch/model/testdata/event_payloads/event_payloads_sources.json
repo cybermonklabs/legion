@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 98,
+    "event_types": 101,
     "production_recordings": 249,
-    "additional_recordings": 190,
-    "total_recordings": 439
+    "additional_recordings": 196,
+    "total_recordings": 445
   },
   "copied_recordings": [
     {
@@ -2177,6 +2177,14 @@
       "source_symbol": "server.queueChildStatusEvent"
     },
     {
+      "file": "comment.accepted-writer.json",
+      "event_type": "comment.accepted",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/direct_post_take.go",
+      "source_symbol": "server.takeCommentDeliveryLocked",
+      "source_commit": "72341dac3f62"
+    },
+    {
       "file": "comment.anchor_refreshed-writer-cleared.json",
       "event_type": "comment.anchor_refreshed",
       "construction": "manually_constructed_from_writer",
@@ -2206,7 +2214,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentDelivery"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.anchor_refreshed-writer.json",
@@ -2223,14 +2232,16 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentEventPayload"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.answered-writer-artifact.json",
       "event_type": "comment.answered",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/comment_delivery.go",
-      "source_symbol": "server.answerCommentDelivery"
+      "source_symbol": "server.answerCommentDelivery",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.answered-writer-truncated.json",
@@ -2244,7 +2255,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "EventBody"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.answered-writer.json",
@@ -2261,7 +2273,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentEventPayload"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.created-writer-under.json",
@@ -2276,7 +2289,7 @@
         }
       ],
       "notes": "comment.created-writer.json with under, which the writer sets for a comment written at the top of the issue's conversation tree. The writer this branch adds (feat/conversation-tree-server); the source path and symbol refer to source_commit.",
-      "source_commit": "c4bfd9386e6"
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.created-writer.json",
@@ -2293,14 +2306,16 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentEventPayload"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.deleted-writer-artifact.json",
       "event_type": "comment.deleted",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/comment_delete.go",
-      "source_symbol": "server.deleteCommentAs"
+      "source_symbol": "server.deleteCommentAs",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.deleted-writer.json",
@@ -2317,7 +2332,16 @@
           "path": "packages/envoy/internal/dispatch/api/reply_blocks.go",
           "symbol": "deleteEventReplyBlock"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
+    },
+    {
+      "file": "comment.delivery-writer-direct.json",
+      "event_type": "comment.delivery",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go",
+      "source_symbol": "commentRelay.settled",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.delivery-writer.json",
@@ -2341,7 +2365,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentDelivery"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.edited-writer-truncated.json",
@@ -2355,7 +2380,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "EventBody"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.edited-writer.json",
@@ -2372,7 +2398,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentEventPayload"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.reopened-writer-truncated.json",
@@ -2386,7 +2413,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "EventBody"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.reopened-writer.json",
@@ -2403,7 +2431,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentEventPayload"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.resolved-writer-truncated.json",
@@ -2417,7 +2446,8 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "EventBody"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "comment.resolved-writer.json",
@@ -2434,7 +2464,16 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "CommentEventPayload"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
+    },
+    {
+      "file": "comment.withdrawn-writer.json",
+      "event_type": "comment.withdrawn",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/agent_interrupts.go",
+      "source_symbol": "server.recordWithdrawals",
+      "source_commit": "72341dac3f62"
     },
     {
       "file": "controller.feed-writer-closed.json",
@@ -3733,7 +3772,8 @@
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
-      "source_symbol": "server.commentActionAs"
+      "source_symbol": "server.commentActionAs",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "suggestion.accepted-writer-truncated.json",
@@ -3747,21 +3787,24 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "EventBody"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "suggestion.accepted-writer.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
-      "source_symbol": "server.commentActionAs"
+      "source_symbol": "server.commentActionAs",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "suggestion.rejected-writer-artifact.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
-      "source_symbol": "server.commentActionAs"
+      "source_symbol": "server.commentActionAs",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "suggestion.rejected-writer-truncated.json",
@@ -3775,14 +3818,16 @@
           "path": "packages/envoy/internal/dispatch/model/model.go",
           "symbol": "EventBody"
         }
-      ]
+      ],
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "suggestion.rejected-writer.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
-      "source_symbol": "server.commentActionAs"
+      "source_symbol": "server.commentActionAs",
+      "source_commit": "1ccb1ca16d70"
     },
     {
       "file": "thread.follower_added-writer.json",
@@ -4515,6 +4560,18 @@
       "payload_members": ["child_key", "from", "to"]
     },
     {
+      "event_type": "comment.accepted",
+      "files": ["comment.accepted-writer.json"],
+      "payload_members": [
+        "accepted_as",
+        "attempt",
+        "comment_id",
+        "direct_session_id",
+        "session_id",
+        "target"
+      ]
+    },
+    {
       "event_type": "comment.anchor_refreshed",
       "files": [
         "comment.anchor_refreshed-106833.json",
@@ -4907,6 +4964,18 @@
         "suppress_route",
         "suppressed_authors",
         "turn"
+      ]
+    },
+    {
+      "event_type": "comment.withdrawn",
+      "files": ["comment.withdrawn-writer.json"],
+      "payload_members": [
+        "attempt",
+        "comment_id",
+        "direct_session_id",
+        "session_id",
+        "target",
+        "turn_id"
       ]
     },
     {
@@ -5913,8 +5982,8 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 169,
-    "retired_shape": 5,
+    "manually_constructed_from_writer": 175,
+    "retired_shape": 6,
     "manually_constructed_from_struct": 15
   }
 }

@@ -6,6 +6,7 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
 import { issueAsksQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
@@ -29,7 +30,6 @@ import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { AgentStateWords } from "../refs/SessionName";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -59,7 +59,7 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KINDS: readonly OutlineKind[] = [
   {
@@ -420,7 +420,6 @@ function WriteLine({
   const reply = documentQuote.active ? null : writer.reply;
   const statement = documentQuote.active ? undefined : writer.statement;
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   const anchor = useMemo(
     () =>
       statement === undefined
@@ -530,7 +529,7 @@ function WriteLine({
       owner={owner}
       quoteVisible={!documentQuote.active || place.atRest}
       replyKept={!documentQuote.active && writer.replyKept}
-      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
+      replyParent={replyParentOf(reply, comments.data ?? [])}
       replyTo={reply}
     />
   );

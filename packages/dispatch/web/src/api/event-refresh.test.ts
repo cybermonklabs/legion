@@ -12,7 +12,7 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
-import { eventRefreshTargets } from "./event-refresh";
+import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
 import { artifactReviewsQuery, myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -351,4 +351,16 @@ test("an approval request opened again by a take-back reads the reviews and the 
   expect(reread(approvalOpened(true))).toEqual([...reads]);
   expect(reread(approvalOpened(false))).toEqual([]);
   client.clear();
+});
+
+test("a reconnect gap and an access change drop each issue's milestones with its steps and timeline", () => {
+  for (const reads of [lostConnectionReads, accessChangeReads]) {
+    const client = new QueryClient();
+    client.setQueryData(["issue", "CORE-1", "milestones"], [{ id: "m1" }]);
+    client.setQueryData(["issue", "CORE-1", "timeline"], { tasks: [] });
+    refreshQueries(client, reads);
+    expect(client.getQueryData(["issue", "CORE-1", "timeline"])).toBeUndefined();
+    expect(client.getQueryData(["issue", "CORE-1", "milestones"])).toBeUndefined();
+    client.clear();
+  }
 });

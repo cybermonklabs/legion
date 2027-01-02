@@ -197,10 +197,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			ciIDs = claim.ciIDs
 		}
 		defer claim.release(answer)
-		readiness := (event == "repository_ruleset" || carriesCopy && (event == "status" || event == "check_run")) && targetedApp
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		carried := deliveryBody{input: input, size: len(body)}
-		if line.duplicate && (!readiness || event != "check_run") {
+		if line.duplicate {
 			webhookUncountedOK(line)
 			return
 		}
@@ -231,34 +230,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return contracts.Envelope{}, false
 			}
 			return held, true
-		}
-		publishReadiness := func() (bool, bool) {
-			item, ok := contracts.GithubReadinessEnvelope(input)
-			if !ok {
-				return false, true
-			}
-			if guard == nil || event != "check_run" {
-				_, published := publish(item, false)
-				return published, published
-			}
-			readyClaim, proceed := guard.begin(answer, line, "github.readiness", delivery, ciPublishIDs{})
-			if !proceed || readyClaim == nil {
-				return false, proceed
-			}
-			defer readyClaim.release(answer)
-			_, published := publish(item, false)
-			return published, published && readyClaim.finish(answer, line)
-		}
-		if line.duplicate {
-			input.EventID, input.TraceID = id.New(), id.New()
-			if published, proceed := publishReadiness(); proceed {
-				if published {
-					webhookOK(line)
-				} else {
-					webhookUncountedOK(line)
-				}
-			}
-			return
 		}
 		store, cancelStore := context.WithDeadline(answer, workBy.Add(-githubRecordReserve))
 		defer cancelStore()
@@ -465,7 +436,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// decides on them, so no envelope carries the ruleset or GitHub's body of it.
 		ruleset := event == "repository_ruleset"
 		ordinary := len(obs) == 0 && event != "status" && !ruleset
-		if ordinary || readiness {
+		wakesWindow := ruleset && targetedApp
+		if ordinary || wakesWindow {
 			input.EventID, input.TraceID = id.New(), id.New()
 			if options.bodies && !ruleset {
 				projection, err := githubbody.Project(event, body)
@@ -513,12 +485,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				cachePublished = true
 			}
 		}
-		readinessPublished := false
-		if readiness {
-			var proceed bool
-			readinessPublished, proceed = publishReadiness()
-			if !proceed {
-				return
+		windowWoken := false
+		if wakesWindow {
+			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
+				if _, ok := publish(item, false); !ok {
+					return
+				}
+				windowWoken = true
 			}
 		}
 		if !options.tellCIFollowers(answer, w, failures, stored, event, delivery, line.published) {
@@ -584,11 +557,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || cachePublished || laneStored || (stored != nil && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || windowWoken || laneStored || (stored != nil && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
-		case readinessPublished:
+		case stored != nil:
 			effect = "published"
 		}
 		if effect == "ci-recorded" && heldRecords > 0 {

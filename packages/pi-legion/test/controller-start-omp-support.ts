@@ -189,7 +189,7 @@ interface StandinHooks {
   readonly listener?: (
     url: URL,
     body: Record<string, unknown>
-  ) => Response | Promise<Response> | undefined;
+  ) => Response | Promise<Response | undefined> | undefined;
   readonly config?: readonly string[];
 }
 

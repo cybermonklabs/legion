@@ -24,7 +24,8 @@ import (
 )
 
 var openAPIMembersOfOtherSets = map[string]string{
-	"AcceptDeliveryStateInput.state":    "the state that a write asks for a message's delivery",
+	"AcceptDeliveryStateInput.state":    "the state that a write asks for a post's delivery",
+	"AcceptedCommentDelivery.state":     "a delivery attempt's state",
 	"AcceptedMessageDeliveryV2.state":   "a delivery attempt's state",
 	"AgentRow.state":                    "an agent session's state",
 	"AnswerAskStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
@@ -40,7 +41,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"CommentDelivery.state":             "a delivery attempt's state",
 	"CommentStateInput.state":           "the change that a write asks for, which its operation's oneOf lists",
 	"DeclineAskStateInput.state":        "the change that a write asks for, which its operation's oneOf lists",
-	"WithdrawAskAnswerStateInput.state": "the change that a write asks for, which its operation's oneOf lists",
 	"DefinitionAgent.state":             "how a definition's agent stands",
 	"DefinitionAnswerRead.state":        "how a definition's agent stands",
 	"IssueClaimLiveness.holder_state":   "a claim holder's liveness",
@@ -69,6 +69,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"TaskPull.state":                    "a pull request's state",
 	"TextRewrite.state":                 "a rewrite's state",
 	"TextRewriteWithTrees.state":        "a rewrite's state",
+	"WithdrawAskAnswerStateInput.state": "the change that a write asks for, which its operation's oneOf lists",
 	"WriteRecipient.state":              "how a write reached a recipient",
 	"WriteRecipientAttempt.state":       "a delivery attempt's state",
 }
@@ -115,6 +116,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DirectPostInput.urgency":    nil,
 		"DecisionEntry.answer_state": nil,
 		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,

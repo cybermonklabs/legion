@@ -9,6 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 )
 
+type IssueMessageResponse struct {
+	ShapedMessage `dispatch:"private"`
+	People        []string `json:"people,omitempty"`
+}
+
 func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {
 	viewer, restricted := RestrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {

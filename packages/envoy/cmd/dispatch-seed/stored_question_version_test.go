@@ -43,7 +43,7 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		return database
 	}
 	fill := func(t *testing.T, database *store.Store) error {
-		return filltest.ToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
+		return filltest.ToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm)
 	}
 	changeQuestion := func(t *testing.T, database *store.Store) pgx.Tx {
 		tx, err := database.Pool.Begin(t.Context())
