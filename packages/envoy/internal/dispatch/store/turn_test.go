@@ -648,13 +648,13 @@ func TestARefusedWriterFreesTheWritersBehindIt(t *testing.T) {
 	database, issues := openTestStore(t), turnIssues(3)
 	limits := defaultTurnLimits
 	limits.Wait = time.Second
-	process := newTurnProcess(t, database, "turn-refused", limits)
+	process, timedOut := newRefusedTurnPlant(t, database, limits, nil)
 	holdOutside(t, database, issues[0])
 	refused := process.start(turnRequestContext(t), "the writer of the first two issues", func(ctx context.Context, tx pgx.Tx) error {
 		return LockOwners(ctx, tx, issues[0], issues[1])
 	})
-	process.awaitCounts("the first writer in line", turnCounts{inLine: 1})
-	second := process.start(turnBackground(t), "the writer of the last two issues", func(ctx context.Context, tx pgx.Tx) error {
+	refused = forceTimeoutBeforeFollowers(t, process, timedOut, refused, false)
+	second := startPlantedFollower(process, turnBackground(t), "the writer of the last two issues", func(ctx context.Context, tx pgx.Tx) error {
 		return LockOwners(ctx, tx, issues[1], issues[2])
 	})
 	process.awaitCounts("the second writer behind it", turnCounts{inLine: 1, inMemory: 1})
@@ -1616,4 +1616,60 @@ func TestAnOwnerRuleInATurnsOpeningRunsAsTheOwnerAndGivesTheRequestBack(t *testi
 		t.Fatalf("in the opening: %v", err)
 	}
 	requireTurnCommit(t, tx)
+}
+
+type refusedTurnPlant struct {
+	stepSight
+	timedOut chan struct{}
+	signal   sync.Once
+}
+
+func (p *refusedTurnPlant) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		p.signal.Do(func() { close(p.timedOut) })
+	}
+}
+
+func newRefusedTurnPlant(t *testing.T, database *Store, limits TurnLimits, gate pgx.QueryTracer) (*turnProcess, <-chan struct{}) {
+	t.Helper()
+	plant := &refusedTurnPlant{timedOut: make(chan struct{})}
+	var tracer pgx.QueryTracer = plant
+	if gate != nil {
+		tracer = multitracer.New(plant, gate)
+	}
+	return newTracedTurnProcess(t, database, "turn-refused", limits, tracer), plant.timedOut
+}
+
+func forceTimeoutBeforeFollowers(t *testing.T, process *turnProcess, timedOut <-chan struct{}, writer <-chan turnWriteResult, held bool) <-chan turnWriteResult {
+	t.Helper()
+	process.awaitCounts("the first writer in line", turnCounts{inLine: 1})
+	testwait.Receive(t, "the PostgreSQL wait to time out before starting either follower", timedOut)
+	t.Log("forced order: PostgreSQL timed out before either follower started")
+	if held {
+		// The next tracer holds the timeout before the writer can process it.
+		return writer
+	}
+	got := testwait.Receive(t, "the ungated writer to leave the queue after its timeout", writer)
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || refusal.Full || refusal.Owner.Kind != OwnerIssue {
+		t.Fatalf("expected a natural refusal before starting either follower: %v", got.err)
+	}
+	t.Logf("forced order: the first writer left the queue before either follower started: %v", got.err)
+	replay := make(chan turnWriteResult, 1)
+	replay <- got
+	return replay
+}
+
+func startPlantedFollower(p *turnProcess, ctx context.Context, what string, opening func(context.Context, pgx.Tx) error) <-chan turnWriteResult {
+	result := p.start(ctx, what, opening)
+	p.t.Cleanup(func() {
+		select {
+		case got := <-result:
+			if got.tx != nil {
+				_ = got.tx.Rollback(context.Background())
+			}
+		default:
+		}
+	})
+	return result
 }
