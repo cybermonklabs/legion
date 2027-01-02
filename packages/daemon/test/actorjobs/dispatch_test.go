@@ -38,7 +38,6 @@ const (
 type broker struct {
 	url, accountFile, machineTokenFile string
 	tokens                             sync.Map
-	trades                             sync.Map
 }
 
 func startBroker(t *testing.T, dir string) *broker {
@@ -72,8 +71,6 @@ func (b *broker) trade(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request", "error_description": "the trade needs a DPoP proof of a key and a session"})
 		return
 	}
-	count, _ := b.trades.LoadOrStore(session, new(int))
-	*count.(*int)++
 	project, daemon := strings.CutPrefix(session, dispatch.DaemonSession(""))
 	if !daemon {
 		project = ""

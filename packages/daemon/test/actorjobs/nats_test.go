@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -24,12 +25,21 @@ func startNATS(t *testing.T, dir string) *natsServer {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/natsd")
 	port := freePort(t, "127.0.0.1")
-	store := filepath.Join(dir, "jetstream")
-	cmd := exec.Command(binary, "-a", "127.0.0.1", "-p", strconv.Itoa(port), "-js", "-sd", store, "-envoy-stream")
+	cmd := exec.Command(binary, "-a", "127.0.0.1", "-p", strconv.Itoa(port), "-js", "-sd", filepath.Join(dir, "jetstream"))
 	n := &natsServer{proc: startProc(t, "nats-server", cmd), url: "nats://127.0.0.1:" + strconv.Itoa(port)}
-	if !n.waitOutput(60*time.Second, "natsd: provisioned ") {
-		t.Fatalf("nats-server (PID %d) did not provision the Envoy notification stream:\n%s", n.pid(), n.output.String())
+	deadline := time.Now().Add(60 * time.Second)
+	for n.ping(time.Second) != nil {
+		n.requireRunning()
+		if time.Now().After(deadline) {
+			t.Fatalf("nats-server (PID %d) took no connection at %s within 60s:\n%s", n.pid(), n.url, n.output.String())
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
+	settings := testnatsstream.Settings{Environment: func(string) (string, bool) { return "", false }, GiveUp: time.Now().Add(60 * time.Second)}
+	if _, err := testnatsstream.Provision([]string{n.url}, settings); err != nil {
+		t.Fatalf("provision the Envoy notification stream on %s: %v", n.url, err)
+	}
+	testbuild.ProvisionFixtureBuckets(t, n.url)
 	return n
 }
 

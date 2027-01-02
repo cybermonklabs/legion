@@ -89,14 +89,6 @@ func (b *addressBook) actorIndex(key string) int {
 	return b.next
 }
 
-func actorAddress(index, service int) string {
-	return fmt.Sprintf("127.0.%d.%d", 10+index, service)
-}
-
-func egressAddress(service int) string {
-	return fmt.Sprintf("127.0.1.%d", service)
-}
-
 type capture struct {
 	mu          sync.Mutex
 	connections int

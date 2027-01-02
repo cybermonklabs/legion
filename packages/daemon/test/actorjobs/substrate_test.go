@@ -20,9 +20,9 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 
 	"github.com/sjawhar/legion/atefake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"

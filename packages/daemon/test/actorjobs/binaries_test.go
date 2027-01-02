@@ -59,3 +59,36 @@ func legionBinariesOf(t *testing.T) legionBinaries {
 	}
 	return out
 }
+
+var builtStandin = sync.OnceValues(func() (string, error) {
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		standin, err := testbuild.Runfile(os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_BUILD_OMP_STANDIN"))
+		if err != nil {
+			return "", fmt.Errorf("the Oh My Pi stand-in runfile (LEGION_TEST_BUILD_OMP_STANDIN): %w", err)
+		}
+		return standin, nil
+	}
+	module, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return "", err
+	}
+	dir, err := testbuild.Dir()
+	if err != nil {
+		return "", err
+	}
+	standin := filepath.Join(dir, "omp")
+	build := exec.Command("go", "build", "-C", module, "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	if log, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build the Oh My Pi stand-in: %v\n%s", err, log)
+	}
+	return standin, nil
+})
+
+func ompStandin(t *testing.T) string {
+	t.Helper()
+	standin, err := builtStandin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return standin
+}

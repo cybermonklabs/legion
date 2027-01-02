@@ -73,8 +73,8 @@ func actorRootMain() int {
 	if err != nil {
 		return fail("%v", err)
 	}
-	query := url.Values{"atespace": {id.Atespace}, "name": {id.Name}, "uid": {id.UID}, "volume": {id.Volume}, "share": {id.Share}, "metadata": {id.Metadata}}
-	client := &http.Client{Timeout: 30 * time.Second}
+	query := url.Values{"template": {os.Getenv(actorTemplateEnv)}, "atespace": {id.Atespace}, "name": {id.Name}, "uid": {id.UID}, "volume": {id.Volume}, "share": {id.Share}, "metadata": {id.Metadata}}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	resp, err := client.Get(os.Getenv(actorRootEnv) + "/image?" + query.Encode())
 	if err != nil {
 		return fail("ask the harness for %s/%s's image: %v", id.Atespace, id.Name, err)
@@ -189,7 +189,7 @@ func layImage(plan imagePlan) error {
 		name := entry.Name()
 		target := filepath.Join(root, name)
 		switch {
-		case name == "proc" || name == "opt" || name == "run" || name == "legion" || name == "lost+found":
+		case name == "proc" || name == "opt" || name == "run" || name == "home" || name == "legion" || name == "lost+found":
 			continue
 		case entry.Type()&os.ModeSymlink != 0:
 			link, err := os.Readlink("/" + name)
@@ -208,7 +208,7 @@ func layImage(plan imagePlan) error {
 			}
 		}
 	}
-	for _, dir := range []string{"proc", "opt", "run", "legion"} {
+	for _, dir := range []string{"proc", "opt", "run", "home", "legion"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			return err
 		}
@@ -216,7 +216,7 @@ func layImage(plan imagePlan) error {
 	if err := step("mount /proc", syscall.Mount("proc", filepath.Join(root, "proc"), "proc", syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC, "")); err != nil {
 		return err
 	}
-	for _, dir := range []string{"opt", "run"} {
+	for _, dir := range []string{"opt", "run", "home"} {
 		if err := step("mount /"+dir, syscall.Mount("tmpfs", filepath.Join(root, dir), "tmpfs", 0, "mode=0755")); err != nil {
 			return err
 		}
