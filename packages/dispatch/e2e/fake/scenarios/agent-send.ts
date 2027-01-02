@@ -17,6 +17,11 @@ const PLANNER = agentSession({
   title: "Planner",
 });
 const BUILDER = "01a2c0de-0000-7000-8000-000000000012";
+const TAKEN = {
+  accepted_as: "user_turn",
+  accepted_at: "2027-01-01T12:00:00Z",
+  write_receipt_at: "2027-01-01T12:00:05Z",
+} as const;
 
 const SENDS: readonly (readonly [string, DirectPostInput["attempts"]])[] = [
   [
@@ -24,11 +29,22 @@ const SENDS: readonly (readonly [string, DirectPostInput["attempts"]])[] = [
     [{ accepted_as: "user_turn" }, { reply_id: "r-other", session_id: BUILDER }],
   ],
   ["Accepted and answered here", [{ accepted_as: "user_turn", reply_id: "r-own" }]],
-  ["Failed before the accept", [{ error: "the session did not answer", state: "failed" }]],
+  [
+    "Failed before the accept",
+    [
+      {
+        envelope_id: "9348a15081c04ace71e737fd5d46e0f1",
+        error: "the session did not answer",
+        state: "failed",
+      },
+    ],
+  ],
   [
     "Withdrawn here, then kept for the role",
     [{ withdrawn_at: "2027-01-01T12:00:00Z" }, { session_id: null, state: "queued" }],
   ],
+  ["Taken, receipt written", [{ ...TAKEN, write_receipt: "written" }]],
+  ["Taken, receipt not written", [{ ...TAKEN, write_receipt: "not_written" }]],
 ];
 
 export function agentSendScenario(): Scenario {

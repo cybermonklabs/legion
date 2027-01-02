@@ -6,6 +6,7 @@ import {
   type DeliveryAttemptState,
   failedSendText,
   sendNeverTried,
+  type WriteReceipt,
 } from "@legion/contracts/dispatch-api-constants";
 
 import { exactTimeLabel } from "../../components/list/age";
@@ -264,19 +265,33 @@ export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
 
-export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
-  return [
-    "Accepted by ",
-    session,
-    ` (${MODE_LABELS[mode]}), not yet confirmed in its conversation`,
-  ];
+export function turnConfirmed(receipt: WriteReceipt | null | undefined): boolean | undefined {
+  if (receipt === "written") return true;
+  return receipt === "not_written" ? false : undefined;
+}
+
+export function acceptedParts(
+  session: AgentPart,
+  mode: MessageDeliveryMode,
+  receipt?: WriteReceipt | null
+): AgentPart[] {
+  const confirmed = turnConfirmed(receipt);
+  if (confirmed === false) return [notWrittenText];
+  const unconfirmed = confirmed === true ? "" : ", not yet confirmed in its conversation";
+  return ["Accepted by ", session, ` (${MODE_LABELS[mode]})${unconfirmed}`];
 }
 
 const acceptedTurn = "Accepted as a turn of the live conversation";
 
-export const acceptedTurnText = `${acceptedTurn}, not yet confirmed in it.`;
+const acceptedTurnText = `${acceptedTurn}, not yet confirmed in it.`;
 
-export const answeredTurnText = `${acceptedTurn}.`;
+const answeredTurnText = `${acceptedTurn}.`;
+
+export function takenTurnText(answered: boolean, receipt: WriteReceipt | null | undefined): string {
+  const confirmed = turnConfirmed(receipt);
+  if (answered || confirmed === true) return answeredTurnText;
+  return confirmed === false ? notWrittenText : acceptedTurnText;
+}
 
 const runsTwice = "Sending it again may run it twice.";
 

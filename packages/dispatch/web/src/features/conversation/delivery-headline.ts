@@ -2,6 +2,7 @@ import type { Actor, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   type DeliveryAttemptState,
+  type WriteReceipt,
 } from "@legion/contracts/dispatch-api-constants";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import {
@@ -33,6 +34,7 @@ export interface TargetedMessageAttempt {
   readonly target?: string | null;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
+  readonly writeReceipt?: WriteReceipt | null;
 }
 
 type AttemptWords = Omit<TargetedMessageAttempt, "attempt" | "createdAt"> & {
@@ -59,7 +61,8 @@ export function failedText(
 export function attemptParts(attempt: AttemptWords, targetName: AgentPart): AgentPart[] {
   if (attempt.withdrawnAt != null) return [withdrawnText];
   if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.acceptedAs === "user_turn") return acceptedParts(targetName, attempt.delivery);
+  if (attempt.acceptedAs === "user_turn")
+    return acceptedParts(targetName, attempt.delivery, attempt.writeReceipt);
   if (attempt.state === "queued")
     return queuedAttemptParts(targetName, attempt.keptForRole === true);
   if (attempt.state === "sent" && attempt.duplicate === true) return [duplicateText];
