@@ -413,3 +413,26 @@ go_srcs(
         "//packages/daemon/internal/workflow",
     ],
 )
+
+sh_test(
+    name = "build_once_test",
+    size = "enormous",
+    timeout = "eternal",
+    srcs = ["docker/build-once.test.sh"],
+    data = [
+        "docker/build-once.revision",
+        "docker/worker.Dockerfile",
+        "//bazel/images:worker_notice_sources",
+    ],
+    env_inherit = [
+        "DOCKER_HOST",
+        "LEGION_TEST_DOCKER_HOST",
+        "LEGION_TEST_NET_CGROUP",
+        "PATH",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-docker",
+        "requires-network",
+    ],
+)
