@@ -39,6 +39,7 @@ const (
 	envoyLoginProjects      = "BROKER_NATS_LEGION_PROJECTS"
 	envoyLoginListeners     = "BROKER_NATS_LISTENER_MACHINE_IDS"
 	envoyLoginServerNames   = "BROKER_NATS_SERVER_NAMES"
+	envoyLoginNativeNames   = "BROKER_NATIVE_NATS_SERVER_NAMES"
 	envoyLoginServices      = "BROKER_NATS_SERVICES"
 	envoyLoginHoldRead      = "BROKER_NATS_HOLD_READ"
 	envoyLoginPodHub        = "BROKER_NATS_K8S_AUDIENCE"
@@ -272,15 +273,28 @@ func (w EnvoyLoginWorkload) CheckSettings(names []string) error {
 	})
 }
 
-// CutWarning is what a setup tells the operator whose settings have these names. It is empty where they name
-// the hub's servers, which the program needs to end a connection.
-func (w EnvoyLoginWorkload) CutWarning(names []string) string {
-	if slices.Contains(names, envoyLoginServerNames) {
-		return ""
+// CutWarning is what a setup tells the operator whose settings have these names, where native says that it has
+// nativeNatsUrls too. It is empty where the settings name the servers of each list, which the program needs to
+// end a connection there.
+func (w EnvoyLoginWorkload) CutWarning(names []string, native bool) string {
+	switch {
+	case !slices.Contains(names, envoyLoginServerNames):
+		return "settings." + envoyLoginServerNames + " is not given, so this login ends no connection at the hub. " +
+			"It does not learn which accounts have ended either, and lets them in again. " +
+			"Name every server of the hub there to have both."
+	case native && !slices.Contains(names, envoyLoginNativeNames):
+		return "settings." + envoyLoginNativeNames + " is not given, so this login ends no connection at a server of nativeNatsUrls. " +
+			"Name every one of those servers there."
 	}
-	return "settings." + envoyLoginServerNames + " is not given, so this login ends no connection at the hub. " +
-		"It does not learn which accounts have ended either, and lets them in again. " +
-		"Name every server of the hub there to have both."
+	return ""
+}
+
+// Input is the operator's name for what gives the program this setting.
+func (w EnvoyLoginWorkload) Input(setting string) string {
+	if input := envoyLoginWritten[setting]; input != "" {
+		return input
+	}
+	return w.config.HubTokens.named(setting)
 }
 
 func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]string, files EnvoyLoginFiles) error {
@@ -309,10 +323,13 @@ func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]stri
 		return InputErrorf("programRecords", "programRecords is required with the entry %q of settings.%s: Dispatch has the rights that the program records give it, and a copy does not start without them", entry, envoyLoginServices)
 	}
 	servers, named := settings[envoyLoginServerNames]
+	nativeServers, nativeNamed := settings[envoyLoginNativeNames]
 	cut := first(natsgrant.KindConnectionCut)
 	switch {
 	case named && strings.TrimSpace(servers) == "":
 		return InputErrorf("settings", "settings.%s is empty: name every server of the hub, or leave the setting out for a login that ends no connection", envoyLoginServerNames)
+	case nativeNamed && strings.TrimSpace(nativeServers) == "":
+		return InputErrorf("settings", "settings.%s is empty: name every server of nativeNatsUrls, or leave the setting out for a login that ends no connection there", envoyLoginNativeNames)
 	case named && cut == "":
 		return InputErrorf("settings", "settings.%s needs an entry %s/-/*=<the login's own account> in settings.%s: the program ends connections by that entry, and a copy does not start without it", envoyLoginServerNames, natsgrant.KindConnectionCut, envoyLoginServices)
 	case !named && cut != "":
@@ -386,6 +403,17 @@ func (t EnvoyLoginHubTokens) checkSettings(settings map[string]string) error {
 	}
 	if hub := value(envoyLoginPodHub); hub != "" && slices.Contains(strings.Fields(value(envoyLoginPodAudience)), hub) {
 		return InputErrorf("settings", "settings.%s lists %s, and a copy does not start with it: a token for the program's routes could sign in to the hub too", envoyLoginPodAudience, t.named(envoyLoginPodHub))
+	}
+	if issuers := value(envoyLoginPodIssuer); issuers != "" {
+		for i, entry := range strings.Split(issuers, ",") {
+			issuer := strings.TrimSpace(entry)
+			if name, address, named := strings.Cut(issuer, "="); named && !strings.Contains(name, ":") {
+				issuer = address
+			}
+			if err := checkLoginIssuer("settings", t.named(envoyLoginPodIssuer)+" entry "+strconv.Itoa(i+1), issuer); err != nil {
+				return err
+			}
+		}
 	}
 	if issuer := value(envoyLoginAWSIssuer); issuer != "" {
 		return checkLoginIssuer("settings", t.named(envoyLoginAWSIssuer), issuer)
@@ -604,7 +632,7 @@ func checkLoginAddress(input, address string) error {
 
 func checkLoginIssuer(input, name, issuer string) error {
 	if !isLoginAddress(issuer, "https") {
-		return InputErrorf(input, "%s must be an https address without a credential, a query or a fragment (not echoed): the program takes from it the keys by which it lets AWS roles in", name)
+		return InputErrorf(input, "%s must be an https address without a credential, a query or a fragment (not echoed): the program takes from it the keys by which it checks a token", name)
 	}
 	return nil
 }
@@ -625,7 +653,10 @@ func checkLoginDatabase(address string) error {
 		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed), and it becomes a plain setting: give an address without one")
 	}
 	if natsurl.UserinfoPastHost(parsed) {
-		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: give an address without a password, and write any other @ as %%40")
+		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: give an address without a password. Any other @ can stand only in the query, as %%40")
+	}
+	if strings.Contains(address, "#") {
+		return InputErrorf("databaseUrl", "databaseUrl has a # (not echoed), and what stands behind it can be a password: give an address without a password, and write any other # as %%23")
 	}
 	return nil
 }
