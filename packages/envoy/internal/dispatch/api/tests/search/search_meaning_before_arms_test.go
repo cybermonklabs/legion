@@ -63,13 +63,16 @@ func readMainMeaningStatements(t *testing.T) mainMeaningStatements {
 	return read
 }
 
+// beforeArmsIssueWords is what the column search of issues held, which main's statements read and no migration keeps.
+const beforeArmsIssueWords = "issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))"
+
 func (m mainMeaningStatements) statement(t *testing.T, name string) string {
 	t.Helper()
 	text, ok := m.Statements[name]
 	if !ok {
 		t.Fatalf("main's statements hold no %q", name)
 	}
-	return text
+	return strings.ReplaceAll(text, "i.search @@", beforeArmsIssueWords+" @@")
 }
 
 func (m mainMeaningStatements) statementAt(t *testing.T, name string, cut asof.Cut) string {

@@ -45,16 +45,12 @@ func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 				coalesce(d.accepted_as, '-') as accepted_as,
 				coalesce(to_char(d.withdrawn_at at time zone 'UTC', 'HH24:MI'), '-') as withdrawn,
 				coalesce(d.command_outcome, '-') as outcome,
-				coalesce(to_char(d.command_outcome_at at time zone 'UTC', 'HH24:MI'), '-') as outcome_at,
-				c.search is null as unsearched
+				coalesce(to_char(d.command_outcome_at at time zone 'UTC', 'HH24:MI'), '-') as outcome_at
 			from comments c left join comment_deliveries d on d.comment_id = c.id
 			where c.id = $1`, id)
 		got := scanAll(t, rows, err)
 		if len(got) != 1 {
 			t.Fatalf("comment %s at the cut %s answers %d rows, want one", id, asof.CutAt(cut), len(got))
-		}
-		if !got[0]["unsearched"].(bool) {
-			t.Errorf("comment %s at the cut %s holds a search vector, which a post with no issue and no document never holds", id, asof.CutAt(cut))
 		}
 		row := got[0]
 		return []string{row["session"].(string), row["state"].(string), row["urgency"].(string), row["connected"].(string),

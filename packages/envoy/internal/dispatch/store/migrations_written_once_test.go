@@ -77,6 +77,11 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function issues_search":                                         "the first one also writes the column search, which a release below the rollback floor still reads, and the later one stands in the file that drops that column",
+	"trigger asks_search_items_queue on asks":                        "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger comments_search_items_queue on comments":                "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger issues_search_items_queue on issues":                    "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger messages_search_items_queue on messages":                "the first one names the column search, and PostgreSQL drops no column that a trigger names",
 	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifact_versions_search":                              "in the release that made it every save makes the words of its version, and the later one leaves them to builders, which make the same words",
 	"function document_version_words_may_wait":                       "the first one also reads every version after the two-hundredth that waits, and no row keeps what it answered",

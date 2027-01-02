@@ -4,6 +4,8 @@
 -- No .down.sql: no release at or above the rollback floor reads or writes these tables, or calls that function.
 set local lock_timeout = '1s';
 
+lock table public.embedding_window_membership_owed, public.embedding_window_membership_repair in access exclusive mode nowait;
+
 -- squawk-ignore ban-drop-table
 drop table public.embedding_window_membership_owed;
 
