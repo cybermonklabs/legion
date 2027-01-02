@@ -134,7 +134,7 @@ func (r *leftSessionClaimsLive) note(format string, args ...any) {
 func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 	root := r.create(asSession, "Invoice archive migration", map[string]any{"labels": []string{"legion"}})
 	s1, s2 := leftClaimsSession(root.Key, "s1"), leftClaimsSession(root.Key, "s2")
-	architect := r.rootInPlanning(root, s1)
+	architect := r.rootAdmitted(root, s1)
 	r.claimAs(root.Key, s1)
 	r.endSession(s1)
 	launched := r.launches(string(architect))
@@ -156,7 +156,7 @@ func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 	root := r.create(asSession, "Webhook retry budget", map[string]any{"labels": []string{"legion"}})
 	s3 := leftClaimsSession(root.Key, "s3")
-	r.rootInPlanning(root, s3)
+	r.rootAdmitted(root, s3)
 	r.claimAs(root.Key, s3)
 	r.endSession(s3)
 	r.movedToBacklog(root.Key)
@@ -175,7 +175,7 @@ func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 
 func (r *leftSessionClaimsLive) personsClaimStays() {
 	root := r.create(asSession, "Onboarding email copy", map[string]any{"labels": []string{"legion"}})
-	r.rootInPlanning(root, leftClaimsSession(root.Key, "architect"))
+	r.rootAdmitted(root, leftClaimsSession(root.Key, "architect"))
 	var claimed struct {
 		Claim *struct {
 			Actor scratchActor `json:"actor"`
@@ -246,7 +246,7 @@ func leftClaimsSession(root, name string) string {
 	return "ses-" + strings.ToLower(root) + "-" + name
 }
 
-func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string) claim.Token {
+func (r *leftSessionClaimsLive) rootAdmitted(root scratchIssue, session string) claim.Token {
 	t := r.t
 	t.Helper()
 	setDispatchStatus(t, r.baseURL, root.Key, "todo")
@@ -258,10 +258,10 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, root.Key, record.DesignStepSpec, root.PrimaryArtifactID, 1); err != nil {
 		t.Fatalf("the design-gate registration on %s: %v", root.Key, err)
 	}
-	settled(t, r.d, "start the planning of "+root.Key+" once its architect registered its design", func(s api.State) bool {
-		return s.Issues[root.Key].Phase == phase.Planning
+	settled(t, r.d, "keep "+root.Key+" admitted once its architect registered its design", func(s api.State) bool {
+		return s.Issues[root.Key].Phase == phase.Admitted
 	})
-	r.note("%s is in planning with a slot; its architect's claim %s is registered as session %s", root.Key, architect, session)
+	r.note("%s is admitted with a slot; its architect's claim %s is registered as session %s", root.Key, architect, session)
 	return architect
 }
 
