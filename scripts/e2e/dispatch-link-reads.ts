@@ -165,7 +165,10 @@ const partsAreBlocks = () => {
 
 const most = Number(options.most);
 const others = Number(options.others);
-const linked = (kind: string, which = "") => `select to_id as key from text_links where to_kind = '${kind}'${which}
+const linked = (
+  kind: string,
+  which = ""
+) => `select to_id as key from text_links where to_kind = '${kind}'${which}
   group by to_id order by count(*) desc, to_id limit ${most}`;
 const ofADocument = " and to_id !~ '^(ask|comment|lens)/'";
 const partsOfQuestions = `select to_id from text_links where to_kind in ('block', 'ask_block') and to_id ~ '^ask/'`;

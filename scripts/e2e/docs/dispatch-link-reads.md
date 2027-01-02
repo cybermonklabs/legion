@@ -26,6 +26,7 @@ bun scripts/e2e/dispatch-link-reads.ts --before before.json --after after.json \
 ```
 
 It reads for the 100 issues, documents, blocks of documents, questions and parts of questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
+It reads the parts of as many comments and questions, first those that have the most parts, and it searches for a fixed list of words.
 For each item it plans and runs both statements with `explain (analyze, buffers)`, and then counts the rows that only one of them answers.
 
 - The view `graph_ties` comes from its migration and is written into the statement, so the database needs no migration of this build but the tables `text_links` and `text_editions`.
