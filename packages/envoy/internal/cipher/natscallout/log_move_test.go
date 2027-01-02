@@ -31,7 +31,6 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 	may, decision, placed := asked(natslayout.Layout{}, natscred.ServiceUser)
 	require.True(t, placed)
 	require.Empty(t, decision.Account)
-	require.False(t, decision.Drawn)
 	for _, streams := range stores {
 		for _, stream := range streams {
 			for _, call := range []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.UPDATE." + stream, read + stream, create + stream, pull + stream + ".own", remove + stream + ".own"} {
@@ -42,6 +41,7 @@ func TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone(t *testing.T) {
 			}
 		}
 	}
+	require.False(t, decision.Drawn)
 	for _, call := range []string{pull + bus.Stream + "." + bus.DispatchCIDurable, remove + bus.Stream + "." + bus.DispatchCIDurable, "$JS.API.STREAM.UPDATE.KV_envoy_role_leases", "notifications.agent.ses_a", "$JS.API.STREAM.NAMES"} {
 		require.False(t, may(call), "%s on the servers that the log leaves", call)
 	}

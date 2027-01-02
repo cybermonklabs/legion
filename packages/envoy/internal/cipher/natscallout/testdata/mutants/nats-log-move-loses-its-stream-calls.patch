@@ -1,6 +1,6 @@
 # nats-log-move-loses-its-stream-calls: where the operator makes the streams, the login that moves the log loses each call that makes, changes or removes one.
-# package: ./infra/logmove/
-# must fail: TestTheCommandMovesTheDeclaredStores
+# package: ./internal/cipher/natscallout/
+# must fail: TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
 @@ -894,7 +894,7 @@

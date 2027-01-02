@@ -610,7 +610,7 @@ func TestAServiceAnswerIsItsScopedGrantLessStreamCalls(t *testing.T) {
 // so a program that makes its own streams keeps the calls its start sends once it presents a token
 // to a hub beside the auth service; with it on, no such answer holds a stream create, update,
 // delete or restore (for the topology service's, which does, see
-// TestTheTopologyServiceKeepsItsStreamCallsWhenStreamsAreOperatorMade). The services are decided as
+// TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade). The services are decided as
 // a broker whose BROKER_NATS_HOLD_READ is false decides them (Hold nil). The operator's answer under
 // a held row from a server with no step tag (noTagOperatorGrant), which holds ENVOY_MEASURE's create,
 // is the same with the setting off and on.
@@ -904,23 +904,34 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Owner: natsgrant.TopologyOwner(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
-// The topology service keeps natsgrant.Topology whole while streams are operator-made, since the
-// topology Job makes and updates its table's streams.
-func TestTheTopologyServiceKeepsItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
+// Two services keep their whole grant while streams are operator-made: the topology Job makes and updates its table's
+// streams, and the move of the log makes, changes and removes those that move.
+func TestAServiceThatMakesStreamsKeepsItsStreamCallsWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
-	const account = "system:serviceaccount:envoy:topology"
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSTopology, Account: inCluster(account), AllProjects: true}}
-	require.NotEmpty(t, streamWriters(natsgrant.Topology()), "the topology grant holds no stream call, so the setting could change nothing of it")
-	for _, operatorMade := range []bool{false, true} {
-		t.Run(fmt.Sprintf("operator-made=%t", operatorMade), func(t *testing.T) {
-			deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-				"topology-token": {account: account, issued: now, expiry: now.Add(50 * time.Minute)},
-			}), StreamsOperatorMade: operatorMade}
-			decision, err := Decide(t.Context(), deps, services, serviceRequest("topology-token"))
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "topology/" + account, Grant: natsgrant.Topology(), Owner: natsgrant.TopologyOwner(), Expires: now.Add(50 * time.Minute)}, decision)
-		})
+	moves, placed := natslayout.Layout{}.LogMove(natscred.ServiceUser)
+	require.True(t, placed)
+	for _, row := range []struct {
+		kind    config.NATSServiceKind
+		account string
+		grant   natsgrant.Permissions
+		owner   natsgrant.ConsumerOwner
+	}{
+		{config.NATSTopology, "system:serviceaccount:envoy:topology", natsgrant.Topology(), natsgrant.TopologyOwner()},
+		{config.NATSLogMove, "system:serviceaccount:envoy:log-move", moves, natsgrant.ConsumerOwner{}},
+	} {
+		require.NotEmpty(t, streamWriters(row.grant), "the grant of %s holds no stream call, so the setting could change nothing of it", row.kind)
+		for _, operatorMade := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/operator-made=%t", row.kind, operatorMade), func(t *testing.T) {
+				deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+					"its-token": {account: row.account, issued: now, expiry: now.Add(50 * time.Minute)},
+				}), StreamsOperatorMade: operatorMade}
+				services := []config.NATSService{{Kind: row.kind, Account: inCluster(row.account), AllProjects: true}}
+				decision, err := Decide(t.Context(), deps, services, serviceRequest("its-token"))
+				require.NoError(t, err)
+				require.Equal(t, Decision{Name: string(row.kind) + "/" + row.account, Grant: row.grant, Owner: row.owner, Expires: now.Add(50 * time.Minute)}, decision)
+			})
+		}
 	}
 }
 
