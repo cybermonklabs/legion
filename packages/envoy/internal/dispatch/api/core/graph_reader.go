@@ -35,11 +35,15 @@ func (s *Server) ActingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
-	caller, _, ok := AdmittedCallerOf(r)
+	return s.CallerViewerIn(r.Context())
+}
+
+func (s *Server) CallerViewerIn(ctx context.Context) (model.Viewer, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return model.Viewer{}, ErrNoAdmittedCaller
 	}
-	return s.ViewerAt(r.Context(), caller)
+	return s.ViewerAt(ctx, caller)
 }
 
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {

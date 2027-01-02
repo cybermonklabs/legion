@@ -244,11 +244,6 @@ func (s *Server) answerNewAgentToken(w http.ResponseWriter, r *http.Request, act
 	routing.WriteJSON(w, http.StatusCreated, made)
 }
 
-// createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
-// it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
-// its body. An expires_at that is not after the database's now, or that is more than 366 days
-// after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
-// (agentTokenInsertNamingExpiry).
 func (s *Server) createAgentTokenFrom(ctx context.Context, actor model.Actor, input createAgentTokenInput) (CreateAgentTokenResponse, error) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
@@ -425,16 +420,6 @@ func (s *Server) updateAgentTokenScopesFrom(ctx context.Context, id string, acto
 // tokenWords is the set the personal token APIs accept, including the read-only marker.
 var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
 
-// tokenScopes is the set a mint or an edit gives a token: the one the body names, or, where it
-// names none, the caller's default mintable set (callerScopes). It writes its own
-// refusal and answers false for a set the token may not hold (400 TOKEN_SCOPES_INPUT) and for one
-// the caller does not hold itself (403 OAUTH_SCOPE_REQUIRED): a credential gives a token only what
-// it holds, or a token narrowed to one scope would mint itself a wide one. So a credential without
-// p0 that names p0 is refused, also where the token it changes holds p0 already, since a change
-// sends the token's whole set. read is the one word the caller need not hold, since it gives the
-// token nothing: it narrows the token to reading. A read-only token holds read alone or beside
-// person, never beside approve, p0, settings or issue-create, since those scopes permit writes.
-// A scope named twice is stored once.
 func tokenScopes(actor model.Actor, requested *[]string) ([]string, error) {
 	if requested == nil {
 		return callerScopes(actor), nil
@@ -504,11 +489,7 @@ func callerScopes(actor model.Actor) []string {
 const maxTokenProjects = 16
 
 func (s *Server) tokenProjects(ctx context.Context, requested []string, readOnly bool) ([]string, error) {
-	caller, _, ok := core.AdmittedCallerIn(ctx)
-	if !ok {
-		return nil, core.ErrNoAdmittedCaller
-	}
-	viewer, err := s.ViewerAt(ctx, caller)
+	viewer, err := s.CallerViewerIn(ctx)
 	if err != nil {
 		return nil, err
 	}
