@@ -68,7 +68,7 @@ func (rig *fullRig) session(t *testing.T, id string) *roleservicetest.Session {
 	return roleservicetest.NewSession(t, roleservicetest.At(rig.url), id, "process-of-"+id, "TT")
 }
 
-func (rig *fullRig) readNotices(t *testing.T) {
+func (rig *servedRig) readNotices(t *testing.T) {
 	t.Helper()
 	rig.outbox.passKeptExpiries(t.Context(), unfenced{})
 }
@@ -166,7 +166,6 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 		rig.pass(t)
 		rig.service.Pass(t, heldFor-between)
 		rig.readNotices(t)
-		rig.keepAgain(t)
 		rig.pass(t)
 
 		holder := rig.session(t, "ses_claims_late")
@@ -191,15 +190,14 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 	t.Run("a notice without a last word", func(t *testing.T) {
 		t.Parallel()
 		rig := newContractRig(t)
-		event := rig.event(t)
+		event, first := rig.event(t), rig.now()
 		rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
 		rig.pass(t)
-		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
-		rig.keepAgain(t)
-		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 2 {
-			t.Errorf("the event was sent %d times, want it kept once more", len(asked))
+		expireCopy(t, rig.roleRig, rig.outbox, unfenced{}, rig.route, event.ID)
+		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 1 {
+			t.Errorf("the event was sent %d times, want once", len(asked))
 		}
-		rig.requireNothingTold(t)
+		rig.requireEventTold(t, event, first, notDelivered, keptForItsHour, tellHolder)
 	})
 
 	t.Run("the notice of a first copy comes after a holder had a later one", func(t *testing.T) {
@@ -214,7 +212,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 				return answer
 			})
 		})
-		event := rig.event(t)
+		event, tried := rig.event(t), rig.now()
 		rig.told.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: "ses_later_holder"}, rolesend.Answer{Outcome: rolesend.Stored})
 		loses.Store(true)
 		rig.pass(t)
@@ -225,11 +223,11 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 			t.Fatal("the event is still owed after its second try reached the holder")
 		}
 		expire(t, rig.client, rig.route, first)
-		rig.keepAgain(t)
+		rig.readNotices(t)
 		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 2 {
 			t.Errorf("the event was sent %d times, want no send after the one that reached the holder", len(asked))
 		}
-		rig.requireNothingTold(t)
+		rig.requireEventTold(t, event, tried, mayBeThere, lookFirst)
 	})
 
 	t.Run("a refusal is repeated for its id", func(t *testing.T) {

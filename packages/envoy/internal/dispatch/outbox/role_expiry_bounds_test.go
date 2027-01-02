@@ -14,36 +14,35 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
-func TestTheExpiryThatRecordsAnEventUndeliveredSettlesItsEarlierOwedKeeps(t *testing.T) {
+func TestAnEventEndsOnceForAllItsCopies(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
-	const role = "expiry-bound-two-copies"
+	const role = "expiry-bound-three-copies"
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	event := expiredOnce(t, rig, outbox, role)
-	outbox.passKeptExpiries(ctx, unfenced{})
-	lane := keptLane(t, rig.client, role)
-	if len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the copy kept again", role, len(lane))
-	}
-	taken := envelopeOf(t, lane[1])
+	owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
+	taken := envelopeOf(t, keptLane(t, rig.client, role)[0])
 	taken.DedupeKey = "agent.takeover.fedcba9876543210fedcba9876543210"
 	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), taken, "takeover-copy"); err != nil {
 		t.Fatalf("store the takeover's copy: %v", err)
 	}
-	lane = keptLane(t, rig.client, role)
+	lane := keptLane(t, rig.client, role)
 	expire(t, rig.client, role, lane[1])
-	expire(t, rig.client, role, lane[2])
 
 	outbox.passKeptExpiries(ctx, unfenced{})
 	outbox.passKeptExpiries(ctx, unfenced{})
 
-	if after := keptLane(t, rig.client, role); len(after) != 3 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the 3 it held when the event ended undelivered", role, len(after))
+	if after := keptLane(t, rig.client, role); len(after) != 2 {
+		t.Errorf("role %s's kept lane holds %d copies, want the 2 it held before", role, len(after))
 	}
-	for _, row := range expiryRows(t, rig.database, event.ID, role) {
+	rows := expiryRows(t, rig.database, event.ID, role)
+	for _, row := range rows {
 		if !row.settled {
-			t.Fatalf("the expiry of attempt %d is still owed a keep after the event ended undelivered: %+v", row.attempt, row)
+			t.Errorf("the copy that an older build meant to keep again is still owed after the event ended: %+v", row)
 		}
+	}
+	if len(rows) != 2 {
+		t.Errorf("the outbox recorded %+v, want the older build's copy and the notice that ended the event", rows)
 	}
 	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 1 {
 		t.Fatalf("T-1 holds the undelivered comments %+v, want one", comments)
@@ -67,30 +66,16 @@ func TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries(t *testing.T) {
 	if cursor := expiryCursor(t, rig.database); cursor != 0 {
 		t.Fatalf("the expiry cursor is %d after the other process's pass, want 0", cursor)
 	}
-	if lane := keptLane(t, rig.client, role); len(lane) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies after the other process's pass, want 1", role, len(lane))
-	}
-
-	holder.passKeptExpiries(ctx, unfenced{})
-	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies after the holder's pass, want the copy kept again", role, len(lane))
-	}
-	expire(t, rig.client, role, keptLane(t, rig.client, role)[1])
-	holder.passKeptExpiries(ctx, unfenced{})
-	expire(t, rig.client, role, keptLane(t, rig.client, role)[2])
-
-	other.passKeptExpiries(ctx, unfenced{})
 	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
 		t.Fatalf("the process the hold does not name wrote %+v, want no comment", comments)
 	}
+
 	holder.passKeptExpiries(ctx, unfenced{})
 	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 1 {
 		t.Fatalf("T-1 holds the undelivered comments %+v after the holder's pass, want one", comments)
 	}
 }
 
-// incompressibleRole is a role's name of length bytes that Postgres stores no shorter, so an index
-// entry that holds it takes them all.
 func incompressibleRole(t *testing.T, length int) string {
 	t.Helper()
 	raw := make([]byte, (length+1)/2)
@@ -100,10 +85,6 @@ func incompressibleRole(t *testing.T, length int) string {
 	return hex.EncodeToString(raw)[:length]
 }
 
-// A notice's rows key its role's name, and a name too long for one of those keys would fail the
-// transaction that moves the notices' cursor, which stops every role's notices behind it. A name of
-// maxNoticedRoleBytes has each of its keeps handled, the last with its comment; a longer one is
-// passed over; and either way the next role's notice is handled.
 func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -123,9 +104,9 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			outbox.scan(ctx, unfenced{})
 			if tc.handled {
-				expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps)
+				expireCopy(t, rig, outbox, unfenced{}, role, event.ID)
 				if comments := undeliveredComments(t, rig.database); len(comments) != 1 {
-					t.Errorf("the role's last expiry wrote %d comments, want one", len(comments))
+					t.Errorf("the role's expiry wrote %d comments, want one", len(comments))
 				}
 			} else {
 				expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
@@ -134,7 +115,7 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 					t.Errorf("the notice recorded the expiries %+v, want it passed over", rows)
 				}
 				if lane := keptLane(t, rig.client, role); len(lane) != 1 {
-					t.Errorf("the role's lane holds %d copies, want the one that expired and none kept again", len(lane))
+					t.Errorf("the role's lane holds %d copies, want the one that expired", len(lane))
 				}
 			}
 			requireNextNoticeHandled(t, rig, outbox)
@@ -164,8 +145,6 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 	}
 }
 
-// requireNextNoticeHandled keeps a mention for a role of an ordinary name, expires its copy and
-// holds the next pass to settling it.
 func requireNextNoticeHandled(t *testing.T, rig *roleRig, outbox *Outbox) {
 	t.Helper()
 	const role = "the-next-role"

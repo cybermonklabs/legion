@@ -443,10 +443,6 @@ func TestATimedPostsExpirySettlesItsDeliveryFromATakeoversCopy(t *testing.T) {
 			if stored := bytes.Contains(again.HeaderBlock, []byte(envoybustest.KeptKeepKeyHeader)); stored == row.keyed {
 				t.Fatalf("the takeover's copy is stored with the keep key's header: %t, want %t", stored, !row.keyed)
 			}
-			held, err := laneCopyAt(testwait.Context(t), rig.client, role, again.Sequence, envoybustest.KeptCopyDispatchDelivery, taken.SourceEventID, firstKey)
-			if err != nil || held.state != laneCopyOfEvent {
-				t.Fatalf("the read of the takeover's copy answered state %d, %v; want the post's copy (%d)", held.state, err, laneCopyOfEvent)
-			}
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
@@ -666,24 +662,10 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 			}
 			return ack.Sequence
 		}},
-		{"its lane holds another post's copy at the sequence it names", "kept-delivery-other-copy", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
-			other := keepDelivery(t, rig, role, seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role))
-			notice := expiryNoticeOf(t, role, kept)
-			notice.Sequence = other.Sequence
-			if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
-				t.Fatalf("store the notice naming the other post's copy: %v", err)
-			}
-			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
-		}},
 		{"its key is the outbox's while its source event id names a post", "kept-delivery-crossed", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
 			item := envelopeOf(t, kept)
 			item.DedupeKey = "dispatch-" + uuid.NewString()
 			expire(t, rig.client, role, keepCopy(t, rig, role, item))
-			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
-		}},
-		{"another role's keep-time lane holds the post's copy at the sequence it names", "kept-delivery-other-lane", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
-			copied := envelopeOf(t, kept)
-			expire(t, rig.client, role, keepCopyFor(t, rig, "kept-delivery-elsewhere", copied, envoybustest.KeepFor(2*time.Hour, copied.DedupeKey)))
 			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
 	} {
@@ -903,11 +885,11 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 				}
 				var forged envoybustest.KeptCopyExpiry
 				var forgedEnds []keptDeliveryExpiryRow
+				if kind.post == listenerwire.DispatchPostComment {
+					forgedEnds = []keptDeliveryExpiryRow{{envelope: carried.envelope, role: forger, kind: kind.post, post: post.ID}}
+				}
 				if tc.carriesEnvelope {
 					forged = expiryNoticeOf(t, forger, keepCopy(t, rig, forger, envelopeOf(t, homeCopy)))
-					if kind.post == listenerwire.DispatchPostComment {
-						forgedEnds = []keptDeliveryExpiryRow{{envelope: carried.envelope, role: forger, kind: kind.post, post: post.ID}}
-					}
 				} else {
 					forged = expiryNoticeOf(t, forger, forgerCopy)
 					forged.EventID = carried.envelope

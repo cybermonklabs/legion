@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -64,11 +63,10 @@ func expiryWindow(t *testing.T, rig *roleRig, deps Deps, role string, event int6
 	}
 }
 
-func cannotKeepWindow(t *testing.T, rig *roleRig, role string, event int64) endWindow {
+func leftCopyWindow(t *testing.T, rig *roleRig, role string, event int64) endWindow {
 	t.Helper()
 	owedExpiry(t, rig.database, event, role, 1, 999991, nil)
-	refusing := failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}
-	return expiryWindow(t, rig, rig.withIssueMessages(t, rig.publisherOn(refusing)), role, event)
+	return expiryWindow(t, rig, rig.withIssueMessages(t, rig.deps()), role, event)
 }
 
 func TestEachUndeliveredEndWaitsForTheOwnerOfItsCommentHoldingNoTransactionID(t *testing.T) {
@@ -83,31 +81,31 @@ func TestEachUndeliveredEndWaitsForTheOwnerOfItsCommentHoldingNoTransactionID(t 
 		name  string
 		ready func(t *testing.T) endWindow
 	}{
-		{"the notice of the last keep", func(t *testing.T) endWindow {
-			const role = "end-waits-last-notice"
+		{"the notice of a copy", func(t *testing.T) endWindow {
+			const role = "end-waits-notice"
 			rig := silentRig(t, role)
 			deps := rig.withIssueMessages(t, rig.deps())
-			window := expiryWindow(t, rig, deps, role, keptToTheLastNotice(t, rig, holding(t, deps), role).ID)
+			window := expiryWindow(t, rig, deps, role, keptToItsNotice(t, rig, holding(t, deps), role).ID)
 			window.issue = "T-1"
 			return window
 		}},
-		{"a copy that cannot be kept again", func(t *testing.T) endWindow {
-			const role = "end-waits-cannot-keep"
+		{"a copy that an older build left", func(t *testing.T) endWindow {
+			const role = "end-waits-left"
 			rig := silentRig(t, role)
-			window := cannotKeepWindow(t, rig, role, rig.routedEvent(t, "T-1", role, alice).ID)
+			window := leftCopyWindow(t, rig, role, rig.routedEvent(t, "T-1", role, alice).ID)
 			window.issue = "T-1"
 			return window
 		}},
-		{"a copy of a project document's event that cannot be kept again", func(t *testing.T) endWindow {
+		{"a copy of a project document's event that an older build left", func(t *testing.T) endWindow {
 			const role = "end-waits-document"
 			rig := silentRig(t, role)
 			event, _, document := projectDocumentAnswer(t, rig, role)
-			window := cannotKeepWindow(t, rig, role, event)
+			window := leftCopyWindow(t, rig, role, event)
 			window.document = document
 			return window
 		}},
 		{"a copy that the role service refused", func(t *testing.T) endWindow {
-			rig := newServedRig(t, true, func(deps *Deps) { deps.Store = endsStore(t, deps.Store) })
+			rig := newServedRig(t, func(deps *Deps) { deps.Store = endsStore(t, deps.Store) })
 			event := rig.event(t)
 			rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 			return endWindow{

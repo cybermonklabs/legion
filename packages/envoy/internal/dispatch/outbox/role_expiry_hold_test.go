@@ -105,11 +105,8 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		outbox.scan(ctx, unfenced{})
-		expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-1)
 		before := expiryCursor(t, rig.database)
-		if last := expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID)); last.Attempt != maxRoleKeeps {
-			t.Fatalf("event %d's newest copy names attempt %d before the last expiry, want %d", event.ID, last.Attempt, maxRoleKeeps)
-		}
+		expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
 
 		armed.Store(true)
 		outbox.passKeptExpiries(ctx, unfenced{})
@@ -117,8 +114,8 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		if armed.Load() {
 			t.Fatal("the pass never reached a holder transaction's first read")
 		}
-		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != maxRoleKeeps-1 {
-			t.Fatalf("the outbox recorded %+v after the takeover, want the %d expiries before it", rows, maxRoleKeeps-1)
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
+			t.Fatalf("the outbox recorded %+v after the takeover, want nothing", rows)
 		}
 		if after := expiryCursor(t, rig.database); after != before {
 			t.Fatalf("the expiry cursor moved from %d to %d after the takeover, want it where it was", before, after)
@@ -128,46 +125,34 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		}
 	})
 
-	for _, row := range []struct{ name, role, lastTry string }{
-		{"a record of a copy that cannot be kept again", "expiry-takeover-cannot-keep", ""},
-		{"a record of a copy past its limit", "expiry-takeover-past-limit", "listener_unavailable"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := context.Background()
-			logs := &storetest.LockedLog{}
-			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-			rig := newRoleRig(t)
-			rig.silent(t, contracts.RoleTopicPrefix+row.role)
-			event := rig.routedEvent(t, "T-1", row.role, model.Actor{Kind: "user", ID: "alice"})
-			deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: row.role, err: envoybustest.ErrRefused}))
-			armed := armTakeover(t, rig.database, &deps)
-			outbox := holding(t, deps)
-			owedExpiry(t, rig.database, event.ID, row.role, 1, 999991, nil)
-			if row.lastTry != "" {
-				if _, err := rig.database.Pool.Exec(ctx, `
-					update outbox_role_copy_expiries set first_tried_at = now() - interval '73 hours', last_try_reason = $2 where event_id = $1
-				`, event.ID, row.lastTry); err != nil {
-					t.Fatalf("put the copy past its limit: %v", err)
-				}
-			}
+	t.Run("a record of a copy that an older build left", func(t *testing.T) {
+		const role = "expiry-takeover-left"
+		logs := &storetest.LockedLog{}
+		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+		rig := newRoleRig(t)
+		rig.silent(t, contracts.RoleTopicPrefix+role)
+		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+		deps := rig.withIssueMessages(t, rig.deps())
+		armed := armTakeover(t, rig.database, &deps)
+		outbox := holding(t, deps)
+		owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
 
-			armed.Store(true)
-			outbox.passKeptExpiries(ctx, unfenced{})
+		armed.Store(true)
+		outbox.passKeptExpiries(t.Context(), unfenced{})
 
-			if armed.Load() {
-				t.Fatal("the pass never reached a holder transaction's first read")
-			}
-			if rows := expiryRows(t, rig.database, event.ID, row.role); len(rows) != 1 || rows[0].settled {
-				t.Fatalf("event %d's expiries are %+v after the takeover, want its one row unsettled", event.ID, rows)
-			}
-			if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
-				t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
-			}
-			if line := logs.Lines("a copy that cannot be kept again is left to the hold's next pass"); line == "" || !strings.Contains(line, row.lastTry) {
-				t.Errorf("the log says %q, want the copy that is left, with the reason of its last try %q", line, row.lastTry)
-			}
-		})
-	}
+		if armed.Load() {
+			t.Fatal("the pass never reached a holder transaction's first read")
+		}
+		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].settled {
+			t.Fatalf("event %d's expiries are %+v after the takeover, want its one row unsettled", event.ID, rows)
+		}
+		if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+			t.Fatalf("event %d has %d undelivered comments after the takeover, want none", event.ID, comments)
+		}
+		if line := logs.Lines("the copies left for a role are left to the hold's next pass"); line == "" {
+			t.Error("the log says nothing of the copy that waits for the next pass")
+		}
+	})
 }
 
 //nolint:paralleltest // this row observes the record and renewal backends' locks.
@@ -203,10 +188,7 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	outbox.scan(ctx, hold)
-	expireUpTo(t, rig, outbox, hold, role, event.ID, maxRoleKeeps-1)
-	if last := expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID)); last.Attempt != maxRoleKeeps {
-		t.Fatalf("event %d's newest copy names attempt %d before the last expiry, want %d", event.ID, last.Attempt, maxRoleKeeps)
-	}
+	expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
 	finalLock.Store(false)
 
 	blocker, err := rig.database.Pool.Begin(ctx)

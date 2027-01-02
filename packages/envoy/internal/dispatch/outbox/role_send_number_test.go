@@ -104,12 +104,6 @@ func (rig *servedRig) losing(t *testing.T, writes string, do func()) {
 	rig.exec(t, `drop function lost_record() cascade`)
 }
 
-func (rig *servedRig) keepAgain(t *testing.T) {
-	t.Helper()
-	rig.exec(t, `update outbox_role_copy_expiries set next_attempt_at = now() where settled_at is null and next_attempt_at is not null`)
-	rig.outbox.passKeptExpiries(t.Context(), unfenced{})
-}
-
 func (rig *servedRig) retry(t *testing.T, post sentPost) {
 	t.Helper()
 	body := map[string]any{"delivery": "steer"}
@@ -160,24 +154,24 @@ func TestANewIdFollowsARefusalAlone(t *testing.T) {
 		}
 	})
 
-	t.Run("ten claims within a minute", func(t *testing.T) {
+	t.Run("ten passes within a minute", func(t *testing.T) {
 		t.Parallel()
 		rig, feed := newFeed(t)
 		rig.told.tell(stopped)
 		rig.pass(t)
-		claims := func() {
+		passes := func() {
 			for range 10 {
-				rig.outbox.makeControllerFeedsDue(t.Context(), []string{"TT"})
+				rig.exec(t, `update event_delivery_state set next_attempt_at = now() where id = $1 and published_at is null`, feed.ID)
 				rig.outbox.scan(t.Context(), unfenced{})
 			}
 		}
-		claims()
+		passes()
 		requireNumbers(t, "the feed event", rig.told.requests(), 1, 2)
 		if _, due := nextAttempt(t, rig.database, feed.ID); due == nil || time.Until(*due) < 30*time.Second || time.Until(*due) > time.Minute {
 			t.Errorf("the feed event is due at %v, want the end of the minute", due)
 		}
 		rig.age(t, time.Minute)
-		claims()
+		passes()
 		requireNumbers(t, "the feed event a minute later", rig.told.requests(), 1, 2, 3)
 	})
 
@@ -204,75 +198,21 @@ func TestANewIdFollowsARefusalAlone(t *testing.T) {
 		rig := newContractRig(t)
 		event := rig.event(t)
 		asked := func() []rolesend.Request { return rig.asked(fmt.Sprint(event.ID)) }
-		rig.told.tell(rolesend.Answer{Outcome: rolesend.Delivered, Holder: "ses_later_holder"}, tooLarge, noAnswer, stored)
+		rig.told.tell(stored, tooLarge, noAnswer)
 		rig.pass(t)
 		rig.pass(t)
 		requireNumbers(t, "the event", asked(), 1, 2, 2)
 		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
-		rig.keepAgain(t)
-		requireNumbers(t, "the event with its keep-again", asked(), 1, 2, 2, 3)
+		rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+		requireNumbers(t, "the event after its notice", asked(), 1, 2, 2)
 		for index, request := range asked() {
 			if leftOut := payloadLeftOut(t, request); leftOut != (index > 0) {
 				t.Errorf("send %d of the event leaves its payload out: %t", index+1, leftOut)
 			}
 		}
-		if rows := expiryRows(t, rig.database, event.ID, rig.route); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryForwarded {
-			t.Errorf("the event's expiries are %+v, want one that went to the holder", rows)
+		if rows := expiryRows(t, rig.database, event.ID, rig.route); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
+			t.Errorf("the event's expiries are %+v, want one that ended it undelivered", rows)
 		}
-	})
-
-	t.Run("a keep-again whose record is lost", func(t *testing.T) {
-		t.Parallel()
-		rig := newContractRig(t)
-		event := rig.event(t)
-		asked := func() []rolesend.Request { return rig.asked(fmt.Sprint(event.ID)) }
-		rig.told.tell(stored, tooLarge)
-		rig.pass(t)
-		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
-		rig.losing(t, "update of outcome on outbox_role_copy_expiries", func() { rig.keepAgain(t) })
-		requireNumbers(t, "the event", asked(), 1, 2, 3)
-		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
-		rig.keepAgain(t)
-		rig.keepAgain(t)
-		again := asked()[3:]
-		if len(again) == 0 {
-			t.Fatal("the event was not kept again after its copy's notice")
-		}
-		requireNumbers(t, "the keep after the notice", again, slices.Repeat([]int{4}, len(again))...)
-		if copies := keptLane(t, rig.client, rig.route); len(copies) != 3 {
-			t.Errorf("the role's kept lane holds %d copies, want those of the numbers 2, 3 and 4", len(copies))
-		}
-	})
-
-	t.Run("a keep-again that is too large", func(t *testing.T) {
-		t.Parallel()
-		rig := newContractRig(t)
-		event := rig.event(t)
-		asked := func() []rolesend.Request { return rig.asked(fmt.Sprint(event.ID)) }
-		rig.told.tell(stored, stored, tooLarge)
-		rig.pass(t)
-		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
-		rig.keepAgain(t)
-		rig.keepAgain(t)
-		requireNumbers(t, "the event within the minute", asked(), 1, 2)
-		rig.age(t, time.Minute)
-		rig.keepAgain(t)
-		requireNumbers(t, "the event", asked(), 1, 2, 3)
-		if last := asked()[2]; !payloadLeftOut(t, last) {
-			t.Error("the keep after the refusal carries the payload that is too large")
-		}
-	})
-
-	t.Run("a keep-again that Dispatch had no right to send", func(t *testing.T) {
-		t.Parallel()
-		rig := newContractRig(t)
-		event := rig.event(t)
-		rig.told.tell(stored, stored, rolesend.Answer{Outcome: rolesend.Refused, Reason: native.RoleSendRefusalForbiddenCaller})
-		rig.pass(t)
-		expire(t, rig.client, rig.route, newestCopyOf(t, rig.roleRig, rig.route, event.ID))
-		rig.keepAgain(t)
-		rig.keepAgain(t)
-		requireNumbers(t, "the event", rig.asked(fmt.Sprint(event.ID)), 1, 2, 2)
 	})
 
 	t.Run("nothing goes out by itself after ended", func(t *testing.T) {

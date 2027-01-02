@@ -46,8 +46,7 @@ PUBLISH_ORDER_RUNS = [
 # keep
 PUBLISH_ORDER_DELIVERY_RUNS = [
     ("publish_order_delivery_owners_replay", "0x717b", 1, 20),
-    ("publish_order_delivery_forward_replay", "0x717b", 1, 20),
-    ("publish_order_delivery_kept_handover_replay", "0x717b", 1, 20),
+    ("publish_order_delivery_role_replay", "0x717b", 1, 20),
     ("publish_order_delivery_refusal_replay", "0x717b", 1, 20),
     ("publish_order_delivery_http_replay", "0x717b", 1, 20),
     ("publish_order_delivery_record_replay", "0x717b", 1, 20),
@@ -521,7 +520,6 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
-        "//packages/envoy/cmd/listener:dispatch_kept_copies",  # keep
         "//packages/envoy/cmd/listener:testdata/dispatch-outbox-frames.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         # step_recorded_test.go captures these under -update and holds them otherwise.

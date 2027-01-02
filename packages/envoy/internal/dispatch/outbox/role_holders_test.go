@@ -69,7 +69,7 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 	t.Parallel()
 	leases := &toldLeases{}
 	var deps Deps
-	rig := newServedRig(t, true, func(changed *Deps) {
+	rig := newServedRig(t, func(changed *Deps) {
 		changed.RoleClaims = leaseReader(t, leases)
 		deps = *changed
 	})

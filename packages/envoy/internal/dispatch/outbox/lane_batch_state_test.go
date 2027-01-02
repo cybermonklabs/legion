@@ -248,12 +248,6 @@ func (s *laneStateSender) request(t *testing.T, index int) *laneStateAnswer {
 	return s.requests[index]
 }
 
-func (s *laneStateSender) requestTaken(index int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return index < len(s.requests) && s.requests[index].given && len(s.requests[index].answer) == 0
-}
-
 func laneStateTopic(owner string) string {
 	return contracts.DispatchIssueSubject("TT", owner, "message.created")
 }

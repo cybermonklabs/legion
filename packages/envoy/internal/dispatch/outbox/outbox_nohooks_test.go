@@ -3,8 +3,6 @@
 package outbox
 
 import (
-	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -69,6 +67,4 @@ func setSendEndsTime(t testing.TB, _ *Deps, _ time.Duration) {
 	t.Fatal(needsHooks)
 }
 
-func ExpiryNoticeRefusal(context.Context, KeptLaneReader, envoybustest.StoredMessage) (string, error) {
-	return "", errors.New(needsHooks)
-}
+func ExpiryNoticeRefusal(envoybustest.StoredMessage) string { return needsHooks }

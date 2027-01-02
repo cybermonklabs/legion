@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -77,34 +75,6 @@ func (l keptLanes) endedOnOtherRoles(t *testing.T, name string, roles int) {
 	}
 }
 
-type movingHolder struct {
-	heldRoles
-	session string
-}
-
-func (h *movingHolder) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: h.session}, nil
-}
-
-type sentForwards struct {
-	envoybustest.Sender
-	sent []string
-}
-
-func (s *sentForwards) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	s.sent = append(s.sent, subject+" "+item.EventID)
-	return failedAnswer(nil)
-}
-
-type heldForwards struct {
-	envoybustest.Sender
-	answers map[string]chan error
-}
-
-func (s heldForwards) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	return s.answers[item.EventID]
-}
-
 type slicedWalk struct {
 	KeptLaneReader
 	reads   *envoybustest.UnreadableReads
@@ -145,82 +115,6 @@ func (endlessWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, sear
 	<-ctx.Done()
 	searched.Through++
 	return envoybustest.StoredMessage{}, searched, ctx.Err()
-}
-
-type stuckWalk struct {
-	endlessWalk
-	stuck int
-	from  []uint64
-}
-
-func (w *stuckWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	w.from = append(w.from, searched.Through)
-	stored, crossed, err := w.endlessWalk.NextKeptMessage(ctx, subject, after, searched)
-	if len(w.from) == w.stuck {
-		crossed = searched
-	}
-	return stored, crossed, err
-}
-
-type farWalk struct {
-	endlessWalk
-	copied envoybustest.StoredMessage
-	left   time.Duration
-	from   []uint64
-}
-
-func (w *farWalk) NextKeptMessage(ctx context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	w.from = append(w.from, searched.Through)
-	began := time.Now()
-	select {
-	case <-time.After(w.left):
-		return w.copied, searched, nil
-	case <-ctx.Done():
-		w.left -= time.Since(began)
-		searched.Through++
-		return envoybustest.StoredMessage{}, searched, ctx.Err()
-	}
-}
-
-type stalledClaims struct{ heldRoles }
-
-func (stalledClaims) RoleClaim(ctx context.Context, _ string) (roleresolution.RoleClaim, error) {
-	<-ctx.Done()
-	return roleresolution.RoleClaim{}, ctx.Err()
-}
-
-type stalledCopies struct{ KeptLaneReader }
-
-func (stalledCopies) StoredMessageAt(ctx context.Context, _ string, _ uint64) (envoybustest.StoredMessage, error) {
-	<-ctx.Done()
-	return envoybustest.StoredMessage{}, ctx.Err()
-}
-
-type slowWalk struct {
-	endlessWalk
-	take  func()
-	walks int
-}
-
-func (w *slowWalk) NextKeptMessage(_ context.Context, _ string, _ uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	w.walks++
-	w.take()
-	return envoybustest.StoredMessage{}, searched, natsgo.ErrMsgNotFound
-}
-
-type leadingCopies struct {
-	KeptLaneReader
-	next []envoybustest.StoredMessage
-}
-
-func (*leadingCopies) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
-	return envoybustest.StoredKeptRoleCursor{}, nil
-}
-
-func (l *leadingCopies) NextKeptMessage(context.Context, string, uint64, envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
-	stored := l.next[0]
-	l.next = l.next[1:]
-	return stored, envoybustest.KeptSearch{}, nil
 }
 
 func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {

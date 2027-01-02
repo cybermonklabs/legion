@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,12 +17,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func withMessageIDKey(t *testing.T) envoybustest.ConnectOption {
@@ -146,194 +141,6 @@ func undeliveredRecords(t *testing.T, database *store.Store, key string) []undel
 	return slices.DeleteFunc(undeliveredComments(t, database), func(comment undeliveredComment) bool { return comment.issue != key })
 }
 
-func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		keyed bool
-	}{
-		{"neither Dispatch nor the listener holds the message id key", false},
-		{"Dispatch holds the message id key and the listener does not", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			rig := newRoleRig(t)
-			dispatch := *rig
-			if row.keyed {
-				dispatch.client = keyedClient(t, rig.url)
-			}
-			const role, holder = "expiry-kept-again", "ses_expiry_claims_in_time"
-			rig.silent(t, contracts.RoleTopicPrefix+role)
-			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			key := fmt.Sprintf("dispatch-%d", event.ID)
-			requireStoredUnder := func(stored envoybustest.StoredMessage, clearID string) {
-				t.Helper()
-				if (stored.MsgID == clearID) == row.keyed || row.keyed && strings.Contains(stored.MsgID, key) {
-					t.Fatalf("the copy at %d is stored under %q, want the clear id %q: %t", stored.Sequence, stored.MsgID, clearID, !row.keyed)
-				}
-			}
-			outbox := holding(t, dispatch.withIssueMessages(t, dispatch.deps()))
-			outbox.scan(ctx, unfenced{})
-			lane := keptLane(t, rig.client, role)
-			if len(lane) != 1 {
-				t.Fatalf("role %s's kept lane holds %d copies (first id %q), want the scan's one", role, len(lane), msgIDOf(lane))
-			}
-			requireStoredUnder(lane[0], envoybustest.KeptMsgID(key, role))
-
-			expire(t, rig.client, role, lane[0])
-			outbox.passKeptExpiries(ctx, unfenced{})
-
-			lane = keptLane(t, rig.client, role)
-			if len(lane) != 2 {
-				t.Fatalf("role %s's kept lane holds %d copies after the first copy's hour ended, want the copy kept again", role, len(lane))
-			}
-			requireStoredUnder(lane[1], envoybustest.KeptAttemptMsgID(key, role, 2))
-			again := envelopeOf(t, lane[1])
-			if again.DedupeKey != key || again.EventID != key {
-				t.Fatalf("the copy kept again is event %q under key %q, want event %s under its own key", again.EventID, again.DedupeKey, key)
-			}
-			if attempt := expiryNoticeOf(t, role, lane[1]).Attempt; attempt != 2 {
-				t.Fatalf("a listener without the key reads attempt %d from the copy kept again, want 2", attempt)
-			}
-			if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].attempt != 1 ||
-				rows[0].sequence != lane[0].Sequence || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != "kept" {
-				t.Fatalf("the outbox recorded %+v, want attempt 1's expiry settled with the copy kept again", rows)
-			}
-
-			recv := rig.receiver(t, holder)
-			rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-			expire(t, rig.client, role, lane[1])
-			outbox.passKeptExpiries(ctx, unfenced{})
-
-			forward := handedNow(t, recv, "the second copy's expiry with the role claimed")
-			if forward.EventID != key || forward.DedupeKey != contracts.RoleForwardDedupeKey(again, holder) {
-				t.Fatalf("the holder took event %q under key %q, want event %s under %q", forward.EventID, forward.DedupeKey, key, contracts.RoleForwardDedupeKey(again, holder))
-			}
-			if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-				t.Fatalf("role %s's kept lane holds %d copies, want no third keep once a session holds the role", role, len(lane))
-			}
-			rows := expiryRows(t, rig.database, event.ID, role)
-			if len(rows) != 2 || rows[1].attempt != 2 || !rows[1].settled || rows[1].outcome == nil || *rows[1].outcome != "forwarded" {
-				t.Fatalf("the outbox recorded %+v, want attempt 2's expiry settled with the copy forwarded", rows)
-			}
-			if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
-				t.Fatalf("T-1 holds the undelivered comments %+v, want none: the holder took the copy", comments)
-			}
-		})
-	}
-}
-
-func msgIDOf(lane []envoybustest.StoredMessage) string {
-	if len(lane) == 0 {
-		return ""
-	}
-	return lane[0].MsgID
-}
-
-func TestTheSameExpiryNoticeTwiceReopensTheRowOnce(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-noticed-twice"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.deps())
-	outbox.scan(ctx, unfenced{})
-	lane := keptLane(t, rig.client, role)
-	if len(lane) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
-	}
-	notice := expire(t, rig.client, role, lane[0])
-	data, err := json.Marshal(notice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(role), data, natsgo.MsgId("another-listener's-store")); err != nil {
-		t.Fatalf("store the same notice under a second message id: %v", err)
-	}
-	if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); notices != 2 {
-		t.Fatalf("the stream holds %d notices of the copy, want the two the test stored", notices)
-	}
-
-	outbox.passKeptExpiries(ctx, unfenced{})
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies, want the first and one keep again", role, len(lane))
-	}
-	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].attempt != 1 {
-		t.Fatalf("the outbox recorded %+v, want attempt 1's expiry once", rows)
-	}
-}
-
-func TestANoticeStoredAgainByTheWalkThatTookTheClaimOverReopensTheRowOnce(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-stored-again"
-	outbox := holding(t, rig.deps())
-	event := expiredOnce(t, rig, outbox, role)
-	lane := keptLane(t, rig.client, role)
-	expire(t, rig.client, role, lane[0])
-	if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); notices != 1 {
-		t.Fatalf("the stream holds %d notices of the copy, want the one both stores make", notices)
-	}
-
-	outbox.passKeptExpiries(ctx, unfenced{})
-	expire(t, rig.client, role, lane[0])
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 1 || rows[0].attempt != 1 || rows[0].sequence != lane[0].Sequence || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
-		t.Fatalf("the outbox recorded %+v, want the copy's expiry once, at attempt 1, kept again", rows)
-	}
-	after := keptLane(t, rig.client, role)
-	if len(after) != 2 || after[1].MsgID != envoybustest.KeptAttemptMsgID(envelopeOf(t, lane[0]).DedupeKey, role, 2) {
-		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the scan's and one keep again under attempt 2", role, len(after), lastMsgID(after))
-	}
-	if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(role)); notices != 1 {
-		t.Fatalf("the stream holds %d notices of the copy after the late store, want one", notices)
-	}
-}
-
-func TestAnExpiryOfAnotherCopyUnderARecordedAttemptCountsAsTheNextAttempt(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-other-copy"
-	outbox := holding(t, rig.deps())
-	event := expiredOnce(t, rig, outbox, role)
-	outbox.passKeptExpiries(ctx, unfenced{})
-	lane := keptLane(t, rig.client, role)
-	if len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies after the first copy's hour ended, want the copy kept again", role, len(lane))
-	}
-
-	taken := envelopeOf(t, lane[1])
-	taken.DedupeKey = "agent.takeover.0123456789abcdef0123456789abcdef"
-	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(role), taken, "takeover-copy"); err != nil {
-		t.Fatalf("store the takeover's copy: %v", err)
-	}
-	lane = keptLane(t, rig.client, role)
-	if notice := expire(t, rig.client, role, lane[2]); notice.Attempt != 1 {
-		t.Fatalf("the takeover's copy names attempt %d, want 1", notice.Attempt)
-	}
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 2 || rows[1].attempt != 2 || rows[1].sequence != lane[2].Sequence {
-		t.Fatalf("the outbox recorded %+v, want the takeover copy's expiry as attempt 2", rows)
-	}
-	if lane := keptLane(t, rig.client, role); len(lane) != 4 || lane[3].MsgID != envoybustest.KeptAttemptMsgID(taken.DedupeKey, role, 3) {
-		t.Fatalf("role %s's kept lane holds %d copies (last id %q), want the event kept a third time under attempt 3", role, len(lane), lastMsgID(lane))
-	}
-}
-
-func lastMsgID(lane []envoybustest.StoredMessage) string {
-	if len(lane) == 0 {
-		return ""
-	}
-	return lane[len(lane)-1].MsgID
-}
-
 func expiryCursor(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var cursor int64
@@ -358,38 +165,11 @@ func newestCopyOf(t *testing.T, rig *roleRig, role string, eventID int64) envoyb
 	return *newest
 }
 
-func expireUpTo(t *testing.T, rig *roleRig, outbox *Outbox, hold fence, role string, eventID int64, last int) envoybustest.KeptCopyExpiry {
+func expireCopy(t *testing.T, rig *roleRig, outbox *Outbox, hold fence, role string, eventID int64) envoybustest.KeptCopyExpiry {
 	t.Helper()
-	var notice envoybustest.KeptCopyExpiry
-	for keep := 1; keep <= last; keep++ {
-		if notice = expire(t, rig.client, role, newestCopyOf(t, rig, role, eventID)); notice.Attempt != keep {
-			t.Fatalf("event %d's newest copy names attempt %d, want %d", eventID, notice.Attempt, keep)
-		}
-		outbox.passKeptExpiries(context.Background(), hold)
-	}
+	notice := expire(t, rig.client, role, newestCopyOf(t, rig, role, eventID))
+	outbox.passKeptExpiries(t.Context(), hold)
 	return notice
-}
-
-type failingKeeps struct {
-	*envoybustest.Client
-	role string
-	err  error
-}
-
-func (p failingKeeps) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return failingKeepsWindow{Sender: p.Client.WindowUntil(deadline), keeps: p}
-}
-
-type failingKeepsWindow struct {
-	envoybustest.Sender
-	keeps failingKeeps
-}
-
-func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
-	if subject == envoybustest.KeptRoleSubject(w.keeps.role) {
-		return answered(fmt.Errorf("test window: %w", w.keeps.err))
-	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.Event {
@@ -403,62 +183,6 @@ func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.
 	}
 	expire(t, rig.client, role, lane[0])
 	return event
-}
-
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
-func TestARefusedKeepEndsItsEventRecordedUndelivered(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-keep-refused"
-	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
-
-	refusing := failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}
-	holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(ctx, unfenced{})
-
-	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
-		t.Fatalf("event %d's expiries are %+v, want its one settled undelivered", event.ID, rows)
-	}
-	comments := undeliveredRecords(t, rig.database, "T-1")
-	if len(comments) != 1 {
-		t.Fatalf("T-1 holds the undelivered comments %+v, want one", comments)
-	}
-	if want := " UTC: Envoy refused it, and would refuse it again. "; !strings.Contains(comments[0].body, want) || strings.Contains(comments[0].body, "test window: refused") {
-		t.Fatalf("the comment does not say %q, or gives the text of the refusal:\n%s", want, comments[0].body)
-	}
-	lines := logs.Lines("the stand-in of an expired copy was refused too")
-	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, fmt.Sprintf("event_id=%d", event.ID)) ||
-		!strings.Contains(lines, "test window: refused") {
-		t.Fatalf("the server's log says %q of the refusal, want one line with its text", lines)
-	}
-}
-
-func TestTheOutboxsCountDecidesAnExpirysAttempt(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-attempt-count"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	lane := keptLane(t, rig.client, role)
-	notice := expiryNoticeOf(t, role, lane[0])
-	notice.Attempt = 5
-	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
-		t.Fatalf("store the notice: %v", err)
-	}
-
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 1 || rows[0].attempt != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
-		t.Fatalf("event %d's expiries are %+v, want attempt 1 kept again", event.ID, rows)
-	}
-	if comments := undeliveredRecords(t, rig.database, "T-1"); len(comments) != 0 {
-		t.Fatalf("T-1 holds the undelivered comments %+v, want none after the first expiry", comments)
-	}
 }
 
 func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
@@ -548,47 +272,5 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	}
 	if cursor := expiryCursor(t, rig.database); cursor != int64(stored.Sequence) {
 		t.Fatalf("the expiry cursor is %d, want it at the notice's sequence %d", cursor, stored.Sequence)
-	}
-}
-
-func TestAnUnavailableKeepIsCountedAndReleased(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-keep-unavailable"
-	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
-	deps, registry := rig.countingDeps(t)
-	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrUnavailable}
-
-	before := databaseNow(t, rig.database)
-	holding(t, deps).passKeptExpiries(ctx, unfenced{})
-	after := databaseNow(t, rig.database)
-
-	if body := failureReasons(t, registry); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`) {
-		t.Fatalf("/metrics body = %q, want the unavailable keep counted as failed once", body)
-	}
-	rows := expiryRows(t, rig.database, event.ID, role)
-	if len(rows) != 1 || rows[0].failures != 0 || rows[0].settled || rows[0].due == nil ||
-		rows[0].due.Before(before.Add(retry.BaseDelay-time.Second)) || rows[0].due.After(after.Add(retry.BaseDelay+time.Second)) {
-		t.Fatalf("event %d's expiries are %+v, want one with no failed send, unsettled, due retry.BaseDelay (%v) after the pass",
-			event.ID, rows, retry.BaseDelay)
-	}
-}
-
-func TestAnUnacknowledgedKeepIsCountedUnanswered(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-keep-unacknowledged"
-	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
-	deps, registry := rig.countingDeps(t)
-	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrNotAcknowledged}
-
-	holding(t, deps).passKeptExpiries(ctx, unfenced{})
-
-	body := failureReasons(t, registry)
-	if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="unanswered"} 1`) || strings.Contains(body, `reason="failed"`) {
-		t.Fatalf("/metrics body = %q, want the unacknowledged keep counted as unanswered once and nothing as failed", body)
-	}
-	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].failures != 1 || rows[0].settled {
-		t.Fatalf("event %d's expiries are %+v, want one with one failed send, unsettled", event.ID, rows)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -42,7 +43,6 @@ const (
 	deliveryTopic   = "topic"
 	deliverySession = "session:s"
 	deliveryRole    = "legacy-role:r"
-	deliveryKept    = "kept:r"
 	deliveryHTTP    = "http:intent"
 	deliveryWake    = "wake:dependent"
 	deliveryHolder  = "delivery-model-holder"
@@ -64,7 +64,6 @@ type deliveryModelState struct {
 	Owed, ReadCopies, Flight   []orderModelCopy
 	StandIns, Settled, Refused []orderModelCopy
 	Stream                     []deliveryModelMessage
-	Kept, FailedHandover       []int
 	Marked                     []int
 }
 
@@ -86,8 +85,6 @@ func deliveryLane(to string) string {
 	switch to {
 	case deliverySession, deliveryRole, deliveryHTTP:
 		return deliverySession
-	case deliveryKept:
-		return deliveryRole
 	default:
 		return to
 	}
@@ -186,9 +183,7 @@ func (p *deliveryModelPublisher) handSend(send *deliveryModelSend) <-chan error 
 	p.mu.Lock()
 	copy := orderModelCopy{Event: p.events[item.SourceEventID], To: deliveryTopic}
 	switch {
-	case kind == "keep":
-		copy.To = deliveryKept
-	case kind == "forward":
+	case kind == "role":
 		copy.To = deliveryRole
 	case kind == "http":
 		copy.To = deliveryHTTP
@@ -211,14 +206,6 @@ func (p *deliveryModelPublisher) PublishAsync(item contracts.Envelope) <-chan er
 	return p.hand("publish", item.Topic, bus.StoredMsgID(item), item)
 }
 
-func (p *deliveryModelPublisher) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
-	return p.hand("forward", subject, options.MsgID, item)
-}
-
-func (p *deliveryModelPublisher) PublishStoredAsync(subject string, item contracts.Envelope, id string, _ *bus.KeptCopyIdentity) <-chan error {
-	return p.hand("keep", subject, id, item)
-}
-
 func (p *deliveryModelPublisher) Stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -227,6 +214,21 @@ func (p *deliveryModelPublisher) Stop() {
 		case send.answer <- bus.ErrWindowStopped:
 		default:
 		}
+	}
+}
+
+type deliveryModelRoleSender struct{ publisher *deliveryModelPublisher }
+
+func (s deliveryModelRoleSender) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	select {
+	case err := <-s.publisher.hand("role", request.Role, request.PublicationID, request.Envelope):
+		if err != nil {
+			return lost
+		}
+		return rolesend.Answer{Outcome: rolesend.Delivered, Holder: deliveryHolder}
+	case <-ctx.Done():
+		return lost
 	}
 }
 
@@ -256,16 +258,6 @@ func (r *deliveryModelRoles) claim() {
 	r.mu.Unlock()
 }
 
-type deliveryModelLanes struct {
-	handoverReads
-	reads atomic.Int32
-}
-
-func (r *deliveryModelLanes) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
-	r.reads.Add(1)
-	return bus.StoredKeptRoleCursor{}, errors.New("the kept cursor cannot be read")
-}
-
 type deliveryModelReplay struct {
 	t          *testing.T
 	database   *store.Store
@@ -274,7 +266,6 @@ type deliveryModelReplay struct {
 	hold       *duty.Hold
 	publisher  *deliveryModelPublisher
 	roles      *deliveryModelRoles
-	lanes      *deliveryModelLanes
 	mode       string
 	role       string
 	documents  map[string]string
@@ -301,7 +292,7 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		t: t, database: storetest.Open(t), broker: events.NewBroker(), mode: mode, seen: seen, role: "reviewer",
 		publisher: &deliveryModelPublisher{handed: make(chan *deliveryModelSend, 100), events: map[string]int{}},
 		roles:     &deliveryModelRoles{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}},
-		lanes:     &deliveryModelLanes{}, written: map[int]model.Event{}, flights: map[orderModelCopy]*deliveryModelSend{},
+		written:   map[int]model.Event{}, flights: map[orderModelCopy]*deliveryModelSend{},
 		identities: map[string]string{}, stored: map[string]bool{},
 		documents: map[string]string{}, topics: map[int]string{}, answered: map[int]time.Time{},
 	}
@@ -313,8 +304,11 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		t.Fatal(err)
 	}
 	var route *string
-	if mode == "forward" || mode == "kept" || mode == "mailbox" {
+	switch mode {
+	case "role":
 		route = new("role:reviewer")
+	case "mailbox":
+		route = new("session:" + deliveryHolder)
 	}
 	seedIssue(t, r.database, "T-1", route)
 	if mode == "owners" {
@@ -339,12 +333,12 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 	if mode == "refusal" {
 		claimIssue(t, r.database, "T-1", model.Actor{Kind: "session", ID: deliveryHolder})
 	}
-	if mode == "forward" || mode == "controller" || mode == "mailbox" {
+	if mode == "role" || mode == "controller" {
 		r.roles.claim()
 	}
 	r.box = New(Deps{
 		Store: r.database, Publisher: r.publisher, Broker: r.broker,
-		RoleClaims: r.roles, Sessions: r.roles, KeptLanes: r.lanes, clock: roleRigNow,
+		RoleClaims: r.roles, Sessions: r.roles, RoleSender: deliveryModelRoleSender{r.publisher}, clock: roleRigNow,
 	})
 	if mode == "mailbox" {
 		r.configureMailbox()
@@ -441,11 +435,6 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 			r.topics[number] = contracts.DispatchIssueSubject("TT", owner, written.Type)
 			return written
 		}
-		if number == 2 {
-			if _, err := r.database.Pool.Exec(r.t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+deliveryHolder); err != nil {
-				r.t.Fatal(err)
-			}
-		}
 	}
 	var written model.Event
 	if r.mode == "wake-unmarked" {
@@ -454,14 +443,10 @@ func (r *deliveryModelReplay) commit(number int, modelOwner string) model.Event 
 		written = appendEvent(r.t, r.database, r.broker, event)
 	}
 	if r.mode == "mailbox" {
-		kind, addressee := model.RecipientKindRole, r.role
-		if number == 2 {
-			kind, addressee = model.RecipientKindSession, deliveryHolder
-		}
 		rows := storetest.ReadRecipientRows(r.t, r.database, []int64{written.ID})[written.ID]
-		if len(rows) != 1 || rows[0].Kind != kind || rows[0].Addressee != addressee ||
+		if len(rows) != 1 || rows[0].Kind != model.RecipientKindSession || rows[0].Addressee != deliveryHolder ||
 			rows[0].Reason != model.RecipientReasonRoute || !rows[0].AtCommit {
-			r.t.Fatalf("event %d committed recipients=%+v, want route to %s:%s", number, rows, kind, addressee)
+			r.t.Fatalf("event %d committed recipients=%+v, want the route to %s", number, rows, deliveryHolder)
 		}
 	}
 	if r.mode == "wake-marked" {
@@ -551,7 +536,7 @@ func (r *deliveryModelReplay) readWakes() error {
 }
 
 func (r *deliveryModelReplay) configureMailbox() {
-	listener := newStandInListener(r.t, map[string]string{deliveryHolder: answersStored}, map[string]string{r.role: deliveryHolder})
+	listener := newStandInListener(r.t, map[string]string{deliveryHolder: answersStored}, nil)
 	r.mailbox, r.intents = listener.lanes, map[int]model.DeliveryIntent{}
 	r.publisher.httpEvents = map[string]int64{}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -634,9 +619,6 @@ func (r *deliveryModelReplay) readMailbox(state deliveryModelState) error {
 	var expected []subjectCopy
 	for _, message := range state.Stream {
 		switch message.Copy.To {
-		case deliveryRole:
-			key := contracts.RoleForwardDedupePrefix + events.EnvelopeEventID(r.written[message.Copy.Event].ID)
-			expected = append(expected, subjectCopy{key: key, what: events.EnvelopeEventID(r.written[message.Copy.Event].ID)})
 		case deliverySession:
 			key := events.EnvelopeEventID(r.written[message.Copy.Event].ID)
 			expected = append(expected, subjectCopy{key: key, what: key})
@@ -716,11 +698,6 @@ func (r *deliveryModelReplay) copyOf(send *deliveryModelSend) (orderModelCopy, e
 		return copy, fmt.Errorf("uncommitted source event %q", send.item.SourceEventID)
 	}
 	switch send.kind {
-	case "keep":
-		copy.To = deliveryKept
-		if send.subject != bus.KeptRoleSubject(r.role) || send.msgID != bus.KeptAttemptMsgID(send.item.DedupeKey, r.role, 0) {
-			return copy, fmt.Errorf("invalid kept subject or message id: %+v", send)
-		}
 	case "http":
 		copy.To = deliveryHTTP
 		intent, ok := r.intents[copy.Event]
@@ -732,10 +709,10 @@ func (r *deliveryModelReplay) copyOf(send *deliveryModelSend) (orderModelCopy, e
 			send.item.DedupeKey != contracts.AgentSendDedupeKey(deliveryHolder, intent.DedupeID) {
 			return copy, errors.New("the mailbox HTTP send changed its committed intent or target")
 		}
-	case "forward":
+	case "role":
 		copy.To = deliveryRole
-		if send.subject != contracts.LegacyAgentSubject(deliveryHolder) || send.msgID != bus.ForwardMsgID(send.item.DedupeKey, send.subject) {
-			return copy, fmt.Errorf("invalid legacy forward subject or message id: %+v", send)
+		if send.subject != r.role || send.msgID != send.item.DedupeKey || send.item.DedupeKey != events.EnvelopeEventID(written.ID) {
+			return copy, fmt.Errorf("invalid role or publication id: %+v", send)
 		}
 	case "publish":
 		copy.To = deliveryTopic
@@ -776,7 +753,7 @@ func (r *deliveryModelReplay) copyOf(send *deliveryModelSend) (orderModelCopy, e
 	if previous := r.identities[identity]; previous != "" && previous != send.msgID {
 		return copy, fmt.Errorf("copy %+v changed message id from %q to %q", copy, previous, send.msgID)
 	}
-	if copy.To != deliveryRole && copy.To != deliveryKept && copy.To != deliveryHTTP && send.msgID != bus.StoredMsgID(send.item) {
+	if copy.To != deliveryRole && copy.To != deliveryHTTP && send.msgID != bus.StoredMsgID(send.item) {
 		return copy, fmt.Errorf("copy %+v did not use its actual stored message id", copy)
 	}
 	if send.msgID == "" {
@@ -831,9 +808,6 @@ func (r *deliveryModelReplay) store(copy orderModelCopy, state deliveryModelStat
 	if send == nil {
 		return fmt.Errorf("no real send for model storage %+v", copy)
 	}
-	if copy.To == deliveryKept {
-		return nil
-	}
 	if copy.To == deliveryHTTP {
 		close(send.accept)
 		testwait.Receive(r.t, "the actual mailbox HTTP storage", send.stored)
@@ -855,7 +829,7 @@ func (r *deliveryModelReplay) store(copy orderModelCopy, state deliveryModelStat
 		return fmt.Errorf("copy %+v stand-in=%t, model stand-ins=%v", copy, frame.Payload.Omitted, state.StandIns)
 	}
 	key := send.subject + "\x00" + send.msgID
-	if r.mailbox != nil && (copy.To == deliveryRole || copy.To == deliverySession) {
+	if r.mailbox != nil && copy.To == deliverySession {
 		r.mailbox.store(deliveryHolder, send.item.DedupeKey, send.item.EventID, "")
 	}
 	if !r.stored[key] {
@@ -903,9 +877,7 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 			r.flights[copy] = send
 			switch copy.To {
 			case deliveryRole:
-				r.seen["legacy role forward"]++
-			case deliveryKept:
-				r.seen["real kept publish"]++
+				r.seen["role send"]++
 			case deliverySession:
 				r.seen["direct session copy"]++
 			case deliveryWake:
@@ -919,9 +891,6 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 				case "wake-joined":
 					r.seen["real joined wake"]++
 				}
-			}
-			if copy.To == deliveryKept {
-				r.roles.claim()
 			}
 		}
 	}
@@ -937,9 +906,6 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 		}
 	}
 	for _, message := range now.Stream[len(was.Stream):] {
-		if message.Copy.To == deliveryRole && slices.Contains(now.Kept, message.Copy.Event) {
-			return errors.New("a real kept drain belongs to the listener adapter")
-		}
 		if err := r.store(message.Copy, now); err != nil {
 			return err
 		}
@@ -959,7 +925,7 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 			send.answer <- fmt.Errorf("%w: stand-in refused too", bus.ErrRefused)
 			r.seen["terminal refusal"]++
 		case slices.Contains(now.Settled, copy):
-			if copy.To != deliveryTopic && copy.To != deliveryKept && copy.To != deliveryHTTP && len(now.Stream) == len(was.Stream) {
+			if copy.To != deliveryTopic && copy.To != deliveryHTTP && len(now.Stream) == len(was.Stream) {
 				if err := r.store(copy, was); err != nil {
 					return err
 				}
@@ -967,18 +933,9 @@ func (r *deliveryModelReplay) step(state modelreplay.State) error {
 			send.answer <- nil
 		case !slices.Contains(now.Settled, copy):
 			send.answer <- bus.ErrNotAcknowledged
-			r.seen["legacy forward retry"]++
+			r.seen["role send retry"]++
 		}
 		delete(r.flights, copy)
-	}
-	if len(now.FailedHandover) > len(was.FailedHandover) {
-		if err := r.finish(); err != nil {
-			return err
-		}
-		if r.lanes.reads.Load() == 0 || r.roles.reads.Load() < 2 {
-			return errors.New("the kept send did not use KeptLanes and re-read RoleClaims")
-		}
-		r.seen["failed kept handover"]++
 	}
 	if r.mailbox != nil {
 		if err := r.readMailbox(now); err != nil {
@@ -1036,7 +993,7 @@ func (r *deliveryModelReplay) stepRejectingEarlyMarks(state modelreplay.State) e
 	}
 	for _, copy := range r.last.Flight {
 		stored := slices.ContainsFunc(r.last.Stream, func(message deliveryModelMessage) bool { return message.Copy == copy })
-		if !stored && (copy.To != deliveryKept || !slices.Contains(r.last.Kept, copy.Event)) {
+		if !stored {
 			continue
 		}
 		want := fmt.Sprintf("event %d is published before the answer of ", copy.Event)
@@ -1085,7 +1042,7 @@ func (r *deliveryModelReplay) checkRows() error {
 	if len(failures) != 0 {
 		return fmt.Errorf("the real outbox handed off copies past unsettled predecessors: %v", failures)
 	}
-	if (r.mode == "forward" || r.mode == "kept" || r.mode == "controller" || r.mode == "mailbox") && (r.roles.reads.Load() == 0 || r.roles.sessions.Load() == 0) {
+	if (r.mode == "role" || r.mode == "controller") && (r.roles.reads.Load() == 0 || r.roles.sessions.Load() == 0) {
 		return errors.New("the real role path did not read both RoleClaims and Sessions")
 	}
 	if len(r.pending) != 0 || len(r.publisher.handed) != 0 || len(r.flights) != 0 {
@@ -1112,7 +1069,7 @@ func (r *deliveryModelReplay) checkRows() error {
 				subject = r.topics[event]
 			case deliveryWake:
 				subject = contracts.DispatchIssueSubject("TT", "T-2", report.TaskDependencyChangedEvent)
-			case deliveryRole, deliveryKept:
+			case deliveryRole:
 				subject = subjectnames.RoleTopic(r.role)
 			}
 			if slices.Contains(r.last.Refused, copy) {
@@ -1131,8 +1088,6 @@ func deliveryModelModule(mode string) string {
 	switch mode {
 	case "project", "document":
 		return "owners"
-	case "kept":
-		return "kept_handover"
 	case "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined":
 		return "wake"
 	}
@@ -1142,7 +1097,7 @@ func deliveryModelModule(mode string) string {
 func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 	t.Parallel()
 	var runs []modelreplay.RunOptions
-	for _, module := range []string{"owners", "forward", "kept_handover", "refusal", "http", "record", "controller", "wake", "mailbox"} {
+	for _, module := range []string{"owners", "role", "refusal", "http", "record", "controller", "wake", "mailbox"} {
 		steps := 20
 		if module == "mailbox" {
 			steps = 26
@@ -1153,7 +1108,7 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 		})
 	}
 	traces, seen := modelTraces(t, runs), map[string]int{}
-	for _, mode := range []string{"owners", "forward", "kept", "refusal", "http", "project", "document", "record", "controller", "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined", "mailbox"} {
+	for _, mode := range []string{"owners", "role", "refusal", "http", "project", "document", "record", "controller", "wake-marked", "wake-unmarked", "wake-plan", "wake-grant", "wake-joined", "mailbox"} {
 		if !t.Run(mode, func(t *testing.T) {
 			for _, trace := range traces["publish_order_delivery_"+deliveryModelModule(mode)+"_replay"] {
 				if mode == "http" {
@@ -1173,8 +1128,8 @@ func TestTheOutboxKeepsTheModelsDeliveryPaths(t *testing.T) {
 		}
 	}
 	for _, behaviour := range []string{
-		"another owner progresses", "legacy forward retry", "failed kept handover",
-		"refusal stand-in", "terminal refusal", "HTTP intent retry", "legacy role forward", "real kept publish", "direct session copy",
+		"another owner progresses", "role send retry",
+		"refusal stand-in", "terminal refusal", "HTTP intent retry", "role send", "direct session copy",
 		"real dependency wake", "wake-marked dependency wake", "wake-unmarked dependency wake", "real project owner topic",
 		"real artifact owner topic", "real record owner topic", "real controller feed",
 		"real selected-plan dependency wake", "real grant wake", "real joined wake", "real shared-mailbox transition",

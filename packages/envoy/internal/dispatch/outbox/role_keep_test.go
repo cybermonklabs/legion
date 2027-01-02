@@ -52,29 +52,6 @@ func keptCopies(t *testing.T, client *envoybustest.Client, role string) []contra
 	}
 }
 
-// publisherOn is the rig's dependencies with publisher in the client's place, for a test that
-// answers the outbox's sends itself.
-func (r *roleRig) publisherOn(publisher Publisher) Deps {
-	deps := r.deps()
-	deps.Publisher = publisher
-	return deps
-}
-
-// lostKeepAck is a publisher whose first kept publish is made and then answered as a lost
-// acknowledgement: the stream stores the copy and the outbox is told nothing came back, which is
-// what a connection lost between the publish and its acknowledgement leaves behind
-// (bus.ErrNotAcknowledged).
-func lostKeepAck(publisher Publisher) *takenKeeps {
-	return &takenKeeps{Publisher: publisher, takers: []func(func() <-chan error) <-chan error{
-		func(publish func() <-chan error) <-chan error {
-			// The publish is made and its answer dropped, as a lost connection drops it.
-			answer := publish()
-			go func() { <-answer }()
-			return answered(fmt.Errorf("the acknowledgement of the kept copy was lost: %w", envoybustest.ErrNotAcknowledged))
-		},
-	}}
-}
-
 // keptPublish is one stored publish a test publisher took, with the subject and the Nats-Msg-Id it
 // was made under.
 type keptPublish struct {

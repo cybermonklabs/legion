@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -17,7 +16,7 @@ import (
 func TestABatchOfThePublisherLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
 	const second = "T-2"
-	rig := newServedRig(t, true)
+	rig := newServedRig(t)
 	first := rig.event(t)
 	rig.exec(t, `insert into issues (key, project_key, number, title, route, created_by, rank)
 		values ($1, 'TT', 2, 'Another issue', $2, '{"kind":"user","id":"alice"}', 'V')`, second, "role:"+rig.route)
@@ -47,23 +46,22 @@ func TestABatchOfThePublisherLetsTheWritesGoFirstForOneTime(t *testing.T) {
 
 func TestAPassOverTheKeptMessagesLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	const endsByNotice, endsByKeep, second = "ends-by-notice", "ends-by-keep", "T-2"
+	const endsByNotice, leftBefore, second = "ends-by-notice", "left-by-an-older-build", "T-2"
 	rig := newRoleRig(t)
-	noticed := keptToTheLastNotice(t, rig, holding(t, rig.withIssueMessages(t, rig.deps())), endsByNotice)
-	kept := rig.routedEvent(t, second, endsByKeep, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	noticed := keptToItsNotice(t, rig, outbox, endsByNotice)
+	left := rig.routedEvent(t, second, leftBefore, model.Actor{Kind: "user", ID: "alice"})
 	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state set published_at = now() where published_at is null`); err != nil {
 		t.Fatal(err)
 	}
-	owedExpiry(t, rig.database, kept.ID, endsByKeep, 1, 999991, nil)
-	refusing := failingKeeps{Client: rig.client, role: endsByKeep, err: envoybustest.ErrRefused}
-	outbox := holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing)))
+	owedExpiry(t, rig.database, left.ID, leftBefore, 1, 999991, nil)
 	storetest.RequireOneTimeToGiveWay(t, rig.database, store.IssueOwner("T-1"), store.IssueOwner(second), func(ctx context.Context) error {
 		if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed {
 			return fmt.Errorf("the pass failed")
 		}
 		return nil
 	})
-	for _, event := range []model.Event{noticed, kept} {
+	for _, event := range []model.Event{noticed, left} {
 		if told := undeliveredCount(t, rig.database, event.ID); told != 1 {
 			t.Errorf("event %d has %d undelivered comments, want one", event.ID, told)
 		}

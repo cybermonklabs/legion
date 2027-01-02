@@ -82,7 +82,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 	}
 	newRig := func(t *testing.T) *servedRig {
 		t.Helper()
-		rig := newServedRig(t, true)
+		rig := newServedRig(t)
 		rig.told.stores = nil
 		return rig
 	}

@@ -373,38 +373,33 @@ func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
 	requireUnsent(t, deps, "this build's delivery owed beside them", map[string]int64{sendIntent: 1})
 }
 
-// An event for a role nobody holds is published by its copy on the role's lane. Once that copy's hour
-// ends the outbox owes another keep, which outlasts the event. While NATS is unavailable for it the
-// gauge reads the age of that debt, from its own row, and 0 once a later pass has kept the copy.
-func TestTheOldestUnsentAgeCountsAnExpiredRoleCopyStillOwed(t *testing.T) {
+func TestTheOldestUnsentAgeCountsACopyThatAnOlderBuildLeft(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	rig := newRoleRig(t)
-	const role = "oldest-unsent-expired"
-	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
-	deps := rig.deps()
-	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrUnavailable}
-	holding(t, deps).passKeptExpiries(ctx, unfenced{})
+	const role = "oldest-unsent-left"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, rig.deps())
+	outbox.scan(ctx, unfenced{})
 	if publishedAt(t, rig.database, event.ID) == nil {
-		t.Fatal("the event is not published, want its first keep to have published it")
+		t.Fatal("the event is not published once its copy is stored")
 	}
+	owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
 	var received time.Time
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select received_at from outbox_role_copy_expiries where event_id = $1 and settled_at is null
 	`, event.ID).Scan(&received); err != nil {
-		t.Fatalf("read the expired copy still owed: %v", err)
+		t.Fatalf("read the copy that is left: %v", err)
 	}
 	fake := clocktest.New(received.Add(12 * time.Second))
 	unsent := newOldestUnsent(fake)
 	unsent.readAt(ctx, rig.database.Pool, fake.Now())
-	requireOldestUnsent(t, unsent, 12, true, "an expired copy owed for 12 s whose event is published")
+	requireOldestUnsent(t, unsent, 12, true, "a copy left for 12 s whose event is published")
 
-	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1`, event.ID); err != nil {
-		t.Fatalf("make the expired copy's next keep due: %v", err)
-	}
-	holding(t, rig.deps()).passKeptExpiries(ctx, unfenced{})
+	outbox.passKeptExpiries(ctx, unfenced{})
 	unsent.readAt(ctx, rig.database.Pool, fake.Now())
-	requireOldestUnsent(t, unsent, 0, true, "the expired copy kept again")
+	requireOldestUnsent(t, unsent, 0, true, "the copy ended")
 }
 
 // A read is as old as its start, whatever moment its tick was due. Each read here waits 20 s for a
