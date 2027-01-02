@@ -19,20 +19,30 @@ usage() {
 usage: release-pairs.sh window <legion-envoy-vX.Y.Z> [<commit>...]
        release-pairs.sh cases
        release-pairs.sh test full|transition|rollback-floor <commit> [<bazel option>...]
-       release-pairs.sh evidence <legion-envoy-vX.Y.Z> <commit> <window file> <jobs file>
+       release-pairs.sh evidence <legion-envoy-vX.Y.Z> <commit> <window file> <results directory> [<earlier file>]
+       release-pairs.sh missing <window file> <dispatch-two-builds.json>
 
 window    prints, as one line of JSON, the releases that the release is tested beside: each published
           legion-envoy release from D, the release that day-old-release.sh takes for the release's
           commit, up to the release before it (set full for D and for the release before it,
           transition for the others); the PREVIOUS_RELEASE_COMMIT of the commit's pins file where it
-          is older than D (transition); and its ROLLBACK_FLOOR_COMMIT (rollback-floor).
+          is older than D (transition); its ROLLBACK_FLOOR_COMMIT (rollback-floor); and each <commit>
+          given after the tag (transition).
 cases     prints the tests of the transition set that this checkout declares, one a line.
-test      runs Dispatch's two-build tests of a set at this checkout beside the release at <commit>.
-          RELEASE_PAIRS_BAZEL holds the Bazel command and its startup options (default: bazel), and
-          each <bazel option> goes to each bazel command after this script's own.
-evidence  prints dispatch-two-builds.json from the window and the jobs of the run (one JSON object
-          of GitHub's jobs API a line), and exits 1 unless each pair of the window has a job that
-          succeeded.
+test      runs Dispatch's two-build tests of a set at this checkout beside the release at <commit>:
+          for full and transition with TWO_BUILDS_PREVIOUS=<commit> and each rollback-floor subtest
+          skipped, and for rollback-floor the rollback-floor subtests alone, beside the checkout's
+          own rollback floor. RELEASE_PAIRS_BAZEL holds the Bazel command and its startup options
+          (default: bazel), and each <bazel option> goes to each bazel command after this script's
+          own. When RELEASE_PAIRS_RESULT names a file, the command writes there, as JSON, the set,
+          the commit, the conclusion, the failures and, for each build variable, the commits that
+          the tests' logs say they loaded.
+evidence  prints dispatch-two-builds.json: each pair of the window with the latest attempt's result
+          in the results directory, after the pairs of the earlier file that the window does not
+          hold. A pair with no result is missing; a pair whose tests loaded no build is unknown,
+          and one whose tests loaded a build of another commit is wrong build. It exits 1 unless
+          each pair of the window succeeded.
+missing   prints, as set:commit, each pair of the window that the file says is missing.
 
 A read that fails, and a window or a set that holds nothing, ends the command with exit 1 and a line
 that names what it could not read.
@@ -143,34 +153,63 @@ cases() {
   done
 }
 
-test_log() {
+test_logs() {
+  jq -r '.testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$1" | sed -n 's|^file://||p'
+}
+
+twobuild_log() {
   jq -r --arg label "$twobuild" '
     select(.id.testResult.label == $label) | .testResult.testActionOutput[]? |
     select(.name == "test.log") | .uri' "$1" | sed -n 's|^file://||p' | tail -n 1
 }
 
+loaded() {
+  local log
+  for log in "$@"; do
+    [[ ! -f $log ]] || sed -n 's/.* \(DISPATCH_[A-Z_]*_BUILD\) holds the build of commit \([0-9a-f]\{40\}\)$/\1 \2/p' "$log"
+  done | sort -u | jq -Rn '[inputs | split(" ") | {key: .[0], value: .[1]}] | group_by(.key) |
+    map({key: .[0].key, value: map(.value)}) | from_entries'
+}
+
+run_bazel() {
+  local events=$scratch/events-${#logs[@]}-$RANDOM.json status=0 log
+  "${bazel[@]}" test "${options[@]}" "--build_event_json_file=$events" "$@" || status=$?
+  if [[ -f $events ]]; then
+    while IFS= read -r log; do logs+=("$log"); done < <(test_logs "$events")
+  fi
+  last_events=$events
+  return "$status"
+}
+
 test_set() {
-  local set=$1 previous=$2 case log filter subtests=0 status found
+  local set=$1 pair=$2 case log filter subtests=0 status found last_events conclusion=success
+  local skip='-test.skip=/^rollback-floor$'
   shift 2
-  full_commit "$previous"
-  local -a bazel options labels failed=()
+  full_commit "$pair"
+  local -a bazel options labels go failed=() logs=() caller=("$@")
   read -r -a bazel <<< "${RELEASE_PAIRS_BAZEL:-bazel}"
   options=(--config=ci --remote_download_minimal --flaky_test_attempts=1 --package_path=%workspace%
-    --nobuild_runfile_links --skip_incompatible_explicit_targets "--repo_env=TWO_BUILDS_PREVIOUS=$previous"
+    --nobuild_runfile_links --skip_incompatible_explicit_targets
     --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion '--test_timeout=60,300,900,4200'
     --build_tests_only --jobs=100)
-  echo "release-pairs: the $set set at $(git rev-parse HEAD) beside TWO_BUILDS_PREVIOUS=$previous"
+  if [[ $set == rollback-floor ]]; then
+    echo "release-pairs: the rollback-floor subtests at $(git rev-parse HEAD), whose rollback floor the window gives as $pair"
+  else
+    options+=("--repo_env=TWO_BUILDS_PREVIOUS=$pair")
+    echo "release-pairs: the $set set at $(git rev-parse HEAD) beside TWO_BUILDS_PREVIOUS=$pair"
+  fi
   case $set in
     full)
-      found=$("${bazel[@]}" query --config=ci "--repo_env=TWO_BUILDS_PREVIOUS=$previous" \
+      found=$("${bazel[@]}" query --config=ci "--repo_env=TWO_BUILDS_PREVIOUS=$pair" \
         'filter("^//packages/dispatch:(e2e_cross_build_previous|e2e_multiprocess_two_builds_)", tests(//packages/dispatch:all))') ||
         fail "bazel query could not name the end-to-end two-build tests"
       mapfile -t labels < <(printf '%s' "$found" | sed '/^$/d')
       ((${#labels[@]} > 0)) || fail "bazel query names no e2e_cross_build_previous* or e2e_multiprocess_two_builds_* test"
-      labels=("$twobuild" "$dispatch:dispatch_twobuild_previous_documents_test" "$dispatch:dispatch_previous_schema_test"
-        "$dispatch:dispatch_issue_rls_previous_test" "${labels[@]}")
-      printf 'release-pairs: %s\n' "${labels[@]}"
-      "${bazel[@]}" test "${options[@]}" "$@" -- "${labels[@]}"
+      go=("$twobuild" "$dispatch:dispatch_twobuild_previous_documents_test" "$dispatch:dispatch_previous_schema_test"
+        "$dispatch:dispatch_issue_rls_previous_test")
+      printf 'release-pairs: %s\n' "${go[@]}" "${labels[@]}"
+      run_bazel "--test_arg=$skip" "${caller[@]}" -- "${go[@]}" || failed+=("the Dispatch targets (bazel exit $?)")
+      run_bazel "${caller[@]}" -- "${labels[@]}" || failed+=("the end-to-end tests (bazel exit $?)")
       ;;
     transition | rollback-floor)
       if [[ $set == transition ]]; then
@@ -181,13 +220,16 @@ test_set() {
       mapfile -t labels <<< "$found"
       for case in "${labels[@]}"; do
         filter="^($case)\$"
-        [[ $set == transition ]] || filter+=/^rollback-floor\$
+        local -a only=("--test_arg=$skip")
+        if [[ $set == rollback-floor ]]; then
+          filter+=/^rollback-floor\$
+          only=()
+        fi
         echo "release-pairs: $twobuild -test.run=$filter"
-        rm -f -- "$scratch/events.json"
         status=0
-        "${bazel[@]}" test "${options[@]}" --test_sharding_strategy=disabled "--test_arg=-test.run=$filter" \
-          "--build_event_json_file=$scratch/events.json" "$@" -- "$twobuild" || status=$?
-        log=$(test_log "$scratch/events.json" 2> /dev/null) || log=''
+        run_bazel --test_sharding_strategy=disabled "--test_arg=-test.run=$filter" ${only[@]+"${only[@]}"} \
+          "${caller[@]}" -- "$twobuild" || status=$?
+        log=$(twobuild_log "$last_events" 2> /dev/null) || log=''
         if ((status != 0)); then
           failed+=("$case (bazel exit $status)")
         elif [[ -z $log || ! -f $log ]]; then
@@ -200,29 +242,63 @@ test_set() {
       done
       if [[ $set == transition ]]; then
         echo "release-pairs: $dispatch:dispatch_previous_schema_test"
-        status=0
-        "${bazel[@]}" test "${options[@]}" "$@" -- "$dispatch:dispatch_previous_schema_test" || status=$?
-        ((status == 0)) || failed+=("$dispatch:dispatch_previous_schema_test (bazel exit $status)")
+        run_bazel "${caller[@]}" -- "$dispatch:dispatch_previous_schema_test" ||
+          failed+=("$dispatch:dispatch_previous_schema_test (bazel exit $?)")
       elif ((subtests == 0)) && ((${#failed[@]} == 0)); then
         failed+=("no test of ${sources[0]} ran a rollback-floor subtest")
       fi
-      ((${#failed[@]} == 0)) || fail "the $set set failed beside $previous: $(printf '%s; ' "${failed[@]}")"
       ;;
     *) usage ;;
   esac
+  ((${#failed[@]} == 0)) || conclusion=failure
+  if [[ -n ${RELEASE_PAIRS_RESULT-} ]]; then
+    loaded ${logs[@]+"${logs[@]}"} | jq -c --arg set "$set" --arg commit "$pair" --arg tested "$(git rev-parse HEAD)" \
+      --arg conclusion "$conclusion" '{set: $set, commit: $commit, tested: $tested, conclusion: $conclusion,
+        loaded: ., failures: $ARGS.positional}' --args ${failed[@]+"${failed[@]}"} > "$RELEASE_PAIRS_RESULT"
+  fi
+  ((${#failed[@]} == 0)) || fail "the $set set failed beside $pair: $(printf '%s; ' "${failed[@]}")"
 }
 
 evidence() {
-  local tag=$1 commit=$2 window=$3 jobs=$4
+  local tag=$1 commit=$2 window=$3 results=$4 earlier=${5-}
   release_tag "$tag"
   full_commit "$commit"
   jq -e 'type == "array" and length > 0' "$window" > /dev/null 2>&1 || fail "$window holds no window"
-  jq -s -e 'all(.[]; type == "object")' "$jobs" > /dev/null 2>&1 || fail "$jobs holds no jobs of the run"
-  jq -n --arg release "$tag" --arg commit "$commit" --slurpfile window "$window" --slurpfile jobs "$jobs" '
-    ($jobs | map({key: .name, value: .}) | from_entries) as $by |
-    {release: $release, commit: $commit, pairs: [$window[0][] |
-      ($by["pair \(.set) \(.commit)"] // {}) as $job |
-      {tag, commit, set, conclusion: ($job.conclusion // "missing"), job_url: ($job.html_url // "")}]}'
+  [[ -d $results ]] || fail "$results is no directory of pair results"
+  if [[ -n $earlier ]]; then
+    jq -e --arg tag "$tag" '.release == $tag and (.pairs | type == "array")' "$earlier" > /dev/null 2>&1 ||
+      fail "$earlier is no dispatch-two-builds.json of $tag"
+  fi
+  local -a files
+  mapfile -t files < <(shopt -s nullglob && printf '%s\n' "$results"/*.json)
+  : > "$scratch/results"
+  if ((${#files[@]} > 0)) && [[ -n ${files[0]} ]]; then
+    jq -c -s 'if all(.[]; type == "object" and (.set | type) == "string" and (.commit | type) == "string") then .[]
+      else error("no pair result") end' "${files[@]}" > "$scratch/results" 2> /dev/null ||
+      fail "a file in $results is no pair result"
+  fi
+  jq -n --arg release "$tag" --arg commit "$commit" --slurpfile window "$window" --slurpfile results "$scratch/results" \
+    --slurpfile earlier "${earlier:-/dev/null}" '
+    def key: "\(.set) \(.commit)";
+    [$window[0][] | key] as $keys |
+    [$window[0][] | . as $pair |
+      (if .set == "rollback-floor" then "DISPATCH_ROLLBACK_FLOOR_BUILD" else "DISPATCH_PREVIOUS_BUILD" end) as $variable |
+      ([$results[] | select(.set == $pair.set and .commit == $pair.commit)] | max_by(.attempt // 0)) as $result |
+      {tag, commit, set} + if $result == null then {conclusion: "missing", loaded: [], attempt: null, run_url: "", failures: []}
+        else {conclusion: (($result.loaded[$variable] // []) as $loaded |
+            if $result.conclusion != "success" then $result.conclusion
+            elif $loaded == [] then "unknown"
+            elif $loaded != [$pair.commit] then "wrong build"
+            else "success" end),
+          loaded: ($result.loaded[$variable] // []), attempt: $result.attempt, run_url: ($result.run_url // ""),
+          failures: ($result.failures // [])} end] as $tested |
+    {release: $release, commit: $commit,
+      pairs: ([($earlier[0].pairs // [])[] | select(key as $key | any($keys[]; . == $key) | not)] + $tested)}'
+}
+
+window_rows() {
+  jq -c --slurpfile window "$1" '[$window[0][] | "\(.set) \(.commit)"] as $keys |
+    .pairs[] | select("\(.set) \(.commit)" as $key | any($keys[]; . == $key))' "$2"
 }
 
 case ${1-} in
@@ -230,11 +306,16 @@ case ${1-} in
   cases) (($# == 1)) || usage; cases "${sources[@]}" ;;
   test) (($# >= 3)) || usage; shift; test_set "$@" ;;
   evidence)
-    (($# == 5)) || usage
-    result=$(evidence "$2" "$3" "$4" "$5")
-    printf '%s\n' "$result"
-    jq -e '.pairs | all(.conclusion == "success")' <<< "$result" > /dev/null ||
-      fail "$(jq -r '[.pairs[] | select(.conclusion != "success") | "\(.set) beside \(.tag) (\(.commit)): \(.conclusion)"] | join("; ")' <<< "$result")"
+    (($# == 5 || $# == 6)) || usage
+    evidence "$2" "$3" "$4" "$5" "${6-}" > "$scratch/evidence"
+    cat "$scratch/evidence"
+    bad=$(window_rows "$4" "$scratch/evidence" | jq -rs '[.[] | select(.conclusion != "success") |
+      "\(.set) beside \(.tag) (\(.commit)): \(.conclusion)"] | join("; ")')
+    [[ -z $bad ]] || fail "$bad"
+    ;;
+  missing)
+    (($# == 3)) || usage
+    window_rows "$2" "$3" | jq -r 'select(.conclusion == "missing") | "\(.set):\(.commit)"'
     ;;
   *) usage ;;
 esac

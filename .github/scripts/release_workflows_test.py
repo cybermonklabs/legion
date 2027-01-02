@@ -619,6 +619,10 @@ case $program in
         printf '{"data":{"repository":{%s}}}\n' "$answer" ;;
       'attestation verify')
         [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
+      'api -X')
+        [[ $3 == POST && $4 == "repos/$GITHUB_REPOSITORY/dispatches" && $5 == --input && $6 == - && $# == 6 ]] ||
+          { event unanswered "${*//$'\n'/ }"; exit 2; }
+        event dispatch "$(jq -r '"\(.event_type) \(.client_payload.release)"')" ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)

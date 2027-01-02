@@ -96,6 +96,7 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
 	commit := strings.TrimSpace(string(raw))
+	t.Logf("%s holds the build of commit %s", variable, commit)
 	return previousBuild{dir: dir, commit: commit, variable: variable, earlier: !isCurrentCommit(t, commit)}
 }
 
