@@ -11,6 +11,8 @@ EXPECTED_SKIPS='["github.com/sjawhar/envoy/cmd/cipherd", "TestThePreviousRelease
 ["packages/envoy-client", "[\"packages/envoy-client/src/__tests__/nats-credential.test.ts\",\"a session\u0027s connection to a hub behind the auth service\",\"reconnects after two refusals once a token is live again\"]", "needs LEGION_E2E_ENVOY_STACK=1, which //packages/envoy-client:bun_test_nats_credential_expiry sets"]
 ["github.com/sjawhar/envoy/cmd/dispatch", "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe/rollback-floor", "needs DISPATCH_ROLLBACK_FLOOR_BUILD, which //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test sets"]
 ["github.com/sjawhar/envoy/cmd/dispatch", "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated/rollback-floor", "needs DISPATCH_ROLLBACK_FLOOR_BUILD, which //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test sets"]
+["github.com/sjawhar/envoy/cmd/dispatch", "TestTheHeadServesOnTheDroppedSchema", "needs TEST_UNDECLARED_OUTPUTS_DIR with the Postgres log of the test server, which //packages/envoy/cmd/dispatch:dispatch_test sets"]
+["github.com/sjawhar/envoy/cmd/dispatch", "TestTheMigrateStepDrainsTheCopiedBlockTexts/done_with_the_queue_dropped", "needs TEST_UNDECLARED_OUTPUTS_DIR with the Postgres log of the test server, which //packages/envoy/cmd/dispatch:dispatch_test sets"]
 ["packages/pi-envoy", "[\"packages/pi-envoy/extensions/envoy.test.ts\",\"against a real natsd and Envoy listener\",\"a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once\"]", "needs LEGION_E2E_ENVOY_STACK=1, which //packages/pi-envoy:bun_test_stall sets"]'
 
 work="$(mktemp -d)"
@@ -168,11 +170,13 @@ awk 'NF == 3 { print $3 }' "$work/ended" | sort -u >"$work/held"
 jq -Rr --arg pkg "$package" 'select(. != "") | fromjson | select(.[0] == $pkg) | .[1] | gsub("\n"; "\\n")' \
   <<<"$EXPECTED_SKIPS" | sort -u >"$work/expected"
 if [ -n "$selected" ]; then
-  awk 'FILENAME == ARGV[1] { selected[$0]; next } ($0 in selected)' "$work/selected" "$work/expected" >"$work/expected.run"
+  awk 'FILENAME == ARGV[1] { selected[$0]; next } { top = $0; sub("/.*", "", top) } ($0 in selected) || (top in selected)' \
+    "$work/selected" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 if [ -n "$left_out" ]; then
-  awk 'FILENAME == ARGV[1] { left[$0]; next } !($0 in left)' "$work/left-out" "$work/expected" >"$work/expected.run"
+  awk 'FILENAME == ARGV[1] { left[$0]; next } { top = $0; sub("/.*", "", top) } !($0 in left) && !(top in left)' \
+    "$work/left-out" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi
 if [ -n "$shard_tests" ]; then
@@ -180,7 +184,8 @@ if [ -n "$shard_tests" ]; then
   sort -u "$shard_tests" >"$work/shard"
   sort -u "$declared_tests" >"$work/declared"
   [ -s "$work/declared" ] || unknown "the binary declares no test ($declared_tests is empty)"
-  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next } ($0 in mine) || !($0 in declared)' \
+  awk 'FILENAME == ARGV[1] { mine[$0]; next } FILENAME == ARGV[2] { declared[$0]; next }
+    { top = $0; sub("/.*", "", top) } (top in mine) || !(top in declared)' \
     "$work/shard" "$work/declared" "$work/expected" >"$work/expected.run"
   mv "$work/expected.run" "$work/expected"
 fi

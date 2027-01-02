@@ -31,6 +31,9 @@ No test enables logging on the shared server that `LEGION_TEST_PG_DSN` names or 
 The task progress bounds rows of `internal/dispatch/docs` time the moment a bound ended a session by the line the ending backend writes to the server's log, since a reader of `pg_stat_activity` that stalls reads that end late.
 `docs_test`'s env names that log in `DISPATCH_TEST_POSTGRES_LOG`, by its `postgres_dispatch` service's port: `postgres-<port>.log` under `$TEST_UNDECLARED_OUTPUTS_DIR`, where `pg_server.sh` writes the server's stderr with the default prefix `%m [%p] ` in UTC.
 Where the variable is unset, as on a development box, the rows read each end from their sampler alone.
+`cmd/dispatch`'s `TestTheHeadServesOnTheDroppedSchema`, and the `done with the queue dropped` row of its `TestTheMigrateStepDrainsTheCopiedBlockTexts`, read that log of their own `postgres_dispatch` server in `$TEST_UNDECLARED_OUTPUTS_DIR`, with no variable that names it.
+Outside Bazel, where `TEST_SRCDIR` is unset, they skip before they open a database, and the reason names `TEST_UNDECLARED_OUTPUTS_DIR` and says to run their target with `--bazel`.
+Under Bazel, an unset `TEST_UNDECLARED_OUTPUTS_DIR` fails them at once.
 
 The retained `pg16-opening-status.txt` and `pg18-opening-status.txt` files in `internal/ompsessions/testdata` record real startup `ParameterStatus("server_version")` values that agreed with `SHOW server_version` on PostgreSQL 16.16 and 18.6.
 Their `# Producer:` headers name `captureOpeningFixtures`, whose source, commands and raw captures are retained in the immutable historical proof packets, not in the current repository.

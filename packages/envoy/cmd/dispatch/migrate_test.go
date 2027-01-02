@@ -642,12 +642,13 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 	})
 	t.Run("done with the queue dropped", func(t *testing.T) {
+		logs := testServerLogDirectory(t)
 		db := copied(t, kept)
 		if err := store.MarkMovedPostsCopyDone(testwait.Context(t), db.Pool); err != nil {
 			t.Fatal(err)
 		}
 		migrateSQL(t, db, `drop table comment_block_texts_owed`)
-		logPath, logFrom := droppedSchemaPostgresLog(t, db)
+		logPath, logFrom := droppedSchemaPostgresLog(t, logs, db)
 		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
 		lines := droppedSchemaLogLines(t, logPath)
 		if logFrom > len(lines) {
