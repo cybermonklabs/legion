@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -88,9 +89,11 @@ func recorderArgs(args []any) []string {
 	out := make([]string, 0, len(args))
 	for _, arg := range args {
 		var text string
+		if v := reflect.ValueOf(arg); arg == nil || (v.Kind() == reflect.Pointer && v.IsNil()) {
+			out = append(out, "NULL")
+			continue
+		}
 		switch value := arg.(type) {
-		case nil:
-			text = "NULL"
 		case json.RawMessage:
 			text = string(value)
 		case []byte:
