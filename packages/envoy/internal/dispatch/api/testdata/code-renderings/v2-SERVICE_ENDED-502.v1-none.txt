@@ -1,0 +1,2 @@
+v2 problem v2 SERVICE_ENDED 502, v1 none	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_ended","title":"Bad Gateway","status":502,"detail":"m","code":"SERVICE_ENDED","error":"m"}
+v2 v2 SERVICE_ENDED 502, v1 none	502	application/json	{}	{"code":"SERVICE_ENDED","error":"m"}

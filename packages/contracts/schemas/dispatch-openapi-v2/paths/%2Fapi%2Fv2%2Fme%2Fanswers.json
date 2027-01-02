@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own answers and replies on asks across issues and project documents, newest first, keyed by kind: an answer item carries the ask.answered event's answer, whether it is still the ask's current one, event_id and answer_event_id, each the id of that event, through_token, the personal token it was made through (its session, the token's name and its scopes), null for an answer given in the browser, and agreement, the caller's agree mark on it, null where they made none; a reply item carries the reply. Each item has the ask's question, kind, state, owner and deep link, and waiting_on_person, the person whom the ask waits on, null where it names nobody. Needs the person scope. An answer comes from an ask.answered event whose actor is the user named in the answer, and restoring an answered block adds no item. An item of an issue carries project and root: the topmost issue above it before the first one that the caller may not read, and the issue itself where it has no parent that they may read. It is the same where the root filter names an intermediate issue. What stands in a project that the caller's credential may not read, or on an ask that it may not read, is in neither items nor total. The root filter stops at an issue there and leaves out everything below it, and root= of such an issue answers as for an issue that does not exist. The items, their total, the caller's marks and what the credential reads are read in one snapshot. project is repeatable and matches any named project, standalone project documents included. root names an issue and matches it and every issue below it, their documents included; a standalone project document has no issue tree. through_token is true for a recorded agent act and false for the person directly, and token_name matches exactly the token name recorded at the act. from and to are RFC3339 bounds on the recorded write's time: from is inclusive and to is exclusive, so from equal to to matches nothing. The filters combine before total and the page are read, and an unknown project, root or token name matches nothing. A blank project, root or token_name, a through_token that is neither true nor false, a malformed or repeated bound, and from after to are 400 INVALID_QUERY. limit is an integer from 1 to 200 (default 50) and offset an integer of 0 or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
+    "description": "The caller's own answers and replies on asks across issues and project documents, newest first, keyed by kind: an answer item carries the ask.answered event's answer, whether it is still the ask's current one, event_id and answer_event_id, each the id of that event, through_token, the personal token it was made through (its session, the token's name and its scopes), null for an answer given in the browser, and agreement, the caller's agree mark on it, null where they made none; a reply item carries the reply. Each item has the ask's question, kind, state, owner and deep link, waiting_on_person, the person whom the ask waits on, null where it names nobody, and labels, the labels that its issue (the ask's issue, or the issue of the ask's document) carries now, an empty list where it has none. Needs the person scope. An answer comes from an ask.answered event whose actor is the user named in the answer, and restoring an answered block adds no item. An item of an issue carries project and root: the topmost issue above it before the first one that the caller may not read, and the issue itself where it has no parent that they may read. It is the same where the root filter names an intermediate issue. What stands in a project that the caller's credential may not read, or on an ask that it may not read, is in neither items nor total. The root filter stops at an issue there and leaves out everything below it, and root= of such an issue answers as for an issue that does not exist. The items, their total, the caller's marks and what the credential reads are read in one snapshot. project is repeatable and matches any named project, standalone project documents included. root names an issue and matches it and every issue below it, their documents included; a standalone project document has no issue tree. through_token is true for a recorded agent act and false for the person directly, and token_name matches exactly the token name recorded at the act. from and to are RFC3339 bounds on the recorded write's time: from is inclusive and to is exclusive, so from equal to to matches nothing. The filters combine before total and the page are read, and an unknown project, root or token name matches nothing. A blank project, root or token_name, a through_token that is neither true nor false, a malformed or repeated bound, and from after to are 400 INVALID_QUERY. label=, repeatable, keeps the items whose issue carries every label named, whatever its case, and so leaves out an item of a document of no issue; an empty or too long label, or too many, is 400 LABELS_INPUT. The label filter narrows the items and the total alike. limit is an integer from 1 to 200 (default 50) and offset an integer of 0 or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
     "operationId": "getApiV2MeAnswers",
     "parameters": [
       {
@@ -67,6 +67,16 @@
         "schema": {
           "format": "date-time",
           "type": "string"
+        }
+      },
+      {
+        "name": "label",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       {
@@ -182,6 +192,7 @@
       "INVALID_OFFSET": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "LABELS_INPUT": 400,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OAUTH_SCOPE_REQUIRED": 403,

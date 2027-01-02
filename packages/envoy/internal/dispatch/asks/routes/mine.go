@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -192,6 +193,7 @@ type MyAnswerV2 struct {
 	ThroughToken    *model.MyAnswerToken `json:"through_token"`
 	Agreement       *MyAgreementV2       `json:"agreement"`
 	WaitingOnPerson *string              `json:"waiting_on_person"`
+	Labels          []string             `json:"labels" nullable:"false"`
 }
 
 // MyReplyV2 carries a reply in the caller's answer history. A reply of an issue carries its project
@@ -201,9 +203,10 @@ type MyReplyV2 struct {
 	Current bool                       `json:"current"`
 	Reply   displaymodel.MyAnswerReply `json:"reply"`
 	model.NamedDocument
-	Project         string  `json:"project,omitempty"`
-	Root            string  `json:"root,omitempty"`
-	WaitingOnPerson *string `json:"waiting_on_person"`
+	Project         string   `json:"project,omitempty"`
+	Root            string   `json:"root,omitempty"`
+	WaitingOnPerson *string  `json:"waiting_on_person"`
+	Labels          []string `json:"labels" nullable:"false"`
 }
 
 // MyAgreementV2 gives the caller's mark and the first later answer when present.
@@ -221,8 +224,8 @@ func MyAnswerArms() map[string]reflect.Type {
 }
 
 // ListMyAnswersV2 reads a page of visible answers, replies and agreement marks, as the history
-// filters narrow it.
-func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query) {
+// filters and the picked labels narrow it.
+func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query, picks labelfold.Picks) {
 	person, ok := h.person(w, r)
 	if !ok {
 		return
@@ -236,6 +239,7 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	filters = filters.WithLabels(picks)
 	credential, err := access.CredentialArgument(caller.Actor)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -268,12 +272,12 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 			items[index].arm = MyAnswerV2{
 				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
 				Project: row.Project, Root: row.Root, EventID: *row.EventID, AnswerEventID: row.EventID, ThroughToken: row.ThroughToken,
-				Agreement: agreement, WaitingOnPerson: waiting,
+				Agreement: agreement, WaitingOnPerson: waiting, Labels: labelsOf(said[index]),
 			}
 		case reflect.TypeFor[MyReplyV2]():
 			items[index].arm = MyReplyV2{
 				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument,
-				Project: row.Project, Root: row.Root, WaitingOnPerson: waiting,
+				Project: row.Project, Root: row.Root, WaitingOnPerson: waiting, Labels: labelsOf(said[index]),
 			}
 		default:
 			h.Kit.Refuse(w, r, fmt.Errorf("the answers read gave a row of kind %q, which names no answer history item", row.Kind))
@@ -281,6 +285,14 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query o
 		}
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, total, query.PageQuery))
+}
+
+// labelsOf gives the labels that the item's issue carries now, and an empty list where it has none.
+func labelsOf(said asks.Said) []string {
+	if said.Labels == nil {
+		return []string{}
+	}
+	return said.Labels
 }
 
 func (h *Routes) myAnswers(r *http.Request, said []asks.Said, total int, page asks.Page) displaymodel.MyAnswersResponse {

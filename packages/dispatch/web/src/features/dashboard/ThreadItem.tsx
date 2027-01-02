@@ -1,3 +1,13 @@
+import type {
+  Actor,
+  AskRead,
+  CommentRead,
+  CommentWithTrees,
+  DisplayTree,
+  MessageRead,
+  MessageWithTrees,
+  MyReplyRow,
+} from "@legion/contracts";
 import {
   type MutationKey,
   type QueryKey,
@@ -8,18 +18,7 @@ import {
 } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
-
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
-import type {
-  Actor,
-  AskRead,
-  CommentRead,
-  CommentWithTrees,
-  DisplayTree,
-  MessageRead,
-  MessageWithTrees,
-  MyReplyRow,
-} from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";

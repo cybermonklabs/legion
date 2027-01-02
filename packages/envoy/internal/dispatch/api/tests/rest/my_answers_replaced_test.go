@@ -201,6 +201,7 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 					item["through_token"] = json.RawMessage("null")
 				}
 			}
+			item["labels"] = json.RawMessage("[]")
 			items[index] = item
 		}
 		want = httptest.NewRecorder()

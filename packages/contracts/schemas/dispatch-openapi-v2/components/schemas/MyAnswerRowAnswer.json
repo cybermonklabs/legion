@@ -51,6 +51,12 @@
     "kind": {
       "type": "string"
     },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "owner": {
       "$ref": "#/components/schemas/OpenAskOwner"
     },
@@ -117,7 +123,8 @@
     "event_id",
     "through_token",
     "agreement",
-    "waiting_on_person"
+    "waiting_on_person",
+    "labels"
   ],
   "type": "object"
 }

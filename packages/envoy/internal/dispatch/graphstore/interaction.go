@@ -163,6 +163,9 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
+// TryNodeRowLockSQL is NodeRowLockSQL that answers no row where another transaction holds it.
+const TryNodeRowLockSQL = NodeRowLockSQL + ` skip locked`
+
 // LockInteraction takes the interaction node row of the run whose id is run (NodeRowLockSQL), and
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames

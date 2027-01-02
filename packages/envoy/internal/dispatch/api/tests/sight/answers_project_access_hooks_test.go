@@ -16,7 +16,7 @@ import (
 // the outsider a second answer there given through a personal token: the walk also reads GET
 // /api/v2/me/answers with through_token=true (SightFixture.Options), and that read has to hold a row
 // of HIDDEN for the outsider too (sightOutsiderSeeded).
-func seedHiddenAnswers(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenAnswers(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightOutsider+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightOutsider)
 	ask := func(question string) string {

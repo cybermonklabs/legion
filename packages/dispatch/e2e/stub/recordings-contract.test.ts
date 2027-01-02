@@ -180,6 +180,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageThreadV2.body",
   "MyAnswerRowAnswer.question",
   "MyAnswerRowReply.question",
+  "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
