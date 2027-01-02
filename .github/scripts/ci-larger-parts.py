@@ -1,5 +1,11 @@
 """Keep the larger tests that one GitHub runner cannot finish out of Full CI on that runner, and divide them on main.
+Add the tests that a pull request's body lists to Full CI.
 
+  ci-larger-parts.py listed LABELS     Full CI: add to LABELS, the larger selection one label a line, each
+                                       test that the body of the pull request in GITHUB_EVENT_PATH lists in
+                                       a block that ```also-test opens, print the listed labels that are no
+                                       nonmanual test of this tree as not judged, and let Build and test run
+                                       small tests too. Change nothing when the body has no such block.
   ci-larger-parts.py hold LABELS HELD  Full CI: remove each runner-bound test from LABELS, the larger
                                        selection one label a line, write those tests to HELD, and print
                                        them as not judged. Change nothing when LABELS holds none, or when
@@ -19,9 +25,11 @@ The "Select affected targets with bazel-diff" step runs this file from the teste
 "Build and test" runs ci-package-results.py: a pull request runs its own copy.
 """
 
+import json
 import math
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,6 +40,9 @@ RUNNER_BOUND = {'//packages/daemon/internal/daemon:daemon_test'}
 # In Main cache run 52807069992, each of the 8 jobs ran its 14 shards one at a time in 423 to 809 s, and
 # ended its last shard 1,101 to 1,667 s after "Build and test" started. The step's limit is 3,590 s.
 HOSTED_LABELS_PER_WORKER = 14
+
+LIST = re.compile(r'^```also-test[ \t]*\n(.*?)^```[ \t]*$', re.DOTALL | re.MULTILINE)
+LABEL = re.compile(r'//[a-zA-Z0-9_./+-]*:[a-zA-Z0-9_./+=,@~-]+')
 
 
 def local(label):
@@ -61,6 +72,44 @@ def signs_in():
         os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
 
 
+def listed_labels():
+    """The labels that the pull request's body lists, as the event that started this run holds it."""
+    body = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']['body'] or ''
+    lines = '\n'.join(LIST.findall(body.replace('\r\n', '\n'))).splitlines()
+    labels = sorted({local(line.strip()) for line in lines if line.strip()})
+    for label in labels:
+        if not LABEL.fullmatch(label):
+            sys.exit(f"::error::The pull request's also-test list needs one label a line, as //package:test, and holds: {label}")
+    return labels
+
+
+def listed(selection):
+    labels = listed_labels()
+    if not labels:
+        return
+    query = (f'let all = tests(set({" ".join(map(json.dumps, labels))})) in '
+             r'$all except attr(tags, "[\[ ]manual[,\]]", $all)')
+    startup = ['--host_jvm_args=-Xmx8g'] if signs_in() else []
+    ran = subprocess.run([os.environ.get('BAZEL') or 'bazel', *startup, 'query', '--package_path=%workspace%', '--keep_going',
+                          '--output=label', query], stdout=subprocess.PIPE, text=True)
+    # Bazel exits 3 when it answers without the labels that this tree does not have.
+    if ran.returncode not in (0, 3):
+        sys.exit(f'::error::Bazel could not read the listed tests (exit {ran.returncode}).')
+    found = {local(label) for label in ran.stdout.split()}
+    tests = found | {label.rpartition('_shard_')[0] for label in found}
+    unjudged = [label for label in labels if label not in tests]
+    if unjudged:
+        print(f'::warning::Not judged: {len(unjudged)} listed labels are no nonmanual test of this tree: {" ".join(unjudged)}')
+    if not found:
+        return
+    selected = Path(selection).read_text().splitlines()
+    added = sorted(found - {local(label) for label in selected})
+    Path(selection).write_text(''.join(f'{label}\n' for label in selected + added))
+    print(f'The pull request lists {len(labels)} labels; {len(added)} tests are new to the selection.')
+    with open(os.environ['GITHUB_ENV'], 'a') as environment:
+        environment.write('LEGION_TEST_SIZES=small,medium,large,enormous\n')
+
+
 def hold(selection, held):
     labels = Path(selection).read_text().splitlines()
     bound = [label for label in labels if bound_test(label)]
@@ -81,9 +130,12 @@ def hold(selection, held):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] != 'hold':
+    if len(sys.argv) == 3 and sys.argv[1] == 'listed':
+        listed(sys.argv[2])
+    elif len(sys.argv) == 4 and sys.argv[1] == 'hold':
+        hold(sys.argv[2], sys.argv[3])
+    else:
         sys.exit(__doc__)
-    hold(sys.argv[2], sys.argv[3])
 
 
 if __name__ == '__main__':

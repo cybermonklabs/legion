@@ -905,7 +905,7 @@ jobs:
             # minutes, but not at a failed test: the other selected tests still run in the time left, so a test
             # that fails on main hides no other test's result.
             if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going); test_sizes=small,medium; fi
-            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=${LEGION_TEST_SIZES:-medium,large,enormous}; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0

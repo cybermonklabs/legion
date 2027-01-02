@@ -160,6 +160,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
 
 - The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
+  It also runs [the tests that the pull request's body lists](docs/testing/which-tests-a-ci-job-ran.md#tests-that-a-pull-request-lists).
   It does not block merging.
   Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.

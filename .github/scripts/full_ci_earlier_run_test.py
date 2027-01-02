@@ -1,6 +1,7 @@
 import http.server
 import importlib.util
 import io
+import json
 from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
@@ -215,7 +216,9 @@ class MainTest(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.output = Path(self.directory, "output")
-        self.env = {"GITHUB_REPOSITORY": REPOSITORY, "HEAD_SHA": HEAD, "GITHUB_SHA": MERGE, "GITHUB_RUN_ID": "10",
+        self.event = Path(self.directory, "event")
+        self.event.write_text('{"pull_request": {"body": null}}')
+        self.env = {"GITHUB_EVENT_PATH": str(self.event), "GITHUB_REPOSITORY": REPOSITORY, "HEAD_SHA": HEAD, "GITHUB_SHA": MERGE, "GITHUB_RUN_ID": "10",
                     "PR_NUMBER": "42", "GITHUB_OUTPUT": str(self.output)}
 
     def main(self, github):
@@ -228,6 +231,12 @@ class MainTest(unittest.TestCase):
         output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}))
         self.assertEqual("run=false\n", output)
         self.assertIn(f"https://github.com/{REPOSITORY}/actions/runs/6", printed)
+
+    def test_a_covered_head_is_tested_again_when_the_body_lists_tests(self):
+        self.event.write_text(json.dumps({"pull_request": {"body": "Repairs.\r\n```also-test\r\n//pkg:a_test\r\n```"}}))
+        output, printed = self.main(FakeGitHub([run(6)], {6: [tests("success")]}))
+        self.assertEqual("run=true\n", output)
+        self.assertNotIn("::warning::", printed)
 
     def test_a_head_without_a_covering_run_is_tested(self):
         output, printed = self.main(FakeGitHub([run(6)], {6: [tests("cancelled")]}))

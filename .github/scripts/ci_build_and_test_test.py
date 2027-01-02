@@ -832,6 +832,10 @@ class PackageResultsTest(LocalBuildStep):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn("--skip_incompatible_explicit_targets", (runner / "test.args").read_text().splitlines())
 
+    def test_larger_package_check_takes_the_sizes_of_its_selection(self):
+        runner, _ = self.build_and_test("listed", LEGION_PACKAGE_TESTS="larger", LEGION_TEST_SIZES="small,medium", BAZEL_EXIT_test="3")
+        self.assertIn("--test_size_filters=small,medium", (runner / "test.args").read_text().splitlines())
+
     def test_larger_package_check_runs_only_the_other_sizes(self):
         runner, ran = self.build_and_test("larger", LEGION_PACKAGE_TESTS="larger", BAZEL_EXIT_test="3")
         self.assertEqual(ran.returncode, 3, ran.stderr)

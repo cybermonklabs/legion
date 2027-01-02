@@ -137,6 +137,57 @@ class HoldTest(unittest.TestCase):
         self.assertIn('::warning::Not judged: needs the build service: 1 shards of', ran.stdout)
 
 
+class ListedTest(unittest.TestCase):
+    """Run `listed` on a pull request's body with a stand-in for Bazel that answers from ANSWER."""
+
+    def listed(self, body, answer='', selection=('//pkg:a_test',), exit_code=0):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name, text in (('event', json.dumps({'pull_request': {'body': body}})), ('answer', answer), ('env', ''),
+                           ('selection', ''.join(f'{label}\n' for label in selection)),
+                           ('bazel', f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {root}/asked\ncat {root}/answer\nexit {exit_code}\n')):
+            (root / name).write_text(text)
+        (root / 'bazel').chmod(0o755)
+        env = {name: value for name, value in os.environ.items() if name not in SIGN_IN}
+        ran = subprocess.run(['python3', '-I', SCRIPT, 'listed', root / 'selection'], capture_output=True, text=True,
+                             env=dict(env, GITHUB_EVENT_PATH=str(root / 'event'), GITHUB_ENV=str(root / 'env'), BAZEL=str(root / 'bazel')))
+        asked = (root / 'asked').read_text().splitlines() if (root / 'asked').exists() else None
+        return ran, (root / 'selection').read_text().split(), (root / 'env').read_text(), asked
+
+    def test_the_listed_tests_join_the_selection_at_every_size(self):
+        body = 'Repairs.\r\n```also-test\r\n//pkg:b_test\r\n@@//pkg:a_test\r\n//pkg:go_test\r\n```\r\nMore.\r\n'
+        ran, selection, env, asked = self.listed(body, '//pkg:a_test\n//pkg:b_test\n//pkg:go_test_shard_1\n//pkg:go_test_shard_2\n')
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        self.assertEqual(['//pkg:a_test', '//pkg:b_test', '//pkg:go_test_shard_1', '//pkg:go_test_shard_2'], selection)
+        self.assertEqual('LEGION_TEST_SIZES=small,medium,large,enormous\n', env)
+        self.assertEqual('let all = tests(set("//pkg:a_test" "//pkg:b_test" "//pkg:go_test")) in '
+                         r'$all except attr(tags, "[\[ ]manual[,\]]", $all)', asked[-1])
+        self.assertNotIn('Not judged', ran.stdout)
+
+    def test_a_listed_label_without_a_nonmanual_test_is_named_as_not_judged(self):
+        ran, selection, env, _ = self.listed('```also-test\n//pkg:b_test\n//gone:c_test\n```', '//pkg:b_test\n', exit_code=3)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        self.assertEqual(['//pkg:a_test', '//pkg:b_test'], selection)
+        self.assertIn('::warning::Not judged: 1 listed labels are no nonmanual test of this tree: //gone:c_test', ran.stdout)
+        ran, selection, env, _ = self.listed('```also-test\n//gone:c_test\n```', exit_code=3)
+        self.assertEqual((0, ['//pkg:a_test'], ''), (ran.returncode, selection, env))
+
+    def test_a_body_without_a_list_changes_nothing_and_asks_nothing(self):
+        for body in (None, '', 'Text with //pkg:b_test.\n```\n//pkg:b_test\n```\n', '```also-test\n```'):
+            with self.subTest(body=body):
+                ran, selection, env, asked = self.listed(body)
+                self.assertEqual((0, '', ['//pkg:a_test'], '', None), (ran.returncode, ran.stdout, selection, env, asked))
+
+    def test_a_line_that_is_no_label_or_a_failed_query_fails_the_step(self):
+        for line in ('//...', '//pkg:b_test //pkg:c_test', '//pkg:x") union //...', 'pkg:b_test', '-//pkg:b_test'):
+            with self.subTest(line=line):
+                ran, selection, _, asked = self.listed(f'```also-test\n//pkg:b_test\n{line}\n```')
+                self.assertEqual((1, ['//pkg:a_test'], None), (ran.returncode, selection, asked))
+                self.assertIn(f'needs one label a line, as //package:test, and holds: {line}', ran.stderr)
+        ran, selection, _, _ = self.listed('```also-test\n//pkg:b_test\n```', exit_code=7)
+        self.assertEqual((1, ['//pkg:a_test']), (ran.returncode, selection))
+        self.assertIn('Bazel could not read the listed tests (exit 7)', ran.stderr)
+
+
 class SelectionStepTest(unittest.TestCase):
     """Run the selection step of ci and Main cache with a stand-in for the comparison base's ci-required.py."""
 
@@ -160,8 +211,9 @@ class SelectionStepTest(unittest.TestCase):
         runner = Path(tempfile.mkdtemp(dir=self.root))
         (runner / 'bazel-bep').mkdir()
         (runner / 'labels').write_text(''.join(f'{label}\n' for label in labels))
+        (runner / 'event').write_text('{"pull_request": {"body": null}}')
         inherited = {name: value for name, value in os.environ.items() if name not in SIGN_IN}
-        env = dict(inherited, LABELS=str(runner / 'labels'), GITHUB_WORKSPACE=str(self.root / 'base'),
+        env = dict(inherited, LABELS=str(runner / 'labels'), GITHUB_EVENT_PATH=str(runner / 'event'), GITHUB_WORKSPACE=str(self.root / 'base'),
                    RUNNER_TEMP=str(runner), GITHUB_ENV=str(runner / 'env'), BEP_DIR=str(runner / 'bazel-bep'),
                    LEGION_PACKAGE_TESTS=mode, LEGION_PACKAGE_PARTS='["web"]' if mode == 'required' else '',
                    **dict(dict(LEGION_BASE_SHA='b' * 40, TESTED_SHA='c' * 40), **given))
