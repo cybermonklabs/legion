@@ -249,8 +249,8 @@ func walkTwinWorldOn(t *testing.T, side string, database *store.Store) *walkTwin
 	return walkTwinServersOn(t, side, database)
 }
 
-// The race detector keeps about three times a server's heap beside it, and the cases of a test run
-// four at a time with two worlds each, so a world starts a server only once a case reads through it.
+// Under the race detector a server costs about three times its heap, and the cases of a test run four
+// at a time with two worlds each, so a world starts a server only once a case reads through it.
 func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTwinWorld {
 	t.Helper()
 	production, _, deps, served := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
