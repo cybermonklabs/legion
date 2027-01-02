@@ -8,12 +8,13 @@ from collections import defaultdict
 
 from bazel_patterns import path_of
 from casecap.go_census import go_request
-from casecap.graph import DEFAULT, compact, route, transitive_readers
+from casecap.graph import DEFAULT, case_owners, compact, route, transitive_readers
 from casecap.prune_stale import COMMAND as PRUNE, Refused, declared_go_cases
 
 
-def changed_go_actions(graph, actions, changes):
-    """A direct source edge, or its package if the latest graph has lost the edge."""
+def changed_go_actions(graph, actions, changes, owners=None):
+    """A direct source edge, or its package if the latest graph has lost the edge; and a custom rig
+    that reads a changed file, through a go_srcs or rig_binaries provider too."""
     source_paths = {path for path in changes if path.endswith("_test.go")}
     packages = {
         posixpath.dirname(path)
@@ -25,11 +26,44 @@ def changed_go_actions(graph, actions, changes):
         }
     }
     selected = {label for label in actions if label[2:].partition(":")[0] in packages}
-    if source_paths:
-        for source in graph.dependents:
-            if path_of(source) in source_paths:
-                selected.update(transitive_readers(graph, source) & actions.keys())
+    changed = [source for source in graph.dependents if path_of(source) in changes]
+    for source in changed:
+        if path_of(source) in source_paths:
+            selected.update(transitive_readers(graph, source) & actions.keys())
+    readers = (transitive_readers(graph, *changed, providers=True) & actions.keys()) - selected
+    if readers:
+        selected |= custom_rigs(graph, readers, case_owners(graph) if owners is None else owners)
     return selected
+
+
+def wrapped(graph, label):
+    """Whether the Go wrapper runs the test binary of label, so that a census lists its cases."""
+    return any(
+        "//bazel/go:wrapper.sh" in graph.values(rule, "srcs")
+        or any("//bazel/go:wrapper.sh" in arg for arg in graph.values(rule, "args"))
+        or any(
+            "//bazel/go:wrapper.sh" in entry["value"]
+            for entry in graph.rules[rule]
+            .attrs.get("env", {})
+            .get("stringDictValue", ())
+        )
+        for rule in route(graph, label)
+    )
+
+
+def custom_rigs(graph, labels, owners):
+    """Each of labels that no census covers: a part that it runs, itself if it is a test or one of
+    its shards, runs its Go test binary without the Go wrapper, so it selects its cases when it runs."""
+    tests = set(graph.tests())
+    parts = defaultdict(set)
+    for part, owner in owners.items():
+        parts[owner].add(part)
+    return {
+        label
+        for label in labels
+        if (runs := ({label} | parts[label]) & tests)
+        and not all(wrapped(graph, part) for part in runs)
+    }
 
 
 def base_go_names(root, base, label, files=()):
@@ -61,24 +95,11 @@ def base_go_names(root, base, label, files=()):
 
 
 def go_census_request(graph, root, label):
-    chain = route(graph, label)
     # Custom shell and model rigs select their native test binary and flags at
     # execution time. Do not mistake a data binary for their complete census.
-    if not any(
-        any(
-            label.endswith(":wrapper.sh") and label == "//bazel/go:wrapper.sh"
-            for label in graph.values(rule, "srcs")
-        )
-        or any("//bazel/go:wrapper.sh" in arg for arg in graph.values(rule, "args"))
-        or any(
-            "//bazel/go:wrapper.sh" in entry["value"]
-            for entry in graph.rules[rule]
-            .attrs.get("env", {})
-            .get("stringDictValue", ())
-        )
-        for rule in chain
-    ):
+    if not wrapped(graph, label):
         return None
+    chain = route(graph, label)
     req = go_request(graph, label, chain, "amd64")
     if (
         not req
@@ -98,9 +119,20 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
             expected[label].add(json.loads(case)[0])
     if not expected:
         return
-    selected = changed_go_actions(graph, expected, changes) | (
+    selected = changed_go_actions(graph, expected, changes, owners) | (
         {owners.get(label, label) for label in additional} & expected.keys()
     )
+    if any(path.endswith("_test.go") for path in changes):
+        capped = defaultdict(int)
+        for (label, runner, _), row in rows.items():
+            if runner == "go" and row.cap > DEFAULT:
+                capped[label] += 1
+        rigs = custom_rigs(graph, capped.keys(), owners)
+        selected |= rigs
+        print(
+            "test case ratchet: a Go test file changed, so each custom rig with a capped Go row is "
+            f"checked for stale rows: {len(rigs)} rigs, {sum(capped[label] for label in rigs)} capped rows"
+        )
     shards = defaultdict(list)
     for label, owner in owners.items():
         shards[owner].append(label)

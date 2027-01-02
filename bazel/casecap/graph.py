@@ -436,15 +436,15 @@ def declarations(graph, ceilings, head, root, problems, warnings=None):
     return defaults
 
 
-def transitive_readers(graph, file):
-    pending = [file]
+def transitive_readers(graph, *files, providers=False):
+    pending = list(files)
     reached = set()
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
             rule = graph.rules.get(reader)
             # These providers read source sets or the Go executable itself, not the
             # supplying rule's default runfiles.
-            if rule and rule.kind in ("go_srcs", "rig_binaries"):
+            if not providers and rule and rule.kind in ("go_srcs", "rig_binaries"):
                 continue
             if reader not in reached:
                 reached.add(reader)
@@ -465,7 +465,8 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         from casecap.stale import changed_go_actions, check_go
 
         go_actions = changed_go_actions(graph, ceilings, changes) if adopted else set()
-        if not check_declarations and not go_actions:
+        go_tests = adopted and any(path.endswith("_test.go") for path in changes)
+        if not check_declarations and not go_actions and not go_tests:
             print(f"test case ratchet: no cap inputs changed from {base}")
             return
         head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
@@ -476,7 +477,7 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         before, source = trusted_rows(base, files)
         if check_declarations:
             compare(head, before, defaults, problems, base_tests=base_tests)
-        if adopted and (go_actions or central_changed):
+        if adopted and (go_actions or central_changed or go_tests):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(
                 graph, root, head, changes, touched | go_actions, case_owners(graph),

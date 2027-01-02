@@ -193,6 +193,8 @@ To compare a slow or failing test at two commits, compare the unfiltered runs of
 Remove stale rows when deleting statically enumerated cases.
 A Go row of a changed test whose case no tracked `*_test.go` declares fails the inventory check, and `python3 bazel/casecap/prune_stale.py` removes each such row and its cap fragment line.
 This holds for a custom rig too, such as a target that builds its binary with `go test -c`: no census says which cases it runs, but a case that no file declares runs in none.
+A change to any `*_test.go` checks every Go row of each custom rig that has a cap above the default, and a change to a file that a rig reads, through a `go_srcs` or `rig_binaries` provider too, checks that rig's rows, so a stale rig row cannot stay on `main`.
+A capped rig row passes while any tracked `*_test.go` declares its case name, whether or not the rig runs that case.
 The Go census (`bazel/casecap/census/main.go -declared`) parses each tracked test file of the working tree for those cases, whatever its build constraint, and takes a case as the pinned rules_go test main or `go test` does: a name in a string or a comment is no case, and neither is a func that returns a value.
 `go test` also takes a func with an empty result list, and a parameter whose type names `testing.T` or `testing.F` other than through the file's own import of `testing`; the rules_go test main takes a parameter `*X.T` or `*X.F` after `Test` or `Fuzz` with no result list, whatever letter follows and whatever type parameters the func has.
 `go test` also takes a generic `TestMain` with a parameter `*T` as a test, where `T` can be its type parameter.
