@@ -73,6 +73,7 @@ go_test(
         "//packages/envoy/program",
         "//packages/envoy/programclient",
         "//packages/envoy/publish",
+        "//packages/envoy/rolecaller",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
