@@ -22,7 +22,16 @@ works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.
 runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
-began() { staging read "$issue" conversation | got_task; }
+talk() { staging read "$issue" conversation | with_late_results; }
+began() { talk | got_task; }
+
+with_late_results() {
+  jq -c '. as $all | [range(length) as $n | $all[$n] |
+    ([select(.kind == "result") | .text | strings | capture("(?:^|\n)\\[?backgrounded as (?:job )?(?<job>[A-Za-z0-9_-]+)"; "i").job] | last) as $job |
+    if $job == null then . else
+      .text = first(($all[$n + 1:][] | select(.kind == "message" and .name == "async-result" and (.text | contains("ob \($job) ("))) | .text), null)
+    end]'
+}
 
 program_in() {
   jq -r --arg agents "$1" '[.[] | select(.agent | IN($agents / " " | .[])) | .program]
