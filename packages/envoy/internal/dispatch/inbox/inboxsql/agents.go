@@ -146,35 +146,32 @@ func endedAgentDismissals(viewer string) string {
 	open := access.ViewerFlag(viewer, "open")
 	itself := `(author = addressed or coalesce(` + viewer + `::jsonb->>'session' in (addressed, writer), false))`
 	return `
-				with listing as materialized (
-					select comment_id, uncovered from user_agent_comment_thread_dismissed where login = $1 and uncovered is not null
-				), begun as materialized (
-					` + access.FirstPostsSQL(`select comment_id from listing`) + `
-				), left_out as materialized (
-					select begun.id as root_id, begun.direct_session_id as addressed, answer.id, answer.author, answer.writer, answer.project_key
-					from listing join begun on begun.id = listing.comment_id cross join lateral (
-						select c.id, c.author->>'id' as author, ` + access.WritingSession("c.author") + ` as writer, c.project_key
-						from comments c where c.id = any(listing.uncovered)
-					) answer
+				with left_out as materialized (
+					select root.id as root_id, root.direct_session_id as addressed, answer.id, answer.author->>'id' as author,
+					       ` + access.WritingSession("answer.author") + ` as writer, answer.project_key
+					from user_agent_comment_thread_dismissed partial
+					join comments root on root.id = partial.comment_id
+					join comments answer on answer.id = any(partial.uncovered)
+					where partial.login = $1 and partial.uncovered is not null
 				), heard as materialized (
 					with ` + access.AskedSessions(`select writer from left_out`, viewer) + `
 					select root_id, bool_or(` + itself + `) as itself from left_out
 					where ` + open + ` and (` + itself + ` or writer is null or writer in (select id from visible_session))
 					group by root_id
-				), heard_begun as materialized (
-					select begun.* from begun where id in (select root_id from heard where not itself)
-				), ` + access.AskedSessions(access.FirstPostSessions("heard_begun"), viewer) + `
+				), begun as materialized (
+					` + access.FirstPostsSQL(`select root_id from heard where not itself`) + `
+				), ` + access.AskedSessions(access.FirstPostSessions("begun"), viewer) + `
 				select root_id from heard where itself
 				union all
-				select id from heard_begun where ` + access.ConversationClauseAmongAsked("heard_begun", viewer) + `
+				select id from begun where ` + access.ConversationClauseAmongAsked("begun", viewer) + `
 				union all
 				select root_id from left_out where ` + access.EveryRowSeen(viewer) + `
 				union all
 				select unnest(alike.root_ids) from (
 					select (array_agg(left_out.id))[1] as id, left_out.addressed, array_agg(left_out.root_id) as root_ids
-					from left_out join begun on begun.id = left_out.root_id
+					from left_out join comments root on root.id = left_out.root_id
 					where not ` + open + ` and not ` + access.EveryRowSeen(viewer) + `
-					group by left_out.addressed, begun.author, left_out.author, left_out.writer, left_out.project_key
+					group by left_out.addressed, root.author, left_out.author, left_out.writer, left_out.project_key
 					offset 0
 				) alike join comments answer on answer.id = alike.id
 				where ` + ReplyRead("answer", "alike.addressed", viewer) + `
