@@ -2,16 +2,21 @@
 //! on the build service, the modules that `FILE` imports are not here. Lake brings those of its own builds, by its traces, and knows
 //! nothing of the results of this program.
 //!
-//! It builds nothing and decides nothing, as with Lake: each module has the files of its newest result of this checkout, also where
-//! its source changed since then.
+//! It builds nothing and decides nothing, as with Lake: each module has the files that it had after the last build of this checkout,
+//! also where its source changed since then. A build writes down which ones those were ([`Last`]), since the newest result in the store
+//! is another one where somebody went back to earlier sources. What Lake built after that stays Lake's: it has a newer trace.
 
+use crate::compile::THERE;
 use crate::graph::Graph;
 use crate::plug::Compiler as _;
 use crate::project::Project;
 use crate::service::Service;
+use incremental::message::Kept;
 use incremental::store::{Record, Store};
 use incremental::{On as _, Result};
-use std::collections::HashSet;
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,15 +39,63 @@ pub struct Places {
     pub root: PathBuf,
 }
 
-/// The newest result of the unit that a build of this checkout made or took.
-fn newest<'s>(store: &'s Store, unit: &str, root: &str) -> Option<&'s Rc<Record>> {
-    let records = store.records(unit);
-    records.iter().find(|record| record.maker.by.get("root").is_some_and(|by| by == root)).or_else(|| records.first())
+/// Which files each unit had after the last build that had it: what its result says of those that stayed on the build service
+/// ([`THERE`]), as a digest, or that none did. It lies in the build directory, so it goes where the files go.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Last(BTreeMap<String, Option<String>>);
+
+impl Last {
+    fn file(root: &Path) -> PathBuf {
+        root.join(".lake/build/leanplug-last.tsv")
+    }
+
+    fn of(text: &str) -> Self {
+        let entry = |line: &str| {
+            let (unit, there) = line.split_once('\t')?;
+            Some((unit.to_owned(), (!there.is_empty()).then(|| there.to_owned())))
+        };
+        Self(text.lines().filter_map(entry).collect())
+    }
+
+    /// Writes down what these units have after a build: `there` is the text of each one's result, where files stayed on the service.
+    /// The others keep what is written of them. The time of the file says when the build ended, so it is written each time.
+    pub fn note<'u>(root: &Path, units: impl IntoIterator<Item = (&'u str, Option<&'u str>)>) -> Result<()> {
+        let file = Self::file(root);
+        let mut last = Self::of(&std::fs::read_to_string(&file).unwrap_or_default());
+        last.0.extend(units.into_iter().map(|(unit, there)| (unit.to_owned(), there.map(digest))));
+        let line = |(unit, there): (&String, &Option<String>)| format!("{unit}\t{}\n", there.as_deref().unwrap_or(""));
+        let text: String = last.0.iter().map(line).collect();
+        let new = file.with_extension("new");
+        std::fs::create_dir_all(root.join(".lake/build")).on("the build directory")?;
+        std::fs::write(&new, text).on(new.display())?;
+        std::fs::rename(&new, &file).on(file.display())
+    }
+}
+
+fn digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+/// The result of this unit whose files are these, by the digest of [`THERE`].
+fn result_with<'s>(store: &'s Store, unit: &str, there: &str) -> Option<&'s Rc<Record>> {
+    let has =
+        |record: &&Rc<Record>| matches!(record.outputs.get(THERE), Some(Kept::Text(text)) if digest(text) == there);
+    store.records(unit).iter().chain(store.older(unit)).find(has)
+}
+
+/// When something last wrote or renamed the file.
+fn changed(file: &Path) -> Option<(i64, i64)> {
+    std::fs::metadata(file).ok().map(|meta| (meta.ctime(), meta.ctime_nsec()))
 }
 
 /// Brings the files of all modules that these sources import, where they are not here. Says how many came, and why one did not.
 pub fn for_sources(places: &Places, sources: &[PathBuf]) -> Result<(usize, Vec<String>)> {
     let root = places.root.canonicalize().on(places.root.display())?;
+    let file = Last::file(&root);
+    let (Ok(text), Some(ended)) = (std::fs::read_to_string(&file), changed(&file)) else {
+        return Ok((0, Vec::new())); // no build of this program left anything there
+    };
+    let last = Last::of(&text);
     let sources: Vec<PathBuf> =
         sources.iter().map(|source| source.canonicalize().on(source.display())).collect::<Result<_>>()?;
     let opening = Service::open(&places.farside, &root)?;
@@ -63,14 +116,29 @@ pub fn for_sources(places: &Places, sources: &[PathBuf]) -> Result<(usize, Vec<S
     project.compiles_elsewhere(service.runtime(), service.launcher_sha256(), service.tools());
     let store = Store::open(&places.store)?;
     project.knows_from(store.objects());
-    let by = root.display().to_string();
-    let mut units: Vec<&str> = Vec::new();
-    for node in graph.nodes.iter().filter(|node| node.module.is_some()) {
-        project.known.result(&node.name, newest(&store, &node.name, &by).map(Rc::as_ref));
-        units.push(&node.name);
+    let (mut units, mut lost): (Vec<&str>, Vec<String>) = (Vec::new(), Vec::new());
+    for node in &graph.nodes {
+        let (Some(module), Some(there)) = (node.module, last.0.get(&node.name)) else { continue };
+        let module = &project.modules[module];
+        let trace = crate::compile::trace_of(project.lib(module), module);
+        match changed(&trace) {
+            // Lake built it after that.
+            Some(built) if built > ended => continue,
+            // Lake would bring the files of its own older build by it.
+            Some(_) => std::fs::remove_file(&trace).on(trace.display())?,
+            None => {}
+        }
+        let Some(there) = there else { continue };
+        match result_with(&store, &node.name, there) {
+            Some(record) => {
+                project.known.result(&node.name, Some(record));
+                units.push(&node.name);
+            }
+            None => lost.push(format!("the store has the last result of {} no more", node.name)),
+        }
     }
     drop(store);
-    let (next, came, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let (next, came, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(lost));
     let brings = || {
         while let Some(unit) = units.get(next.fetch_add(1, Ordering::Relaxed)) {
             let why = match service.bring(&project, &graph, unit) {
@@ -95,4 +163,20 @@ pub fn for_sources(places: &Places, sources: &[PathBuf]) -> Result<(usize, Vec<S
     let mut failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
     failed.sort();
     Ok((came.into_inner(), failed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_of_some_units_leaves_what_is_written_of_the_others() {
+        let root = std::env::temp_dir().join(format!("leanplug-last-{}", std::process::id()));
+        Last::note(&root, [("A", Some("olean\tx/1\n")), ("B", None), ("C", Some("olean\ty/1\n"))]).unwrap();
+        Last::note(&root, [("A", None), ("C", Some("olean\tz/1\n"))]).unwrap();
+        let now = Last::of(&std::fs::read_to_string(Last::file(&root)).unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+        let has = |unit: &str| now.0.get(unit).cloned().unwrap();
+        assert_eq!((has("A"), has("B"), has("C")), (None, None, Some(digest("olean\tz/1\n"))));
+    }
 }

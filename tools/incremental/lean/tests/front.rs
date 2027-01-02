@@ -24,11 +24,12 @@ fn program(file: &Path, text: &str) {
 }
 
 impl Pack {
-    /// A pack whose `leanplug` is this script, a toolchain whose Lake says what it got, and a project.
+    /// A pack whose `leanplug` is this script, a toolchain whose Lake says what it got and is named by a link in another directory,
+    /// and a project.
     fn new(name: &str, leanplug: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("leanplug-front-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        for part in ["pack", "tc/bin", "tc/lib/lean", "project", "home"] {
+        for part in ["pack", "tc/bin", "tc/lib/lean", "shim/bin", "project", "home"] {
             fs::create_dir_all(dir.join(part)).unwrap();
         }
         let this = Self(dir.canonicalize().unwrap());
@@ -38,6 +39,7 @@ impl Pack {
             &this.0.join("tc/bin/lake"),
             r#"echo "Lake got $* in $(pwd) with ${LEAN_SYSROOT-no} ${LAKE_PACK_LAKE-no}"; exit ${LAKE_ENDS:-0}"#,
         );
+        std::os::unix::fs::symlink(this.0.join("tc/bin/lake"), this.0.join("shim/bin/.lake-real")).unwrap();
         fs::write(this.0.join("tc/lib/lean/libLake_shared.so"), "the library").unwrap();
         fs::write(this.0.join("project/lakefile.toml"), "").unwrap();
         this
@@ -45,7 +47,10 @@ impl Pack {
 
     fn lake(&self, args: &[&str]) -> Command {
         let mut command = Command::new(self.0.join("pack/lake"));
-        command.args(args).current_dir(self.0.join("project")).env("LAKE_PACK_LAKE", self.0.join("tc/bin/lake"));
+        command
+            .args(args)
+            .current_dir(self.0.join("project"))
+            .env("LAKE_PACK_LAKE", self.0.join("shim/bin/.lake-real"));
         command.env("HOME", self.0.join("home")).env("LEAN_SYSROOT", "/other").stdin(Stdio::null());
         for name in ["LAKE_CACHE_DIR", "XDG_CACHE_HOME", "LAKE_USAGE_KEEP", "LAKE_REMOTE_EXEC", "LAKE_NO_BUILD_LOCK"] {
             command.env_remove(name);

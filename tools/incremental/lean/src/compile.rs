@@ -654,6 +654,11 @@ pub(crate) fn stayed(project: &Project, module: &Module) -> Result<Vec<(PathBuf,
     Ok(stayed.into_iter().map(|(part, digest)| (files.part(&part), digest)).collect())
 }
 
+/// Where Lake keeps what it knows of its own build of the module.
+pub(crate) fn trace_of(lib: &Lib, module: &Module) -> PathBuf {
+    Files::of(lib, module).part("trace")
+}
+
 /// Takes away what lies at the places of the module's files and is no output of the result that comes back
 /// ([`Files::clear_but`]).
 pub(crate) fn clear_for(lib: &Lib, module: &Module, outputs: &[&str]) -> Result<()> {

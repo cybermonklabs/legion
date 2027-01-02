@@ -59,7 +59,7 @@ Put it with `leanplug`, `lakeside` and, for a build service, `farside` into one 
 
 - **`lake build`**, with modules, source files, libraries or no target, goes to `leanplug`. It prints the lines that Lake prints, among them the warnings of modules that were kept, and ends with Lake's exit status.
 - **Every other command goes to Lake**, with the same arguments: `lake exe`, `lake clean`, `lake lean`, a target such as `+Garden.Num:olean`, or a build with an option that `src/bin/lake.rs` does not list. So does a build that `leanplug` can not do or in which it fails itself. Lake compiles again what `leanplug` compiled, or takes it from its own cache.
-- **`lake env lean FILE`** goes to Lake too. Where the files of an import stayed on the build service, they are brought here before.
+- **`lake env lean FILE`** goes to Lake too. Where the files of an import stayed on the build service, they are brought here before, as the last build of this checkout left them. That build writes them down in `.lake/build/leanplug-last.tsv`.
 - One line on standard error says which of the two did a build: `lake: this build runs with the pack (leanplug ...)`, or `lake: Lake itself runs this build: ` with the reason.
 - Why each module compiled or was kept is in `.lake/leanplug-last-build.txt` after the build.
 - The results are in `$LAKE_CACHE_DIR/leanplug`, or else in `~/.cache/leanplug`.

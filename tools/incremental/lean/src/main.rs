@@ -321,6 +321,14 @@ fn run(options: Options) -> Result<Done> {
         let build = decisions::of_build(began_ms, &root, &options.store, has_service);
         decisions::write(file, options.lost.is_some(), &build, &engine, &ends)?;
     }
+    if is_lake && has_service {
+        let there = |unit: &String| match engine.outputs(unit).and_then(|outputs| outputs.get(THERE)) {
+            Some(Kept::Text(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let good = ends.iter().filter(|(_, end)| end.is_good());
+        leanplug::bring::Last::note(&root, good.map(|(unit, _)| (unit.as_str(), there(unit))))?;
+    }
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
     let is_lost = !plugin.unlike().is_empty() && options.lost.is_none();

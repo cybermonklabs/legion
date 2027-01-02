@@ -259,6 +259,8 @@ fn store() -> Option<PathBuf> {
 
 /// The start of `leanplug` with this command and these first options, or why it can not be.
 fn leanplug(command: &[&str], here: &Path, lake: &Path, root: &Path) -> Result<Command, String> {
+    // Lake finds its toolchain from its own file, behind every link, and takes no file of it that lies elsewhere.
+    let lake = lake.canonicalize().map_err(|error| format!("{}: {error}", lake.display()))?;
     let toolchain = lake.parent().and_then(Path::parent).ok_or("nobody knows the toolchain of its Lake")?;
     bind(here, toolchain)?;
     let store = store().ok_or("no variable names a directory for results")?;
