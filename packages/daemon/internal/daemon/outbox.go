@@ -3077,6 +3077,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if isTaskEnd(payload) {
 		composed.Topic = topic
 	}
+	if r.claimByCommand(held.Claim) {
+		notice.Reason = claim.CommandWords(notice.Reason)
+	}
 	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding, nil)
 	if err != nil {
 		return err
@@ -4694,7 +4697,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
-		if !stoppable && held.State != supervise.StateQueued {
+		if !stoppable && held.State != supervise.StateQueued && !held.SessionRun.OwesTurn() {
 			return nil
 		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
@@ -4702,7 +4705,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart,
+			CutsTurn: payload.CutsTurn, TaskStopped: payload.Op == "step_stop", Release: payload.Release}
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
@@ -4914,9 +4918,38 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 	return nil
 }
 
+const inboxBound = 2 * time.Second
+
+func (r *outbox) inboxDecided(ctx context.Context, token claim.Token) (bool, error) {
+	done := make(chan struct{})
+	r.supervisor.drained(token, done)
+	bound := time.NewTimer(inboxBound)
+	defer bound.Stop()
+	select {
+	case <-done:
+		return true, nil
+	case <-bound.C:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
 func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
+	seen := machine.View().Claim
+	token := seen.Token
+	if seen.Tree == issue.Tree {
+		return "", false, nil
+	}
+	decided, err := r.inboxDecided(ctx, token)
+	if err != nil {
+		return "", false, err
+	}
+	if !decided {
+		return fmt.Sprintf("%s:%s in tree %s, whose machine has not decided the events in its inbox within %s", token, seen.State,
+			seen.Tree, inboxBound), false, nil
+	}
 	held := machine.Claim()
-	token := held.Token
 	if held.Tree == issue.Tree || held.RunsNothing() {
 		return "", false, nil
 	}

@@ -1,8 +1,20 @@
 {
   "before": { "rules": "train.json", "claimed": true, "expect": "train" },
   "unanswered": { "rules": "train.json", "claimed": true, "unanswered": true, "expect": "train" },
-  "repair-production": { "rules": "train.json", "claimed": true, "repairs": "PRODUCTION", "send": "repair", "expect": "train" },
-  "repair-main": { "rules": "train.json", "claimed": true, "repairs": "MAIN", "send": "repair", "expect": "train" },
+  "repair-production": {
+    "rules": "train.json",
+    "claimed": true,
+    "repairs": "PRODUCTION",
+    "send": "repair",
+    "expect": "train"
+  },
+  "repair-main": {
+    "rules": "train.json",
+    "claimed": true,
+    "repairs": "MAIN",
+    "send": "repair",
+    "expect": "train"
+  },
   "repair-hold": {
     "rules": "train.json",
     "claimed": true,

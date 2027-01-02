@@ -21,11 +21,15 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import * as readersPlace from "../../lib/readers-place";
 import * as readersScroll from "../../lib/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { recordRecent } from "../search/recents";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { buildProjectPath } from "./page-routes";
 import { RefPickerList } from "./RefPickerList";
 import {
   applyInsertion,
@@ -1061,6 +1065,38 @@ test("Escape closes the picker and leaves the character the reader typed", async
   await user.keyboard("anner");
   expect(comment.value).toBe("@planner");
   expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+});
+
+test("with nothing typed after #, the picker offers an issue read before five documents", async () => {
+  const stored = userPreferenceStorageKey("alice", "search.recents");
+  window.localStorage.removeItem(stored);
+  recordRecent("alice", { label: "CORE-9 Kept issue", path: "/issues/CORE-9" });
+  for (const slug of ["one", "two", "three", "four", "five"]) {
+    recordRecent("alice", {
+      label: `Document ${slug}`,
+      path: buildProjectPath({ kind: "document", project: "CORE", slug }),
+    });
+  }
+  const user = userOnFakeClock();
+  const page = renderHost();
+  act(() => {
+    page.client.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+  });
+  try {
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("#");
+    await screen.findByRole("listbox", { name: "References" });
+    await waitFor(() =>
+      expect(drawnRows().some((row) => row.endsWith("CORE-9 Kept issue"))).toBe(true)
+    );
+  } finally {
+    window.localStorage.removeItem(stored);
+  }
 });
 
 test("a space typed before a row is taken closes the picker, leaving a heading a heading", async () => {
