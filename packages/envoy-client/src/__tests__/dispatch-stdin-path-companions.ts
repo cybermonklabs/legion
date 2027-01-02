@@ -1,3 +1,5 @@
+import { declaredFields } from "./dispatch-stdin-path-sets";
+
 export type ValueShape =
   | "text"
   | "list"
@@ -51,16 +53,6 @@ const numberFields = [
   ["version", "doc_read spec_form plan_approve review handoff_read"],
 ] as const;
 
-const jsonFields = [
-  ["anchor", "ask"],
-  ["body", "delivery_rank"],
-  ["carries", "parent_approve"],
-  ["components", "issue issue_update"],
-  ["divides", "parent_approve"],
-  ["ops", "doc_edit"],
-  ["precondition", "doc_edit artifact"],
-] as const;
-
 const booleans = [
   ["all", "issues"],
   ["all_events", "read"],
@@ -69,7 +61,7 @@ const booleans = [
   ["check_removes", "requirement"],
   ["delete", "requirement check"],
   ["ended", "issue_update"],
-  ["force", "issue artifact"],
+  ["force", "ask issue artifact"],
   ["history", "read"],
   ["include_children", "issue_update"],
   ["include_verification", "request_approval"],
@@ -86,9 +78,7 @@ const booleans = [
 
 const clears = [
   ["advances", [], "issue issue_update"],
-  ["assignee", null, "issue_update"],
   ["blocked_by", [], "issue"],
-  ["due_date", null, "issue issue_update"],
   ["exclude_issues", [], "related"],
   ["external_links", [], "issue_update"],
   ["informed_by", [], "requirement"],
@@ -96,7 +86,6 @@ const clears = [
   ["labels_add", [], "issue_update"],
   ["mentions", [], "comment"],
   ["options", [], "ask edit_ask answer"],
-  ["parent", null, "issue_update"],
   ["priority", null, "issue_update"],
   ["project", [], "priorities"],
   ["screenshots", [], "result"],
@@ -120,10 +109,6 @@ for (const [flag, field, tools] of listFields)
   register(tools, flag, { arity: "value", field, shape: "list" });
 for (const [field, tools] of numberFields)
   register(tools, field.replaceAll("_", "-"), { arity: "value", field, shape: "number" });
-for (const [field, tools] of jsonFields) {
-  register(tools, `${field}-json`, { arity: "value", field, shape: "json" });
-  register(tools, `${field}-json-file`, { arity: "value", field, shape: "json-file" });
-}
 for (const [field, tools] of booleans) {
   const flag = field.replaceAll("_", "-");
   register(tools, flag, { arity: "switch", field, value: true });
@@ -147,18 +132,18 @@ register("issues", "priority", { arity: "value", field: "priority", shape: "numb
 export function companionFlag(tool: string, flag: string): CompanionFlag | undefined {
   if (flag === "--help") return { arity: "help" };
   if (flag === "--dry-run") return { arity: "dry-run" };
-  return contracts.get(tool)?.get(flag.slice(2));
+  const listed = contracts.get(tool)?.get(flag.slice(2));
+  if (listed !== undefined) return listed;
+  for (const { field, flag: own, kind, nullable } of declaredFields(tool)) {
+    if (kind === "json" && flag === `${own}-json`) return { arity: "value", field, shape: "json" };
+    if (kind === "json" && flag === `${own}-json-file`)
+      return { arity: "value", field, shape: "json-file" };
+    if (kind === "text" && nullable && flag === `--clear-${own.slice(2)}`)
+      return { arity: "switch", field, value: null };
+  }
+  return undefined;
 }
 
-const issueKeyCommands = new Set(
-  (
-    "issue_update issue_blocker_add issue_blocker_remove claim ask followers comment suggest message " +
-    "doc_edit doc_read spec_form request_approval plan_approve parent_approve review result results " +
-    "artifact artifact_delete artifact_restore artifact_rename read handoff_write handoff_read steps requirement check"
-  )
-    .split(" ")
-    .map((command) => `dispatch_${command}`)
-);
 const references = new Set([
   "dispatch://DSP-1",
   "http://example.test/issues/DSP-1",
@@ -166,7 +151,10 @@ const references = new Set([
 ]);
 
 export function bareField(tool: string, operand: string): "issue" | "ref" | undefined {
-  if ((operand === "DSP-1" || operand === "DSP-2") && issueKeyCommands.has(tool)) return "issue";
+  const issue = declaredFields(tool).some(
+    ({ field, kind }) => field === "issue" && kind === "text"
+  );
+  if ((operand === "DSP-1" || operand === "DSP-2") && issue) return "issue";
   if ((tool === "dispatch_read" || tool === "dispatch_doc_read") && references.has(operand))
     return "ref";
 }

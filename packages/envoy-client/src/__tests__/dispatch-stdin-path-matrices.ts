@@ -6,6 +6,7 @@ import { Expectations } from "./dispatch-stdin-path-observations";
 import {
   besideValue,
   HELD_PATHS,
+  isDeclaredReader,
   type LivePair,
   LOCAL_FILE,
   PLACINGS,
@@ -65,16 +66,15 @@ export function companionContexts(tool: string, full: boolean): string[][] {
     ...positionalContexts(command),
     ...flagOperands(tool).flatMap(({ flag, operand }) => {
       if (operand === "") return [[flag], [`${flag}=x`]];
-      const extra =
-        operand === "<path>"
-          ? held
-          : !full
-            ? []
-            : operand === "<n>"
-              ? ["1", "none", "null"]
-              : operand === "<json>"
-                ? ["{}", "[]"]
-                : [...proses, "./", "A: B", "role:x", "person:x"];
+      const extra = isDeclaredReader(command, flag)
+        ? held
+        : !full
+          ? []
+          : operand === "<n>"
+            ? ["1", "none", "null"]
+            : operand === "<json>"
+              ? ["{}", "[]"]
+              : [...proses, "./", "A: B", "role:x", "person:x"];
       const values = full ? [...base, "", " ", ...extra] : [...base, ...extra];
       return [[flag], ...values.flatMap((value) => forms(flag, value))];
     }),
@@ -93,7 +93,7 @@ export function readsStdin(command: string, flag: string, value: string): boolea
     return STDIN_SPELLINGS.some((path) => path === value);
   }
   return (
-    flag.endsWith("-file") &&
+    isDeclaredReader(command, flag) &&
     (STDIN_OPERANDS.includes(value) ||
       (command === LOCAL_FILE.command && flag === "--path-file" && HELD_PATHS.has(value)))
   );
@@ -127,7 +127,7 @@ function assertOutside(quoted: boolean, before: boolean) {
     }
     const readers = new Set(readerOperands(name).map((operand) => JSON.stringify(operand)));
     const targets = flags
-      .filter(({ flag, operand }) => operand !== "<path>" && !pairs.has(`${command} ${flag}`))
+      .filter(({ flag }) => !isDeclaredReader(command, flag) && !pairs.has(`${command} ${flag}`))
       .map(({ flag }) => ({ prefix: words, flag: flag as string | undefined }));
     const prefixes =
       command === "search"

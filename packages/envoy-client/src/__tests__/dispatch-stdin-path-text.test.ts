@@ -27,7 +27,9 @@ import {
 } from "./dispatch-stdin-path-matrices";
 import { Expectations } from "./dispatch-stdin-path-observations";
 import {
+  assertReaderPopulation,
   BAD_BYTES,
+  declaredReaders,
   declaredTextFlags,
   HELD,
   type LivePair,
@@ -676,73 +678,69 @@ describe("values that still pass", () => {
     const fail = () => {
       throw new Error(READ_FAILURE);
     };
-    for (const spec of dispatchToolSpecs) {
-      const words = commandName(spec.name).split(" ");
-      const expected = new Expectations(
-        spec.name,
-        rule.filter(({ tool }) => tool === spec.name)
-      );
-      for (const { flag, operand } of flagOperands(spec.name)) {
-        if (operand !== "<path>") continue;
-        const field = expected.fileField(flag);
-        const isJson = flag.endsWith("-json-file");
-        const parsed = {
-          kind: "call" as const,
-          tool: spec.name,
-          args: { [field]: isJson ? { quote: " Élan " } : TAILED },
-          dryRun: false,
-        };
-        const invalid = { kind: "unstorable" as const, tool: spec.name, field, bytes: BAD_BYTES };
-        const finiteArgv = [...words, flag, ordinary];
-        assertObservation(finiteArgv, parseWithFiles(finiteArgv, finite), {
-          parsed,
-          reads: [ordinary],
-        });
-        assertObservation(finiteArgv, parseWithFiles(finiteArgv, cannotDecode), {
-          parsed: invalid,
-          reads: [ordinary],
-        });
-        for (const path of STDIN_OPERANDS) {
-          for (const form of forms(flag, path)) {
-            const argv = [...words, ...form];
-            assertObservation(
-              argv,
-              parseWithFiles(argv, () => TAILED),
-              { parsed, reads: [path] }
-            );
-            assertObservation(
-              argv,
-              parseWithFiles(argv, fail),
-              refused(spec.name, [readFailure(flag, path)], [path])
-            );
-            assertObservation(argv, parseWithFiles(argv, cannotDecode), {
-              parsed: invalid,
+    const readers = declaredReaders();
+    assertReaderPopulation(readers);
+    const visits = { text: 0, json: 0 };
+    for (const { tool, words, flag, field, json } of readers) {
+      visits[json ? "json" : "text"] += 1;
+      const parsed = {
+        kind: "call" as const,
+        tool,
+        args: { [field]: json ? { quote: " Élan " } : TAILED },
+        dryRun: false,
+      };
+      const invalid = { kind: "unstorable" as const, tool, field, bytes: BAD_BYTES };
+      const finiteArgv = [...words, flag, ordinary];
+      assertObservation(finiteArgv, parseWithFiles(finiteArgv, finite), {
+        parsed,
+        reads: [ordinary],
+      });
+      assertObservation(finiteArgv, parseWithFiles(finiteArgv, cannotDecode), {
+        parsed: invalid,
+        reads: [ordinary],
+      });
+      for (const path of STDIN_OPERANDS) {
+        for (const form of forms(flag, path)) {
+          const argv = [...words, ...form];
+          assertObservation(
+            argv,
+            parseWithFiles(argv, () => TAILED),
+            { parsed, reads: [path] }
+          );
+          assertObservation(
+            argv,
+            parseWithFiles(argv, fail),
+            refused(tool, [readFailure(flag, path)], [path])
+          );
+          assertObservation(argv, parseWithFiles(argv, cannotDecode), {
+            parsed: invalid,
+            reads: [path],
+          });
+          const beside = [...argv, UNKNOWN_FLAG];
+          assertObservation(
+            beside,
+            parseWithFiles(beside, cannotDecode),
+            refused(tool, [diagnostic("unknown", [UNKNOWN_FLAG])], [path])
+          );
+          for (const reader of [fail, cannotDecode]) {
+            const help = [...argv, "--help"];
+            assertObservation(help, parseWithFiles(help, reader), {
+              parsed: { kind: "help", tool },
               reads: [path],
             });
-            const beside = [...argv, UNKNOWN_FLAG];
+          }
+          if (json) {
             assertObservation(
-              beside,
-              parseWithFiles(beside, cannotDecode),
-              refused(spec.name, [diagnostic("unknown", [UNKNOWN_FLAG])], [path])
+              argv,
+              parseWithFiles(argv, () => "{"),
+              refused(tool, [diagnostic("json", [flag], "}")], [path])
             );
-            for (const reader of [fail, cannotDecode]) {
-              const help = [...argv, "--help"];
-              assertObservation(help, parseWithFiles(help, reader), {
-                parsed: { kind: "help", tool: spec.name },
-                reads: [path],
-              });
-            }
-            if (isJson) {
-              assertObservation(
-                argv,
-                parseWithFiles(argv, () => "{"),
-                refused(spec.name, [diagnostic("json", [flag], "}")], [path])
-              );
-            }
           }
         }
       }
     }
+    expect(visits.text + visits.json).toBe(readers.length);
+    expect(visits.json).toBeGreaterThanOrEqual(9);
   });
 
   test("every -file flag keeps a payload that ends in two spaces and a newline, read through - and each stdin spelling, as a separate value and after =", () => {

@@ -164,16 +164,99 @@ export const pairKey = (pair: Pair) => `${pair.words.join(" ")} ${pair.flag}`;
 interface SchemaNode {
   readonly type?: string;
   readonly anyOf?: readonly SchemaNode[];
+  readonly items?: SchemaNode;
   readonly properties?: Readonly<Record<string, SchemaNode>>;
 }
 
-export function declaredTextFlags(spec: DispatchToolSpec): Set<string> {
+export interface DeclaredField {
+  readonly field: string;
+  readonly flag: string;
+  readonly kind: "text" | "json" | "other";
+  readonly nullable: boolean;
+}
+
+export interface DeclaredReader {
+  readonly tool: string;
+  readonly words: readonly string[];
+  readonly flag: string;
+  readonly field: string;
+  readonly json: boolean;
+}
+
+const declarations = new Map<string, readonly DeclaredField[]>();
+
+export function declaredFields(tool: string): readonly DeclaredField[] {
+  const cached = declarations.get(tool);
+  if (cached) return cached;
+  const spec = dispatchToolSpecs.find(({ name }) => name === tool);
+  if (spec === undefined) throw new Error(`No tool spec named ${tool}`);
   const schema = z.toJSONSchema(dispatchToolSchema(spec, realZodSchemaApi)) as SchemaNode;
-  const texts = Object.entries(schema.properties ?? {}).filter(([, node]) => {
-    const kinds = (node.anyOf ?? [node]).filter((member) => member.type !== "null");
-    return kinds.length === 1 && kinds[0]?.type === "string";
+  const fields = Object.entries(schema.properties ?? {}).map(([field, node]): DeclaredField => {
+    const members = node.anyOf ?? [node];
+    const kinds = members.filter((member) => member.type !== "null");
+    const inner = kinds.length === 1 ? kinds[0] : undefined;
+    const item = inner?.type === "array" ? inner.items : undefined;
+    const json =
+      inner?.type === undefined ||
+      inner.type === "object" ||
+      (inner.type === "array" &&
+        (item === undefined || (item.type === "object" && field !== "options")));
+    return {
+      field,
+      flag: `--${field.replaceAll("_", "-")}`,
+      kind: json ? "json" : inner?.type === "string" ? "text" : "other",
+      nullable: kinds.length < members.length,
+    };
   });
-  return new Set(texts.map(([field]) => `--${field.replaceAll("_", "-")}`));
+  declarations.set(tool, fields);
+  return fields;
+}
+
+export function declaredTextFlags(spec: DispatchToolSpec): Set<string> {
+  return new Set(
+    declaredFields(spec.name)
+      .filter(({ kind }) => kind === "text")
+      .map(({ flag }) => flag)
+  );
+}
+
+export function declaredReaders(): DeclaredReader[] {
+  return dispatchToolSpecs.flatMap((spec) => {
+    const words = commandName(spec.name).split(" ");
+    return declaredFields(spec.name).flatMap(({ field, flag, kind }): DeclaredReader[] => {
+      if (kind === "json")
+        return [{ tool: spec.name, words, flag: `${flag}-json-file`, field, json: true }];
+      if (kind !== "text" || spec.name === "dispatch_config") return [];
+      return [{ tool: spec.name, words, flag: `${flag}-file`, field, json: false }];
+    });
+  });
+}
+
+let readerKeys: ReadonlySet<string> | undefined;
+export function isDeclaredReader(command: string, flag: string): boolean {
+  readerKeys ??= new Set(declaredReaders().map(({ words, flag }) => `${words.join(" ")} ${flag}`));
+  return readerKeys.has(`${command} ${flag}`);
+}
+
+export function assertReaderPopulation(readers: readonly DeclaredReader[]): void {
+  if (readers.length === 0) throw new Error("The declarations selected no file reader");
+  const selected = new Set(readers.map(({ words, flag }) => `${words.join(" ")} ${flag}`));
+  const parsed = dispatchToolSpecs.flatMap((spec) =>
+    commandFlags(spec.name)
+      .filter((flag) => flag.endsWith("-file"))
+      .map((flag) => `${commandName(spec.name)} ${flag}`)
+  );
+  const unselected = parsed.filter((key) => !selected.has(key));
+  const undeclared = [...selected].filter((key) => !parsed.includes(key));
+  if (unselected.length > 0 || undeclared.length > 0) {
+    throw new Error(
+      `File readers the declarations did not select: ${unselected.join(", ") || "none"}. Declared readers the parser lacks: ${undeclared.join(", ") || "none"}.`
+    );
+  }
+  const json = readers.filter((reader) => reader.json).length;
+  if (readers.length - json < 248 || json < 9) {
+    throw new Error(`${readers.length - json} text and ${json} JSON readers, below 248 and 9`);
+  }
 }
 
 export function population(): { readonly rule: LivePair[]; readonly others: string[][] } {

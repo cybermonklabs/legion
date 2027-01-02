@@ -28,49 +28,142 @@ export interface Diagnostic {
   readonly fixture?: string;
 }
 
-interface Atom {
+interface Span {
+  readonly raw: string;
   readonly text: string;
-  readonly structured: boolean;
   readonly start: number;
   readonly end: number;
+  readonly structured: boolean;
 }
 
-const pathStart = /(?:[a-z][a-z\d+.-]*:\/\/|(?:[\w.~%+-]+:?\/)+|\/)/;
-const spans = new RegExp(
-  [
-    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/,
-    /<[\w-]+>|--[\w.-]*(?:=[^\s"'(),;<>]+)?|-[a-z][\w.-]*(?:=[^\s"'(),;<>]+)?|-(?![\w-])/,
-    new RegExp(`${pathStart.source}${/[^\s"'(),;<>]*/.source}`),
-    /[\w][\w.-]*(?::[\w.:-]+)?(?:'[\w]+)?/,
-  ]
-    .map(({ source }) => source)
-    .join("|"),
-  "giu"
-);
-const pathAtStart = new RegExp(`^${pathStart.source}`, "i");
-const structured = new RegExp(`^(?:-|<|${pathStart.source})|^[A-Z][A-Z0-9]*-\\d+$`);
-const cachedAtoms = new Map<string, readonly Atom[]>();
+const LEADING = new Set(["'", '"', "`", "(", "[", "{"]);
+const TRAILING = new Set(["'", '"', "`", ":", ",", ".", ";", ")", "]", "}"]);
+const cachedSpans = new Map<string, readonly Span[]>();
 
-function atoms(message: string): readonly Atom[] {
-  let result = cachedAtoms.get(message);
+function core(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && LEADING.has(raw[start] as string)) start++;
+  while (end > start && TRAILING.has(raw[end - 1] as string)) end--;
+  return raw.slice(start, end);
+}
+
+function isStructured(raw: string, text: string): boolean {
+  const bare = raw.replace(/[:,.;)\]}]+$/, "");
+  const quoted = bare.length > 1 && /^["'`]/.test(bare) && bare.endsWith(bare[0] as string);
+  const word = text || raw;
+  return (
+    quoted ||
+    /^[^\w\s]*[-<]/.test(word) ||
+    word.includes("--") ||
+    word.includes("/") ||
+    /^[A-Z][A-Z0-9]*-\d+$/.test(word)
+  );
+}
+
+function spansOf(message: string): readonly Span[] {
+  let result = cachedSpans.get(message);
   if (result) return result;
-  result = [...message.matchAll(spans)].map((match) => {
+  result = [...message.matchAll(/\S+/g)].map((match) => {
     const raw = match[0];
     const start = match.index ?? 0;
-    const quoted = raw.startsWith('"') || raw.startsWith("'");
-    const text = raw.startsWith('"')
-      ? (JSON.parse(raw) as string)
-      : raw.startsWith("'")
-        ? raw.slice(1, -1)
-        : raw.endsWith(":")
-          ? raw.slice(0, -1)
-          : pathAtStart.test(raw)
-            ? raw
-            : raw.replace(/\.$/, "");
-    return { text, structured: quoted || structured.test(text), start, end: start + raw.length };
+    const text = core(raw);
+    return { raw, text, start, end: start + raw.length, structured: isStructured(raw, text) };
   });
-  cachedAtoms.set(message, result);
+  cachedSpans.set(message, result);
   return result;
+}
+
+function renderings(text: string): string[] {
+  const forms = [text, JSON.stringify(text), `'${text}'`];
+  return forms.filter(
+    (form, index) => form !== "" && form.trim() === form && forms.indexOf(form) === index
+  );
+}
+
+function holds(span: Span, text: string): boolean {
+  for (let at = 0; at + text.length <= span.raw.length; at++) {
+    if (at > 0 && !LEADING.has(span.raw[at - 1] as string)) return false;
+    if (
+      span.raw.startsWith(text, at) &&
+      [...span.raw.slice(at + text.length)].every((character) => TRAILING.has(character))
+    )
+      return true;
+  }
+  return false;
+}
+
+function holdsAny(span: Span, text: string): boolean {
+  return renderings(text).some((form) => !/\s/.test(form) && holds(span, form));
+}
+
+function locate(
+  message: string,
+  spans: readonly Span[],
+  text: string,
+  used: ReadonlySet<number>
+): number[] | undefined {
+  for (const form of renderings(text)) {
+    if (!/\s/.test(form)) continue;
+    for (let first = 0; first < spans.length; first++) {
+      const opening = spans[first] as Span;
+      for (let at = opening.start; at < opening.end; at++) {
+        if (at > opening.start && !LEADING.has(message[at - 1] as string)) break;
+        if (!message.startsWith(form, at)) continue;
+        const stop = at + form.length;
+        const last = spans.findIndex(({ start, end }) => start < stop && stop <= end);
+        const closing = spans[last];
+        if (closing === undefined) continue;
+        const tail = message.slice(stop, closing.end);
+        const covered = Array.from({ length: last - first + 1 }, (_, index) => first + index);
+        if (
+          [...tail].every((character) => TRAILING.has(character)) &&
+          covered.every((index) => !used.has(index))
+        )
+          return covered;
+      }
+    }
+  }
+  return undefined;
+}
+
+function consumes(message: string, spans: readonly Span[], wanted: readonly string[]): boolean {
+  const used = new Set<number>();
+  const single: string[] = [];
+  for (const text of wanted) {
+    if (renderings(text).some((form) => !/\s/.test(form))) {
+      single.push(text);
+      continue;
+    }
+    const covered = locate(message, spans, text, used);
+    if (covered === undefined) return false;
+    for (const index of covered) used.add(index);
+  }
+  const owner = new Map<number, number>();
+  const assign = (item: number, seen: Set<number>): boolean => {
+    for (let index = 0; index < spans.length; index++) {
+      if (
+        used.has(index) ||
+        seen.has(index) ||
+        !holdsAny(spans[index] as Span, single[item] as string)
+      )
+        continue;
+      seen.add(index);
+      const previous = owner.get(index);
+      if (previous === undefined || assign(previous, seen)) {
+        owner.set(index, item);
+        return true;
+      }
+    }
+    return false;
+  };
+  if (!single.every((_, item) => assign(item, new Set()))) return false;
+  return spans.every(
+    (span, index) =>
+      used.has(index) ||
+      owner.has(index) ||
+      (!span.structured && !wanted.some((text) => holdsAny(span, text)))
+  );
 }
 
 export function diagnostic(
@@ -121,29 +214,21 @@ function same(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((text, index) => text === right[index]);
 }
 
-function adjacent(message: string, tokens: readonly Atom[], left: string, right: string): boolean {
-  return tokens.some((token, index) => {
-    const next = tokens[index + 1];
-    return (
-      token.text === left &&
-      next?.text === right &&
-      /^\s+$/.test(message.slice(token.end, next.start))
-    );
-  });
+function adjacent(spans: readonly Span[], left: string, right: string): boolean {
+  return spans.some((span, index) => span.text === left && spans[index + 1]?.text === right);
 }
 
 function literalMatches(
-  message: string,
-  tokens: readonly Atom[],
+  spans: readonly Span[],
   expected: NonNullable<Diagnostic["literal"]>
 ): boolean {
   const { subject, operand, twin } = expected;
-  const actual = tokens.filter((token) => token.structured).map(({ text }) => text);
+  const actual = spans.filter((span) => span.structured).map(({ text }) => text);
   if (operand === "-") {
-    if (!adjacent(message, tokens, subject, operand)) return false;
+    if (!adjacent(spans, subject, operand)) return false;
     if (twin === undefined) return same(actual, [subject, "-", subject]);
-    if (!adjacent(message, tokens, twin, "-")) return false;
-    if (!adjacent(message, tokens, twin, "<path>")) return false;
+    if (!adjacent(spans, twin, "-")) return false;
+    if (!adjacent(spans, twin, "<path>")) return false;
     const subjectCount = actual.filter((token) => token === subject).length;
     const wanted = [
       subject,
@@ -157,7 +242,7 @@ function literalMatches(
     ];
     return same(actual.sort(), wanted.sort());
   }
-  if (twin === undefined || !adjacent(message, tokens, twin, "-")) return false;
+  if (twin === undefined || !adjacent(spans, twin, "-")) return false;
   const at = actual.indexOf(twin);
   if (at < 0) return false;
   const opening = actual.slice(0, at);
@@ -179,25 +264,21 @@ function match(message: string, expected: Diagnostic): boolean {
     projection = message.slice(0, start);
     if (projection.includes(expected.fixture)) return false;
   }
-  const tokens = atoms(projection);
-  if (expected.literal) return literalMatches(projection, tokens, expected.literal);
+  const spans = spansOf(projection);
+  if (expected.literal) return literalMatches(spans, expected.literal);
   if (expected.ordered) {
-    const claims = tokens
-      .filter(({ structured, text }) => structured || expected.ordered?.includes(text))
+    const ordered = expected.ordered;
+    const claims = spans
+      .filter(({ structured, text }) => structured || ordered.includes(text))
       .map(({ text }) => text);
-    if (!same(claims, expected.ordered)) return false;
+    if (!same(claims, ordered)) return false;
     if (expected.field === undefined) return true;
     const field = expected.field;
-    const fieldCount = tokens.filter(({ text }) => text === field).length;
-    const positionalClaim = expected.ordered.length === 2 && !expected.ordered[0]?.startsWith("--");
+    const fieldCount = spans.filter(({ text }) => text === field).length;
+    const positionalClaim = ordered.length === 2 && !ordered[0]?.startsWith("--");
     return fieldCount === 1 || (positionalClaim && fieldCount === 2);
   }
-  const wanted = [...expected.flags, ...expected.operands].sort();
-  const actual = tokens
-    .filter(({ structured, text }) => structured || wanted.includes(text))
-    .map(({ text }) => text)
-    .sort();
-  return same(actual, wanted);
+  return consumes(projection, spans, [...expected.flags, ...expected.operands]);
 }
 
 const cachedMatches = new WeakMap<Diagnostic, Map<string, boolean>>();
