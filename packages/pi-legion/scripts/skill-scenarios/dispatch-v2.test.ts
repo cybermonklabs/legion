@@ -563,6 +563,7 @@ test("a read at the case's cut names the cut at both addresses, where the route 
   for (const route of [
     "/api/v1/issues/DEMO-1/comments",
     "/api/v2/issues/DEMO-1",
+    "/api/v2/issues/DEMO-1/asks",
     "/api/v2/asks/ask-1",
     "/api/v2/artifacts/art-1",
   ]) {
