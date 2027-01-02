@@ -31,7 +31,7 @@ var privateProjectOutsiders = []string{"bob", "bob-agent", "agent"}
 
 var privateProjectRoutes = []string{"/api/v1/search/results", "/api/v2/search-results"}
 
-func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordListsForTest) (testserver.ProjectAccessFixture, string) {
+func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordLists) (testserver.ProjectAccessFixture, string) {
 	t.Helper()
 	f := testserver.SeedProjectAccessOn(t, vault, serverOnLists(lists).SearchTestOptions)
 	f.Embedder.Vectors[searchedRunID] = apitest.QueryVector()
@@ -161,7 +161,7 @@ func TestAPlainNumberOfAPrivateProjectsIssueAnswersAsIfThatProjectWereNeverWritt
 	aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t, oneList)
 }
 
-func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	held, _ := seedPrivateProjectNumbers(t, true, lists)
 	absent, _ := seedPrivateProjectNumbers(t, false, lists)
@@ -596,7 +596,7 @@ func TestNoSearchAnswersAnAgentAnItemOfAProjectItsTokenMayNotReadOnTheOneKeyword
 	noSearchAnswersAnAgentAnItemOfVault(t, oneList)
 }
 
-func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	searching := serverOnLists(lists).SearchTestOptions
 	held := testserver.SeedProjectAccessOn(t, true, searching)
@@ -605,7 +605,7 @@ func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKey
 	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
-func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordListsForTest, fixtures ...testserver.ProjectAccessFixture) {
+func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordLists, fixtures ...testserver.ProjectAccessFixture) {
 	t.Helper()
 	if lists != oneList {
 		return
