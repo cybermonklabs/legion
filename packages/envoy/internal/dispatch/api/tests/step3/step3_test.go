@@ -470,33 +470,22 @@ func (b *step3Bench) others() {
 	}
 }
 
-// disk counts the pages that PostgreSQL has read so far and the time it took. A connection reports its reads at the latest
-// after ten idle seconds, and the searches run on connections that nothing here can ask, so it waits for that.
-func (b *step3Bench) disk() (read int64, ms float64) {
-	b.t.Helper()
-	time.Sleep(11 * time.Second)
-	if err := b.pool.QueryRow(b.t.Context(), `select blks_read, blk_read_time from pg_stat_database where datname = current_database()`).Scan(&read, &ms); err != nil {
-		b.t.Fatalf("the pages read from disk: %v", step3Told(err))
-	}
-	return read, ms
-}
-
 // held counts the pages in PostgreSQL's cache. After empty, what a search adds is what it had to read.
 func (b *step3Bench) held() int64 {
 	b.t.Helper()
 	return step3One[int64](b, "the pages in the cache", `select buffers_used::bigint from pg_buffercache_summary()`)
 }
 
-// step3Apart names what one form reads and the other does not: today's long lists beside their rows, and the folded form's sections and
+// step3Own names what one form reads and the other does not: today's long lists beside their rows, and the folded form's sections and
 // lists of pieces. Production seldom reads old versions, so before a cold search these pages leave the memory. What both forms read
 // alike stays there, since from disk it would add the same time to both and hide a part of the difference.
-const step3Apart = `with own as (select c.reltoastrelid as r from pg_class c where c.oid = 'public.artifact_versions'::regclass
+const step3Own = `with own as (select c.reltoastrelid as r from pg_class c where c.oid = 'public.artifact_versions'::regclass
 		union all select unnest(array[c.oid, nullif(c.reltoastrelid, 0)]) from pg_class c
 			where c.oid = 'public.artifact_version_forms'::regclass or c.relnamespace = (select oid from pg_namespace where nspname = 'proof') and c.relname ~ '^pack_[0-9]+$' and c.relkind = 'r'),
 		apart as (select r from own where r is not null union all select i.indexrelid from own join pg_index i on i.indrelid = own.r)`
 
 // step3Alike brings into memory what both forms read: the rows, the lists of the other tables, and the indexes.
-const step3Alike = step3Apart + `,
+const step3Alike = step3Own + `,
 		tables (name, heap, lists) as (values ('artifact_versions', true, false), ('artifacts', true, true), ('document_search', true, true), ('search_text_versions', true, true),
 			('search_text_versions_spec', true, true), ('issues', true, true), ('messages', true, true), ('projects', true, true), ('comments', true, false), ('events', false, false)),
 		named as (select c.oid, c.reltoastrelid, heap, lists from tables join pg_class c on c.oid = to_regclass('public.' || name)),
@@ -523,12 +512,12 @@ func (b *step3Bench) empty() {
 		b.exec("read more than the machine's memory", `select pg_prewarm($1::regclass, 'read')`, b.flood)
 		return
 	}
-	b.exec("empty PostgreSQL's cache", step3Apart+` select pg_buffercache_evict_relation(r::regclass) from apart`)
+	b.exec("empty PostgreSQL's cache", step3Own+` select pg_buffercache_evict_relation(r::regclass) from apart`)
 	b.exec("write the changed pages to disk", `checkpoint`)
 	b.exec("empty the operating system's cache", `do $$
 		declare files text;
 		begin
-		  `+step3Apart+`
+		  `+step3Own+`
 		  select string_agg('if=' || pg_relation_filepath(c.oid) || case when part = 0 then '' else '.' || part end, ' ') into files
 		    from pg_class c join apart on apart.r = c.oid cross join lateral generate_series(0, (pg_relation_size(c.oid) - 1) / 1073741824) part where pg_relation_size(c.oid) > 0;
 		  execute format('copy pg_temp.dropped from program %L', 'echo ' || files || ' | xargs -n 1 -P 8 dd iflag=nocache count=0 2>/dev/null');
@@ -572,6 +561,11 @@ func (b *step3Bench) pages() step3Pages {
 func (b *step3Bench) count(before step3Pages, unit step3Unit, form step3Form) {
 	b.t.Helper()
 	after, lines := b.pages(), strings.Builder{}
+	for part := range before {
+		if _, is := after[part]; !is {
+			after[part] = [2]int64{}
+		}
+	}
 	for _, part := range slices.Sorted(maps.Keys(after)) {
 		if hit, read := after[part][0]-before[part][0], after[part][1]-before[part][1]; hit+read > 0 {
 			fmt.Fprintf(&lines, "%t,%d,%d,%d,%s,%s,%d,%d\n", unit.cold, unit.together, unit.turn, unit.of, form.name, part, hit, read)
@@ -582,6 +576,27 @@ func (b *step3Bench) count(before step3Pages, unit step3Unit, form step3Form) {
 	}
 	if _, err := b.counts.WriteString(lines.String()); err != nil {
 		b.t.Fatal(step3Told(err))
+	}
+}
+
+// different counts how many different pages each search needs: PostgreSQL's cache is emptied whole before it, so each page is read once. Most
+// come from the operating system's cache, and the time counts for nothing.
+func (b *step3Bench) different(searches []step3Search) {
+	b.t.Helper()
+	if !b.quick {
+		return
+	}
+	for _, search := range searches {
+		for _, form := range step3Forms {
+			b.at = search.in(form)
+			b.exec("empty PostgreSQL's cache", `select pg_buffercache_evict_all()`)
+			pages := b.pages()
+			searchkit.UseStep3Form(form.form)
+			if run := b.ask(search, form); run.status != http.StatusOK {
+				pages["no answer"] = [2]int64{-1, 0}
+			}
+			b.count(pages, step3Unit{false, 1, step3Different, search.n}, form)
+		}
 	}
 }
 
@@ -601,8 +616,9 @@ func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read in
 }
 
 // Rounds from step3Again on are no whole rounds, so the verdict takes no times from them. step3Again is the first round of the
-// searches that are asked again, step3Extra the one of the added searches, step3Control the one of the controls.
-const step3Again, step3Extra, step3Control, step3LostRounds = 50, 70, 99, 6
+// searches that are asked again, step3Extra the one of the added searches, step3Different the one that only counts pages, step3Control the
+// one of the controls.
+const step3Again, step3Extra, step3Different, step3Control, step3LostRounds = 50, 70, 80, 99, 6
 
 // step3OlderFrom is the number after which the searches of five at once are counted. They are a question of their own: the
 // verdict reads one and eight at a time alone.
@@ -2675,6 +2691,7 @@ func step3Measure(t *testing.T) (address string) {
 		if len(b.plan.folded) > 0 {
 			round("the issue rows of the batches' searches", func() { b.issues(database, all, false) })
 		}
+		round("the different pages of each search", func() { b.different(all) })
 	}
 	if os.Getenv("STEP3_REST") == "no" {
 		return address
@@ -2743,7 +2760,7 @@ func (b *step3Bench) emptied() {
 	inMemory := func(name string) int64 {
 		return step3One[int64](b, "the pages in PostgreSQL's cache", `select count(*) from pg_buffercache where relfilenode = pg_relation_filenode($1::regclass) and reldatabase = (select oid from pg_database where datname = current_database())`, name)
 	}
-	names := step3List[string](b, "what only one form reads", step3Apart+` select r::regclass::text from apart where pg_relation_size(r::regclass) >= 64 * 8192 order by pg_relation_size(r::regclass) desc`)
+	names := step3List[string](b, "what only one form reads", step3Own+` select r::regclass::text from apart where pg_relation_size(r::regclass) >= 64 * 8192 order by pg_relation_size(r::regclass) desc`)
 	if len(names) == 0 {
 		b.t.Error("no table that only one form reads is large enough to show that it leaves the memory")
 	}
