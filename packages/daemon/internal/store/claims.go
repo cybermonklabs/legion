@@ -575,6 +575,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		update_round = excluded.update_round, update_reasons = excluded.update_reasons,
 		update_opened_at = excluded.update_opened_at, update_tasked_at = excluded.update_tasked_at,
 		update_signalled_at = excluded.update_signalled_at,
+		update_head = default,
 		update_told_at = excluded.update_told_at,
 		update_left_round = excluded.update_left_round,
 		update_repository = excluded.update_repository,

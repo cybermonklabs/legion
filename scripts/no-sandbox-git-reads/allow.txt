@@ -255,8 +255,8 @@ packages/daemon/internal/workspace/work_test.go	ReadWork	removed by INFRA-9487 C
 packages/daemon/internal/workspace/work_test.go	exec.Command("git", "fast-import", "--quiet")	removed by INFRA-9487 C2
 
 # Git and Jujutsu commands that operate outside a sandbox inspection.
-packages/claude-envoy/tests/legion-phase-hook-claude.test.ts	Bun.spawnSync(["git", ...identity, ...args]	creates a test working copy
-packages/claude-envoy/tests/legion-plugin-fresh.test.ts	Bun.spawn(["git", ...identity, ...args]	creates a test working copy
+packages/claude-envoy/tests/legion-phase-hook-claude.test.ts	Bun.spawnSync(["git", ...identity, ...args], { cwd: workspace, env })	creates a test working copy
+packages/claude-envoy/tests/legion-plugin-fresh.test.ts	Bun.spawn(["git", ...identity, ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe", })	creates a test working copy
 packages/daemon/cmd/legion/gh_gitconfig.go	exec.CommandContext(ctx, "git", "config", "--show-origin", "--null", "--get-regexp", `^(http|credential)\.|^include\.path$|^includeif\..*\.path$|^extensions\.worktreeconfig$`)	configuration for the agent's own GitHub command
 packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", "config", "--get", key)	Git configuration fixture
 packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", "config", "--show-scope", "--get-regexp", ".*")	Git configuration fixture
@@ -313,18 +313,18 @@ packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "rev-pars
 packages/daemon/internal/workspace/virtual_treeless_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")	counts object types in the test cache fetch and its control
 packages/daemon/stockgit/stockgit.go	exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)	runs the separately scoped stock Git workflow
 packages/daemon/stockgit/stockgit_test.go	exec.Command("git", args...)	prepares a test repository
-packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ]	prepares a test repository
-packages/envoy-client/test/actions-result-proof.ts	Bun.spawn(["git", ...args]	creates a test working copy
-packages/envoy-client/test/ci-report-step.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ]	prepares a test repository
-packages/pi-legion/scripts/skill-scenarios/case-patch.ts	Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args]	applies the test's control patch
-packages/pi-legion/scripts/skill-scenarios/case-world.ts	Bun.spawnSync(["git", "-C", repository, ...args]	prepares fixture repositories
-packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts	Bun.spawnSync(["git", ...args]	prepares fixture repositories
-packages/pi-legion/scripts/skill-scenarios/gh-service.ts	Bun.spawn(["git", "http-backend"]	test Git server
-packages/pi-legion/scripts/skill-scenarios/gh-standin.ts	Bun.spawnSync([ "git", "--git-dir", route.branch, "for-each-ref", "--format=%(refname:strip=2)%00%(objectname)", "refs/heads/", ]	test Git server enumerates its own refs
-packages/pi-legion/scripts/skill-scenarios/label-features.test.ts	Bun.spawnSync(["git", ...argv]	prepares a test repository
-packages/pi-legion/scripts/skill-scenarios/owner-cases-run.ts	Bun.spawnSync(["git", "-C", checkout, "rev-parse", "--git-path", "info/exclude"]	prepares a test checkout
-packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts	Bun.spawn(["git", "push", "--quiet", "origin", "HEAD:refs/heads/example-branch"]	pushes a test branch
-packages/pi-legion/scripts/skill-scenarios/score.ts	Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha]	compares named commits on the test's Git server
-packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", options.cwd, "remote", "-v"]	test of the plugin's own GitHub capabilities
-packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", repo, ...args]	prepares a test repository
-packages/pi-shared/src/jj-attribution.ts	Bun.spawn(["jj", "config", "path", "--user"]	role's own commit attribution configuration
+packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ], { cwd, env: { PATH: SHELL_PATH, HOME: work, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", }, } )	prepares a test repository
+packages/envoy-client/test/actions-result-proof.ts	Bun.spawn(["git", ...args], { cwd: checkout, env: { PATH: SHELL_PATH, HOME: SHELL_HOME, ...GIT_ISOLATION, GIT_OPTIONAL_LOCKS: "0", }, signal: stopped, stdout: "pipe", stderr: "pipe", })	creates a test working copy
+packages/envoy-client/test/ci-report-step.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ], { cwd, env: { PATH: SHELL_PATH, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", }, } )	prepares a test repository
+packages/pi-legion/scripts/skill-scenarios/case-patch.ts	Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env, stdin: patch ?? "ignore", stdout: "pipe", stderr: patch === undefined ? "inherit" : "ignore", })	applies the test's control patch
+packages/pi-legion/scripts/skill-scenarios/case-world.ts	Bun.spawnSync(["git", "-C", repository, ...args], { env: gitEnvironment, stdout: "pipe", stderr: "pipe", })	prepares fixture repositories
+packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts	Bun.spawnSync(["git", ...args], { cwd: module, env: gitEnvironment })	prepares fixture repositories
+packages/pi-legion/scripts/skill-scenarios/gh-service.ts	Bun.spawn(["git", "http-backend"], { env: { PATH: process.env.PATH, GIT_PROJECT_ROOT: run, GIT_HTTP_EXPORT_ALL: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", PATH_INFO: `/remote.git/${operation}`, REQUEST_METHOD: request.method, QUERY_STRING: url.search.slice(1), CONTENT_TYPE: request.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.byteLength), ...(encoding === null ? {} : { HTTP_CONTENT_ENCODING: encoding }), HTTP_GIT_PROTOCOL: request.headers.get("git-protocol") ?? "", REMOTE_USER: "git", }, stdin: body, stdout: "pipe", stderr: "inherit", })	test Git server
+packages/pi-legion/scripts/skill-scenarios/gh-standin.ts	Bun.spawnSync([ "git", "--git-dir", route.branch, "for-each-ref", "--format=%(refname:strip=2)%00%(objectname)", "refs/heads/", ])	test Git server enumerates its own refs
+packages/pi-legion/scripts/skill-scenarios/label-features.test.ts	Bun.spawnSync(["git", ...argv], { cwd: label, env, stdout: "pipe", stderr: "pipe", })	prepares a test repository
+packages/pi-legion/scripts/skill-scenarios/owner-cases-run.ts	Bun.spawnSync(["git", "-C", checkout, "rev-parse", "--git-path", "info/exclude"])	prepares a test checkout
+packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts	Bun.spawn(["git", "push", "--quiet", "origin", "HEAD:refs/heads/example-branch"], { stdout: "ignore", stderr: "ignore", })	pushes a test branch
+packages/pi-legion/scripts/skill-scenarios/score.ts	Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], { timeout: REQUEST_TIMEOUT_MS, })	compares named commits on the test's Git server
+packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", options.cwd, "remote", "-v"], { env, stderr: "pipe", })	test of the plugin's own GitHub capabilities
+packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", repo, ...args], { env, stderr: "pipe" })	prepares a test repository
+packages/pi-shared/src/jj-attribution.ts	Bun.spawn(["jj", "config", "path", "--user"], { detached: true, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", })	role's own commit attribution configuration

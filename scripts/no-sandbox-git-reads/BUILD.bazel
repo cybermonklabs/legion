@@ -25,7 +25,10 @@ tool_harness_test(
         ":scan_inputs",
     ],
     env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "cpu:4",
+    ],
     tools = ["python"],
 )
 

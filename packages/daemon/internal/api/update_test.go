@@ -63,6 +63,9 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 		t.Fatalf("claim after the answer for another round = %+v, want nothing of it recorded", c)
 	}
 
+	if _, err := h.store.Pool().Exec(h.ctx, `update claims set update_head = 'from-older-daemon' where token = $1`, string(token)); err != nil {
+		t.Fatalf("seed a head stored by an older daemon: %v", err)
+	}
 	if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusNoContent {
 		t.Fatalf("the answer for the open round = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
@@ -75,7 +78,7 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 		t.Fatalf("read the legacy update_head column: %v", err)
 	}
 	if storedHead != "" {
-		t.Fatalf("the daemon stored the legacy head %q, want an empty column", storedHead)
+		t.Fatalf("the legacy update_head column holds %q after the answer, want it cleared", storedHead)
 	}
 	withoutHead := answer
 	withoutHead.LegacyHead = ""

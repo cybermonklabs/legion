@@ -277,7 +277,10 @@ E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 # The same package holds the scan that reads all shell scripts of scripts/e2e together.
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
-SANDBOX_GIT_READS = re.compile(r'(?:packages|docs|deploy|scripts|\.github)/.+')
+SANDBOX_GIT_READS = re.compile(
+    r'(?:packages|docs|deploy|scripts|\.github)/.+|BUILD(?:\.bazel)?|MODULE\.bazel(?:\.lock)?|REPO\.bazel|'
+    r'\.bazel(?:rc|version)|bazel/(?:tree_files\.bzl|go/(?:all_files|workspace_packages_repository|workspace_sources)\.bzl)'
+)
 SANDBOX_GIT_READERS = {'scripts/no-sandbox-git-reads': {'no_sandbox_git_reads_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
                 E2E_SCRIPT: E2E_SCRIPT_READERS, SANDBOX_GIT_READS: SANDBOX_GIT_READERS}

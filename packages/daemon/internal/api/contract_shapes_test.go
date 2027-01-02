@@ -1102,16 +1102,22 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerIssueRecord, path: "podReleaseRecords"}:    podReleaseRecordsNoLongerWritten,
 	{answer: AnswerState, path: "issues.*.podReleaseRecords"}: podReleaseRecordsNoLongerWritten,
 
-	{answer: AnswerState, path: "issues.*.architectStalls"}:   architectStallsNoLongerWritten,
-	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
-	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
-	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims"}:             strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*"}:           strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.issue"}:     strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.role"}:      strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.state"}:     strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.architectStalls"}:            architectStallsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.architectStalls.*"}:          architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls"}:               architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls.*"}:             architectStallsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims"}:                      strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*"}:                    strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.issue"}:              strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.role"}:               strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.state"}:              strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.workers.*.claim.updateHead"}: updateHeadNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.claims.*.claim.updateHead"}:  updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "workers.*.claim.updateHead"}:    updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "claims.*.claim.updateHead"}:     updateHeadNoLongerWritten,
 }
+
+const updateHeadNoLongerWritten = "update-answer-head (20270102124321): the daemon records only the round acknowledgement; the client reads updateHead as optional (legionClaimView in legion-api.ts)"
 
 func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
 	for {
@@ -1176,11 +1182,13 @@ type answerField struct {
 }
 
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:        deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:    deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:        deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:   pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:   pauseNeverEnded,
+	{answer: AnswerState, field: declaredField{typ: "api.ClaimView", name: "updateHead"}}:       updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, field: declaredField{typ: "api.ClaimView", name: "updateHead"}}: updateHeadNoLongerWritten,
 }
 
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"

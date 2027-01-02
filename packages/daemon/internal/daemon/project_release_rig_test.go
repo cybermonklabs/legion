@@ -664,8 +664,8 @@ func TestProjectReleaseNamesARoundItCouldNotEnd(t *testing.T) {
 			planState, planRound, planMarked)
 	}
 	impState, impRound, impMarked := rig.storedReleaseClaim(implementer)
-	if impState != string(supervise.StateQueued) || impRound != "" || impHead != "" || impMarked {
-		t.Fatalf("the implementer's cleared round is stored state=%q round=%q head=%q marked=%t, want queued with no round, head or release mark",
+	if impState != string(supervise.StateQueued) || impRound != "" || impMarked {
+		t.Fatalf("the implementer's cleared round is stored state=%q round=%q marked=%t, want queued with no round or release mark",
 			impState, impRound, impMarked)
 	}
 	bound.Set(want)

@@ -10,7 +10,7 @@ A specific historical file can use `*` in the match column to preserve all its h
 The check fails on an unexpected match or an unused exception.
 
 Run `bash scripts/no-sandbox-git-reads/check.sh --self-test` to exercise the scanner on a scratch checkout.
-The controls cover daemon and plugin subprocess calls, retired records and paths, a symbolic link target, a provisioning command, and an unused exception.
+The controls cover daemon and plugin subprocess calls, changes to Bun spawn options, retired records and paths, a symbolic link target, a provisioning command, and an unused exception.
 The scanner uses text patterns, so arbitrary command construction and binary contents are outside its coverage.
 The Kubernetes driver exercises the messages a running daemon sends to its workers.
 
