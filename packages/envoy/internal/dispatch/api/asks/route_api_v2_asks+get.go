@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -55,7 +56,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: askroutes.AskListV2{},
 			NoETag: "At the present its as_of is the read's statement_timestamp() (asking.Asks.List).",
 		},
-		AbsentFields: askroutes.LeftOutV2("/items/*"),
+		AbsentFields: absent.AskV2Fields("/items/*"),
 		Authorities:  []routing.AuthorityRule{askWaitingOnMeAuthority, conversationkit.AskMarkAuthority},
 		Refusals: core.ListRefusals(
 			core.ActingSessionMismatchRefusal, core.AssigneeNotSignedInRefusal, core.RefPrefixAmbiguousRefusal, core.DocumentDeletedRefusal,

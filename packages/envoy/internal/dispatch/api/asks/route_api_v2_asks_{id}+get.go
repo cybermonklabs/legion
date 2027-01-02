@@ -10,6 +10,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        askroutes.AskReadV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskV2{}},
 		IDs:          v2AskIDs(),
-		AbsentFields: append(askroutes.LeftOutV2(""), asof.AbsentField{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock}),
+		AbsentFields: append(absent.AskV2Fields(""), asof.AbsentField{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock}),
 		Authorities:  []routing.AuthorityRule{conversationkit.AskMarkAuthority},
 		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
 	}
