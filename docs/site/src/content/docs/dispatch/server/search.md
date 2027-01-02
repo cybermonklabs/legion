@@ -784,7 +784,9 @@ The words of a long document stand outside its row, and PostgreSQL counts no cos
 Where many documents hold the words of a search, the whole table therefore looks cheaper than the word index, and the search would read the words of every document.
 So the read of the documents at a past time has one more condition (`searchAsOfPriceOfWords`), a `case` whose dear branch never runs, because no version has a number below zero, and which lets every row pass.
 It stands there for its price alone: PostgreSQL counts it for each row of the whole table, but only for the rows that the word index finds.
-Where nearly every document holds the words, or the search only leaves words out, PostgreSQL still takes the whole table.
+The price is about what PostgreSQL counts for reading the three pages of a long document's words.
+A much lower price is no help: PostgreSQL takes two plans that differ by less than 1 % for equal, and the look-up of each found document in `artifacts` is most of the cost of both, so the difference between the whole table and the word index would be lost in that 1 %.
+Where PostgreSQL expects the words in more than about 97 of 100 documents, or the search only leaves words out, it still takes the whole table.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 The search joins these documents to the whole table of documents, not to one row at a time by its key as [other reads at a past time](/legion/dispatch/server/reads-at-a-past-time/) do, because some weeks back most documents have changed, and one pass over the table then costs less than a lookup for each.

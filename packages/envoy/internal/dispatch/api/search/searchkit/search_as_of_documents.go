@@ -8,7 +8,7 @@ import (
 const searchAsOfDocumentWords = `(case when querytree(q.tsq) = 'T' then q.tsq else ` + searchAsOfQueryWords + ` end)`
 
 const searchAsOfPriceOfWords = `
-           and (case when v.number < 0 then to_tsvector('english', v.number::text)::text else '' end) is not null`
+           and (case when v.number < 0 then (select count(*) from generate_series(1, v.number)) else 0 end) is not null`
 
 const searchAsOfPhrase = `(
           select found[1]
