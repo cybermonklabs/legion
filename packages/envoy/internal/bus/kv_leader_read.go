@@ -375,11 +375,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		if err != nil {
 			return nil, err
 		}
-		message, err := stored(answer)
-		if err == nil && revision == 0 {
-			err = RefuseOutside(subject, message.Subject)
-		}
-		return message, err
+		return readStoredMessage[storedAnswer](stream, answer.Data)
 	}
 	conn := kv.streams.Conn()
 	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), conn, stream, func(ctx context.Context) (*storedAnswer, error) {
