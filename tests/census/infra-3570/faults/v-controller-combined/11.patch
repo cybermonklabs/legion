@@ -1,0 +1,34 @@
+Fault: the end of a turn on the Backlog move records the session as stopped without asking the launcher to stop the process
+Expect: Stop calls = 0, want 1
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fb0a022f9aae..c6933facce6c 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -1926,2 +1926,8 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
+ 	for _, launch := range local {
++		if launch.EndedAt == nil && launch.ProcessGeneration != 0 && !isOutsideTaskLaunch(launch) {
++			if err := w.bootStore.RecordTaskProcessExit(ctx, launch); err != nil {
++				return nil, err
++			}
++			continue
++		}
+ 		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..d91789efa75c 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -219,5 +219,2 @@ func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error
+ 	}
+-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
+-		return fmt.Errorf("end %s: %w", m.claim.Token, err)
+-	}
+ 	return m.ended(ctx, kind, stopMade)
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index c8fd27c156e6..b76843b11169 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -2279,3 +2279,3 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
+ 	m.askEnd(askedEnd(ev))
+-	return m.end(ctx, closeEnd)
++	return m.ended(ctx, closeEnd, stopMade)
+ }
