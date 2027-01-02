@@ -63,9 +63,6 @@ func (r *projectReleaser) holds(ctx context.Context, issue string) releaseHolds 
 	}
 	if holds.inTurn = inTurn(claims); !holds.inTurn {
 		holds.background = r.background(ctx, claims)
-		// The turns are read again after the activity reports: a turn that starts while the release reads
-		// them keeps the pod too.
-		holds.inTurn = inTurn(r.issueViews(issue))
 	}
 	return holds
 }
