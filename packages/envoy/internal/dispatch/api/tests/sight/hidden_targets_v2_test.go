@@ -46,6 +46,7 @@ var leftOut = []string{
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"GET /api/v2/artifacts: a conversation's",
 	"GET /api/v2/agents/{session_id}/artifacts",
+	"POST /api/v2/artifacts: a file to a conversation",
 	"GET /api/v2/agents/{session_id}/artifacts: one file by its slug",
 	"POST /api/v2/agents/{session_id}/artifacts",
 	"GET /api/v2/artifacts/{id}: a file of an agent's conversation",

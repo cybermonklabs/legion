@@ -27,6 +27,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -470,47 +471,50 @@ func (d *V2Decoder) refuseNamesForTheSwitch(names []string) error {
 	return nil
 }
 
-func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
+// UploadActor is the actor that an upload names, read as ReadBody reads it, and nil where it names none. It
+// opens no file of a form.
+func (d *V2Decoder) UploadActor(r *http.Request) (*model.Actor, error) {
+	decoded := &core.V2Request{}
+	if !sendsForm(r) {
+		if err := d.readJSON(r, decoded); err != nil {
+			return nil, err
+		}
+	} else {
+		form, err := d.readForm(r)
+		if err != nil {
+			return nil, err
+		}
+		defer removeSpooled(form)
+		if err := d.readFields(form.Value, decoded); err != nil {
+			return nil, err
+		}
+	}
+	var actor *model.Actor
+	if sent, named := decoded.Members["actor"]; named {
+		if err := routing.ReadJSON(sent, &actor); err != nil {
+			return nil, routing.RefuseBody(err)
+		}
+	}
+	return actor, nil
+}
+
+func sendsForm(r *http.Request) bool {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if contentType != "multipart/form-data" {
+	return contentType == "multipart/form-data"
+}
+
+func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
+	if !sendsForm(r) {
 		if err := d.readJSON(r, decoded); err != nil {
 			return err
 		}
 		return d.refuseNamesForTheSwitch(slices.Sorted(maps.Keys(decoded.Members)))
 	}
-	limit := d.BodyLimit
-	upload := &uploadBody{ReadCloser: http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)}
-	r.Body = upload
-	reader, err := r.MultipartReader()
+	form, err := d.readForm(r)
 	if err != nil {
-		return d.formFault("", malformedUpload)
+		return err
 	}
-	form, err := reader.ReadForm(1 << 20)
-	if err == nil {
-		defer func() {
-			if err := form.RemoveAll(); err != nil {
-				slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
-			}
-		}()
-		err = core.ReadPastForm(r.Body)
-	}
-	if err != nil {
-		err = errors.Join(err, upload.failed)
-		var tooLarge *http.MaxBytesError
-		var spool *fs.PathError
-		var unread core.BodyReadFailure
-		switch {
-		case errors.As(err, &tooLarge):
-			return core.BodyLimitRefusal(limit)
-		case errors.Is(err, multipart.ErrMessageTooLarge):
-			return core.Errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
-		case errors.As(err, &spool):
-			return fmt.Errorf("spool a multipart upload: %w", err)
-		case errors.As(err, &unread):
-			return core.UnreadableBody(r, err)
-		}
-		return d.formFault("", malformedUpload)
-	}
+	defer removeSpooled(form)
 	if err := d.readFields(form.Value, decoded); err != nil {
 		return err
 	}
@@ -561,6 +565,44 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		FilePicker: core.MarksFilePicker(form),
 	}
 	return nil
+}
+
+func (d *V2Decoder) readForm(r *http.Request) (*multipart.Form, error) {
+	limit := d.BodyLimit
+	upload := &uploadBody{ReadCloser: http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)}
+	r.Body = upload
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return nil, d.formFault("", malformedUpload)
+	}
+	form, err := reader.ReadForm(1 << 20)
+	if err == nil {
+		if err = core.ReadPastForm(r.Body); err == nil {
+			return form, nil
+		}
+		removeSpooled(form)
+	}
+	err = errors.Join(err, upload.failed)
+	var tooLarge *http.MaxBytesError
+	var spool *fs.PathError
+	var unread core.BodyReadFailure
+	switch {
+	case errors.As(err, &tooLarge):
+		return nil, core.BodyLimitRefusal(limit)
+	case errors.Is(err, multipart.ErrMessageTooLarge):
+		return nil, core.Errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
+	case errors.As(err, &spool):
+		return nil, fmt.Errorf("spool a multipart upload: %w", err)
+	case errors.As(err, &unread):
+		return nil, core.UnreadableBody(r, err)
+	}
+	return nil, d.formFault("", malformedUpload)
+}
+
+func removeSpooled(form *multipart.Form) {
+	if err := form.RemoveAll(); err != nil {
+		slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
+	}
 }
 
 func (d *V2Decoder) readFields(values map[string][]string, decoded *core.V2Request) error {
