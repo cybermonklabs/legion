@@ -78,7 +78,6 @@ export type {
   CredentialPendingResponse,
   CredentialPendingRow,
   CredentialSession,
-  Decision,
   DecisionEntry,
   DecisionKeep,
   DecisionLink,

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -33,8 +34,23 @@ func SettledVersionNumber(ctx context.Context, q core.Queryer, artifactID string
 	return *latest, nil
 }
 
-func versionOfText(ctx context.Context, q core.Queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+func (s *Server) versionOfText(ctx context.Context, artifactID, markdown string) (version *int, unsettled bool, err error) {
+	version, unsettled, err = scanVersionOfText(s.Deps.Store.Pool.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+	if err != nil {
+		return nil, false, err
+	}
+	unsettled, err = s.textIsUnsettled(ctx, artifactID, markdown, version, unsettled)
+	return version, unsettled, err
+}
+
+// textIsUnsettled asks the documents about a text with a question that no version matches word for word: the text and
+// the newest version can differ in the state of their questions alone.
+func (s *Server) textIsUnsettled(ctx context.Context, artifactID, markdown string, version *int, unsettled bool) (bool, error) {
+	if !unsettled || version == nil || !pmdoc.HoldsWaitingOpener(markdown) {
+		return unsettled, nil
+	}
+	held, err := s.Deps.Docs.NewestVersionHolds(ctx, artifactID, markdown)
+	return !held, err
 }
 
 const versionOfTextStatement = versions.MatchStatement

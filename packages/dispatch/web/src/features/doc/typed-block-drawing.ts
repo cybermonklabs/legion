@@ -143,20 +143,25 @@ export function renderTypedBlock(
   ];
 }
 
-export interface AskBlockFacts {
+interface AnswerFacts {
   readonly answerText: string;
   readonly answeredAt: string | undefined;
   readonly answeredBy: string;
-  readonly blockId: string;
   readonly copiedFrom: { readonly ask: string; readonly document: string } | undefined;
+  readonly selected: string[];
+  readonly state: string;
+}
+
+type ReadAnswerFacts = Omit<AnswerFacts, "state"> & { readonly state: string | undefined };
+
+export type AskBlockFacts = ReadAnswerFacts & {
+  readonly blockId: string;
   readonly malformedReason: string | undefined;
   readonly multiple: boolean;
   readonly options: AskOption[];
   readonly question: string;
-  readonly selected: string[];
-  readonly state: string;
   readonly urgency: AskUrgency;
-}
+};
 
 export type ServedAsk =
   | { readonly ask: Ask; readonly copiedFrom?: string }
@@ -188,14 +193,8 @@ export function askBlockFacts(node: ProseMirrorNode, served?: ServedAsk): AskBlo
       : undefined;
   const question =
     node.firstChild?.type.name === "bullet_list" ? "" : (node.firstChild?.textContent.trim() ?? "");
-  const recorded =
-    served === undefined
-      ? recordedAnswer(node.attrs)
-      : "rendered" in served
-        ? served.rendered
-        : servedAnswer(served);
   return {
-    ...recorded,
+    ...readAnswer(served),
     blockId: String(node.attrs.blockId),
     malformedReason:
       invalid ??
@@ -211,10 +210,19 @@ export function askBlockFacts(node: ProseMirrorNode, served?: ServedAsk): AskBlo
   };
 }
 
-type AnswerFacts = Pick<
-  AskBlockFacts,
-  "answerText" | "answeredAt" | "answeredBy" | "copiedFrom" | "selected" | "state"
->;
+function readAnswer(served: ServedAsk | undefined): ReadAnswerFacts {
+  if (served === undefined) {
+    return {
+      answerText: "",
+      answeredAt: undefined,
+      answeredBy: "",
+      copiedFrom: undefined,
+      selected: [],
+      state: undefined,
+    };
+  }
+  return "rendered" in served ? served.rendered : servedAnswer(served);
+}
 
 function servedAnswer({ ask, copiedFrom }: Extract<ServedAsk, { ask: Ask }>): AnswerFacts {
   const answer = ask.state === "answered" ? ask.answer : null;
@@ -228,7 +236,7 @@ function servedAnswer({ ask, copiedFrom }: Extract<ServedAsk, { ask: Ask }>): An
   };
 }
 
-function recordedAnswer(attrs: Readonly<Record<string, unknown>>): AnswerFacts {
+export function recordedAnswer(attrs: Readonly<Record<string, unknown>>): AnswerFacts {
   return {
     answerText: typeof attrs.answer === "string" ? attrs.answer.trim() : "",
     answeredAt: typeof attrs.answered_at === "string" ? attrs.answered_at : undefined,
@@ -349,7 +357,6 @@ export interface DocumentWitness {
 
 type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;
-  readonly "data-dispatch-ask-state": string;
   readonly "data-dispatch-ask-malformed": "true" | undefined;
 };
 
@@ -368,7 +375,6 @@ function askBlockShell(facts: AskBlockFacts): AskBlockShell {
     frameClass: `proof-typed-block proof-typed-block-ask my-6 rounded-lg border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${urgencyAccent(facts.urgency, "main")} ${urgencyTint(facts.urgency)}`,
     stamps: {
       "data-dispatch-ask-urgency": facts.urgency,
-      "data-dispatch-ask-state": facts.state,
       "data-dispatch-ask-malformed": malformed ? "true" : undefined,
       ...urgencyMarks("accent"),
     },

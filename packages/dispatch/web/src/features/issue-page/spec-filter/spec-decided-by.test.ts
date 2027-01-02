@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import type { CheckBlock, Decision } from "@legion/contracts";
+import type { CheckBlock } from "@legion/contracts";
 import { renderHook } from "@testing-library/react";
-import { KEY } from "../../decision-card/decision-fixture";
+import { KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
 import { firstSentenceOf } from "../first-line";
 import type { TreeNode } from "../issue-tree";
@@ -35,7 +35,7 @@ const NO_NAMES = lineNamesOf(KEY);
 
 function bodyOf(
   tree: TreeNode,
-  made: readonly Decision[] = [],
+  made: readonly MadeDecision[] = [],
   reader: string | undefined = READER,
   checks: readonly CheckBlock[] = [],
   lineNames: LineNames = NO_NAMES

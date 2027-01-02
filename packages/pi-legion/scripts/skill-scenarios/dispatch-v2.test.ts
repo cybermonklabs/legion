@@ -111,7 +111,6 @@ const issue = {
   components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
   created_at: at,
   created_by: owner,
-  decisions_artifact_id: "",
   due_date: null,
   external_links: [],
   key: "DEMO-1",

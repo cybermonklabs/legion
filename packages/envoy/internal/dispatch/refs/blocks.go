@@ -673,9 +673,10 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// document in this transaction plans against (Held): a row the pass writes names its node
 	// wherever its address fits, since the parents' projection names it on every placed row.
 	// A block the index holds whose changed version another renderer version stored, or none
-	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
-	// KeepRespelled; every other block whose text moved takes this version, which this build
-	// renders, so the index holds it as respellable no longer.
+	// stamped, may hold its tree in that renderer's spelling, and a block that holds a question may
+	// differ in the question's state alone. Each of the two is a candidate for KeepRespelled; every
+	// other block whose text moved takes this version, which this build renders, so the index holds
+	// it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes.blocks))
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
@@ -709,7 +710,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits})
 		}
 		if kept && (previous.sum == string(sum[:]) || otherMarkerAlone(previous.sum, markdown, block)) {
-			held[block.ID] = storedBlock{sum: previous.sum, typ: previous.typ, joined: previous.joined, node: namedNode(refKey, block.ID, fits)}
+			held[block.ID] = storedBlock{sum: previous.sum, typ: previous.typ, joined: previous.joined, node: namedNode(refKey, block.ID, fits), changedAt: previous.changedAt}
 			continue
 		}
 		hexSum := string(sum[:])
@@ -717,10 +718,10 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, typ: block.Type, joined: joined, node: namedNode(refKey, block.ID, fits)}
+		held[block.ID] = storedBlock{sum: hexSum, typ: block.Type, joined: joined, node: namedNode(refKey, block.ID, fits), changedAt: b.version}
 		excerpt := BlockExcerpt(body, origins)
-		if storedAt, other := respellable[block.ID]; other {
-			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
+		if _, other := respellable[block.ID]; other || kept && pmdoc.HoldsWaitingOpener(body) {
+			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: previous.changedAt, otherRenderer: other})
 			delete(respellable, block.ID)
 		}
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, hexSum)
@@ -928,7 +929,12 @@ func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) erro
 		keep[candidate.block.ID] = struct{}{}
 		b.respelledIDs, b.respelledSums = append(b.respelledIDs, candidate.block.ID), append(b.respelledSums, candidate.sum)
 		b.respelledExcerpts = append(b.respelledExcerpts, candidate.excerpt)
-		b.held.respellable[candidate.block.ID] = candidate.storedAt
+		if candidate.otherRenderer {
+			b.held.respellable[candidate.block.ID] = candidate.storedAt
+		}
+		block := b.held.blocks[candidate.block.ID]
+		block.changedAt = candidate.storedAt
+		b.held.blocks[candidate.block.ID] = block
 	}
 	changed := make(map[string]struct{}, len(b.ids))
 	for index, id := range b.ids {
@@ -1880,6 +1886,8 @@ type storedBlock struct {
 	node   string
 	parent string
 	number *int32
+	// changedAt is the version that the block's text last changed in.
+	changedAt int
 }
 
 // namedNode is the node a block's row names once a pass has written or placed it: its address
@@ -1932,9 +1940,8 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 	for rows.Next() {
 		var id string
 		var held storedBlock
-		var changedVersion int
 		var stamp *int
-		if err := rows.Scan(&id, &held.sum, &held.typ, &held.parent, &held.joined, &held.node, &held.number, &changedVersion, &stamp); err != nil {
+		if err := rows.Scan(&id, &held.sum, &held.typ, &held.parent, &held.joined, &held.node, &held.number, &held.changedAt, &stamp); err != nil {
 			return nil, nil, fmt.Errorf("scan a block of %s: %w", artifactID, err)
 		}
 		stored[id] = held
@@ -1942,7 +1949,7 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 			if respellable == nil {
 				respellable = make(map[string]int)
 			}
-			respellable[id] = changedVersion
+			respellable[id] = held.changedAt
 		}
 	}
 	return stored, respellable, rows.Err()

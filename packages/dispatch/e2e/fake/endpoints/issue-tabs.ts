@@ -199,8 +199,6 @@ export function issueTabReads(
       }
       issueOf(world, named(specMarks, ask).key);
       return answers({
-        decisions: [],
-        document: null,
         entries: [],
         open_questions: [],
       } satisfies Result<"/api/v1/issues/{key}/decisions", "get">);

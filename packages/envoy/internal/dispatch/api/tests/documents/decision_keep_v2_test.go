@@ -22,7 +22,7 @@ func TestTwoEqualKeepsAtOnceAppendOneEvent(t *testing.T) {
 	sums := map[string]string{}
 	blocks := testserver.UploadIssueDocument(t, handler, issue.Key, "choices.md",
 		":::decision{#d1}\nUse one transport.\n:::\n\n:::decision{#d2}\nUse two transports.\n:::\n").ID
-	for _, read := range testserver.ReadIssueDecisions(t, handler, issue.Key).Decisions {
+	for _, read := range testserver.ReadDecidedRows(t, handler, issue.Key) {
 		sums[read.BlockID] = read.TextSHA256
 	}
 	keptEvents := func() int {

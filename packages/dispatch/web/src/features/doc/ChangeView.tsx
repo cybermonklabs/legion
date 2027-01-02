@@ -10,7 +10,7 @@ import {
   pairBlocks,
   type WordPart,
 } from "./change-set";
-import { type DocumentBlock, splitBlocks } from "./document-blocks";
+import { type DocumentBlock, splitBlocks, withoutAskServerAttributes } from "./document-blocks";
 
 interface ChangeEntry {
   kind: ChangeKind;
@@ -57,10 +57,9 @@ function keyedWords(before: string, after: string, key: string): KeyedWordPart[]
   }));
 }
 
-function changeEntries(
-  beforeBlocks: readonly DocumentBlock[],
-  afterBlocks: readonly DocumentBlock[]
-): ChangeEntry[] {
+function changeEntries(beforeText: string, afterText: string): ChangeEntry[] {
+  const beforeBlocks = splitBlocks(withoutAskServerAttributes(beforeText));
+  const afterBlocks = splitBlocks(withoutAskServerAttributes(afterText));
   return pairBlocks(
     beforeBlocks.map((block) => block.source),
     afterBlocks.map((block) => block.source)
@@ -161,10 +160,7 @@ const DELETED = `line-through ${diffRemovedBg} ${diffRemovedText}`;
 
 export function ChangeView({ after, before }: ChangeViewProps): ReactNode {
   const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set<number>());
-  const entries = useMemo(
-    () => changeEntries(splitBlocks(before), splitBlocks(after)),
-    [after, before]
-  );
+  const entries = useMemo(() => changeEntries(before, after), [after, before]);
   const rows = useMemo(() => buildRows(entries, opened), [entries, opened]);
   const toggle = (run: number): void =>
     setOpened((current) => {

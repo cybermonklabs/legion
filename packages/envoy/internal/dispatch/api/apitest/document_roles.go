@@ -11,7 +11,6 @@ type issueRoleDocuments struct {
 	PrimaryArtifactID      string `json:"primary_artifact_id"`
 	VerificationArtifactID string `json:"verification_artifact_id"`
 	PlanArtifactID         string `json:"plan_artifact_id"`
-	DecisionsArtifactID    string `json:"decisions_artifact_id"`
 }
 
 func ReadIssueRoleDocuments(t *testing.T, handler http.Handler, key string) issueRoleDocuments {

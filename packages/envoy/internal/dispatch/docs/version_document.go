@@ -117,8 +117,12 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 
 func (v versionWithEnd) documentOf(tree *pmdoc.Node) (versionDocument, bool, error) {
 	markdown, blocks, err := documentMarkdownWithOffsets(tree)
-	if err != nil || !holdsRendering(v.stored, v.stamp, v.declared, markdown) {
+	if err != nil {
 		return versionDocument{}, false, err
+	}
+	same := versionRendering{stamp: v.stamp, declared: v.declared}.same
+	if !same(v.stored, markdown) && !sameBesideAskState(v.stored, markdown, same) {
+		return versionDocument{}, false, nil
 	}
 	return versionDocument{version: v.number, markdown: markdown, blocks: blocks}, true, nil
 }

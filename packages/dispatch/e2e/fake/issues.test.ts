@@ -1224,7 +1224,7 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
       status: 200,
     });
     expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?view=spec-marks`)).toEqual({
-      body: { decisions: [], document: null, entries: [], open_questions: [] },
+      body: { entries: [], open_questions: [] },
       status: 200,
     });
     expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toEqual({
@@ -1282,7 +1282,7 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
       .status
   ).toBe(501);
   expect(await call(running, "GET", "/api/v1/issues/CORE-2/decisions?view=spec-marks")).toEqual({
-    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    body: { entries: [], open_questions: [] },
     status: 200,
   });
   const seen = await report(running);

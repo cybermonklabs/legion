@@ -232,7 +232,7 @@ func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactI
 	if beforeFound && afterFound {
 		notice.serverStateOnly = serverStateOnly(before, after)
 		if !notice.serverStateOnly {
-			notice.payload.Diff, notice.payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
+			notice.payload.Diff, notice.payload.DiffTruncated = text.UnifiedDiffCut(pmdoc.WithoutAskState(before.Text), pmdoc.WithoutAskState(after.Text), editNoticeDiffBytes)
 		}
 	}
 	return notice, true, nil

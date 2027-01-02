@@ -291,7 +291,6 @@ type IssueDecisionsV2Query struct {
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string                 `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2   `json:"open_questions,omitempty"`
 	Entries                          *[]decisionEntry        `json:"entries,omitempty"`
 	IndexOwed                        *displaymodel.IndexOwed `json:"index_owed,omitempty"`

@@ -12,7 +12,7 @@ import type {
   ShownArtifact,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
-import { isDecisionEntry, withEntries } from "../issue/decision-entries";
+import { isDecisionEntry } from "../issue/decision-entries";
 import { referencesOfKindQuery } from "../refs/reference-queries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
@@ -52,14 +52,8 @@ function shareEntriesByRef(previous: unknown, next: unknown): unknown {
 
 export const issueDecisionsQuery = (issueKey: string, enabled: boolean, view?: "spec-marks") => ({
   enabled,
-  queryFn: async (): Promise<IssueDecisions> =>
-    // kept for one release: compat-objects
-    withEntries(
-      await (view === undefined
-        ? api.getIssueDecisions(issueKey)
-        : api.getIssueDecisions(issueKey, view)),
-      issueKey
-    ),
+  queryFn: () =>
+    view === undefined ? api.getIssueDecisions(issueKey) : api.getIssueDecisions(issueKey, view),
   queryKey:
     view === undefined
       ? (["decisions", issueKey] as const)

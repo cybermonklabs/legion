@@ -80,10 +80,8 @@ type Issue struct {
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	PlanArtifactID         string          `json:"plan_artifact_id"`
-	// kept for one release: compat-objects
-	DecisionsArtifactID string `json:"decisions_artifact_id"`
-	LastSeq             int    `json:"last_seq"`
-	RankRevision        *int64 `json:"rank_revision,omitempty"`
+	LastSeq                int             `json:"last_seq"`
+	RankRevision           *int64          `json:"rank_revision,omitempty"`
 }
 
 // Route status reasons: why a route reads RouteUnknown.

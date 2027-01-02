@@ -51,7 +51,6 @@ export function filedIssue(
           : { ...chosenAbove, inherited_from: chosenAbove.inherited_from ?? parent },
     created_at: created,
     created_by: actor,
-    decisions_artifact_id: "",
     design_gates: [],
     due_date: text(input.due_date) ?? null,
     external_links: [],

@@ -446,7 +446,6 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 		"/api/v1/issues/{key}/decisions": {
 			"open_questions[]": scopedNames("kq1"),
 			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
-			"decisions[]":      scopedNames("kq2", "kn1"),
 		},
 		"/api/v2/issues/{key}/decisions": {
 			"open_questions[]": scopedNames("kq1"),
@@ -471,7 +470,7 @@ func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *
 	issue := *f
 	issue.issue = key
 	places := map[string][]string{
-		"/api/v1/issues/{key}/decisions": {"entries[].shaped[].to", "decisions[].links[].to"},
+		"/api/v1/issues/{key}/decisions": {"entries[].shaped[].to"},
 		"/api/v2/issues/{key}/decisions": {"entries[].shaped[].to", "items[].links[].to"},
 	}
 	judged := 0
@@ -776,7 +775,6 @@ var scopedPlacesWithoutText = map[string]string{
 	"GET /api/v1/messages/{id} message.reply_block":                                    scopedThreadRoot,
 	"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[]":             scopedNoThread,
 	"GET /api/v1/issues/{key}/decisions open_questions[].thread.replies[].reply_block": scopedNoThread,
-	"GET /api/v1/issues/{key}/decisions decisions[].links[].to":                        scopedDocumentBlock,
 	"GET /api/v1/issues/{key}/decisions entries[].shaped[].to":                         scopedDocumentBlock,
 }
 

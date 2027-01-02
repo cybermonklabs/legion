@@ -524,10 +524,6 @@ type versionRendering struct {
 	digest   string
 }
 
-func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
-	return holdsRenderingUnder(schema, v.markdown, v.stamp, v.declared, v.digest, rendering)
-}
-
 // preparePass reads the number of the newest version before the document, so that an edit between
 // the two reads can only make the text newer than the version, which the check of the number under
 // the lock finds. It answers false for a document with no version.
@@ -596,12 +592,19 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		return err
 	case !hasState:
 		pass.text = textUnreadable
-	case stored.holds(schema, rendered.markdown):
-		pass.text = textSame
-	case olderRendering(stored, pass.cursor, rendered.loaded):
-		pass.text = textOlder
 	default:
-		pass.text = textAhead
+		saved := savedText{versionRendering: stored, at: pass.versionAt}
+		held, err := saved.holdsText(ctx, q, pass.artifactID, rendered.markdown, stored.sameUnder(schema))
+		switch {
+		case err != nil:
+			return err
+		case held:
+			pass.text = textSame
+		case olderRendering(stored, pass.cursor, rendered.loaded):
+			pass.text = textOlder
+		default:
+			pass.text = textAhead
+		}
 	}
 	pass.markdown, pass.blocks = rendered.markdown, rendered.offsets
 	if pass.text == textUnreadable {

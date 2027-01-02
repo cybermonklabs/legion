@@ -2,7 +2,6 @@ import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:
 import {
   type Artifact,
   type Comment,
-  type Decision,
   type DisplayTree,
   ID_AMBIGUOUS,
   type IDCandidate,
@@ -42,7 +41,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
@@ -66,6 +64,7 @@ import {
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
+import type { MadeDecision } from "../decision-card/decision-fixture";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -159,7 +158,7 @@ const specDocument: Artifact = {
   versions: [],
 };
 
-const decision: Decision = {
+const decision: MadeDecision = {
   asks: [],
   block_id: "d1",
   changed_at: null,

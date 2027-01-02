@@ -1,3 +1,7 @@
+import { typedBlockOpening } from "@legion/contracts/dispatch-block-ref";
+
+import { compiledBlockSchema } from "./schema";
+
 const OPENING_FENCE = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+)?(:{3,})ask\{/;
 
 const CODE_FENCE = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})/;
@@ -37,6 +41,39 @@ export function codeFenceEnd(lines: readonly string[], start: number): number | 
     if (line.startsWith(prefix) && closing.test(line.slice(prefix.length))) return i;
   }
   return lines.length - 1;
+}
+
+const ASK_OPENING =
+  /^((?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]]+\]:[ \t])*)(:{3,}ask\{.*\})[ \t]*$/;
+
+const ASK_SERVER_ATTRIBUTES: ReadonlySet<string> = new Set(
+  compiledBlockSchema.types
+    .filter((type) => type.name === "ask")
+    .flatMap((type) => Object.entries(type.attributes))
+    .filter(([, attribute]) => attribute.server === true)
+    .map(([name]) => name)
+);
+
+function authoredOpening(line: string): string {
+  const [, prefix = "", opener = ""] = ASK_OPENING.exec(line) ?? [];
+  const opening = typedBlockOpening(opener);
+  if (opening === undefined) return line;
+  const authored = opening.attributes.flatMap(({ name, text }, index) =>
+    ASK_SERVER_ATTRIBUTES.has(name) ? [] : [{ gap: opening.gaps[index], text }]
+  );
+  if (authored.length === opening.attributes.length) return line;
+  const attributes = authored.map(({ gap, text }, index) => (index === 0 ? text : gap + text));
+  return `${prefix}${":".repeat(opening.colons)}${opening.type}{${attributes.join("")}}`;
+}
+
+export function withoutAskServerAttributes(markdown: string): string {
+  const lines = markdown.split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    const codeEnd = codeFenceEnd(lines, i);
+    if (codeEnd === undefined) lines[i] = authoredOpening(lines[i]);
+    else i = codeEnd;
+  }
+  return lines.join("\n");
 }
 
 export type BlockKind = "heading" | "paragraph" | "list" | "table" | "code" | "ask" | "other";

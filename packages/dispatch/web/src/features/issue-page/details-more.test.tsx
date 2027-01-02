@@ -2826,7 +2826,7 @@ function agentsThreadClient() {
   const client = readsHeld();
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
   client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
+  client.setQueryData(["decisions", KEY], { entries: [], open_questions: [] });
   return { client, getIssueCoverage, names };
 }
 

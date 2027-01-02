@@ -72,7 +72,7 @@ func (s *Server) DocumentText(ctx context.Context, artifactID, place string, wit
 		}
 	}
 	// kept for one release: stored-ask-state
-	version, unsettled, err := versionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
+	version, unsettled, err := s.versionOfText(ctx, artifactID, text.Kept)
 	if err != nil {
 		return ArtifactText{}, err
 	}
@@ -156,6 +156,16 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		return nil, err
+	}
+	for index, artifactID := range artifactIDs {
+		read := &reads[index]
+		// kept for one release: stored-ask-state
+		if read.unsettled, err = s.textIsUnsettled(ctx, artifactID, texts[index].Kept, read.version, read.unsettled); err != nil {
+			return nil, err
+		}
 	}
 	answers := make([]ArtifactText, len(texts))
 	for index, text := range texts {

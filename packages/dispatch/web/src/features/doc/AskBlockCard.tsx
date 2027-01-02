@@ -15,7 +15,7 @@ export type AskBlockCardProps = {
   inBody: boolean;
   owner: DocumentOwner | undefined;
   rowResolution: boolean;
-  served?: ServedAsk;
+  served: ServedAsk | undefined;
 } & (
   | { hostedCard?: undefined; readOnly: true }
   | {

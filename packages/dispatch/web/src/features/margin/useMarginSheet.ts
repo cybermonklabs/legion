@@ -11,7 +11,6 @@ import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
 import { keptForOtherWords, stoppedOfferOf } from "../conversation/useKeptDrafts";
-import type { DecisionDocuments } from "../decision-card/change-anchor";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
@@ -254,17 +253,6 @@ export function useMarginSheet(
     },
     [documentReplyVisit, newPage]
   );
-  // kept for one release: compat-objects
-  const readIssueKey = issue.data?.key;
-  const primaryArtifactId = issue.data?.primary_artifact_id;
-  const issueArtifacts = issue.data?.artifacts;
-  const decisionDocuments = useMemo<DecisionDocuments | undefined>(
-    () =>
-      readIssueKey === undefined || primaryArtifactId === undefined
-        ? undefined
-        : { artifacts: issueArtifacts, key: readIssueKey, primary_artifact_id: primaryArtifactId },
-    [issueArtifacts, primaryArtifactId, readIssueKey]
-  );
   const {
     actionFailures,
     answeredAsksFailure,
@@ -293,8 +281,6 @@ export function useMarginSheet(
     asksRead,
     documentShown: placementsPublished,
     held: heldReplyKeys,
-    // kept for one release: compat-objects
-    issue: decisionDocuments,
     issueClosed: issue.data?.closed,
     newPage,
     pathname,

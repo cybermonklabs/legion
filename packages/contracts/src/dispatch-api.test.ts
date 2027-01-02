@@ -398,6 +398,40 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
+test("a stored issue event that names a decisions document still parses", () => {
+  const event = {
+    key: "ACME-4",
+    project: "ACME",
+    number: 4,
+    title: "Wire the importer",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-11-30T00:00:00Z",
+    updated_at: "2026-11-30T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-2",
+    decisions_artifact_id: "artifact-5",
+    last_seq: 3,
+    changed: ["title"],
+  };
+  expect<unknown>(WrittenIssueEventPayloadSchema.safeParse(event)).toEqual({
+    success: true,
+    data: event,
+  });
+});
+
 test("an issue event parses with status-write fields and without them", () => {
   const issue = {
     key: "ACME-3",

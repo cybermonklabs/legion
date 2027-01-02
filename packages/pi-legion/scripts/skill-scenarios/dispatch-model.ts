@@ -59,7 +59,6 @@ export function rolePlayed(artifact: Json): string {
 export const ROLE_MEMBERS: Readonly<Record<string, string>> = Object.assign(Object.create(null), {
   plan: "plan_artifact_id",
   verification: "verification_artifact_id",
-  decisions: "decisions_artifact_id",
 });
 
 export const ISSUE_MEMBERS = Object.keys(issueFields);

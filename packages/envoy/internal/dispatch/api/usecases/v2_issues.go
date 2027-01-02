@@ -194,18 +194,14 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if query.View != "" {
 		readDecisions = (&apiissues.Server{Server: s.Server}).SpecMarkDecisions
 	}
-	entries, decisions, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
+	entries, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	document, err := (&apiissues.Server{Server: s.Server}).StandingDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	decided := apiissues.DecidedOf(entries, reader)
 	reader.Resolve()
-	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
+	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decided, query.PageQuery), IndexOwed: owed}
 	if slices.Contains(query.Include, "entries") {
 		answer.Entries = &entries
 	}

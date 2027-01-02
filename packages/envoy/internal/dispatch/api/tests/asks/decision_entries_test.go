@@ -34,9 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
+func decidedRowLink(t *testing.T, rows []displaymodel.Decision, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
-	for _, decision := range read.Decisions {
+	for _, decision := range rows {
 		if decision.Ref != ref {
 			continue
 		}
@@ -45,9 +45,9 @@ func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, ta
 				return link
 			}
 		}
-		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
+		t.Fatalf("the row of %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
 	}
-	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
+	t.Fatalf("the decided rows hold no decision %s; they hold %s", ref, apitest.AsJSON(t, rows))
 	return displaymodel.DecisionLink{}
 }
 
@@ -62,12 +62,29 @@ func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key stri
 		return apitest.DecodeBody[map[string]any](t, response)
 	}
 	v1, v2 := "/api/v1/issues/"+key+"/decisions", "/api/v2/issues/"+key+"/decisions"
-	old := read(v1)
-	entries, decisions := old["entries"].([]any), old["decisions"].([]any)
+	entries := read(v1)["entries"].([]any)
 	marks := read(v1 + "?view=spec-marks")["entries"].([]any)
+	refs := func(held []any) []any {
+		named := make([]any, 0, len(held))
+		for _, row := range held {
+			named = append(named, row.(map[string]any)["ref"])
+		}
+		return named
+	}
+	decided := []any{}
+	for _, entry := range entries {
+		if held := entry.(map[string]any); held["kind"] == "agent" || held["answer_state"] == "answered" {
+			decided = append(decided, held["ref"])
+		}
+	}
+	decisions := read(v2 + "?limit=200")["items"].([]any)
+	if !reflect.DeepEqual(refs(decisions), decided) {
+		t.Fatalf("GET %s answers the items %s, want each decision and each answered ask of GET %s's entries in their order: %s",
+			v2, apitest.AsJSON(t, refs(decisions)), v1, apitest.AsJSON(t, decided))
+	}
 	marked := []any{}
 	for _, decision := range decisions {
-		if slices.ContainsFunc(marks, func(entry any) bool { return entry.(map[string]any)["ref"] == decision.(map[string]any)["ref"] }) {
+		if slices.Contains(refs(marks), decision.(map[string]any)["ref"]) {
 			marked = append(marked, decision)
 		}
 	}
@@ -90,9 +107,6 @@ func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key stri
 		}
 		if answer["total"] != float64(row.total) || !reflect.DeepEqual(answer["items"], row.items) {
 			t.Errorf("GET %s%s answers %v items %s, want %d in all and %s", v2, row.query, answer["total"], apitest.AsJSON(t, answer["items"]), row.total, apitest.AsJSON(t, row.items))
-		}
-		if !reflect.DeepEqual(answer["document"], old["document"]) {
-			t.Errorf("GET %s%s answers the document %v, want %v", v2, row.query, answer["document"], old["document"])
 		}
 	}
 }
@@ -392,10 +406,11 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("the link %s of %s reads %s after version %d reworded the decision, want stale and changed_since_tie true",
 			spec.Address("r1"), testserver.EntryKey(d1), apitest.AsJSON(t, link), ownWords.Number)
 	}
+	rows := testserver.ReadDecidedRows(t, handler, issue.Key)
 	for _, link := range d1.Shaped {
-		if old := decisionMemberLink(t, view, d1.Ref, link.To.ID); old.Stale != link.Stale || old.ChangedSinceTie != link.ChangedSinceTie {
-			t.Errorf("the link %s of %s reads stale %t and changed_since_tie %t in the decisions member and %t and %t in entries, want the same",
-				link.To.ID, d1.Ref, old.Stale, old.ChangedSinceTie, link.Stale, link.ChangedSinceTie)
+		if row := decidedRowLink(t, rows, d1.Ref, link.To.ID); row.Stale != link.Stale || row.ChangedSinceTie != link.ChangedSinceTie {
+			t.Errorf("the link %s of %s reads stale %t and changed_since_tie %t in the decided rows and %t and %t in entries, want the same",
+				link.To.ID, d1.Ref, row.Stale, row.ChangedSinceTie, link.Stale, link.ChangedSinceTie)
 		}
 	}
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", choicesText("REST for every public service this quarter.",
@@ -420,8 +435,8 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		}
 	}
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", choicesText(viewD1Words, ""), nil)
-	changedBack := testserver.ReadIssueDecisions(t, handler, issue.Key)
-	d1 = testserver.RequireEntry(t, changedBack.Entries, "the agent's decision", testserver.EntryKey(d1))
+	rows = testserver.ReadDecidedRows(t, handler, issue.Key)
+	d1 = testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the agent's decision", testserver.EntryKey(d1))
 	if !strings.Contains(d1.Text, viewD1Words) {
 		t.Fatalf("the decision reads %q after its words changed back, want %q", d1.Text, viewD1Words)
 	}
@@ -429,8 +444,8 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		if link.Stale {
 			t.Errorf("the link %s of %s reads %s after the words changed back to those it was tied at, want stale false", link.To.ID, testserver.EntryKey(d1), apitest.AsJSON(t, link))
 		}
-		if old := decisionMemberLink(t, changedBack, d1.Ref, link.To.ID); old.Stale {
-			t.Errorf("the link %s of %s reads stale in the decisions member after the words changed back, want false", link.To.ID, d1.Ref)
+		if decidedRowLink(t, rows, d1.Ref, link.To.ID).Stale {
+			t.Errorf("the link %s of %s reads stale in the decided rows after the words changed back, want false", link.To.ID, d1.Ref)
 		}
 	}
 	askBefore := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+answered)
@@ -1199,10 +1214,10 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 		t.Fatalf("read the Spec marks: %d %s", narrow.Code, narrow.Body)
 	}
 	view := apitest.DecodeBody[issues.IssueDecisionsForTest](t, narrow)
-	if len(view.Entries) != 1 || len(view.Decisions) != 0 || len(view.OpenQuestions) != 0 ||
+	if len(view.Entries) != 1 || len(view.OpenQuestions) != 0 ||
 		narrow.Body.Len() >= full.Body.Len() {
-		t.Fatalf("Spec needs only the decision that shaped it, not duplicate Decisions or questions; got %d entries, %d decisions, %d questions, %d bytes vs %d",
-			len(view.Entries), len(view.Decisions), len(view.OpenQuestions), narrow.Body.Len(), full.Body.Len())
+		t.Fatalf("Spec needs only the decision that shaped it, not questions; got %d entries, %d questions, %d bytes vs %d",
+			len(view.Entries), len(view.OpenQuestions), narrow.Body.Len(), full.Body.Len())
 	}
 	if link := testserver.ShapedLink(t, view.Entries[0], fixture.Spec.Address("r1")); !link.Stale {
 		t.Fatalf("Spec lost the stale indication: %+v", link)

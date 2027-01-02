@@ -271,7 +271,6 @@ export function dispatchIssue(
     primary_artifact_id: "",
     plan_artifact_id: "",
     verification_artifact_id: "",
-    decisions_artifact_id: "",
     open_asks: [],
     children: [],
     progress: { tasks: null, children: null },

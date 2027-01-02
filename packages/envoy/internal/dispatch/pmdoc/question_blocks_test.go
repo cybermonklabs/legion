@@ -130,3 +130,45 @@ func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
 		})
 	}
 }
+
+func TestWithoutAskStateIsTheTextDispatchWritesForAskBlocksWithNoState(t *testing.T) {
+	const bare = "Intro.\n\n:::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich?\n\n- A: One.\n:::\n\n" +
+		"> :::ask{#q2 urgency=\"high\" multiple=\"true\"}\n> Which?\n> :::\n\n" +
+		"```\n:::ask{#q3 state=\"answered\" answered_by=\"alice\"}\n```\n\n" +
+		":::decision{#d1 replaced=\"false\"}\nThe words state=\"answered\" stay.\n:::\n"
+	tree, err := ParseRendering(bare)
+	if err != nil {
+		t.Fatalf("parse the document: %v", err)
+	}
+	Walk(tree, func(node *Node) bool {
+		if TypeWaitsOnPerson(node.Type) {
+			ask := AskOf(node)
+			ask.SetState(AskStateAnswered)
+			ask.SetAnsweredBy(`alice "the \ first" <a&b>`)
+			ask.SetAnsweredAt("2026-12-01T10:00:00Z")
+			ask.SetSelected([]string{"A"})
+			ask.SetAnswer("")
+			ask.SetCopiedFrom("3bd9c1cc-463e-4926-b80f-547a64560898")
+			ask.SetCopiedFromDocument("dispatch://CORE-1/spec")
+		}
+		return true
+	})
+	stated, err := Render(tree)
+	if err != nil {
+		t.Fatalf("render the document: %v", err)
+	}
+	for name := range map[string]bool{"state": true, "answered_by": true, "answered_at": true, "selected": true, "answer": true, "copied_from": true, "copied_from_document": true} {
+		if got := strings.Count(stated, " "+name+`="`); got < 2 {
+			t.Fatalf("the rendering writes %s on %d openers, so nothing here is tested:\n%s", name, got, stated)
+		}
+	}
+	if got := WithoutAskState(stated); got != bare {
+		t.Errorf("WithoutAskState reads\n%s\nwant\n%s", got, bare)
+	}
+	if got := WithoutAskState("\ufeff" + stated); got != "\ufeff"+bare {
+		t.Errorf("after a byte order mark WithoutAskState reads\n%s\nwant\n%s", got, "\ufeff"+bare)
+	}
+	if got := WithoutAskState(bare); got != bare {
+		t.Errorf("WithoutAskState of a text with no state reads\n%s\nwant the text as it was", got)
+	}
+}

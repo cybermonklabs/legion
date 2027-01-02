@@ -79,7 +79,13 @@ import {
   storedTextCheckFailed,
   uploadedFile,
 } from "./stored-text";
-import { deleteCountOf, documentTrailer, liveTextAsks, settledAskLines } from "./text-asks";
+import {
+  deleteCountOf,
+  documentTrailer,
+  liveTextAsks,
+  settledAskLines,
+  versionAskLines,
+} from "./text-asks";
 import {
   artifactNameExistsProblem,
   artifactUnderName,
@@ -408,7 +414,15 @@ export async function docReadCommand(
           await recordedVersionReview(client, resolved, version, cut),
           resolved.retired === true
         );
-  const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
+  const settled =
+    version === undefined
+      ? settledAskLines(liveTextAsks(document))
+      : await versionAskLines(
+          client,
+          resolved.artifact.id,
+          { number: version, markdown: document.markdown },
+          cut
+        );
   const trailer = [
     ...documentTrailer(
       "token" in document ? document.token : undefined,
