@@ -57,7 +57,6 @@
 20270101082900_events_caused_by.up.sql
 20270101114856_check_ins.up.sql
 20270101120001_document_search_words_missing.up.sql
-20270101124600_search_term_queue_closed.up.sql
 20270101125500_insert_pass.up.sql
 20270101140000_direct_post_columns_other.up.sql
 20270101140001_direct_post_columns_comments.up.sql
@@ -82,3 +81,4 @@
 20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
+20270102040756_search_write_tables_closed.up.sql
