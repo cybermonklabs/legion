@@ -1134,14 +1134,14 @@ func TestOneStoreAtATimeSendsBuildParts(t *testing.T) {
 		return failed
 	})
 	if !took || !errors.Is(err, failed) || ran != 0 {
-		t.Fatalf("the first send: took %t, %v, %d inner sends ran; want the lease, the send's error and none", took, err, ran)
+		t.Fatalf("the first send: took %t, %v, %d inner sends ran; want the claim, the send's error and none", took, err, ran)
 	}
 	took, err = second.TryBuildSend(t.Context(), func(context.Context) error {
 		ran++
 		return nil
 	})
 	if !took || err != nil || ran != 1 {
-		t.Fatalf("a try after the first send failed: took %t, %v, %d sends ran; want the lease and one send", took, err, ran)
+		t.Fatalf("a try after the first send failed: took %t, %v, %d sends ran; want the claim and one send", took, err, ran)
 	}
 }
 
