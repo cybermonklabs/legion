@@ -178,9 +178,9 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(silentCard.getByText("No Dispatch activity", { exact: true })).toBeVisible();
     await expect(silentCard.getByRole("img", { exact: true, name: "Running" })).toBeVisible();
 
-    const archivistState = archivistCard.getByRole("img", { exact: true, name: "Running" });
+    const archivistState = archivistCard.getByRole("img", { exact: true, name: "Unresponsive" });
     await expect(archivistState).toBeVisible();
-    await expect(archivistState).toHaveAttribute("title", /^Running · seen \d+ minutes ago$/);
+    await expect(archivistState).toHaveAttribute("title", /^Unresponsive · seen \d+ minutes ago/);
     await archivistCard.getByRole("button", { exact: true, name: "Archivist" }).click();
     await expect(archivistCard.getByRole("textbox", { name: "Comment" })).toBeVisible();
     await toggleAgentGroup(page, "quiet");

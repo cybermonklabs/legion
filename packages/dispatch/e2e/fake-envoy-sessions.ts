@@ -63,6 +63,10 @@ interface ResolveQuestion {
   };
 }
 
+interface EventFrame {
+  readonly payload?: { readonly body?: unknown };
+}
+
 function away(retryAfterSeconds = 0): Response {
   return Response.json(
     {
@@ -77,8 +81,13 @@ function away(retryAfterSeconds = 0): Response {
   );
 }
 
-function presence({ session, state }: SessionRow, now: number): object {
+function lastSeen({ session, state }: SessionRow, now: number): number {
   const seen = session.last_seen ?? now;
+  return state === "unresponsive" ? Math.min(seen, now - LIVE_WINDOW_MS - 60_000) : seen;
+}
+
+function presence(row: SessionRow, now: number): object {
+  const { session } = row;
   return {
     record: {
       capabilities: session.capabilities ?? [],
@@ -91,7 +100,7 @@ function presence({ session, state }: SessionRow, now: number): object {
       ...(session.tmux_place === undefined ? {} : { tmux_place: session.tmux_place }),
     },
     session_id: session.session_id,
-    stored_at: state === "unresponsive" ? Math.min(seen, now - LIVE_WINDOW_MS - 60_000) : seen,
+    stored_at: lastSeen(row, now),
   };
 }
 
@@ -102,7 +111,7 @@ function resolved(sessionID: string, row: SessionRow | undefined, now: number): 
       capabilities: row?.session.capabilities ?? [],
       from_record: row !== undefined && !row.present,
       handoff: row?.handoff ?? false,
-      last_seen: row?.session.last_seen ?? (row === undefined ? 0 : now),
+      last_seen: row === undefined ? 0 : lastSeen(row, now),
       session_id: sessionID,
       state: row?.state ?? "unknown",
       title: row?.session.title ?? "",
@@ -112,8 +121,8 @@ function resolved(sessionID: string, row: SessionRow | undefined, now: number): 
 
 /** The envelope holds the first line of a message, and the frame beside it holds all of a longer one. */
 function messageOf({ payload, payload_summary }: ResolveQuestion["envelope"]): string {
-  const frame = JSON.parse(payload || "{}") as { readonly payload?: { readonly body?: unknown } };
-  const body = frame.payload?.body;
+  const frame = JSON.parse(payload || "{}") as EventFrame & { readonly event?: EventFrame };
+  const body = (frame.event ?? frame).payload?.body;
   const start = payload_summary.replace(/…$/, "");
   return typeof body === "string" && body.trimStart().startsWith(start) ? body : payload_summary;
 }
