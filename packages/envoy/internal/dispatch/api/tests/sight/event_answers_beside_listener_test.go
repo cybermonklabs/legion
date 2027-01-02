@@ -100,7 +100,9 @@ func (names hiddenNames) receiver(kind string, payload json.RawMessage) int {
 	}
 	_ = json.Unmarshal(payload, &held)
 	deliveries := slices.Concat(held.Deliveries, held.Mentions)
-	if slices.Contains([]string{"message.delivery", "message.accepted", "message.withdrawn", "comment.delivery"}, kind) {
+	if slices.Contains([]string{
+		"message.delivery", "message.accepted", "message.withdrawn", "comment.delivery", "comment.accepted", "comment.withdrawn",
+	}, kind) {
 		deliveries = append(deliveries, held.delivery)
 	}
 	return len(slices.DeleteFunc(deliveries, func(to delivery) bool { return to.Session == nil || *to.Session != names.session }))

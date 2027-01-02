@@ -15,6 +15,9 @@ var QueuedModes = []string{"aside", "btw", "steer"}
 
 func RequireStoreCensusZero(t *testing.T, database *store.Store, what string) {
 	t.Helper()
+	if _, _, err := graphcensus.WriteOwedCommentNodes(context.Background(), database, 0); err != nil {
+		t.Fatalf("run the comment pass %s: %v", what, err)
+	}
 	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the store census %s: %v", what, err)

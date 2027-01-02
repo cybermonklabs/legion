@@ -163,7 +163,15 @@ func TestAProjectABlockTakesLaterIsAlwaysStated(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	for _, writer := range blockValuesWriters() {
+	fill := blockValuesWriter{"FillScopes", "BVF", func(ctx context.Context, tx pgx.Tx, nodes []Node) error {
+		scopes := make([]Scope, len(nodes))
+		for index, node := range nodes {
+			scopes[index] = Scope{Kind: node.Type.Kind(), ID: node.ID, Project: node.Project}
+		}
+		_, err := FillScopes(ctx, tx, scopes)
+		return err
+	}}
+	for _, writer := range append(blockValuesWriters(), fill) {
 		t.Run(writer.name, func(t *testing.T) {
 			document := writer.project + "-1/spec"
 			writeNode(t, ctx, database, ArtifactNode(document, writer.project, "", blockValuesWho, blockValuesAt))

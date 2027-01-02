@@ -14,6 +14,8 @@ import {
   createIssue,
   createMessage,
   createProject,
+  getComment,
+  getIssue,
   patchIssue,
   putArchitectureSource,
   putIssueState,
@@ -201,6 +203,20 @@ async function createIssues(
   return issues;
 }
 
+function readPastMark(key: string, seq: number): string {
+  return `/api/v1/issues/${key}/events?after=${seq}&limit=1`;
+}
+
+async function ownReadMarked(traffic: Traffic, key: string): Promise<void> {
+  const read = readPastMark(key, (await getIssue(key)).last_seq);
+  await expect
+    .poll(() => traffic.gets.includes(read), {
+      message: `the page never read ${key} past the reader's own read mark`,
+      timeout: 15_000,
+    })
+    .toBe(true);
+}
+
 // SLOW(>=2s): seeding 72 issues, rendering 50 references that each read their target, and 20
 // If this test fails because it is brittle, delete it.
 test("budget: 20 title writes to issues the page does not show send at most 5 reads, and a change the page shows lands within 2 s", async ({
@@ -245,7 +261,19 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     COMPONENT_REFERENCE,
     `dispatch://${source.key}/spec#b-${await blockId(source.primary_artifact_id, anchor)}`,
   ].join("\n");
-  await createMessage(source.key, { body: [links, extras].join("\n") }, bob);
+  const citing = await createComment(source.key, { body: [links, extras].join("\n") }, bob);
+  await expect
+    .poll(
+      async () => {
+        const attempts = (await getComment(citing.id)).comment.deliveries ?? [];
+        return {
+          neverHeld: attempts.find(({ target }) => target === `session:${neverHeld}`)?.state,
+          owed: attempts.filter(({ state }) => state === "pending").length,
+        };
+      },
+      { message: "the citing comment's mentions did not settle", timeout: 30_000 }
+    )
+    .toEqual({ neverHeld: "failed", owed: 0 });
 
   const alice = await asUser(browser, "alice");
   try {
@@ -270,6 +298,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
       turns.getByRole("link", { exact: true, name: `dispatch://agent/${neverHeld}` })
     ).toHaveCount(0);
     await eventBarrier(page, traffic, source.key, source.title);
+    await ownReadMarked(traffic, source.key);
     await drainRefreshWindow(page, traffic);
     expect(
       traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
@@ -338,7 +367,7 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 69;
+const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 67;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
@@ -367,7 +396,8 @@ test("first load: a page citing 50 issues reads one summary per citation and one
       ),
       "poll intervals the timed-poll tag wrapped"
     ).toBeGreaterThan(0);
-    const firstLoad = [...traffic.gets];
+    const ownMark = readPastMark(source.key, (await getIssue(source.key)).last_seq);
+    const firstLoad = traffic.gets.filter((get) => get !== ownMark);
     await writeFile(testInfo.outputPath("first-load-gets.txt"), `${firstLoad.join("\n")}\n`);
     console.log(
       `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the first load: ${firstLoad.length}`
@@ -406,6 +436,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       turns.getByRole("link", { name: /^CORE-\d+, Triage, Cited issue \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
     await eventBarrier(page, traffic, source.key, source.title);
+    await ownReadMarked(traffic, source.key);
     await drainRefreshWindow(page, traffic);
     expect(
       await page.evaluate(

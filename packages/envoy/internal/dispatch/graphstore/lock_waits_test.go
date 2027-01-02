@@ -21,6 +21,7 @@ import (
 // writer ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
 // The nodes are one issue node, one interaction node and one lens node the test writes first:
+//   - the scope fill's lock of the nodes whose scope it fills (FillScopes, lockScopeNodes);
 //   - a run's interaction node (LockInteraction), which frames and the sweep take first;
 //   - the node whose pointer a retarget moves (planRetarget), which then reads the node's
 //     pointers and answers ErrPointerNotHeld for the issue node, which holds none;
@@ -46,6 +47,12 @@ func TestTheWritersLockWaitsPastTheRolesDefault(t *testing.T) {
 		Type: TypeLens, ID: lens,
 		Visibility: VisibilityProject, State: StateLive, Project: "WAIT", MadeAt: at, MadeBy: alice, SourceEvent: NoEvent,
 	})
+	scope := func(ctx context.Context, tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			lockScopeNodes(b, []string{node.Type.Kind()}, []string{node.ID})
+			return nil
+		})
+	}
 	interaction := func(ctx context.Context, tx pgx.Tx) error {
 		held, err := LockInteraction(ctx, tx, run)
 		if err == nil && !held {
@@ -74,6 +81,7 @@ func TestTheWritersLockWaitsPastTheRolesDefault(t *testing.T) {
 		return lockLensKind(ctx, tx, "wait-lens")
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
+		{Name: "the nodes whose scope the fill fills (lockScopeNodes)", Hold: scope, Wait: scope},
 		{Name: "a run's interaction node (LockInteraction)", Hold: interaction, Wait: interaction},
 		{Name: "the node whose pointer a retarget moves (planRetarget)", Hold: holdIssueNode, Wait: retarget},
 		{Name: "the lenses whose kind a write states (lockLenses)", Hold: lenses, Wait: lenses},

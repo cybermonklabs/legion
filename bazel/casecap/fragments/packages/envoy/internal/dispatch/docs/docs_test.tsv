@@ -1296,6 +1296,7 @@
 ["TestTheIndexPassesAreStoreWritersAndNoRepairExists"]	300
 ["TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode"]	300
 ["TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock"]	300
+["TestTheMovedPostsTickGivesAMessageOfThePreviousReleaseItsCommentsNode"]	300
 ["TestThePageUpdateCheckMakesNoQuery"]	300
 ["TestThePendingAuthorsKeepAnAuthorProvenOnlyWhenEveryRowIs"]	300
 ["TestTheReadBudgetFollowsTheGoMemoryLimit"]	300

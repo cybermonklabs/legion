@@ -763,7 +763,7 @@ async function expectThreadHeadStill(
 for (const width of [1440, 1024, 390, 360]) {
   const phone = width < 1024 ? " @phone" : "";
   // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
-  test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
+  test(`at ${width} px the head of an answered question's thread stands still when its read lands and names no end word${phone}`, async ({
     page,
   }) => {
     if (width < 1024) await drawInAppTypeface(page);
@@ -773,9 +773,10 @@ for (const width of [1440, 1024, 390, 360]) {
       title: "Lease mirror: hand a refused lease back",
     });
     const id = await seedAskThread(issue.key, QUESTION, AGENT_ANSWERS);
-    await expectThreadHeadStill(page, width, id, (pane) =>
-      expect(pane.locator("[data-ask-head-status]")).toContainText("Answered")
-    );
+    await expectThreadHeadStill(page, width, id, async (pane) => {
+      await expect(pane.locator("[data-ask-result-headline]")).toBeVisible();
+      await expect(pane.locator("[data-ask-card-head] [data-ask-state]")).toHaveCount(0);
+    });
   });
 
   // SLOW(>=2s): four open questions that wait on another person and that the reader replied to, each opened with its read held, then let go.
@@ -2241,7 +2242,7 @@ const SUBJECT = "Which server should be restarted?";
 const SPARE_FIRST = "Restart the spare first.";
 const LONG_SUBJECT = `${SUBJECT}\n\n${REPLY_WORDS}\n\n1. The primary, which holds the lease.\n2. The spare.`;
 
-type ThreadKind = "agent" | "ask" | "comment" | "message";
+type ThreadKind = "agent" | "ask" | "comment";
 
 interface SeededThread {
   readonly failure: string;
@@ -2261,21 +2262,16 @@ async function seedThread(
   const failure = `Could not load this ${kind === "agent" ? "conversation" : "thread"}.`;
   if (kind === "agent") {
     const id = await seedAgentThread({ body: first, replies });
-    const read = `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+    const read = `/api/v2/agents/${THREAD_SESSION.session_id}/comments`;
     return { failure, id, read, row: agentRowId(id) };
   }
   if (kind === "ask") {
     const id = await seedAskThread(key, first, replies.join("\n\n"));
     return { failure, id, read: `/api/v1/asks/${id}`, row: replyRowId(id) };
   }
-  if (kind === "comment") {
-    const { id } = await createComment(key, { body: first });
-    for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
-    return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
-  }
-  const { id } = await createMessage(key, { body: first });
-  for (const body of replies) await createMessage(key, { body, in_reply_to: id }, asSession());
-  return { failure, id, read: `/api/v1/issues/${key}/messages/${id}`, row: replyRowId(id) };
+  const { id } = await createComment(key, { body: first });
+  for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());
+  return { failure, id, read: `/api/v1/comments/${id}`, row: replyRowId(id) };
 }
 
 async function openHeldThread(
@@ -2305,7 +2301,7 @@ async function expectSubjectOnce(pane: Locator, at: string): Promise<void> {
   ).toHaveCount(1);
 }
 
-for (const kind of ["comment", "message", "agent", "ask"] as const) {
+for (const kind of ["comment", "agent", "ask"] as const) {
   for (const width of [1440, 390]) {
     // SLOW(>=2s): one thread seeded, its read refused through the client's own retries, then let through.
     test(`at ${width} px ${kind === "ask" ? "an answered question's thread" : `the thread of ${kind === "agent" ? "an agent message" : `a ${kind}`}`} that cannot be read shows its subject over the error, and Retry brings the conversation${width < 1024 ? " @phone" : ""}`, async ({
@@ -2365,7 +2361,6 @@ const TWO_REPLIES = [SPARE_FIRST, "Then restart the primary."];
 for (const { kind, replies } of [
   { kind: "comment", replies: TWO_REPLIES },
   { kind: "comment", replies: [SPARE_FIRST] },
-  { kind: "message", replies: TWO_REPLIES },
   { kind: "agent", replies: TWO_REPLIES },
 ] as const) {
   for (const width of [1440, 1024, 390]) {

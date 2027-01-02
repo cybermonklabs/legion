@@ -260,6 +260,7 @@ events.by_kind.<kind> also holds primary_type and the kind's delivery latencies.
 Resources
 
 The sampler reads every 5 s. It uses the samples from the window start to 5 s after the window end.
+A /metrics scrape is dated by its answer instead (Pools and admission, below).
 A process's cores are its CPU ticks at the last of those samples minus the ticks at the first,
 divided by 100 ticks per second and by the seconds between the two samples. A step with fewer than
 two of those samples has no resources (null), and its cells from resources are "-".
@@ -316,11 +317,11 @@ when summary.json has none.
   goroutines waiting for a pool connection p50 / max: Dispatch's goroutines with a pgx pool Acquire
       frame (puddle) in their stack. [count; resources.pool_acquire_goroutines]
   Postgres connections max: The highest number of pg_stat_activity rows for database dispatch. It
-      includes up to 5 connections of loadgen: the sampler, the lock probe, the ungranted-lock
-      sampler, the transaction-id hold sampler and the transaction-id probe; a step with editors
-      adds 2 (the room sampler and the durable probe), --live-resume adds 1 (its reads of the event
-      log's newest ids), and the window's two readings of
-      artifact_versions hold 1 for a moment each. [count; resources.pg_conns_total.max]
+      includes up to 4 connections of loadgen: the sampler, the ungranted-lock sampler, the
+      transaction-id hold sampler and the transaction-id probe; a step with editors adds 2 (the room
+      sampler and the durable probe), --live-resume adds 1 (its reads of the event log's newest
+      ids), and the window's two readings of artifact_versions hold 1 for a moment each. [count;
+      resources.pg_conns_total.max]
   connections waiting on a lock p50: The p50 of dispatch connections with state active and wait
       event type Lock, over the samples that saw at least one. "0" when no sample saw one. An
       advisory lock wait has this type. [count; resources.pg_conns_by_state["active|Lock"]]
@@ -382,52 +383,61 @@ build against another).
 
 Pools and admission
 
-The 5 s sampler tries to scrape Dispatch's Prometheus endpoint (GET <metrics>/metrics). The legacy
-startup path sets that port via DISPATCH_METRICS_ADDR. The sampler keeps every dispatch_* series it
-reads in samples.json under metrics. The table uses the in-window samples (as in Resources, above).
-A maximum is over the samples whose scrape worked; a delta is the last such sample minus the first,
-and needs two. A series that the first sample lacks counts from 0 there: a pool that opens on first
-use has no series until it opens. A scrape that fails (the GET fails or answers other than 200, the
-text does not parse, or it holds no dispatch_* series) counts as a failed read and a skipped metrics
-sample. This tree's Dispatch serves /metrics on its HTTP port and does not listen on that separate
-port. So on the local stack the table shows zero scraped samples and "-" in the columns for the
-metrics themselves. A cluster.sh step or replay scrapes the HTTP port (-metrics). Of the series this
-table reads, this tree's Dispatch serves only dispatch_db_pool_in_use_conns, so it can fill "pool in
-use max"; columns that need the other series show "-". A skipped scrape is not one of the failed
-reads of the Resources mark. run.log shows the first three failed scrapes and their
+The 5 s sampler scrapes Dispatch's Prometheus endpoint (GET <metrics>/metrics), by default on the
+stack's Dispatch API port, where the server serves it, and dates each scrape when /metrics answers
+(samples.json metrics_at). A window scrape is one that answered from the window start to the window
+end (metrics_in_window): a scrape that answered after the window end is not one, though its sample
+is in the Resources window. The sampler keeps every dispatch_* series it reads and
+envoy_dispatch_db_pool_acquire_seconds in samples.json under metrics, and keeps the
+envoy_dispatch_advisory_lock_* lock timers apart for the Advisory locks table (below). A maximum
+(waiting, in use, HTTP queued and in flight, the doc writer's queue, settlements) is over the window
+scrapes that worked. A count (checkouts, the acquire buckets, HTTP refused, log lines dropped) is
+the counter's increase over the window scrapes that worked, with the rule of the Advisory locks
+table: the sum of each counter's increase from one such scrape to the next, with a restarted
+Dispatch's counters counted from 0. So the counts cover the span from the first window scrape that
+worked to the last one, which answered at or before the window end, the span the lock counts
+cover too, and they need two such scrapes, or one after a restart. A series that one scrape lacks
+and a later one holds counts from 0 there: a pool that opens on first use has no series until it
+opens. A scrape that fails (the GET fails or answers other than 200, the text does not parse, or it
+holds none of those series) counts as a failed read and a skipped metrics sample. Of the series
+this table reads, this tree's Dispatch serves dispatch_db_pool_in_use_conns and
+envoy_dispatch_db_pool_acquire_seconds, so it can fill "pool in use max", "pool acquire p99 ms" and
+"checkouts per request"; columns that need the other series show "-". A skipped scrape is not one
+of the failed reads of the Resources mark. run.log shows the first three failed scrapes and their
 total. Under -allow-foreign without -metrics, every sample is skipped.
 
   step: The step name. [name; config.step]
-  metrics samples scraped / skipped: The in-window samples whose scrape worked, then those whose
-      scrape failed. [count; metrics.scraped, metrics.skipped]
+  metrics samples scraped / skipped: The window scrapes that worked, then the window scrapes that
+      failed. [count; metrics.scraped, metrics.skipped]
   pool waiting max: Per pool (requests first, then by name), the highest dispatch_db_pool_waiting:
       acquires waiting for a connection. [count; metrics.pools.<pool>.waiting_max]
   pool in use max: Per pool, the highest dispatch_db_pool_in_use_conns. [count;
       metrics.pools.<pool>.in_use_max]
-  pool acquire p99 ms: Per pool, the 99th percentile of the acquires in the window, from the deltas
-      of the envoy_dispatch_db_pool_acquire_seconds buckets: the upper bound of the bucket that
-      holds it (the lower nearest rank, as every percentile here). ">60,000" when it is in the +Inf
-      bucket, past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
+  pool acquire p99 ms: Per pool, the 99th percentile of the acquires in the window, from the
+      increase of the envoy_dispatch_db_pool_acquire_seconds buckets: the upper bound of the
+      bucket that holds the acquire of rank ⌈0.99 × n⌉ of the window's n acquires (the nearest
+      rank, as every percentile of a histogram here). ">60,000" when it is in the +Inf bucket,
+      past the last bound. "-" with no acquire. [ms; metrics.pools.<pool>.acquire_p99_ms,
       .acquire_p99_above_ms]
   checkouts per request: The checkouts of the requests pool and of the request-role pool beside it
-      (the delta of envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window requests and
-      offered writes that got an HTTP status, whatever it was. [ratio; metrics.checkouts_per_request,
-      metrics.pools.requests.checkouts, metrics.pools.request-role.checkouts, requests.answered,
-      events.answered]
+      (the increase of envoy_dispatch_db_pool_acquire_seconds_count) divided by the in-window
+      requests and offered writes that got an HTTP status, whatever it was. [ratio;
+      metrics.checkouts_per_request, metrics.pools.requests.checkouts,
+      metrics.pools.request-role.checkouts, requests.answered, events.answered]
   HTTP queued max read / write: The highest dispatch_http_queued of each class: requests waiting for
       admission. [count; metrics.http_queued_max]
   HTTP in flight max read / write: The highest dispatch_http_in_flight of each class: admission
       units that admitted requests hold. [count; metrics.http_in_flight_max]
-  HTTP refused queue_full / wait_exceeded: The delta of dispatch_http_refused_total by reason, both
-      classes summed: the requests that Dispatch refused 429 OVERLOADED. [count;
+  HTTP refused queue_full / wait_exceeded: The increase of dispatch_http_refused_total by reason,
+      both classes summed: the requests that Dispatch refused 429 OVERLOADED. [count;
       metrics.http_refused]
   doc writer queued max: The highest dispatch_doc_writer_queued: writers waiting for a document's
       writer gate. [count; metrics.doc_writer_queued_max]
   settlements running / waiting max: The highest dispatch_settlements_running, then the highest
       dispatch_settlements_waiting. [count; metrics.settlements_running_max,
       metrics.settlements_waiting_max]
-  log records dropped: The delta of dispatch_log_dropped_total, every level summed: log records that
-      Dispatch dropped because its log writer fell behind. [count; metrics.log_dropped]
+  log records dropped: The increase of dispatch_log_dropped_total, every level summed: log records
+      that Dispatch dropped because its log writer fell behind. [count; metrics.log_dropped]
 
 metrics.pools.<pool>.checkouts holds every pool's checkouts.
 
@@ -468,45 +478,51 @@ Session delivery, listener and NATS
   JetStream API requests/s: The JetStream API requests (/jsz api.total). [per second;
       resources.js_api_per_s]
 
-Commit-order lock
+Advisory locks
 
-The lock probe reads once a second from 20 s after the window start to the window end. When the
-window is shorter than 20 s, it starts at the window start. The lock is the database-wide advisory
-lock 0x4449535041544348, with which a Dispatch that takes it orders its event commits. The Dispatch
-of this tree does not take it, so against that Dispatch this table reads 0 by construction.
+Dispatch's advisory-lock registry (internal/dispatch/store/advisorystore) times each lock that its
+Go code takes through the registry, and serves two histograms on /metrics, labelled by the lock's
+registry row alone: envoy_dispatch_advisory_lock_wait_seconds, from the take's start to its answer
+(its grant, a lone try's refusal or the take's failure), as the registry times it
+(internal/dispatch/store/advisorystore/README.md), and
+envoy_dispatch_advisory_lock_hold_seconds, from the grant to the end of its transaction, to the
+rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of
+its connection. A lock taken in SQL (in a database function or trigger), by a Go caller that
+still sends pg_advisory_* itself, or through store's helpers (store.LockAdvisory, ExecLockWait,
+QueueLockWait) has no series. For each lock whose waits or holds moved, the table reads the
+increase of the two histograms over the window scrapes that worked (Pools and admission, above,
+says which scrapes those are): the sum of each bucket's increase from one such scrape to the next,
+which needs two such scrapes, or one after a restart. So the counts cover the span from the first
+window scrape that worked to the last one, which answered at or before the window end: the span of
+Pools and admission's counts, which one pass over the same scrapes gives. A restarted Dispatch's
+counters count from 0: each counter, a lock timer's or one of Pools and admission's, counts whole
+in the first scrape that answered after --restart-at's restart ended, and in any scrape in which
+one of them fell or that lacks one the scrape before held. A scrape that answered while the restart
+ran, or that was sent before the restart started or ended and answered after, counts nothing. The
+restart's state counts as it stood when /metrics answered: a scrape that answered before the
+restart started keeps its increase, however late the sampler's other reads end. A restart that the
+run does not flag (one outside --restart-at, or a failed restart whose reads of stack.json show no
+new pid) and in which no counter fell or vanished subtracts the old process's totals. A step with
+no lock series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has
+one row of "-". A summary.json that a loadgen before the registry wrote holds commit_order_lock:
+loadgen reads the step and warns, naming the key and advisory_locks, with would_refuse=true, and no
+table shows that key.
 
-  step: The step name, with the mark (1 failed read) or (<n> failed reads) when the probe had failed
-      reads. [name; config.step, commit_order_lock.errors]
-  time held: The share of samples in which a backend held the lock. [percent;
-      commit_order_lock.held_fraction]
-  waiters p50 / max: The backends that wait for the lock, per sample. [count;
-      commit_order_lock.waiters]
-  hold ms p50 / p90 / p99: Hold durations. One hold is a run of samples with the same holder pid and
-      transaction start. It lasts from its first sample to the sample that ends it. A hold that is
-      open at the last sample is not counted. The resolution is the sample interval. [ms;
-      commit_order_lock.hold_ms]
-  holds seen: The holds counted for hold ms. [count; commit_order_lock.holds_observed]
-  what the holder was doing (share of held samples): Up to four holder states, most frequent first,
-      each with its share of held samples. A state is <state> (<wait event type>:<wait event>),
-      <state> alone with no wait event, or active: <query>, the whole of it cut to 70 bytes. idle in
-      transaction (Client:ClientRead) means that Postgres waits for Dispatch to send the next
-      statement. Empty when no sample saw a holder. [text, percent; commit_order_lock.holder_doing
-      (up to 12 entries)]
+  step: The step name. [name; config.step]
+  lock: The registry row's name, one row per lock, by name. [name; the key of advisory_locks]
+  waits: The waits observed in the window: the increase of the wait histogram's +Inf bucket.
+      [count; advisory_locks.<lock>.wait.count]
+  wait ms p50 / p99: The upper bounds of the wait buckets that hold the 50th and the 99th
+      percentile: the wait of rank ⌈p/100 × n⌉ of the window's n waits. ">3,600,000" when one is
+      in the +Inf bucket. "-" with no wait. [ms; advisory_locks.<lock>.wait.p50_ms, .p99_ms,
+      .above_ms]
+  holds: The holds that ended in the window. [count; advisory_locks.<lock>.hold.count]
+  hold ms p50 / p99: The same for the hold buckets. [ms; advisory_locks.<lock>.hold.p50_ms,
+      .p99_ms, .above_ms]
 
-The failed-reads mark. (<n> failed reads), or (1 failed read), after the step name, in this table,
-the ungranted-locks table and the transaction-id holds table, means that n of that probe's reads (of
-pg_locks; of pg_stat_activity for the transaction-id hold sampler) failed: a failed query, or a
-failed connect, which counts as one and leaves the probe with no sample. commit_order_lock.errors,
-ungranted_locks.errors and xid_holds.errors count them, and run.log shows the first three of each
-probe and their total. The probe's samples miss those reads, so its shares are over the reads that
-worked, and a row with no sample reads "-", not 0: a probe that failed is never shown as a lock
-nobody held. TABLES.md repeats this under the table when a row has the mark. The transaction-ids
-table uses the mark (1 failed read) for its probe. None of these probes feeds the committed, receipt
-or delivery columns, so a failed read marks its own table and does not fail the step.
-
-A 0 against such a Dispatch does not mean a lock without contention: no backend can hold or wait for
-a lock that Dispatch does not take. The ungranted-locks table (below) is then the measure of lock
-waits.
+The buckets are 1, 2, 5, 10, 20, 50, 100, 200 and 500 ms, 1, 2, 5, 10, 30 and 60 s, and 5, 30 and
+60 minutes. A label is a row's name, never a key, so a lock that several writes take (a project's
+owner lock) counts all of them in one row.
 
 Delivery from sending, and live socket frames
 
@@ -565,21 +581,23 @@ config.dashboard names which one ran.
 
 Ungranted locks
 
-The ungranted-lock sampler reads pg_locks once a second, from the same start to the same end as the
-lock probe (the commit-order lock table, above). It reads over a direct Postgres connection, not
-through the proxy. Each sample lists every heavyweight lock that a backend waits for (granted is
-false). The sampler groups these waits by lock type, target and mode.
+The ungranted-lock sampler reads pg_locks once a second from 20 s after the window start to the
+window end; when the window is shorter than 20 s, it starts at the window start. It reads over a
+direct Postgres connection, not through the proxy. Each sample lists every heavyweight lock that a
+backend waits for (granted is false). The sampler groups these waits by lock type, target and mode.
 
 The target names the lock:
 
-  * commit_order_lock: Dispatch's commit-order advisory lock (the commit-order lock table, above).
   * notify_commit_lock: the commit lock of Postgres's NOTIFY. It is the object lock on database 0
     that PreCommit_Notify takes.
   * A relation name, for a relation or tuple lock. For a relation in another database, loadgen reads
     the name after the step, with one short connection to that database. When that read fails, the
     target is <database>:<oid>.
   * row_wait, for a transactionid lock: a wait for a row that another transaction locked.
-  * <classid>:<objid>, for another advisory lock.
+  * <classid>:<objid>, for an advisory lock. The locks that Dispatch's Go code takes through the
+    registry are named, with their waits and holds, in the Advisory locks table (above); a lock
+    taken in SQL, by a Go caller that still sends pg_advisory_* itself, or through store's helpers
+    (store.LockAdvisory, ExecLockWait, QueueLockWait) is not.
   * The ids of the lock, joined by :, for any other lock.
 
 For each wait, the sampler records the waiter's statement and the statement of its first blocker.
@@ -589,6 +607,17 @@ wait. Each statement is the query of pg_stat_activity, cut to 80 characters.
 
 The sampler reads once a second because each read costs Postgres CPU on the box it measures. It
 never calls pg_blocking_pids, which takes exclusive access to Postgres's lock manager.
+
+The failed-reads mark. (<n> failed reads), or (1 failed read), after the step name, in this table
+and the transaction-id holds table, means that n of that probe's reads (of pg_locks; of
+pg_stat_activity for the transaction-id hold sampler) failed: a failed query, or a failed connect,
+which counts as one and leaves the probe with no sample. ungranted_locks.errors and
+xid_holds.errors count them, and run.log shows the first three of each probe and their total. The
+probe's samples miss those reads, so its shares are over the reads that worked, and a row with no
+sample reads "-", not 0: a probe that failed is never shown as a lock nobody waited for. TABLES.md
+repeats this under the table when a row has the mark. The transaction-ids table uses the mark
+(1 failed read) for its probe. None of these probes feeds the committed, receipt or delivery
+columns, so a failed read marks its own table and does not fail the step.
 
   step: The step name, with the mark (1 failed read) or (<n> failed reads) when the sampler had
       failed reads (the failed-reads mark, above). [name; config.step, ungranted_locks.errors]
@@ -722,7 +751,10 @@ The restart of --restart-at. A step without it has one row of "-".
   restart s (stop to /healthz): From the start of stack.sh restart-dispatch to its end: its own
       checks, the stop of Dispatch, and the new Dispatch's start until it reports /healthz ok and
       nats, or until the restart fails. [s; restart.duration_s (restart.at, restart.done)]
-  pid old → new: Dispatch's pid before and after. [pid; restart.old_pid, restart.new_pid]
+  pid old → new: The Dispatch pid that stack.json records before the restart command, or the
+      sampler's pid when that read fails; then the positive pid that stack.json records after the
+      command, or the old pid when that read fails or records none. [pid; restart.old_pid,
+      restart.new_pid]
   Dispatch CPU-s in 60 s: Dispatch's CPU from the restart's start to 60 s after it: the old
       process's shutdown, the new one's start and its load, the old pid's ticks up to its exit plus
       the new pid's. The sampler's cumulative ticks are interpolated linearly at each end. "-" when
@@ -836,8 +868,8 @@ under -allow-foreign.
 
 Connections held by rooms. In a step with editors only, the room sampler reads every 100 ms, over
 its own direct connection, the backends of database dispatch that hold or wait for a single-key
-advisory lock other than the commit-order lock, together with the backends that are not idle and
-whose statement names doc_updates. loadgen's own backends are left out.
+advisory lock, together with the backends that are not idle and whose statement names doc_updates.
+loadgen's own backends are left out.
 
 Batches. loadgen run reads Dispatch's dispatch_rooms from the profiler's /debug/vars at the window's
 start and end. A build that serves none reads "not served by this build", with the profiler's answer

@@ -857,7 +857,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 		var receipt int64
 		if err := brokered.Database.Pool.QueryRow(t.Context(), `
 			select state, receipt_event_id from delivery_intents
-			where post_kind = 'message' and post_id = $1 and target = $2 and attempt = 1
+			where post_kind = 'comment' and post_id = $1 and target = $2 and attempt = 1
 		`, message.ID, target).Scan(&state, &receipt); err != nil || receipt <= 0 || state != wantState {
 			t.Fatalf("delivery of %s intent = %q, receipt %d, err %v, want %s with its exact receipt", message.ID, state, receipt, err, wantState)
 		}
