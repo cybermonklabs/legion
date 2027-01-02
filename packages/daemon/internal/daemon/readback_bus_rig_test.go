@@ -322,6 +322,10 @@ func dispatchAcknowledged(t *testing.T, js jetstream.JetStream, project string, 
 		}
 		// $JS.ACK.<stream>.<reader>.<delivery count>.<stream sequence>.<consumer sequence>.<time>.<pending>
 		if tokens := strings.Split(answer.Subject, "."); len(tokens) == 9 && tokens[5] == seq && string(answer.Data) == "+ACK" {
+			if consumer, err := js.Consumer(ctx, "ENVOY_NOTIFICATIONS", reader); err == nil {
+				info := consumer.CachedInfo()
+				t.Logf("MEASURE message %s acknowledged; floor %d, unacknowledged %d, redelivered %d", seq, info.AckFloor.Stream, info.NumAckPending, info.NumRedelivered)
+			}
 			return
 		}
 	}
