@@ -7,26 +7,25 @@ package marks
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // ReadAgent writes that the person read the agent's conversation up to through. The time moves only forward.
-func ReadAgent(ctx context.Context, tx pgx.Tx, login, session string, through time.Time) error {
+func ReadAgent(ctx context.Context, tx pgx.Tx, login, session string, through string) error {
 	_, err := tx.Exec(ctx, `
 		insert into user_agents as held (login, session_id, read_through)
-		values ($1, $2, least($3::timestamptz, now()))
+		values ($1, $2, least($3::text::timestamptz, now()))
 		on conflict (login, session_id) do update set read_through = greatest(held.read_through, excluded.read_through)
 	`, login, session, through)
 	return err
 }
 
 // ClearAgent writes that the person cleared the agent's conversation up to before, also where they cleared more of it earlier.
-func ClearAgent(ctx context.Context, tx pgx.Tx, login, session string, before time.Time) error {
+func ClearAgent(ctx context.Context, tx pgx.Tx, login, session string, before string) error {
 	_, err := tx.Exec(ctx, `
 		insert into user_agents (login, session_id, cleared_before)
-		values ($1, $2, least($3::timestamptz, now()))
+		values ($1, $2, least($3::text::timestamptz, now()))
 		on conflict (login, session_id) do update set cleared_before = excluded.cleared_before
 	`, login, session, before)
 	return err

@@ -23,13 +23,13 @@ type act func(tx pgx.Tx, login, session string) error
 
 func read(t *testing.T, through time.Time) act {
 	return func(tx pgx.Tx, login, session string) error {
-		return ReadAgent(t.Context(), tx, login, session, through)
+		return ReadAgent(t.Context(), tx, login, session, through.Format(time.RFC3339Nano))
 	}
 }
 
 func clearUpTo(t *testing.T, before time.Time) act {
 	return func(tx pgx.Tx, login, session string) error {
-		return ClearAgent(t.Context(), tx, login, session, before)
+		return ClearAgent(t.Context(), tx, login, session, before.Format(time.RFC3339Nano))
 	}
 }
 

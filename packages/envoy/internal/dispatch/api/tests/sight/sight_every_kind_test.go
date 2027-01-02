@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -48,7 +49,7 @@ type everyKind struct {
 	rows                          map[string]string
 }
 
-func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) everyKind {
+func seedEveryKind(t *testing.T, f *routedrives.SightFixture, login string) everyKind {
 	t.Helper()
 	handler, database := f.Rig.Handler, f.Rig.Database
 	testserver.SeedMember(t, database, f.Rig.Deps, login, "full", "")
@@ -109,7 +110,7 @@ func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) every
 func TestAPersonsListsShowNoKindOfRowOfAProjectTheyDoNotRead(t *testing.T) {
 	t.Parallel()
 	seeded := map[string]everyKind{}
-	f := testserver.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
@@ -215,7 +216,7 @@ const everyMark = `select jsonb_build_object(
 func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 	t.Parallel()
 	seeded := map[string]everyKind{}
-	f := testserver.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
