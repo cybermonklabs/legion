@@ -3,6 +3,7 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -18,7 +19,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
+
+//go:embed session_reach_live_test.go
+var reachFile string
+
+func init() { runCases = listed("session_reach_live_test.go", reachFile) }
 
 func (p *reachSession) sendsToARole(t *testing.T, as string) native.RoleSendAnswer {
 	t.Helper()
@@ -139,12 +146,15 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 		}
 		page, held := other.requireHolds(t, theirs)
 		named := native.SessionMailRequest{MailboxID: page.MailboxID, After: map[string]uint64{other.name: held.Seq - 1}}
-		isTheirs := func(mail native.SessionMailCopy) bool { return mail.Session == other.name }
-		if got := other.readsMail(t, named); !slices.ContainsFunc(got.Copies, isTheirs) {
+		if got := other.readsMail(t, named); !slices.ContainsFunc(got.Copies, func(mail native.SessionMailCopy) bool { return strings.Contains(mail.Body, theirs) }) {
 			t.Fatalf("the other session gets %+v by this request, so it shows nothing of a session that may not have it", got.Copies)
 		}
-		if got := me.readsMail(t, named); slices.ContainsFunc(got.Copies, isTheirs) {
-			t.Errorf("the session gets the mail of the other: %+v", got.Copies)
+		got := me.readsMail(t, named)
+		if text, err := json.Marshal(got); err != nil || strings.Contains(string(text), theirs) || strings.Contains(string(text), other.name) {
+			t.Errorf("the session gets %s (%v), want nothing of the other session in it", text, err)
+		}
+		if _, own := got.Through[me.name]; !own || len(got.Through) != 1 {
+			t.Errorf("the page names the places %+v, want that of %s alone", got.Through, me.name)
 		}
 		requestID := id.New()
 		receipt, err := native.EncodeSessionReceiptRequest(native.SessionReceiptRequest{
@@ -159,7 +169,7 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 		if err != nil || answer.Result == nil {
 			t.Fatalf("the read service answers a receipt for the other session %q (%v), want the places of the session that sent it", said, err)
 		}
-		if _, named := answer.Result.Places[other.name]; named || len(answer.Result.Places) != 1 {
+		if _, own := answer.Result.Places[me.name]; !own || len(answer.Result.Places) != 1 {
 			t.Errorf("the read service answers the places %+v, want that of %s alone", answer.Result.Places, me.name)
 		}
 		other.requireHolds(t, theirs)
@@ -167,19 +177,21 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 
 	t.Run("nothing else goes out", func(t *testing.T) {
 		for what, to := range map[string]string{
-			"write another's mail":             mailbox,
-			"ask for another's mail":           subject(native.SessionServiceSubject(native.SessionCallVerbMail, other.name, other.contextID)),
-			"confirm another's mail":           subject(native.SessionServiceSubject(native.SessionCallVerbReceipt, other.name, other.contextID)),
-			"change what another follows":      subject(native.SessionServiceSubject(native.SessionCallVerbList, other.name, other.contextID)),
-			"send as another":                  subject(native.RoleSendSubject(native.RoleCallerSession, other.name, other.contextID)),
-			"read the mailboxes":               "$JS.API.STREAM.MSG.GET." + native.MailboxStream,
-			"read the log":                     "$JS.API.STREAM.MSG.GET." + bus.Stream,
-			"read a record":                    "$JS.API.DIRECT.GET.KV_envoy_session_records",
-			"make a consumer":                  "$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".mine",
-			"send as Dispatch":                 contracts.DispatchIssueSubject(project, project+"-1", "comment.created"),
-			"send as GitHub":                   contracts.GithubSubject("example", "example", "pr.1.comment"),
-			"instruct another project's agent": subject(native.AgentInputSubject("other", other.name, native.AgentInputInstruction)),
-			"wake another project's daemon":    contracts.LegionWakeSubject("other"),
+			"write another's mail":              mailbox,
+			"ask for another's mail":            subject(native.SessionServiceSubject(native.SessionCallVerbMail, other.name, other.contextID)),
+			"confirm another's mail":            subject(native.SessionServiceSubject(native.SessionCallVerbReceipt, other.name, other.contextID)),
+			"change what another follows":       subject(native.SessionServiceSubject(native.SessionCallVerbList, other.name, other.contextID)),
+			"send as another":                   subject(native.RoleSendSubject(native.RoleCallerSession, other.name, other.contextID)),
+			"read the mailboxes":                "$JS.API.STREAM.MSG.GET." + native.MailboxStream,
+			"read the log":                      "$JS.API.STREAM.MSG.GET." + bus.Stream,
+			"read a record":                     "$JS.API.STREAM.MSG.GET.KV_" + topology.SessionRecordsBucket,
+			"make a consumer":                   "$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".mine",
+			"make a consumer of another's mail": "$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".mine." + mailbox,
+			"make a durable consumer":           "$JS.API.CONSUMER.DURABLE.CREATE." + native.MailboxStream + ".mine",
+			"send as Dispatch":                  contracts.DispatchIssueSubject(project, project+"-1", "comment.created"),
+			"send as GitHub":                    contracts.GithubSubject("example", "example", "pr.1.comment"),
+			"instruct another project's agent":  subject(native.AgentInputSubject("other", other.name, native.AgentInputInstruction)),
+			"wake another project's daemon":     contracts.LegionWakeSubject("other"),
 		} {
 			if reach.publishes(t, to) {
 				t.Errorf("the session can %s: the servers took what it sent on %s", what, to)
@@ -214,4 +226,8 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 			t.Errorf("the mailbox of the other session holds %q at last, want %q", last, planted)
 		}
 	})
+
+	if len(me.mail) != 0 {
+		t.Errorf("%s gets one more message: %+v", me.name, <-me.mail)
+	}
 }
