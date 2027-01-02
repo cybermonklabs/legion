@@ -1,0 +1,203 @@
+name: Issue-create scope proof
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        required: true
+        type: string
+      subject:
+        required: true
+        type: string
+      fixture:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+cache-mode: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.subject }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Verify worker source
+        env:
+          SUBJECT: ${{ inputs.subject }}
+          SUBJECT_REPOSITORY: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          test "$SUBJECT_REPOSITORY" = cybermonklabs/legion
+          [[ $SUBJECT =~ ^[a-f0-9]{40}$ ]]
+          actual=$(git rev-parse HEAD)
+          printf 'worker-checkout=%s\n' "$actual"
+          test "$actual" = "$SUBJECT"
+      - name: Free disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - name: Read worker image inputs
+        id: source
+        env:
+          SUBJECT: ${{ inputs.subject }}
+        run: |
+          set -euo pipefail
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$SUBJECT")
+          test -n "$stamp"
+          omp_pin=$(<.omp-pin)
+          printf 'stamp=%s\nomp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "${omp_pin##*@}" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.source.outputs.repository }}:kind-scope-${{ inputs.subject }}
+          labels: |
+            org.opencontainers.image.revision=${{ inputs.subject }}
+            dev.legion.omp-version=${{ steps.source.outputs.omp }}
+          build-args: |
+            LEGION_REVISION=${{ inputs.subject }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
+
+  proof:
+    needs: worker
+    name: v-issue-create-scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      SUBJECT: ${{ inputs.subject }}
+      FIXTURE: ${{ inputs.fixture }}
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.subject }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Verify proof source and apply fixture
+        env:
+          ISSUE_CREATE_SCOPE_EVIDENCE_DIR: ${{ runner.temp }}/kind-proof
+        run: |
+          set -euo pipefail
+          [[ $FIXTURE =~ ^[a-f0-9]{40}$ && $SUBJECT =~ ^[a-f0-9]{40}$ && $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          actual=$(git rev-parse HEAD)
+          mkdir -p "$ISSUE_CREATE_SCOPE_EVIDENCE_DIR"
+          printf 'ISSUE_CREATE_SCOPE_EVIDENCE_DIR=%s\n' "$ISSUE_CREATE_SCOPE_EVIDENCE_DIR" >> "$GITHUB_ENV"
+          printf 'proof-checkout=%s\nfixture=%s\nimage=%s\n' "$actual" "$FIXTURE" "$LEGION_E2E_IMAGE" | tee "$ISSUE_CREATE_SCOPE_EVIDENCE_DIR/input.txt"
+          test "$actual" = "$SUBJECT"
+          git fetch --no-tags origin "$FIXTURE"
+          files=(
+            packages/daemon/internal/daemon/issue_create_scope_live_test.go
+            packages/envoy/cmd/dispatch/issue_create_receiver_e2e_test.go
+            scripts/e2e/issue-create-scope.sh
+            scripts/e2e/issue-create-production-kind.sh
+            scripts/e2e/issue-create-receiver.ts
+            scripts/e2e/lib/issue-create-scope-pod.ts
+            scripts/e2e/testdata/issue-create-scope-plan-creates-child.patch
+            scripts/e2e/testdata/issue-create-scope-bind-needs-create.patch
+          )
+          overlay="$RUNNER_TEMP/scope-fixture.patch"
+          git diff --binary "$FIXTURE^" "$FIXTURE" -- "${files[@]}" > "$overlay"
+          test -s "$overlay"
+          git apply --check "$overlay"
+          git apply --whitespace=nowarn "$overlay"
+          git apply --reverse --check "$overlay"
+          sha256sum < "$overlay" > "$ISSUE_CREATE_SCOPE_EVIDENCE_DIR/fixture.sha256"
+      - name: Free disk space and install proof tools
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client socat zstd
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Verify worker image and install its kubectl
+        run: |
+          set -euo pipefail
+          docker pull "$LEGION_E2E_IMAGE"
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$LEGION_E2E_IMAGE")
+          printf 'worker-revision=%s\n' "$revision" | tee -a "$ISSUE_CREATE_SCOPE_EVIDENCE_DIR/input.txt"
+          test "$revision" = "$SUBJECT"
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+      - name: Run issue-create-scope.sh
+        run: |
+          set -euo pipefail
+          pg=scope-receiver-pg-$GITHUB_RUN_ID-$GITHUB_JOB
+          password=$(openssl rand -hex 24)
+          printf '::add-mask::%s\n' "$password"
+          export POSTGRES_PASSWORD=$password
+          trap 'docker rm -f "$pg" >/dev/null 2>&1 || true' EXIT
+          docker run -d --init --name "$pg" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql --shm-size 1g \
+            -e POSTGRES_PASSWORD ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
+            postgres -c max_connections=400 >/dev/null
+          host_port=$(docker port "$pg" 5432/tcp)
+          port=${host_port##*:}
+          for _ in {1..90}; do
+            pg_isready -q -h 127.0.0.1 -p "$port" -U postgres && break
+            sleep 1
+          done
+          pg_isready -q -h 127.0.0.1 -p "$port" -U postgres
+          export LEGION_TEST_PG_DSN="postgres://postgres:$password@$host_port/postgres?sslmode=disable"
+          unset POSTGRES_PASSWORD
+          bash scripts/e2e/issue-create-scope.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: issue-create-scope-${{ inputs.subject }}
+          path: |
+            ${{ runner.temp }}/kind-proof/input.txt
+            ${{ runner.temp }}/kind-proof/environment.txt
+            ${{ runner.temp }}/kind-proof/fixture.sha256
+            ${{ runner.temp }}/kind-proof/exits.txt
+            ${{ runner.temp }}/kind-proof/receiver.log
+            ${{ runner.temp }}/kind-proof/receiver/*.log
+            ${{ runner.temp }}/kind-proof/kind.log
+            ${{ runner.temp }}/kind-proof/kind/builds.txt
+            ${{ runner.temp }}/kind-proof/kind/proof.log
+          if-no-files-found: error
+          retention-days: 14
