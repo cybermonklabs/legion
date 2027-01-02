@@ -1,0 +1,7 @@
+legion-remote-test: source bundle: steps 20270102T065234Z-aac15d22e1b9-3971 auth=0.8 list=0.4 mirror=3.3 refs=93.7 bundles=17.7 lookup=2.1 fetch=84.4 upload=4.6
+legion-remote-test: source bundle: staged 20270102T065234Z-aac15d22e1b9-3971 in 208 s; the pod reads in/legion-remote-test/src/history-b31216acb54cf2a005c183c4292decfe125b1f6a-20270102.bundle, in/legion-remote-test/src/run-20270102T065234Z-aac15d22e1b9-3971.bundle and 1 tip pack(s) from the build I/O bucket of its region over Private Google Access
+legion-remote-test: job builds/legion-rt-rlz8d: sh at aac15d22e1b9 on build-nosandbox-spot (native), test container 32 CPU 96Gi; run 20270102T065234Z-aac15d22e1b9-3971
+legion-remote-test: following the log into /legion/scratch/tmp/legion-remote-test-20270102T065234Z-aac15d22e1b9-3971.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker theorem-us-central1
+legion-remote-test: waiting: pod lookup unavailable on theorem-us-central1
+legion-remote-test: attempt 1: pod legion-rt-rlz8d-9btgs on node gke-theorem-us-centr-nap-andard-60-ls-ff19748a-2tb8 runs the test

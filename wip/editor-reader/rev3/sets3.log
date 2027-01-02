@@ -68,3 +68,224 @@ still diff k377 "- [ ] *[](/a)*\n  \n  [x]: /u\n  [y]: /v"
    go    doc[bullet_list[list_item{"spread": true}[paragraph[] paragraph["[x]: /u"] paragraph["[y]: /v"]]]]
    head  doc[bullet_list[list_item{"spread": true}[paragraph[] paragraph["[x]: /u"] paragraph["[y]: /v"]]]]
    base  doc[bullet_list[list_item{"spread": true}[paragraph[]]]]
+== i2
+   2698 base: diff
+    589 base: same
+    102 base: spread
+     18 head: diff
+   3301 head: same
+     70 head: spread
+    611 refused by Go
+   4000 texts
+{'still spread': 70, 'still diff': 18}
+
+still diff i3015 "- [y]:  \n  v\n  -"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[y]:" hardbreak[] "v"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[y]:" hardbreak[] "v"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+still diff i1452 "* [x]: /u 't'\n  -"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u 't'"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u 't'"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+still diff i3955 "- [x]: /u\n  [y]: /v\n  -"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[y]: /v"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[y]: /v"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+still diff i927 "- [x]: /u 't'\n  -\n  b [x]"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["b " "x"(/u "t")]]]]
+   head  doc[bullet_list[list_item[paragraph["- b " "x"(/u "t")]]]]
+   base  doc[bullet_list[list_item[paragraph["- b " "x"(/u "t")]]]]
+
+still diff i3923 "> 1. [x]: /u  \n>    't'\n>    -"
+   go    doc[blockquote[ordered_list[list_item{"spread": true}[paragraph["[x]: /u" hardbreak[] "'t'"] bullet_list[list_item[paragraph[]]]]]]]
+   head  doc[blockquote[ordered_list[list_item{"spread": true}[paragraph["[x]: /u" hardbreak[] "'t'"] paragraph["-"]]]]]
+   base  doc[blockquote[ordered_list[list_item[paragraph["-"]]]]]
+
+still spread i1123 "- - [x]: /n\n  \n  [x]: /u\n\n[z][x]"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u"]]] paragraph["z"(/n)]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u"]]] paragraph["z"(/n)]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]]]] paragraph["z"(/n)]]
+
+still spread i1520 "> - [x]: /u\n>   \n>   [\\\n>   ][x]"
+   go    doc[blockquote[bullet_list{"spread": true}[list_item[paragraph["[x]: /u"] paragraph[hardbreak[]]]]]]
+   head  doc[blockquote[bullet_list[list_item[paragraph["[x]: /u"] paragraph[hardbreak[]]]]]]
+   base  doc[blockquote[bullet_list[list_item{"spread": true}[paragraph[hardbreak[]]]]]]
+
+still diff i3081 "- [x]: /u\n  [x]: /w\n  -\n\n[^f]: g"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[x]: /w"] bullet_list[list_item[paragraph[]]]]] footnote_definition[paragraph["g"]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[x]: /w"] paragraph["-"]]] footnote_definition[paragraph["g"]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]] footnote_definition[paragraph["g"]]]
+
+still diff i664 "1. -\n   \n   [x]: /u 't'\n   ![][x]"
+   go    doc[ordered_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]]]] paragraph[image{"src": "/u", "title": "t"}[]]]
+   head  doc[ordered_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph[image{"src": "/u", "title": "t"}[]]]]]
+   base  doc[ordered_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph[image{"src": "/u", "title": "t"}[]]]]]
+
+still spread i1469 "* * [y]:  \n    v\n  \n  [x]: /u\n\n[z][y]"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u"]]] paragraph["z"(v)]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u"]]] paragraph["z"(v)]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]]]] paragraph["z"(v)]]
+
+still spread i3843 "> * [x]: /u\n>   [y]: /v\n>   \n>   [](/u)"
+   go    doc[blockquote[bullet_list{"spread": true}[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[y]: /v"] paragraph[]]]]]
+   head  doc[blockquote[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[y]: /v"] paragraph[]]]]]
+   base  doc[blockquote[bullet_list[list_item{"spread": true}[paragraph[]]]]]
+
+still diff i1257 "1. [x]: /u  \n   't'\n- [x]: /u 't'\n  -\n\n> q"
+   go    doc[ordered_list[list_item[paragraph["[x]: /u" hardbreak[] "'t'"]]] bullet_list[list_item{"spread": true}[paragraph["[x]: /u 't'"] bullet_list[list_item[paragraph[]]]]] blockquote[paragraph["q"]]]
+   head  doc[ordered_list[list_item[paragraph["[x]: /u" hardbreak[] "'t'"]]] bullet_list[list_item{"spread": true}[paragraph["[x]: /u 't'"] paragraph["-"]]] blockquote[paragraph["q"]]]
+   base  doc[ordered_list[list_item[paragraph[]]] bullet_list[list_item[paragraph["-"]]] blockquote[paragraph["q"]]]
+== y1
+     25 base: diff
+      3 base: same
+      3 base: spread
+      1 head: diff
+     29 head: same
+      1 head: spread
+      1 refused by Go
+     32 texts
+{'still spread': 1, 'still diff': 1}
+
+still diff y9 "- [x] []()\n\n  [r]: /u"
+   go    doc[bullet_list[list_item[paragraph[] paragraph["[r]: /u"]]]]
+   head  doc[bullet_list[list_item{"checked": true}[paragraph[] paragraph["[r]: /u"]]]]
+   base  doc[bullet_list[list_item{"checked": true, "spread": true}[paragraph[]]]]
+
+still spread y8 "- [x]\n\n  [](/a)\n\n[x]: /u"
+   go    doc[bullet_list[list_item[paragraph["x"(/u)] paragraph[]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["x"(/u)] paragraph[]]]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph["x"(/u)] paragraph[]]]]
+== w1
+     16 base: diff
+      5 base: same
+      1 base: spread
+      1 head: diff
+     19 head: same
+      2 head: spread
+      3 refused by Go
+     25 texts
+{'still spread': 2, 'still diff': 1}
+
+still spread w0 "- [\\\n  ](/u)\n\n  b\n\n[x]: /u"
+   go    doc[bullet_list[list_item[paragraph[hardbreak[]] paragraph["b"]]] paragraph["[x]: /u"]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[hardbreak[]] paragraph["b"]]] paragraph["[x]: /u"]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[hardbreak[]] paragraph["b"]]]]
+
+still spread w2 "* b\n  \n  [](/u)\n\n[z][x]\n\n[x]: /u"
+   go    doc[bullet_list[list_item[paragraph["b"] paragraph[]]] paragraph["z"(/u)]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["b"] paragraph[]]] paragraph["z"(/u)]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph["b"] paragraph[]]] paragraph["z"(/u)]]
+
+still diff w4 "- [ ] [](/u)\n  \n  a\n\n# z\n\n[y]: /u"
+   go    doc[bullet_list[list_item[paragraph[] paragraph["a"]]] heading["z"] paragraph["[y]: /u"]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] paragraph["a"]]] heading["z"] paragraph["[y]: /u"]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] paragraph["a"]]] heading["z"]]
+== d2
+      2 base: diff
+      2 base: same
+      4 head: same
+    236 refused by Go
+    240 texts
+{}
+== hand
+    153 base: diff
+    117 base: same
+      6 base: spread
+      1 head: diff
+    275 head: same
+     17 refused by Go
+    293 texts
+{'ENGINE NOW THROWS (Go refuses too)': 3, 'still diff': 1}
+
+still diff hand#290 "- [x]: u\n  -\n"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[x]: u"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[x]: u"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+ENGINE NOW THROWS (Go refuses too) hand#161 "[x]: u '\n::::\n'"
+   go    outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   head  Error: line 2: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   base  doc[paragraph[]]
+
+ENGINE NOW THROWS (Go refuses too) hand#159 "[x]: u '\n:::foo bar\n'"
+   go    outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   head  Error: line 2: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   base  doc[paragraph[]]
+
+ENGINE NOW THROWS (Go refuses too) hand#163 "[x]: u 'a\n:::callout{} b\n'"
+   go    outside Proof schema: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   head  Error: line 2: typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported
+   base  doc[paragraph[]]
+== i1
+   2649 base: diff
+    551 base: same
+    107 base: spread
+     15 head: diff
+   3242 head: same
+     50 head: spread
+    693 refused by Go
+   4000 texts
+{'still spread': 50, 'still diff': 15}
+
+still diff i837 "- [y]:  \n  v\n  -"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[y]:" hardbreak[] "v"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[y]:" hardbreak[] "v"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+still diff i2865 "- [x]: /u\n  [x]: /w\n  -"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[x]: /w"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[x]: /w"] paragraph["-"]]]]
+   base  doc[bullet_list[list_item[paragraph["-"]]]]
+
+still diff i2459 "1. [x]: /u\n   [x]: /w\n   -"
+   go    doc[ordered_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[x]: /w"] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[ordered_list[list_item{"spread": true}[paragraph["[x]: /u"] paragraph["[x]: /w"] paragraph["-"]]]]
+   base  doc[ordered_list[list_item[paragraph["-"]]]]
+
+still diff i1361 "- [y]: https://a.co\n  -\n\n[z][x]"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["[y]: " "https://a.co"(https://a.co)] bullet_list[list_item[paragraph[]]]]] paragraph["[z][x]"]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["[y]: " "https://a.co"(https://a.co)] paragraph["-"]]] paragraph["[z][x]"]]
+   base  doc[bullet_list[list_item[paragraph["-"]]] paragraph["[z][x]"]]
+
+still spread i1532 "- - [x]: /n\n  \n  [x]: /u 't'\n\n[z][x]"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u 't'"]]] paragraph["z"(/n)]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u 't'"]]] paragraph["z"(/n)]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]]]] paragraph["z"(/n)]]
+
+still diff i1705 "1. # h\n   \n   [y]: https://a.co\n   -"
+   go    doc[ordered_list[list_item{"spread": true}[paragraph[] heading["h"] paragraph["[y]: " "https://a.co"(https://a.co)] bullet_list[list_item[paragraph[]]]]]]
+   head  doc[ordered_list[list_item{"spread": true}[paragraph[] heading["h"] paragraph["[y]: " "https://a.co"(https://a.co)] paragraph["-"]]]]
+   base  doc[ordered_list[list_item{"spread": true}[paragraph[] heading["h"] paragraph["-"]]]]
+
+still spread i1594 "- - [x]: /n\n  [](/u)\n  \n  [x]: /u\n\n[z][x]"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u"]]] paragraph["z"(/n)]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["[x]: /u"]]] paragraph["z"(/n)]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]]]] paragraph["z"(/n)]]
+
+still diff i3889 "* -\n  \n  [x]: /u\n  * [y]:  \n    v\n\n[z][x]"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]]]] bullet_list[list_item[paragraph["[y]:" hardbreak[] "v"]]] paragraph["z"(/u)]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] bullet_list[list_item[paragraph["[y]:" hardbreak[] "v"]]]]] paragraph["z"(/u)]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] bullet_list[list_item[paragraph[]]]]] paragraph["z"(/u)]]
+
+still spread i168 "* - [x]: /n\n  \n  b [x]\n  [ ][x]\n  [y]:  \n  v"
+   go    doc[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["b " "x"(/n) " " " "(/n) " [y]:" hardbreak[] "v"]]]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["b " "x"(/n) " " " "(/n) " [y]:" hardbreak[] "v"]]]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph[] bullet_list[list_item[paragraph[]]] paragraph["b " "x"(/n) " " " "(/n) " [y]:" hardbreak[] "v"]]]]
+
+still spread i2946 "> * - [ ] t\n>   \n>   [x]: /u\n>   [\\\n>   ][x]"
+   go    doc[blockquote[bullet_list{"spread": true}[list_item[paragraph[] bullet_list[list_item[paragraph["t"]]] paragraph["[x]: /u"] paragraph[hardbreak[]]]]]]
+   head  doc[blockquote[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph["t"]]] paragraph["[x]: /u"] paragraph[hardbreak[]]]]]]
+   base  doc[blockquote[bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph["t"]]] paragraph[hardbreak[]]]]]]
+
+still diff i2908 "- b [x]\n  \n  -\n  \n  [x]: /u\n  [x]: /w\n  \n  `c`"
+   go    doc[bullet_list[list_item{"spread": true}[paragraph["b " "x"(/u)] bullet_list[list_item[paragraph[]]]]] paragraph["[x]: /w"] paragraph["c"{inlineCode}]]
+   head  doc[bullet_list[list_item{"spread": true}[paragraph["b " "x"(/u)] bullet_list[list_item[paragraph[]]] paragraph["[x]: /w"] paragraph["c"{inlineCode}]]]]
+   base  doc[bullet_list[list_item{"spread": true}[paragraph["b " "x"(/u)] bullet_list[list_item[paragraph[]]] paragraph["c"{inlineCode}]]]]
+
+still diff i1956 "1. [x]: /u 't'\n- [y]: https://a.co\n  -\n  &nbsp;"
+   go    doc[ordered_list[list_item[paragraph["[x]: /u 't'"]]] bullet_list[list_item{"spread": true}[paragraph["[y]: " "https://a.co"(https://a.co)] bullet_list[list_item[paragraph[]]] paragraph[" "]]]]
+   head  doc[ordered_list[list_item[paragraph["[x]: /u 't'"]]] bullet_list[list_item{"spread": true}[paragraph["[y]: " "https://a.co"(https://a.co)] paragraph["-  "]]]]
+   base  doc[ordered_list[list_item[paragraph[]]] bullet_list[list_item[paragraph["-  "]]]]
