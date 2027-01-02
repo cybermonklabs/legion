@@ -1927,15 +1927,25 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	comment := strings.Repeat("c", 40000) + "\n\n<!-- legion-outbox:8 -->"
 	message := strings.Repeat("m", 40000) + "\n\n<!-- legion-outbox:7 -->"
+	rewritten := "Someone wrote this in its place."
+	daemon := map[string]any{"kind": "session", "id": "legion-daemon:LEGION", "proven": true}
 	reads := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
 		case "/api/v2/issues/LEGION-5/events":
 			writeJSON(t, w, dispatchtest.Page(nil, []map[string]any{
-				{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:00Z",
+				{"seq": 14, "type": "comment.created", "created_at": "2026-09-23T01:07:00Z", "actor": map[string]any{"kind": "session", "id": "ses_other", "proven": true},
+					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000007", "body": comment[:32000], "body_truncated": true}},
+				{"seq": 13, "type": "comment.created", "created_at": "2026-09-23T01:06:00Z", "actor": daemon,
+					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000006", "body": comment[:32000], "body_truncated": true}},
+				{"seq": 12, "type": "comment.created", "created_at": "2026-09-23T01:05:00Z", "actor": daemon,
+					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000005", "body": comment[:32000], "body_truncated": true}},
+				{"seq": 11, "type": "comment.created", "created_at": "2026-09-23T01:04:00Z", "actor": daemon,
+					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000004", "body": comment[:32000], "body_truncated": true}},
+				{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:00Z", "actor": daemon,
 					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment[:32000], "body_truncated": true}},
-				{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
+				{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z", "actor": daemon,
 					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message[:32000], "body_truncated": true}},
 				{"seq": 8, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
 					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
@@ -1943,6 +1953,18 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000003":
 			reads[r.URL.Path]++
 			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment, "replies": []any{}})
+		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000004":
+			reads[r.URL.Path]++
+			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000004", "body": comment, "edited_at": "2026-09-24T01:02:00Z", "replies": []any{}})
+		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000007":
+			reads[r.URL.Path]++
+			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000007", "body": comment, "replies": []any{}})
+		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000005":
+			reads[r.URL.Path]++
+			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000005", "body": rewritten, "replies": []any{}})
+		case "/api/v2/comments/c0ffee00-0000-4000-8000-000000000006":
+			reads[r.URL.Path]++
+			writeJSON(t, w, map[string]any{"id": "c0ffee00-0000-4000-8000-000000000009", "body": comment, "replies": []any{}})
 		case "/api/v2/comments/f1c0ffee-0000-4000-8000-000000000001":
 			reads[r.URL.Path]++
 			writeJSON(t, w, map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message, "replies": []any{}})
@@ -1952,18 +1974,30 @@ func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION")).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list posts: %v", err)
 	}
 	want := []NoticeBody{
 		{Event: "comment.created", Body: comment},
-		{Event: "message.created", Body: message},
+		{Event: "comment.created", Body: comment},
+		{Event: "comment.created", Body: rewritten},
+		{Event: "comment.created", Body: comment},
+		{Event: "comment.created", Body: comment, ByWriter: true},
+		{Event: "message.created", Body: message, ByWriter: true},
 		{Event: "comment.created", Body: "A short daemon notice."},
 	}
-	if len(reads) != 2 || reads["/api/v2/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 ||
-		reads["/api/v2/comments/f1c0ffee-0000-4000-8000-000000000001"] != 1 || !slices.Equal(bodies, want) {
-		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
+	for path, n := range reads {
+		if n != 1 {
+			t.Errorf("%s was read %d times, want once", path, n)
+		}
+	}
+	if len(reads) != 6 || !slices.Equal(bodies, want) {
+		owned := []bool{}
+		for _, body := range bodies {
+			owned = append(owned, body.ByWriter)
+		}
+		t.Fatalf("read %d posts for %d bodies, the daemon's own are %v: want each cut body read whole from its post, and the daemon's own only where the daemon posted it and the post stands unedited with the event's id and text", len(reads), len(bodies), owned)
 	}
 }
 

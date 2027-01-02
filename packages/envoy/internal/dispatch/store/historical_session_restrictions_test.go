@@ -65,16 +65,6 @@ var historicalSessionControls = map[string][]string{
 var historicalSessionControl = flag.String("historical-session-control", "",
 	"take one mechanism out of the historical session restrictions, so that the test that names it fails")
 
-func shippedMigration(t *testing.T, version int) pgmigrate.Migration {
-	t.Helper()
-	migrations := shippedMigrations(t)
-	index := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version })
-	if index < 0 {
-		t.Fatalf("the set holds no migration %d", version)
-	}
-	return migrations[index]
-}
-
 func withoutHistoricalMechanism(t *testing.T, sql, mechanism, instead string) string {
 	t.Helper()
 	if found := strings.Count(sql, mechanism); found != 1 {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch read` finds a post by a short id in `dispatch://KEY/message/<id>` also when it was written
+  to nobody. Such a post is in the list of the issue's comments alone, and the command looked only in
+  the list of its messages. And a Retry of a
+  message that the agent may have read before a crash says again that it may be a repeat.
+time: 2027-01-02T07:45:00Z
+custom:
+  Issue: INFRA-9373

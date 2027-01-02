@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The attempt a reply names in its body is the caller's input, and the tables of the attempts keep
-// it in integer columns, so an attempt above their range names no delivery any comment or message
+// The attempt a reply names in its body is the caller's input, and comment_deliveries keeps it in
+// an integer column, so an attempt above its range names no delivery any comment or message
 // has. Each reply route answers it as it answers any attempt the item does not have, 404
 // COMMENT_NOT_FOUND or 404 MESSAGE_NOT_FOUND, and not 500 for a number the database cannot hold.
 // The largest number the column holds is no delivery either and is answered the same, and the

@@ -489,8 +489,8 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 			}, nil)
-			stamp := storetest.NewStatementGate()
-			rig := testserver.NewIntentRig(t, "TKN", listener, nil, testserver.TestServerOptions{Tracer: stamp})
+			clockRead := storetest.NewStatementGate()
+			rig := testserver.NewIntentRig(t, "TKN", listener, nil, testserver.TestServerOptions{Tracer: clockRead})
 			message := rig.IssueMessage(t, "a message to s-takes", "session:s-takes")
 			if row.tried {
 				apitest.SeedExec(t, rig.Database, "record this release's earlier try", `
@@ -528,7 +528,7 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 				return held
 			}
 			var before *stored
-			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
+			clockRead.Arm(readsTheSendClock, func(context.Context, *pgx.Conn) {
 				for _, statement := range row.meanwhile {
 					apitest.SeedExec(t, rig.Database, "change the attempt while the relay waits", statement, message)
 				}
@@ -562,6 +562,8 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
 	return strings.Contains(data.SQL, "comment_relay_first_tried_at = coalesce(")
 }
+
+func readsTheSendClock(data pgx.TraceQueryStartData) bool { return data.SQL == "select now()" }
 
 const attemptTimesLeftOut = "first try left out, stop left out"
 
@@ -718,14 +720,17 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		const session, target = "s-of-the-message", "session:s-of-the-message"
 		var message string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `
-			insert into messages (author, body, target) values ('{"kind": "user", "id": "alice"}', 'Can this ship?', $1) returning id::text
-		`, target).Scan(&message); err != nil {
+			insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind": "user", "id": "alice"}', 'Can this ship?', true) returning id::text
+		`, session).Scan(&message); err != nil {
 			t.Fatalf("write the message: %v", err)
 		}
 		exec(t, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
-			values ($1, 1, 'steer', $2, 'failed', 'the listener did not answer'), ($1, 2, 'steer', $2, 'failed', 'the listener did not answer')
-		`, message, session)
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)
+		`, message, target, session)
+		exec(t, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, queues_unknown_session)
+			select $1, $2, attempt, 'steer', $3, 'failed', 'the listener did not answer', true from generate_series(1, 2) attempt
+		`, message, target, session)
 		exec(t, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state,
 				created_at, first_tried_at, settled_at)
