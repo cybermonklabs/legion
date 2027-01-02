@@ -34,7 +34,8 @@ const (
 // write, and Requests is how many requests wait for one owner. Release is how long a write waits in
 // all before it holds up no write of something free (Pool.BeginInTurn). Zero is no limit for each of
 // the three. Places is how many writers, for all locks together, wait at a lock in Postgres, each with
-// a connection: eight, or one less than the pool has. The others are of a step of the server
+// a connection of this pool: eight, or one less than the pool has, and half of a request pool's
+// connections. The others are of a step of the server
 // (Pool.InBackground): GiveWay is how long it lets each write go before it, Round is how long it waits
 // for several locks before it begins again with fewer, Partial is how long it waits in Postgres with
 // some of its locks, and Hold is how long it keeps its locks where it states no time.
@@ -59,14 +60,22 @@ func turnLimitsOf(connections int32) TurnLimits {
 	return limits
 }
 
+// requestPlaces counts the writers that wait at a lock in Postgres with a connection of one request pool.
+type requestPlaces struct{ most, taken int }
+
+func requestPlacesOf(connections int32) *requestPlaces {
+	return &requestPlaces{most: max(1, int(connections)/2)}
+}
+
 type turnQueue struct {
-	mu     sync.Mutex
-	limits TurnLimits
-	last   uint64
-	places int
-	byLock map[turnLock][]*turn
-	loads  map[turnLock]*turn
-	turns  []*turn
+	mu         sync.Mutex
+	limits     TurnLimits
+	last       uint64
+	places     int
+	onRequests int
+	byLock     map[turnLock][]*turn
+	loads      map[turnLock]*turn
+	turns      []*turn
 
 	longestPause time.Duration
 	holdsEnded   map[[2]string]holdEnds
@@ -74,26 +83,27 @@ type turnQueue struct {
 }
 
 type turn struct {
-	number  uint64
-	request *turnRequest
-	state   turnState
-	known   map[turnLock]turnMode
-	claims  map[turnLock]turnMode
-	order   []turnLock
-	asks    map[turnLock]turnAsk
-	waits   map[turnLock]bool
-	load    turnLock
-	wake    chan struct{}
-	writer  string
-	granted time.Time
-	holds   int
-	ended   bool
-	outside bool
-	placed  bool
-	step    bool
-	kept    bool
-	found   []turnLock
-	stands  turnLock
+	number   uint64
+	request  *turnRequest
+	state    turnState
+	known    map[turnLock]turnMode
+	claims   map[turnLock]turnMode
+	order    []turnLock
+	asks     map[turnLock]turnAsk
+	waits    map[turnLock]bool
+	load     turnLock
+	wake     chan struct{}
+	writer   string
+	granted  time.Time
+	holds    int
+	ended    bool
+	outside  bool
+	placed   bool
+	requests *requestPlaces
+	step     bool
+	kept     bool
+	found    []turnLock
+	stands   turnLock
 
 	aged     bool
 	released map[turnLock]turnMode
@@ -133,6 +143,29 @@ func (q *turnQueue) join(request *turnRequest, kept uint64, load *TurnLoad) *tur
 		q.learnLoad(t, load)
 	}
 	return t
+}
+
+func (q *turnQueue) standsOn(t *turn, requests *requestPlaces) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t.requests = requests
+}
+
+func (q *turnQueue) freePlaces(t *turn) int {
+	if t.requests != nil {
+		return t.requests.most - t.requests.taken
+	}
+	return q.limits.Places - q.places
+}
+
+func (q *turnQueue) countPlace(t *turn, change int) {
+	if t.requests != nil {
+		t.requests.taken += change
+		q.onRequests += change
+	} else {
+		q.places += change
+	}
+	q.metrics.placesInUse(q.places + q.onRequests)
 }
 
 func (q *turnQueue) noteFound(t *turn, busy ...turnLock) {
@@ -205,7 +238,7 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 }
 
 func (q *turnQueue) mayGo(t *turn, inLine bool) bool {
-	return (len(t.known) == 0 || q.order().mayGo(t)) && (!inLine || t.outside || q.places < q.limits.Places)
+	return (len(t.known) == 0 || q.order().mayGo(t)) && (!inLine || t.outside || q.freePlaces(t) > 0)
 }
 
 func (q *turnQueue) mayTry(t *turn, inLine bool) bool {
@@ -229,8 +262,7 @@ func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 		t.leavesPause()
 	}
 	if t.placed {
-		q.places++
-		q.metrics.placesInUse(q.places)
+		q.countPlace(t, 1)
 	}
 	for lock, mode := range t.known {
 		t.claims[lock] = mode
@@ -328,8 +360,7 @@ func (q *turnQueue) endRound(t *turn) {
 func (q *turnQueue) leavePlace(t *turn) {
 	if t.placed {
 		t.placed = false
-		q.places--
-		q.metrics.placesInUse(q.places)
+		q.countPlace(t, -1)
 	}
 	if t.state == turnLoading {
 		delete(q.loads, t.load)

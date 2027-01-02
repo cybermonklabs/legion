@@ -258,6 +258,25 @@ func TestARequestsLineCountsItsWaitForAPooledConnection(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
+func TestARequestsLineTellsItsWaitsForTheTwoPoolsApart(t *testing.T) {
+	_, request := openRequestProbe(t)
+	logged := captureRequestLines(t)
+	serveLogged(func(_ http.ResponseWriter, r *http.Request) {
+		readProbe(t, WithViewer(r.Context(), Viewer{Sees: []string{"PUB"}}), request)
+	})
+	serveLogged(func(_ http.ResponseWriter, r *http.Request) { readProbe(t, WithSystemWork(r.Context()), request) })
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want two access-log lines, got %d:\n%s", len(lines), logged.String())
+	}
+	for index, want := range [][2]string{{"request_pool_wait_ms", "system_pool_wait_ms"}, {"system_pool_wait_ms", "request_pool_wait_ms"}} {
+		if asked, other := accesslogtest.Field(lines[index], want[0]), accesslogtest.Field(lines[index], want[1]); asked == "" || other != "" {
+			t.Errorf("a request that asked one pool for its connection logs %s=%q and %s=%q: %s", want[0], asked, want[1], other, lines[index])
+		}
+	}
+}
+
 type refusedTimedBatch struct {
 	err error
 }

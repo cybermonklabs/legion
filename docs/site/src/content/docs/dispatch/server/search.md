@@ -637,7 +637,7 @@ A search by meaning holds one meaning slot from its embedding until its page is 
 Related-item checks take slots too, but never the last one, so they alone cannot make a search wait.
 The holder of a slot can have five connections of the system pool, the larger part of the shared pool: the search's own and those of its four helpers.
 So a process with the `api` role refuses to start where `DISPATCH_MEANING_SLOTS` is set and its slots could take more than its system pool has.
-That pool has `DISPATCH_POOL_SIZE_SHARED` connections, less the four of the request pool, and less the six of the background index builds where the process also has the `worker` role: at the default of 48, 8 slots fit without `worker` and 7 with it.
+That pool has `DISPATCH_POOL_SIZE_SHARED` connections, less the sixteen of the request pool, and less the six of the background index builds where the process also has the `worker` role: at the default of 48, 6 slots fit without `worker` and 5 with it.
 With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
 Every other request of the process uses that pool too, so leave room in it beside the slots.
 A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.
@@ -787,6 +787,8 @@ It stands there for its price alone: PostgreSQL counts it for each row of the wh
 Where nearly every document holds the words, or the search only leaves words out, PostgreSQL still takes the whole table.
 Keep the words themselves a constant: from a sub-select PostgreSQL has no estimate of the matching documents, expects few, and looks each one up in `artifacts`.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
+The search joins these documents to the whole table of documents, not to one row at a time by its key as [other reads at a past time](/legion/dispatch/server/reads-at-a-past-time/) do, because some weeks back most documents have changed, and one pass over the table then costs less than a lookup for each.
+It compares the author before it looks up the version that stood then, so the documents of other authors cost no such lookup.
 A document version that stands without its search words ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) is matched by words that the search makes from its text.
 The search first reads the ids of these versions into an array, because PostgreSQL takes an array for a few rows: from the table's statistics it would expect as many as the files, which have no words either, and would read whole tables to join them.
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.

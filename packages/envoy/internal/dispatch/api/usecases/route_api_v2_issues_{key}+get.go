@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:      routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns},
+		OwnerRules: []ownerrule.Rule{store.OwnerCountsIssueRuns, store.OwnerReadsIssueEligibility},
 		Read:       core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
 		Judge:      &routing.JudgeAdmission{Queries: []url.Values{{}, {"exclude": {"artifacts"}}}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +

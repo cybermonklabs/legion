@@ -557,6 +557,14 @@ func init() {
 		writeErrorAt,
 		WriteBody,
 		writeNodeRefusal,
+		UnreadableBody,
+		ReadBounded,
+		ReadJSONBodyAllowingNUL,
+		ReadJSONBody,
+		DecodeJSONWithin,
+		DecodeJSONBody,
+		DecodeJSON,
+		(*Server).DecodeOptionalJSON,
 	)
 }
 

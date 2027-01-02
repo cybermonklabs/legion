@@ -34,7 +34,7 @@ var OpenAPIObjectFieldsForTest = openAPIObjectFields
 
 var OpenAPIOmitsEmptyForTest = openAPIOmitsEmpty
 
-var ServerBranchWriteForTest = func(s *server) *delivery.BranchWrite { return checkkit.Of(s.Server).BranchWrite(context.Background()) }
+var ServerBranchWriteForTest = func(s *server) *delivery.BranchWrite { return checkkit.Of(s.Server).BranchWrite() }
 
 func ServerBranchesForTest(v *server) *delivery.Branches { return &v.Branches }
 

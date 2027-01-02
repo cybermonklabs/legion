@@ -17,6 +17,9 @@ Match the message whole, because the previous-shared-token warning starts with t
 `commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart.
 It is empty for a build with no commit stamp.
 
+`db_wait_ms` is the time that the request waited for a database connection, over all pools.
+`request_pool_wait_ms` and `system_pool_wait_ms` are the parts of it for the request pool and the system pool, and a line has each where the request asked that pool for a connection.
+
 `horizon_wait_ms` is the time that the request's reads waited for a safe horizon of the event log, added together.
 Reads that one request runs side by side each add their own wait, so it can pass `elapsed_ms`.
 It leaves out the wait of a live socket, whose first subscription after a start can wait for the horizon too.

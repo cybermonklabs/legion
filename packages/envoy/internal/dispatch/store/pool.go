@@ -469,10 +469,7 @@ const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - Document
 
 const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
 
-// requestPartSize is the most connections that the request pool takes of the shared pool of a process
-// that serves callers. Few reads of a request run there: the system pool keeps the rest, for every
-// other statement of a request and for the server's own work.
-const requestPartSize = 4
+const requestPartSize = 16
 
 // sharedPartFloor is the fewest connections of each part of a shared pool.
 const sharedPartFloor = 2
@@ -497,6 +494,12 @@ func divideShared(set roles.Set, shared int) (request, system int) {
 // it each take. Open gives the owner's pool its part under WithSystemPart, and else the whole size.
 func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
+}
+
+// RequestPart is how many connections the request pool of a process that serves callers takes, and the smallest shared
+// pool that leaves it so many.
+func RequestPart() (connections, leastShared int) {
+	return requestPartSize, requestPartSize + systemPartFloor
 }
 
 // SharedPartsFor is SharedParts of a process that runs set with the pool sizes sizes.

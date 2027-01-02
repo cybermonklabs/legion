@@ -13,7 +13,8 @@ import (
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
 // operator can split its elapsed_ms: its database statements, as db_ms and db_calls (the store's
 // pool tracer adds each statement's time from its send to its end, and how many it sent), its
-// waits for a pooled connection, as db_wait_ms (that tracer again), its reads of the listener's
+// waits for a pooled connection, as db_wait_ms (that tracer again), its parts for the request pool and
+// the system pool, as request_pool_wait_ms and system_pool_wait_ms, its reads of the listener's
 // session list, as roster_wait_ms (api's ReadRouteRoster), the waits of its since reads for a
 // safe horizon of the event log, as horizon_wait_ms (api's SinceHorizon, so not the wait of a live
 // socket's first subscription), and its requests to GitHub, as github_calls (GitHubTransport).
@@ -41,6 +42,7 @@ type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
 	poolWait    atomic.Int64
+	partWait    [len(sharedParts)]atomic.Int64
 	rosterWait  atomic.Int64
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
@@ -68,10 +70,25 @@ func (t *Timing) AddDatabase(spent time.Duration, statements int) {
 	t.statements.Add(int64(statements))
 }
 
-// AddPoolWait adds one wait for a pooled connection.
-func (t *Timing) AddPoolWait(waited time.Duration) {
+// PoolPart is the part of the shared pool that a connection is of.
+type PoolPart int
+
+const (
+	// NoPart is a pool beside the shared one.
+	NoPart PoolPart = iota
+	// RequestPart is the request pool.
+	RequestPart
+	// SystemPart is the system pool.
+	SystemPart
+)
+
+var sharedParts = [...]string{RequestPart: "request_pool_wait_ms", SystemPart: "system_pool_wait_ms"}
+
+// AddPoolWait adds one wait for a connection of a pool, which is part of the shared pool.
+func (t *Timing) AddPoolWait(part PoolPart, waited time.Duration) {
 	if t != nil {
 		t.poolWait.Add(int64(waited))
+		t.partWait[part].Add(int64(waited))
 	}
 }
 
