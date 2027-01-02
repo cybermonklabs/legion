@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags actorjobs
 
 go_library(
     name = "actorrequests",
@@ -32,18 +34,39 @@ go_test(
     srcs = [
         "requests_test.go",
         "rescue_test.go",
+        "reviews_apiserver_test.go",
     ],
     embed = [":actorrequests"],
     deps = [
         "@io_k8s_api//authentication/v1:authentication",
         "@io_k8s_api//authorization/v1:authorization",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_api//rbac/v1:rbac",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_apimachinery//pkg/util/yaml",
+        "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/fake",
+        "@io_k8s_client_go//rest",
         "@io_k8s_client_go//testing",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "actorrequests_apiserver_test",
+    size = "large",
+    timeout = "long",
+    of = "actorrequests_test",
+    data = ["testdata/agent-infra-actor-roles.yaml"],
+    deadline = 900,
+    services = [],
+    tag = "actorjobs",
+    tags = [
+        "manual",
+        "x86_64",
     ],
 )
