@@ -212,15 +212,15 @@ export class SubagentInbox {
     this.#turn = turn.promise;
     const reading = new AbortController();
     try {
-      const earlier = [...this.#pending.values()].flatMap((mail) =>
-        mail !== pending && mail.saving !== undefined ? [mail.saving] : []
-      );
+      const arrived = [...this.#pending.values()].filter((mail) => mail !== pending);
       const read = readAhead(
         context.sessionManager.getEntries(),
         identity.sessionId,
-        reading.signal
+        AbortSignal.any([reading.signal, this.#closed.signal])
       );
-      await this.#until(Promise.all([...earlier, read, before]));
+      await this.#until(Promise.all([read, before]));
+      const earlier = arrived.flatMap((mail) => (mail.saving === undefined ? [] : [mail.saving]));
+      await this.#until(Promise.all(earlier));
       if (this.#hold.waiting()) {
         await this.#hold.ask(
           () => this.#save(context, pending.host),
@@ -262,8 +262,11 @@ export class SubagentInbox {
       turn.resolve();
       await pending.settled.promise;
       this.#handled.push(identity);
+    } catch (error) {
+      pending.settled.reject(error);
+      throw error;
     } finally {
-      turn.resolve();
+      void before.then(turn.resolve);
       reading.abort();
       this.#pending.delete(key);
     }
