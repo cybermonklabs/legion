@@ -74,7 +74,9 @@ type Step string
 //
 // Unknown brings the ends of a reply that also had Reply.Unknown ends of kinds that the caller does not know.
 // Its Ends are stored, and neither a position nor a time. It is no stop and ends none: the list counts until its last
-// confirmation is too old, and a caller that knows the kinds goes on from its position.
+// confirmation is too old, and a caller that knows the kinds goes on from its position. It brings no ends where the
+// first reply of its Read contradicted what is stored: nobody can read the list behind such a kind, so nothing shows
+// that the ends before it are good.
 const (
 	Seen     Step = "seen"
 	Current  Step = "current"
@@ -123,6 +125,7 @@ func (r Reader) Read(ctx context.Context, start Start, apply func(context.Contex
 	if start.Position != (Position{}) {
 		stopped := start.Broken || start.Doubted
 		changes, fault, err := t.changes(ctx, start.Position, !stopped)
+		t.refuted = fault != nil && fault.doubt && !fault.rest
 		switch {
 		case err != nil:
 			return changes.Wait, err
@@ -148,6 +151,8 @@ func (r Reader) Read(ctx context.Context, start Start, apply func(context.Contex
 	return changes.Wait, t.move(ctx, CaughtUp, changes)
 }
 
+// turn is one Read. refuted says that its first reply left a doubt other than an ID that no caller can store, so the
+// whole list leaves its ends only where it was read to its last page.
 type turn struct {
 	client  Client
 	start   Start
@@ -156,6 +161,7 @@ type turn struct {
 	seen    []Position
 	found   []Position
 	doubted bool
+	refuted bool
 }
 
 // flaw is what is wrong with a reply. rest says that its only fault is an ID that no caller can store, so its other
@@ -344,7 +350,9 @@ func (t *turn) follows(after Position, changes Changes) *flaw {
 // refused keeps the position of a conflict only where nothing is applied, since no stop can be stored there.
 func (t *turn) refused(ctx context.Context, restart *RestartError) (*flaw, error) {
 	if restart.Reason != signinclient.ReasonGap && t.start.Position != (Position{}) {
-		return cmp.Or(t.against(restart.Latest), doubt("%v", restart)), nil
+		fault := cmp.Or(t.against(restart.Latest), doubt("%v", restart))
+		fault.rest = false
+		return fault, nil
 	}
 	fault, err := t.see(ctx, restart.Latest)
 	if restart.Reason == signinclient.ReasonGap {
@@ -369,15 +377,17 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, earl
 		return t.fail(ctx, fault)
 	}
 	var seen *flaw
-	if latest := unsupported.Latest; latest != (Position{}) {
+	if latest := unsupported.Latest; latest != (Position{}) && !t.refuted {
 		var err error
 		if seen, err = t.see(ctx, latest); err != nil {
 			return err
 		}
 	}
 	known, unstorable := storable(unsupported.Known)
-	ends := slices.Concat(before, known)
-	fault := cmp.Or(seen, earlier, unstorable)
+	ends, fault := slices.Concat(before, known), cmp.Or(seen, earlier, unstorable)
+	if t.refuted {
+		ends, fault = nil, nil
+	}
 	if fault != nil && !fault.rest {
 		return t.fail(ctx, fault)
 	}
