@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,7 +224,7 @@ func TestPrioritiesRead(t *testing.T) {
 
 	bulkUnplaced, bulkBacklog := seedBulkFaults(t, database, "pace-the-work")
 
-	body := apitest.ReadPriorities(t, handler, "")
+	body := apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget)
 	if body.Empty != "" {
 		t.Fatalf("the body of a deployment holding six priorities says %q, want no such sentence", body.Empty)
 	}
@@ -252,7 +254,7 @@ func TestPrioritiesRead(t *testing.T) {
 		map[string]any{"body": "The packaging is ready."}, "bob"); commented.Code != http.StatusCreated {
 		t.Fatalf("comment on %s: status=%d body=%s", coreChild, commented.Code, commented.Body.String())
 	}
-	afterComment := priorityRow(t, apitest.ReadPriorities(t, handler, ""), "ship-the-daemon").Work.NewestEventAt
+	afterComment := priorityRow(t, apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget), "ship-the-daemon").Work.NewestEventAt
 	if afterComment == nil || !afterComment.After(beforeComment) {
 		t.Fatalf("the newest event under ship-the-daemon is %v after a comment on %s, want it past %v",
 			afterComment, coreChild, beforeComment)
@@ -368,7 +370,7 @@ func TestPrioritiesRead(t *testing.T) {
 		}
 	}
 
-	bulk := apitest.ReadPriorities(t, handler, "project="+bulkFaultProject)
+	bulk := apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget+"&project="+bulkFaultProject)
 	if bulk.WorkUnderNoPriority.Count != bulkFaultRows || len(bulk.WorkUnderNoPriority.Issues) != apiissues.PriorityFaultRowsForTest {
 		t.Fatalf("the bulk project's work under no priority = %d issues drawn %d, want %d drawn %d",
 			bulk.WorkUnderNoPriority.Count, len(bulk.WorkUnderNoPriority.Issues), bulkFaultRows, apiissues.PriorityFaultRowsForTest)
@@ -386,7 +388,7 @@ func TestPrioritiesRead(t *testing.T) {
 			got, apiissues.PriorityFaultRowsForTest, bulkBacklog[:apiissues.PriorityFaultRowsForTest])
 	}
 
-	narrowed := apitest.ReadPriorities(t, handler, "project=CORE")
+	narrowed := apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget+"&project=CORE")
 	if got := priorityIDsOf(narrowed); !slices.Equal(got, ids) {
 		t.Fatalf("the narrowed read draws the priorities %v, want all six: a priority belongs to no project", got)
 	}
@@ -405,7 +407,7 @@ func TestPrioritiesRead(t *testing.T) {
 			narrowed.PriorityWorkParked.Count, got, backlogOwn)
 	}
 
-	summary := apitest.ReadPriorities(t, handler, "summary=true")
+	summary := apitest.ReadPriorities(t, handler, apitest.PrioritySummaryTarget)
 	if len(summary.Priorities) != 0 {
 		t.Fatalf("the summary draws %d priorities, want none", len(summary.Priorities))
 	}
@@ -423,25 +425,25 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 
 	for _, read := range []struct {
-		query    string
+		target   string
 		projects []string
 		summary  bool
 	}{
-		{"", []string{}, false},
-		{"project=" + bulkFaultProject, []string{bulkFaultProject}, false},
-		{"project=CORE", []string{"CORE"}, false},
-		{"summary=true", []string{}, true},
-		{"project=CORE&summary=true", []string{"CORE"}, true},
+		{apitest.PrioritiesTarget, []string{}, false},
+		{apitest.PrioritiesTarget + "&project=" + bulkFaultProject, []string{bulkFaultProject}, false},
+		{apitest.PrioritiesTarget + "&project=CORE", []string{"CORE"}, false},
+		{apitest.PrioritySummaryTarget, []string{}, true},
+		{apitest.PrioritySummaryTarget + "&project=CORE", []string{"CORE"}, true},
 	} {
+		got := apitest.ReadPrioritiesResponse(t, handler, read.target).Body.Bytes()
 		walked := walkedPrioritiesBytes(t, database, read.projects, read.summary)
-		if got := readPrioritiesBytes(t, handler, read.query); !bytes.Equal(got, walked) {
-			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
-				read.query, len(got), len(walked), got, walked)
+		if differing := prioritiesPartsDiffering(got, walked, read.summary); len(differing) > 0 {
+			t.Errorf("GET %s over the stored membership answers otherwise than the walk: %s", read.target, strings.Join(differing, "; "))
 		}
 	}
 
 	empty, _ := testserver.NewTestHandlerWithStore(t)
-	emptyBody := apitest.ReadPriorities(t, empty, "")
+	emptyBody := apitest.ReadPriorities(t, empty, apitest.PrioritiesTarget)
 	if len(emptyBody.Priorities) != 0 || emptyBody.Empty != apiissues.PriorityNoneWrittenForTest {
 		t.Fatalf("the body of a deployment with no priority = %d priorities, empty %q, want none and %q",
 			len(emptyBody.Priorities), emptyBody.Empty, apiissues.PriorityNoneWrittenForTest)
@@ -464,7 +466,7 @@ func TestThePrioritiesReadCountsWorkWhenNoPriorityIsLive(t *testing.T) {
 		t.Fatalf("delete only-goal: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	full := apitest.ReadPriorities(t, handler, "")
+	full := apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget)
 	if len(full.Priorities) != 0 {
 		t.Fatalf("the read draws %v, want no priority once the only one is deleted", priorityIDsOf(full))
 	}
@@ -475,15 +477,10 @@ func TestThePrioritiesReadCountsWorkWhenNoPriorityIsLive(t *testing.T) {
 		t.Fatalf("the work under no priority lists %v, want [%s]", got, issue)
 	}
 
-	summary := apitest.ReadPriorities(t, handler, "summary=true")
+	summary := apitest.ReadPriorities(t, handler, apitest.PrioritySummaryTarget)
 	if summary.WorkUnderNoPriority.Count != 1 {
 		t.Fatalf("the summary counts %d issues in flight under no priority, want 1", summary.WorkUnderNoPriority.Count)
 	}
-}
-
-func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
-	t.Helper()
-	return apitest.ReadPrioritiesResponse(t, handler, query).Body.Bytes()
 }
 
 func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []string, summary bool) []byte {
@@ -522,6 +519,51 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 	response := httptest.NewRecorder()
 	core.WriteJSON(response, http.StatusOK, body)
 	return response.Body.Bytes()
+}
+
+func prioritiesPartsDiffering(answer, walked []byte, summary bool) []string {
+	var got, want map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &got); err != nil {
+		return []string{fmt.Sprintf("decode the answer: %v", err)}
+	}
+	if err := json.Unmarshal(walked, &want); err != nil {
+		return []string{fmt.Sprintf("decode the walk: %v", err)}
+	}
+	var differing []string
+	same := func(path string, got, want json.RawMessage) {
+		if !bytes.Equal(got, want) {
+			differing = append(differing, fmt.Sprintf("%s holds %.200s, want %.200s", path, got, want))
+		}
+	}
+	same("items", got["items"], want["priorities"])
+	same("empty", got["empty"], want["empty"])
+	for _, fault := range []string{"work_under_no_priority", "priority_work_parked"} {
+		var gotParts, wantParts map[string]json.RawMessage
+		if err := json.Unmarshal(got[fault], &gotParts); err != nil {
+			differing = append(differing, fmt.Sprintf("decode %s of the answer: %v", fault, err))
+			continue
+		}
+		if err := json.Unmarshal(want[fault], &wantParts); err != nil {
+			differing = append(differing, fmt.Sprintf("decode %s of the walk: %v", fault, err))
+			continue
+		}
+		compared := map[string]json.RawMessage{"count": nil}
+		maps.Copy(compared, gotParts)
+		if !summary {
+			maps.Copy(compared, wantParts)
+		}
+		for _, part := range slices.Sorted(maps.Keys(compared)) {
+			same(fault+"."+part, gotParts[part], wantParts[part])
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(got)) {
+		switch key {
+		case "items", "empty", "work_under_no_priority", "priority_work_parked", "total", "limit", "offset":
+		default:
+			differing = append(differing, fmt.Sprintf("%s is a key this comparison does not know", key))
+		}
+	}
+	return differing
 }
 
 func priorityIDsOf(body displaymodel.Priorities) []string {
@@ -569,10 +611,7 @@ func assertNewestEvent(t *testing.T, row displaymodel.PriorityRow, want time.Tim
 
 func assertNoReason(t *testing.T, handler http.Handler) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the priorities: status=%d body=%s", response.Code, response.Body.String())
-	}
+	response := apitest.ReadPrioritiesResponse(t, handler, apitest.PrioritiesTarget)
 	var body struct {
 		PriorityWorkParked struct {
 			Issues []map[string]json.RawMessage `json:"issues"`

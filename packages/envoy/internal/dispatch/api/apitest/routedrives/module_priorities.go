@@ -2,7 +2,9 @@
 
 package routedrives
 
-var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/priorities":           {From: "GET /api/v1/priorities"},
-	"GET /api/v2/priorities/{id}/acts": {From: "GET /api/v1/priorities/{id}/history", Target: "/api/v2/priorities/$priority/acts"},
+import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+
+var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v2/priorities":           {Target: "/api/v2/priorities", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
+	"GET /api/v2/priorities/{id}/acts": {Target: "/api/v2/priorities/$priority/acts", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
 })

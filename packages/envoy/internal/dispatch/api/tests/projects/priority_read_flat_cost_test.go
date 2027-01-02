@@ -27,7 +27,7 @@ func requireHeavyPrioritiesFixture(t *testing.T, what string) {
 	}
 }
 
-// TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures the shared buffers of the four route
+// TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures the shared buffers of the two route
 // forms on the corpus of production's counts and on the same corpus with nine extra issues per
 // original issue, none of which advances a priority, over the stored membership.
 func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {

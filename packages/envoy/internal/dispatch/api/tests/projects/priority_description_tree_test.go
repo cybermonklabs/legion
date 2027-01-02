@@ -31,9 +31,6 @@ func TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText(t *testi
 		t.Error("the create stored no display tree of the description it wrote")
 	}
 
-	requireTextTree(t, "the listing",
-		displaymodel.DisplayTree(apitest.TreeAt(t, handler, "/api/v1/priorities", "priorities.0.description_tree")), written)
-
 	rewritten := nested("_")
 	patched := priorityTreesRequest(t, handler, http.MethodPatch, "/api/v2/priorities/nested-deep",
 		map[string]any{"description": rewritten}, http.StatusOK)

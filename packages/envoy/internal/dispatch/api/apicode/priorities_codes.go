@@ -16,5 +16,5 @@ var (
 
 	PriorityInput = v2Only("PRIORITY_INPUT", http.StatusBadRequest, "No priority can be written from the body: for example its title is empty or longer than an issue title, its id is no priority id, the patch names nothing to write, or its expected is malformed or names an attribute the patch does not write.")
 
-	PriorityNotFound = both("PRIORITY_NOT_FOUND", http.StatusNotFound, "No priority has the id the request names.")
+	PriorityNotFound = v2Only("PRIORITY_NOT_FOUND", http.StatusNotFound, "No priority has the id the request names.")
 )

@@ -584,7 +584,7 @@ func TestTheListingAnswersTheFaultLists(t *testing.T) {
 		t.Fatalf("delete gone-goal: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	body := apitest.ReadPriorities(t, handler, "")
+	body := apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget)
 	unplaced, inBacklog := body.WorkUnderNoPriority, body.PriorityWorkParked
 	notFaulted := map[string]string{
 		inheritedOnly: "it names no priority itself",

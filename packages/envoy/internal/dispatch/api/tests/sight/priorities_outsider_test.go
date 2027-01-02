@@ -63,7 +63,6 @@ func seedHiddenPriorities(t *testing.T, tour *testserver.RouteTour, f *routedriv
 	t.Helper()
 	apitest.CreateTestPriority(t, tour.Handler, map[string]any{"id": outsiderPriority, "title": "Ship the reader"}, "alice")
 	seedPriorityWork(t, tour.Handler, apitest.SightHidden)
-	f.WalkValues["GET /api/v1/priorities/{id}/history {id}"] = outsiderPriority
 	f.WalkValues["GET /api/v2/priorities/{id}/acts {id}"] = outsiderPriority
 }
 
@@ -98,10 +97,7 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 	if err := rows.Err(); err != nil || len(others["project"]) == 0 {
 		t.Fatalf("the projects other than %s: %v, %v", apitest.SightHidden, others, err)
 	}
-	forms := []string{
-		"/api/v1/priorities?", "/api/v1/priorities?summary=true&",
-		"/api/v2/priorities?include=fault_issues&limit=50&", "/api/v2/priorities?limit=0&",
-	}
+	forms := []string{"/api/v2/priorities?include=fault_issues&limit=50&", "/api/v2/priorities?limit=0&"}
 	for _, form := range forms {
 		member, ofOthers := read(form, apitest.SightControl), read(form+others.Encode(), apitest.SightControl)
 		if member == ofOthers {
@@ -125,44 +121,35 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 		}
 	}
 
-	actPaths := []string{"/api/v1/priorities/" + outsiderPriority + "/history", "/api/v2/priorities/" + outsiderPriority + "/acts?limit=200"}
-	acts := func(as string) (v1, v2 []string, v1Total, v2Total int) {
+	actsPath := "/api/v2/priorities/" + outsiderPriority + "/acts?limit=200"
+	acts := func(as string) (named []string, total int) {
 		t.Helper()
-		issues := func(acts []displaymodel.PriorityAct) []string {
-			var named []string
-			for _, act := range acts {
-				if act.Issue != "" {
-					named = append(named, act.Issue)
-				}
+		page := apitest.DecodeAnswer[core.Page[displaymodel.PriorityAct]](t, []byte(read(actsPath, as)))
+		for _, act := range page.Items {
+			if act.Issue != "" {
+				named = append(named, act.Issue)
 			}
-			slices.Sort(named)
-			return named
 		}
-		history := apitest.DecodeAnswer[[]displaymodel.PriorityAct](t, []byte(read(actPaths[0], as)))
-		page := apitest.DecodeAnswer[core.Page[displaymodel.PriorityAct]](t, []byte(read(actPaths[1], as)))
-		return issues(history), issues(page.Items), len(history), page.Total
+		slices.Sort(named)
+		return named, page.Total
 	}
 	slices.Sort(seen)
 	all := slices.Sorted(slices.Values(slices.Concat(seen, hidden)))
-	memberV1, memberV2, memberV1Total, memberV2Total := acts(apitest.SightControl)
-	if !slices.Equal(memberV1, all) || !slices.Equal(memberV2, all) {
-		t.Fatalf("the acts name %v and %v to a member of %s, want %v", memberV1, memberV2, apitest.SightHidden, all)
+	member, memberTotal := acts(apitest.SightControl)
+	if !slices.Equal(member, all) {
+		t.Fatalf("the acts name %v to a member of %s, want %v", member, apitest.SightHidden, all)
 	}
 	for _, outsider := range outsiders {
-		for _, path := range actPaths {
-			if outside := read(path, outsider); strings.Contains(outside, apitest.SightHidden) {
-				t.Errorf("GET %s as %s names %s: %s", path, outsider, apitest.SightHidden, outside)
-			}
+		if outside := read(actsPath, outsider); strings.Contains(outside, apitest.SightHidden) {
+			t.Errorf("GET %s as %s names %s: %s", actsPath, outsider, apitest.SightHidden, outside)
 		}
-		outsideV1, outsideV2, outsideV1Total, outsideV2Total := acts(outsider)
-		if !slices.Equal(outsideV1, seen) || !slices.Equal(outsideV2, seen) || outsideV1Total != memberV1Total-len(hidden) || outsideV2Total != memberV2Total-len(hidden) {
-			t.Errorf("the acts name %v and %v to %s, %d and %d of a member's %d and %d, want %v and %d fewer", outsideV1, outsideV2, outsider,
-				outsideV1Total, outsideV2Total, memberV1Total, memberV2Total, seen, len(hidden))
+		if outside, total := acts(outsider); !slices.Equal(outside, seen) || total != memberTotal-len(hidden) {
+			t.Errorf("the acts name %v to %s, %d of a member's %d, want %v and %d fewer", outside, outsider, total, memberTotal, seen, len(hidden))
 		}
 	}
 
 	f.HiddenNoLonger(t)
-	for _, path := range append(forms, actPaths...) {
+	for _, path := range append(forms, actsPath) {
 		for _, outsider := range outsiders {
 			if outside, member := read(path, outsider), read(path, apitest.SightControl); outside != member {
 				t.Errorf("GET %s with no project private answered %s\n%s\nand a member\n%s", path, outsider, outside, member)
@@ -231,12 +218,9 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSeeThroughItsAgent(t *te
 	act := shown{[]string{parked}, append(origin("[].actor"), "[].actor.project")}
 	ownAct := shown{[]string{"Plant the kelp", "Tend the kelp"}, origin("[].actor")}
 	reads := map[string]shown{
-		"/api/v1/priorities": list,
-		"/api/v2/priorities?include=fault_issues&limit=50":    list,
-		"/api/v1/priorities/" + outsiderPriority + "/history": act,
-		"/api/v2/priorities/" + outsiderPriority + "/acts":    act,
-		"/api/v1/priorities/" + agentPriority + "/history":    ownAct,
-		"/api/v2/priorities/" + agentPriority + "/acts":       ownAct,
+		"/api/v2/priorities?include=fault_issues&limit=50": list,
+		"/api/v2/priorities/" + outsiderPriority + "/acts": act,
+		"/api/v2/priorities/" + agentPriority + "/acts":    ownAct,
 	}
 	markers := []string{apitest.SightHidden}
 	for _, words := range origins {

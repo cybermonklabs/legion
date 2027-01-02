@@ -1345,6 +1345,7 @@ test("a case takes /api/v2 paths for the reads it stages and holds", () => {
     ],
     ["/api/v2/messages/msg-1", ["/api/v1/messages/msg-1"]],
     ["/api/v2/issues/DEMO-1/steps", []],
+    ["/api/v2/priorities", []],
     ["/api/v2/issues/DEMO-1/tree", ["/api/v1/issues/DEMO-1/tree"]],
   ] as const) {
     const served = v1.every((route) => routeOf("GET", route.split("?")[0] ?? "") !== undefined);
@@ -1448,7 +1449,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     capturedAnswer("/api/v1/issues?limit=50", listed),
     capturedAnswer("/api/v1/messages/msg-1", { message, replies: [] }),
     capturedAnswer("/api/v1/messages/msg-1/blocks", indexed),
-    capturedAnswer("/api/v1/priorities", priorities),
     capturedAnswer("/api/v1/projects", [project]),
     capturedAnswer("/api/v1/projects/DEMO/artifacts", [spec]),
     capturedAnswer("/api/v1/projects/DEMO/artifacts/spec-md", spec),
@@ -1493,7 +1493,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     "/api/v2/issues",
     "/api/v2/issues?ref=DEMO-1",
     "/api/v2/messages/msg-1?include=blocks",
-    "/api/v2/priorities",
     "/api/v2/projects?include=default_assignee",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md",
     "/api/v2/projects/DEMO/artifacts?slug=spec-md&issue=none&include=text",

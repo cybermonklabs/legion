@@ -3,13 +3,9 @@
 package projects_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,21 +19,20 @@ import (
 )
 
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite holds the read's answers to the
-// walk's: before and after each of the read's writers, on one database, the two forms of
-// /api/v1/priorities answer the same bytes over the stored membership and its fields
-// (priorityReadQuery, prioritySummaryQuery) as the walk, which reads the base tables alone
-// (walkedPrioritiesBytes); each part of the answer of the two forms of /api/v2/priorities holds the
-// bytes of the same part of /api/v1's, and a key of it that is neither such a part nor paging fails
-// (v2PartsDiffering); every count the four answer equals the one prioritytest computes in Go from
-// the base tables; and priority_members holds exactly the rows prioritytest.ExpectedMembers computes
-// from them (prioritytest.CheckMembers).
+// walk's: before and after each of the read's writers, on one database, each part of the answer of
+// the two forms of /api/v2/priorities, which read the stored membership and its fields
+// (priorityReadQuery, prioritySummaryQuery), holds the bytes of the same part of the walk, which
+// reads the base tables alone (walkedPrioritiesBytes), and a key of an answer that is neither such a
+// part nor paging fails (prioritiesPartsDiffering); every count the two answer equals the one
+// prioritytest computes in Go from the base tables; and priority_members holds exactly the rows
+// prioritytest.ExpectedMembers computes from them (prioritytest.CheckMembers).
 //
 // It runs on the small fixture the routes write, and on a clone of the corpus of production's counts
 // where DISPATCH_PRIORITIES_HEAVY=1.
 //
 // Negative control: issues_priority_members_fields (store migration 20261206010100) without its
 // write of status leaves the moved issue's rows with the status it had, and the row status fails,
-// naming the bytes and the counts that differ and the rows CheckMembers finds differing.
+// naming the parts and the counts that differ and the rows CheckMembers finds differing.
 //
 // The row event-pair-behind appends an event in SQL as a process of the release before
 // 20261125143901 appends one during a roll or after a rollback
@@ -197,79 +192,25 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 
 func comparePriorityWriteReads(t *testing.T, database *store.Store, reader http.Handler, trace *testserver.SpeedTrace, want prioritytest.Work) {
 	t.Helper()
-	bytesMatch, countsMatch := true, true
-	v1 := map[bool][]byte{}
+	partsMatch, countsMatch := true, true
 	for _, form := range prioritytest.RouteForms {
 		got := readStoredPriorities(t, reader, trace, form.Target, form.Summary)
-		if form.V2 {
-			if differing := v2PartsDiffering(got, v1[form.Summary], form.Summary); len(differing) > 0 {
-				t.Errorf("GET %s answers otherwise than /api/v1's same form: %s", form.Target, strings.Join(differing, "; "))
-				bytesMatch = false
-			}
-		} else {
-			v1[form.Summary] = got
-			if walked := walkedPrioritiesBytes(t, database, []string{}, form.Summary); !bytes.Equal(got, walked) {
-				t.Errorf("GET %s answers %d bytes over the stored membership and %d over the walk: %s",
-					form.Target, len(got), len(walked), apitest.BodyDifference(string(got), string(walked)))
-				bytesMatch = false
-			}
+		walked := walkedPrioritiesBytes(t, database, []string{}, form.Summary)
+		if differing := prioritiesPartsDiffering(got, walked, form.Summary); len(differing) > 0 {
+			t.Errorf("GET %s over the stored membership answers otherwise than the walk: %s", form.Target, strings.Join(differing, "; "))
+			partsMatch = false
 		}
-		if err := prioritytest.CheckReadCounts(got, form.V2, form.Summary, want); err != nil {
+		if err := prioritytest.CheckReadCounts(got, form.Summary, want); err != nil {
 			t.Errorf("GET %s counts: %v", form.Target, err)
 			countsMatch = false
 		}
 	}
-	if bytesMatch {
-		t.Log("both v1 forms: the stored membership answers the walk's bytes; both v2 forms: each part answers v1's bytes")
+	if partsMatch {
+		t.Log("both forms: each part of the answer over the stored membership holds the walk's bytes")
 	}
 	if countsMatch {
-		t.Log("all four forms: counts match the Go computation")
+		t.Log("both forms: counts match the Go computation")
 	}
-}
-
-func v2PartsDiffering(v2, v1 []byte, summary bool) []string {
-	var got, want map[string]json.RawMessage
-	if err := json.Unmarshal(v2, &got); err != nil {
-		return []string{fmt.Sprintf("decode the v2 answer: %v", err)}
-	}
-	if err := json.Unmarshal(v1, &want); err != nil {
-		return []string{fmt.Sprintf("decode the v1 answer: %v", err)}
-	}
-	var differing []string
-	same := func(path string, got, want json.RawMessage) {
-		if !bytes.Equal(got, want) {
-			differing = append(differing, fmt.Sprintf("%s holds %.200s, want %.200s", path, got, want))
-		}
-	}
-	same("items", got["items"], want["priorities"])
-	same("empty", got["empty"], want["empty"])
-	for _, fault := range []string{"work_under_no_priority", "priority_work_parked"} {
-		var gotParts, wantParts map[string]json.RawMessage
-		if err := json.Unmarshal(got[fault], &gotParts); err != nil {
-			differing = append(differing, fmt.Sprintf("decode %s of v2: %v", fault, err))
-			continue
-		}
-		if err := json.Unmarshal(want[fault], &wantParts); err != nil {
-			differing = append(differing, fmt.Sprintf("decode %s of v1: %v", fault, err))
-			continue
-		}
-		compared := map[string]json.RawMessage{"count": nil}
-		maps.Copy(compared, gotParts)
-		if !summary {
-			maps.Copy(compared, wantParts)
-		}
-		for _, part := range slices.Sorted(maps.Keys(compared)) {
-			same(fault+"."+part, gotParts[part], wantParts[part])
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(got)) {
-		switch key {
-		case "items", "empty", "work_under_no_priority", "priority_work_parked", "total", "limit", "offset":
-		default:
-			differing = append(differing, fmt.Sprintf("%s is a key this comparison does not know", key))
-		}
-	}
-	return differing
 }
 
 func appendLeavingThePairBehind(t testing.TB, q store.Queryer, issue, what string) int {

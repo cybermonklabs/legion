@@ -546,9 +546,9 @@ func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
 // built to answer (readCorpusAnswerFaults), so no wrong answer is timed. The file
 // DISPATCH_PRIORITIES_ANSWER_FILE names is one JSON object whose keys are the names of the read's
 // two forms (prioritiesReadForms), full and summary, each holding the body of the first answer of
-// that form with no project named, GET /api/v1/priorities and GET /api/v1/priorities?summary=true.
-// The test fails on a form the file leaves out, on a key that names no form, and on each count an
-// answer holds otherwise than the seed.
+// that form with no project named, GET /api/v2/priorities?limit=200&include=fault_issues and
+// GET /api/v2/priorities?limit=0. The test fails on a form the file leaves out, on a key that names
+// no form, and on each count an answer holds otherwise than the seed.
 func TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("DISPATCH_PRIORITIES_ANSWER_FILE")
@@ -571,12 +571,7 @@ func TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts(t *testing.T) {
 			t.Errorf("%s holds no answer of %s under %q", path, form.called, form.name)
 			continue
 		}
-		var body displaymodel.Priorities
-		if err := json.Unmarshal(answer, &body); err != nil {
-			t.Errorf("decode the answer of %s in %s: %v", form.called, path, err)
-			continue
-		}
-		holdReadCorpusAnswer(t, body, form, "the server over the seed")
+		holdReadCorpusAnswer(t, apitest.DecodePriorities(t, answer), form, "the server over the seed")
 	}
 	for _, key := range slices.Sorted(maps.Keys(answers)) {
 		if !forms[key] {

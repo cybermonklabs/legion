@@ -30,7 +30,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 		"/",
 		"/api/v1/inbox",
 		"/api/v2/broadcasts",
-		"/api/v1/priorities",
+		"/api/v2/priorities",
 		"/api/v1/projects",
 		"/api/v1/projects/" + seedProject + "/artifacts",
 		"/api/v1/issues?project=" + seedProject,

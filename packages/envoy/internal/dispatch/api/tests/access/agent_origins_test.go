@@ -223,8 +223,7 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues?project=" + apitest.BrokerTestProject, names: claimant})
 	}
 	return append(reads,
-		originRead{path: "/api/v1/priorities", names: []string{agentNamingPrivate, agentOnceInPrivate}},
-		originRead{path: "/api/v2/priorities", names: []string{agentOnceInPrivate}})
+		originRead{path: "/api/v2/priorities?include=fault_issues", names: []string{agentNamingPrivate, agentOnceInPrivate}})
 }
 
 func withoutOriginsOf(value any, hidden []string) any {

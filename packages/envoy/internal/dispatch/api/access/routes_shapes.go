@@ -16,11 +16,6 @@ type ProjectPlansQuery struct {
 	Limit          int    `query:"limit"`
 }
 
-type PrioritiesQuery struct {
-	Project []string `query:"project"`
-	Summary bool     `query:"summary"`
-}
-
 type eventLogQuery struct {
 	After int    `query:"after"`
 	Limit int    `query:"limit"`

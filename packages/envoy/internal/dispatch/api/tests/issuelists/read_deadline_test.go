@@ -158,11 +158,9 @@ func TestThePrioritiesStatementHasItsWholeBoundAfterTheListRead(t *testing.T) {
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
 	takes := apitest.AlmostDeclaredFor(apiissues.PriorityReadStatementTimeoutForTest)
-	for _, path := range []string{"/api/v1/priorities", "/api/v2/priorities"} {
-		response := statements.Read(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice"),
-			map[string]time.Duration{"from priority_nodes": takes, apiissues.PriorityReadQueryForTest: takes})
-		if response.Code != http.StatusOK {
-			t.Errorf("GET %s, whose two statements take %s each, answered %d %s, want 200", path, takes, response.Code, response.Body.String())
-		}
+	response := statements.Read(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/priorities", nil, "alice"),
+		map[string]time.Duration{"from priority_nodes": takes, apiissues.PriorityReadQueryForTest: takes})
+	if response.Code != http.StatusOK {
+		t.Errorf("GET /api/v2/priorities, whose two statements take %s each, answered %d %s, want 200", takes, response.Code, response.Body.String())
 	}
 }

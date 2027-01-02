@@ -20,11 +20,7 @@ func CreateTestPriority(t *testing.T, handler http.Handler, body map[string]any,
 
 func ListTestPriorities(t *testing.T, handler http.Handler) []displaymodel.PriorityRow {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list the priorities: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return DecodeBody[displaymodel.Priorities](t, response).Priorities
+	return ReadPriorities(t, handler, PrioritiesTarget).Priorities
 }
 
 func ReadTestPriority(t *testing.T, handler http.Handler, id string) displaymodel.Priority {

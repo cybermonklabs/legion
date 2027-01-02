@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,14 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +50,6 @@ func priorityIDRefusal(id string) string {
 	return ""
 }
 
-// refusePriorityTitle refuses a title longer than an issue title may be, counted as an issue
 func refusePriorityTitle(title string) error {
 	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
@@ -167,29 +162,6 @@ func descriptionReferences(description string, origins text.Origins) ([]string, 
 		references = append(references, reference)
 	}
 	return references, nil
-}
-
-func (s *Server) listPriorities(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	projects := make([]string, 0, len(query["project"]))
-	for _, project := range query["project"] {
-		if named := strings.TrimSpace(project); named != "" {
-			projects = append(projects, named)
-		}
-	}
-	summary := query.Get("summary") == "true"
-	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
-	if !summary {
-		httpanswer.DeclareReadBound(w, priorityReadBound)
-	}
-	body, _, err := s.ReadPriorities(r.Context(), w, projects, summary)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.readPriorityTrees(r.Context(), texttrees.Wanted(r), body.Priorities)
-	s.readPriorityReferences(r.Context(), texttrees.Wanted(r), body.Priorities)
-	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 func expectedValues(name string, sent *priorities.ExpectedText) ([]string, string) {
@@ -393,23 +365,6 @@ func priorityEvent(actor model.Actor, id, change string) model.Event {
 	return model.PriorityUpdated.New(model.Event{}, actor, model.PriorityEventPayload{ID: id, Change: change})
 }
 
-func (s *Server) priorityHistory(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.priorityHeld(r.Context(), id); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	acts, err := priorityActsOf(r.Context(), s.Deps.Store.Pool, id)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	shapePriorityActs(reader, acts)
-	reader.Resolve()
-	routing.WriteJSON(w, http.StatusOK, acts)
-}
-
 func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
@@ -471,7 +426,6 @@ func priorityWriteRefusal(id string, err error) error {
 	return err
 }
 
-// title refusePriorityTitle allows derives an id, and the title itself is written whole. The
 func priorityIDFromTitle(title string) string {
 	if !strings.ContainsFunc(title, func(character rune) bool {
 		return ('a' <= character && character <= 'z') ||

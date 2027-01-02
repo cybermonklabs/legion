@@ -1,0 +1,19 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves these two reads, which answer `410 API_V1_ENDED`. At both successors a
+  refusal is an RFC 9457 problem under `application/problem+json` that still holds `code` and `error`,
+  and a query key that the route does not declare is refused.
+  - `GET /api/v1/priorities`: use `GET /api/v2/priorities`. It answers a page: the rows are in `items`
+    beside `total`, where `priorities` held them all. `limit` is 50 unless given and at most 200, and
+    `offset` reads on. The two faults hold their `issues` only with `include=fault_issues`. In place of
+    `summary=true` send `limit=0`, which answers the two faults with their `count` alone.
+  - `GET /api/v1/priorities/{id}/history`: use `GET /api/v2/priorities/{id}/acts`. It answers a page in
+    place of the whole list, the newest act first as before, or the oldest first with `sort=at`. The
+    `410` of this address names only the list of routes, `GET /api/v2`, since the last part of the
+    address has another name there.
+
+  The metric `envoy_dispatch_priorities_request_duration_seconds` has no series with the label
+  `api="v1"` any more.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7486

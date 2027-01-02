@@ -57,9 +57,9 @@ var prioritiesReadForms = []prioritiesReadForm{
 
 func (f prioritiesReadForm) Target() string {
 	if f.summary {
-		return "/api/v1/priorities?summary=true"
+		return apitest.PrioritySummaryTarget
 	}
-	return "/api/v1/priorities"
+	return apitest.PrioritiesTarget
 }
 
 type prioritiesReadPlan struct {

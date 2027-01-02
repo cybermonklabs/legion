@@ -31,12 +31,8 @@ const PrioritiesRequestDurationMetric = "envoy_dispatch_priorities_request_durat
 
 type prioritiesAPI uint8
 
-const (
-	// PrioritiesV1 is the v1 priorities read.
-	PrioritiesV1 prioritiesAPI = iota + 1
-	// PrioritiesV2 is the v2 priorities read.
-	PrioritiesV2
-)
+// PrioritiesV2 is the v2 priorities read.
+const PrioritiesV2 prioritiesAPI = 1
 
 // PrioritiesForm is the answer form the priorities handler chose.
 type PrioritiesForm bool
@@ -50,14 +46,10 @@ const (
 
 // Label is the API version's metric label, or empty for an unnoted read.
 func (a prioritiesAPI) Label() string {
-	switch a {
-	case PrioritiesV1:
-		return "v1"
-	case PrioritiesV2:
+	if a == PrioritiesV2 {
 		return "v2"
-	default:
-		return ""
 	}
+	return ""
 }
 
 // Label is the answer form's metric label.

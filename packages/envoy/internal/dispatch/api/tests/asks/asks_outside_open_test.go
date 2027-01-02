@@ -238,11 +238,11 @@ func TestAPriorityCountsTheAsksOpenInTheirRows(t *testing.T) {
 		}
 	}
 	for _, held := range apitest.OutsideRead[struct {
-		Priorities []struct {
+		Items []struct {
 			ID   string       `json:"id"`
 			Work outsideCount `json:"work"`
-		} `json:"priorities"`
-	}](t, rig.handler, "/api/v1/priorities").Priorities {
+		} `json:"items"`
+	}](t, rig.handler, "/api/v2/priorities").Items {
 		counts["the priority "+held.ID] = held.Work.OpenAsks
 	}
 	if apitest.AsJSON(t, counts) != apitest.AsJSON(t, want) {

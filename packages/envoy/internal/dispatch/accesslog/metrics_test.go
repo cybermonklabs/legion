@@ -632,7 +632,7 @@ func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
 func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 	read := func(handler http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			NotePrioritiesForm(r.Context(), PrioritiesV1, PrioritiesFull)
+			NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesFull)
 			handler(w, r)
 		}
 	}
@@ -645,7 +645,7 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true}`))
 			rig.clock.Advance(10 * time.Millisecond)
 		}))
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "2xx", 0.04)
 	})
 	t.Run("a 304 with no body is timed to its header", func(t *testing.T) {
 		rig := newObservedRig()
@@ -654,14 +654,14 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			rig.clock.Advance(10 * time.Millisecond)
 		}))
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "3xx", 0.02)
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "3xx", 0.02)
 	})
 	t.Run("a handler that wrote nothing is timed to its return", func(t *testing.T) {
 		rig := newObservedRig()
 		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(http.ResponseWriter, *http.Request) {
 			rig.clock.Advance(40 * time.Millisecond)
 		}))
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "2xx", 0.04)
 	})
 	t.Run("a write before its handler noted its form is not timed, so the read is timed to its return", func(t *testing.T) {
 		rig := newObservedRig()
@@ -669,10 +669,10 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 			rig.clock.Advance(10 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"ok":true}`))
-			NotePrioritiesForm(r.Context(), PrioritiesV1, PrioritiesFull)
+			NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesFull)
 			rig.clock.Advance(30 * time.Millisecond)
 		})
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "2xx", 0.04)
 	})
 	t.Run("a 404 is a 4xx", func(t *testing.T) {
 		rig := newObservedRig()
@@ -680,7 +680,7 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 			rig.clock.Advance(5 * time.Millisecond)
 			http.Error(w, "no", http.StatusNotFound)
 		}))
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "4xx", 0.005)
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "4xx", 0.005)
 	})
 	t.Run("a panic is a 5xx whatever its handler wrote", func(t *testing.T) {
 		rig := newObservedRig()
@@ -692,8 +692,8 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 				panic(http.ErrAbortHandler)
 			}))
 		}()
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "5xx", 0)
-		if _, found := prioritiesSeries(t, rig.registry, "v1", "full", "2xx"); found {
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "5xx", 0)
+		if _, found := prioritiesSeries(t, rig.registry, "v2", "full", "2xx"); found {
 			t.Fatalf("the panicked request was observed under 2xx too:\n%s", rig.registry.Text(PrioritiesRequestDurationMetric))
 		}
 	})
@@ -708,7 +708,7 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
-		requirePrioritiesObserved(t, rig.registry, "v1", "full", "4xx", 0.075)
+		requirePrioritiesObserved(t, rig.registry, "v2", "full", "4xx", 0.075)
 	})
 	t.Run("each form is observed under its own labels", func(t *testing.T) {
 		rig := newObservedRig()
@@ -718,8 +718,6 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 			apiLabel  string
 			formLabel string
 		}{
-			{PrioritiesV1, PrioritiesFull, "v1", "full"},
-			{PrioritiesV1, PrioritiesSummary, "v1", "summary"},
 			{PrioritiesV2, PrioritiesFull, "v2", "full"},
 			{PrioritiesV2, PrioritiesSummary, "v2", "summary"},
 		}
@@ -740,8 +738,8 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 		}))
 		text := string(rig.registry.Text(PrioritiesRequestDurationMetric))
 		for _, want := range []string{
-			PrioritiesRequestDurationMetric + `_bucket{api="v1",form="full",code="2xx",le="0.25"} 0`,
-			PrioritiesRequestDurationMetric + `_bucket{api="v1",form="full",code="2xx",le="0.3"} 1`,
+			PrioritiesRequestDurationMetric + `_bucket{api="v2",form="full",code="2xx",le="0.25"} 0`,
+			PrioritiesRequestDurationMetric + `_bucket{api="v2",form="full",code="2xx",le="0.3"} 1`,
 		} {
 			if !strings.Contains(text, want+"\n") {
 				t.Errorf("the series lacks %q:\n%s", want, text)

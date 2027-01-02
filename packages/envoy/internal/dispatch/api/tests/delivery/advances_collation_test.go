@@ -80,7 +80,7 @@ func TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs(t *testing
 			}
 		}
 	}
-	body := apitest.ReadPriorities(t, handler, "")
+	body := apitest.ReadPriorities(t, handler, apitest.PrioritiesTarget)
 	if got, entries := apitest.AdvanceEntries(apitest.BacklogRow(t, body, child).Advances), want[child]; !slices.Equal(got, entries) {
 		t.Errorf("the backlog-or-icebox list says %s advances %v, want %v", child, got, entries)
 	}

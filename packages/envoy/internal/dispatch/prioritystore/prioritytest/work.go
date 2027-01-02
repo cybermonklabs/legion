@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Work is what the priorities read counts over the base tables, whatever the wire version or the
-// form it is read in: the work under each live priority by its id, the work in flight under no
+// Work is what the priorities read counts over the base tables, whatever the form
+// it is read in: the work under each live priority by its id, the work in flight under no
 // priority, and the priority work parked in `backlog` or `icebox`.
 type Work struct {
 	Priorities map[string]model.PriorityWork
@@ -85,32 +85,27 @@ func ExpectedWork(raw RawRows, members []Member, now time.Time) Work {
 	return want
 }
 
-// RouteForm is one of the four forms of the priorities read as a client requests it: Name is how a
-// test names it, Target the request, API and Form the labels of the series that times it
-// (accesslog.PrioritiesRequestDurationMetric), V2 whether it is GET /api/v2/priorities, whose
-// envelope counts the live priorities (CheckReadCounts), and Summary whether it answers no
-// priority's row.
+// RouteForm is one of the two forms of the priorities read as a client requests it: Name is the form
+// label of the series that times it (accesslog.PrioritiesRequestDurationMetric), Target the request,
+// and Summary whether it answers no priority's row.
 type RouteForm struct {
-	Name, Target, API, Form string
-	V2, Summary             bool
+	Name, Target string
+	Summary      bool
 }
 
-// RouteForms are the four forms, each version's full read before its summary, v1's before v2's:
-// the reads the tests of the priorities read send.
+// RouteForms are the two forms, the full read before its summary: the reads the tests of the
+// priorities read send.
 var RouteForms = []RouteForm{
-	{Name: "v1-full", Target: "/api/v1/priorities", API: "v1", Form: "full"},
-	{Name: "v1-summary", Target: "/api/v1/priorities?summary=true", API: "v1", Form: "summary", Summary: true},
-	{Name: "v2-full", Target: "/api/v2/priorities?limit=200&include=fault_issues", API: "v2", Form: "full", V2: true},
-	{Name: "v2-summary", Target: "/api/v2/priorities?limit=0", API: "v2", Form: "summary", V2: true, Summary: true},
+	{Name: "full", Target: "/api/v2/priorities?limit=200&include=fault_issues"},
+	{Name: "summary", Target: "/api/v2/priorities?limit=0", Summary: true},
 }
 
 // CheckReadCounts holds every count body, the answer of one read of the priorities, gives to
-// want: the two faults' counts in every form, the number of live priorities in the v2 envelope
-// (v2), and, in a full form (not summary), the faults' subdivisions and each priority's work. A v2
-// page holds at most 200 rows, the most GET /api/v2/priorities?limit=200 answers.
-func CheckReadCounts(body []byte, v2, summary bool, want Work) error {
+// want: the two faults' counts and the number of live priorities in either form, and, in the full
+// form (not summary), the faults' subdivisions and each priority's work. A page holds at most 200
+// rows, the most GET /api/v2/priorities?limit=200 answers.
+func CheckReadCounts(body []byte, summary bool, want Work) error {
 	var got struct {
-		Priorities          []displaymodel.PriorityRow `json:"priorities"`
 		Items               []displaymodel.PriorityRow `json:"items"`
 		Total               int                        `json:"total"`
 		WorkUnderNoPriority model.WorkUnderNoPriority  `json:"work_under_no_priority"`
@@ -122,7 +117,7 @@ func CheckReadCounts(body []byte, v2, summary bool, want Work) error {
 	if got.WorkUnderNoPriority.Count != want.Unplaced.Count || got.PriorityWorkParked.Count != want.Parked.Count {
 		return fmt.Errorf("unplaced=%d parked=%d, want unplaced=%d parked=%d", got.WorkUnderNoPriority.Count, got.PriorityWorkParked.Count, want.Unplaced.Count, want.Parked.Count)
 	}
-	if v2 && got.Total != len(want.Priorities) {
+	if got.Total != len(want.Priorities) {
 		return fmt.Errorf("total=%d, want %d live priorities", got.Total, len(want.Priorities))
 	}
 	if summary {
@@ -132,15 +127,11 @@ func CheckReadCounts(body []byte, v2, summary bool, want Work) error {
 		return fmt.Errorf("unplaced by project=%v and parked by priority=%v, want %v and %v",
 			got.WorkUnderNoPriority.ByProject, got.PriorityWorkParked.ByPriority, want.Unplaced.ByProject, want.Parked.ByPriority)
 	}
-	items, count := got.Priorities, len(want.Priorities)
-	if v2 {
-		items, count = got.Items, min(count, 200)
+	if count := min(len(want.Priorities), 200); len(got.Items) != count {
+		return fmt.Errorf("returned %d rows, want %d", len(got.Items), count)
 	}
-	if len(items) != count {
-		return fmt.Errorf("returned %d rows, want %d", len(items), count)
-	}
-	seen := make(map[string]bool, len(items))
-	for _, item := range items {
+	seen := make(map[string]bool, len(got.Items))
+	for _, item := range got.Items {
 		work, found := want.Priorities[item.ID]
 		if !found || seen[item.ID] {
 			return fmt.Errorf("unexpected or repeated priority %q", item.ID)

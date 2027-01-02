@@ -32,7 +32,7 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 		requireExactness(t, "the create's answer of "+each.id, created, each.exact)
 	}
 
-	listing := apitest.DecodeBody[displaymodel.Priorities](t, apitest.TreesRequest(t, handler, "/api/v1/priorities", true))
+	listing := apitest.DecodePriorities(t, apitest.TreesRequest(t, handler, "/api/v2/priorities", true).Body.Bytes())
 	for _, each := range cases {
 		requireExactness(t, "the listing's row of "+each.id, priorityRow(t, listing, each.id).Priority, each.exact)
 	}
@@ -41,7 +41,7 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 		"/api/v2/priorities/exact-heading", map[string]any{"description": "# Why\n\n<div>now HTML</div>"}, http.StatusOK))
 	requireExactness(t, "the write's answer", patched, false)
 
-	plain := apitest.TreesRequest(t, handler, "/api/v1/priorities", false)
+	plain := apitest.TreesRequest(t, handler, "/api/v2/priorities", false)
 	if strings.Contains(plain.Body.String(), "description_tree") {
 		t.Errorf("the listing without Dispatch-Trees: 1 carries a description_tree field: %.300s", plain.Body.String())
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 // TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild sends both forms of
-// GET /api/v1/priorities to a running server built with a commit of its own: each adds one
+// GET /api/v2/priorities to a running server built with a commit of its own: each adds one
 // observation to its own series on /metrics, and its request line names that commit.
 func TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild(t *testing.T) {
 	rig := newE2ERig(t)
@@ -17,8 +17,8 @@ func TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild(t *testing
 	server := rig.start(t, rig.settings(rig.atCanonical))
 	const metric = accesslog.PrioritiesRequestDurationMetric
 	reads := []struct{ target, userAgent, labels string }{
-		{"/api/v1/priorities", "priorities-e2e-full", `{api="v1",form="full",code="2xx"}`},
-		{"/api/v1/priorities?summary=true", "priorities-e2e-summary", `{api="v1",form="summary",code="2xx"}`},
+		{"/api/v2/priorities?limit=200&include=fault_issues", "priorities-e2e-full", `{api="v2",form="full",code="2xx"}`},
+		{"/api/v2/priorities?limit=0", "priorities-e2e-summary", `{api="v2",form="summary",code="2xx"}`},
 	}
 	before := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
 	if before.status != http.StatusOK {

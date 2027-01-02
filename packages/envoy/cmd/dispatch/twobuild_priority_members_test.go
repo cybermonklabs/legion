@@ -59,7 +59,8 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 			body: map[string]string{"status": "in_progress"}, status: http.StatusOK})
 	}
 
-	targets := []string{"", "project=" + project, "summary=true"}
+	const full, summary = "limit=200&include=fault_issues", "limit=0"
+	targets := []string{full, full + "&project=" + project, summary}
 	priorities := []string{first, second}
 	check := func(after string, want ...string) {
 		t.Helper()
@@ -68,7 +69,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		requirePrioritiesAsThePreviousBuilds(t, builds, previous, current, after, targets)
 	}
 
-	requirePrioritiesReadTheStoredRow(t, builds, current, []string{"", "summary=true"}, "the pair ("+first+", "+q+"), which no source holds,",
+	requirePrioritiesReadTheStoredRow(t, builds, current, []string{full, summary}, "the pair ("+first+", "+q+"), which no source holds,",
 		`insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
 			last_seq, last_event_at, last_event_at_seq, rank, created_at)
 		select $1::text, i.key, true, false, i.project_key, i.status, i.closed_at, i.claimed_by is not null,
@@ -109,7 +110,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		member(second, e, true, false)}
 	check("the previous build asserts "+first+" on "+a+" again", held...)
 
-	requirePrioritiesReadTheStoredRow(t, builds, current, []string{""}, "the status icebox, which "+b+" does not hold,",
+	requirePrioritiesReadTheStoredRow(t, builds, current, []string{full}, "the status icebox, which "+b+" does not hold,",
 		`update priority_members set status = 'icebox' where priority_id = $1 and issue_key = $2`,
 		`update priority_members m set status = i.status from issues i
 		where m.priority_id = $1 and m.issue_key = $2 and i.key = m.issue_key`, first, b)
@@ -277,7 +278,7 @@ func requirePriorityMemberRows(t *testing.T, builds *twoBuilds, after string, pr
 func requirePrioritiesAsThePreviousBuilds(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess, after string, targets []string) {
 	t.Helper()
 	for _, target := range targets {
-		path := "/api/v1/priorities?" + target
+		path := "/api/v2/priorities?" + target
 		type reading struct{ theirs, ours []byte }
 		read := testwait.Until(t, "two equal reads of "+path+" by the "+builds.previousName()+" around one by the "+builds.currentName()+", after "+after,
 			func() (reading, bool) {
@@ -308,7 +309,7 @@ func requirePrioritiesReadTheStoredRow(t *testing.T, builds *twoBuilds, current 
 		}
 	}
 	for _, target := range targets {
-		path := "/api/v1/priorities?" + target
+		path := "/api/v2/priorities?" + target
 		type reading struct{ without, with []byte }
 		read := testwait.Until(t, "two equal reads of "+path+" around one while priority_members holds "+planted, func() (reading, bool) {
 			read := reading{without: getJSON(t, current, path, nil)}
@@ -357,15 +358,15 @@ func requireTheNewestEventIsTheAppended(t *testing.T, builds *twoBuilds, previou
 	}
 	answer := func(p *dispatchProcess) answered {
 		var read struct {
-			Priorities []struct {
+			Items []struct {
 				ID   string `json:"id"`
 				Work struct {
 					NewestEventAt *time.Time `json:"newest_event_at"`
 				} `json:"work"`
-			} `json:"priorities"`
+			} `json:"items"`
 		}
-		getJSON(t, p, "/api/v1/priorities", &read)
-		for _, row := range read.Priorities {
+		getJSON(t, p, "/api/v2/priorities?limit=200", &read)
+		for _, row := range read.Items {
 			if row.ID == priority && row.Work.NewestEventAt != nil {
 				return answered{at: *row.Work.NewestEventAt, found: true}
 			}

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 )
 
@@ -99,8 +100,8 @@ func timeSpeedOperations(t *testing.T, corpus speedCorpusShape) speedTimings {
 		run  func()
 	}{
 		{&timings.pagedIssues, func() { speedRequest(t, ctx, corpus, speedPagedListingTarget) }},
-		{&timings.prioritiesFull, func() { speedRequest(t, ctx, corpus, "/api/v1/priorities") }},
-		{&timings.prioritiesLite, func() { speedRequest(t, ctx, corpus, "/api/v1/priorities?summary=true") }},
+		{&timings.prioritiesFull, func() { speedRequest(t, ctx, corpus, apitest.PrioritiesTarget) }},
+		{&timings.prioritiesLite, func() { speedRequest(t, ctx, corpus, apitest.PrioritySummaryTarget) }},
 	}
 	for range speedWarmups {
 		for _, operation := range operations {

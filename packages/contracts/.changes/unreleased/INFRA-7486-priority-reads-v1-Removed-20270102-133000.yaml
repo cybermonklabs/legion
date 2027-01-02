@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has `GET /api/v1/priorities` and
+  `GET /api/v1/priorities/{id}/history`, which answer `410 API_V1_ENDED`. The `/api/v2` document has
+  their successors, `GET /api/v2/priorities` and `GET /api/v2/priorities/{id}/acts`. The schemas
+  `PriorityAct`, `PriorityIssue`, `PriorityRow` and `PriorityWork` are in the `/api/v2` document alone.
+  The schemas `Priorities`, `WorkUnderNoPriority` and `PriorityWorkParked` are in neither: the page of
+  priorities there is `PrioritiesV2`, whose faults are `WorkUnderNoPriorityV2` and `PriorityWorkParkedV2`.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7486

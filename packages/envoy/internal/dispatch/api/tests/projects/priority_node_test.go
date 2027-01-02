@@ -161,7 +161,7 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("a refused order write moved the priority to %q, want it left at %q", got.Rank, renamed.Rank)
 	}
 
-	shared := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "agent-token")
+	shared := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/priorities", nil, "agent-token")
 	if shared.Code != http.StatusOK {
 		t.Fatalf("the shared token reading the priorities: status=%d body=%s", shared.Code, shared.Body.String())
 	}
@@ -405,7 +405,6 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	}
 }
 
-// refuseScopedCredentials reads the two refusals a priority write answers a broker-issued
 func refuseScopedCredentials(t *testing.T) {
 	t.Helper()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -438,7 +437,7 @@ func refuseScopedCredentials(t *testing.T) {
 			nobody.Code, nobodyCode, nobodyText, contracts.DispatchSignInRequired)
 	}
 
-	listed := rig.AsPerson(t, http.MethodGet, "/api/v1/priorities", nil)
+	listed := rig.AsPerson(t, http.MethodGet, "/api/v2/priorities", nil)
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list the priorities: status=%d body=%s", listed.Code, listed.Body.String())
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -106,11 +107,11 @@ func TestPriorityHistory(t *testing.T) {
 		}
 	}
 
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities/no-such-priority/history", nil, "alice")
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/priorities/no-such-priority/acts", nil, "alice")
 	code, text := testserver.RefusalOf(t, missing)
-	if missing.Code != http.StatusNotFound || code != apicode.PriorityNotFound.V1Name() {
+	if missing.Code != http.StatusNotFound || code != apicode.PriorityNotFound.Name() {
 		t.Fatalf("the history of an id no priority carries: status=%d code=%s error=%q, want 404 %s",
-			missing.Code, code, text, apicode.PriorityNotFound.V1Name())
+			missing.Code, code, text, apicode.PriorityNotFound.Name())
 	}
 	if !strings.Contains(text, "no-such-priority") {
 		t.Fatalf("the refusal %q does not name the id it was asked for", text)
@@ -119,9 +120,9 @@ func TestPriorityHistory(t *testing.T) {
 
 func readPriorityHistory(t *testing.T, handler http.Handler, id string) []displaymodel.PriorityAct {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities/"+id+"/history", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/priorities/"+id+"/acts?limit=200", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the history of priority %s: status=%d body=%s", id, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[[]displaymodel.PriorityAct](t, response)
+	return apitest.DecodeBody[core.PageForTest[displaymodel.PriorityAct]](t, response).Items
 }

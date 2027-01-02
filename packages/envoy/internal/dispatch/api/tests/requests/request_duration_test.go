@@ -126,7 +126,7 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 	}
 }
 
-// Each of the four forms of the priorities read adds one observation to its own series of
+// Each of the two forms of the priorities read adds one observation to its own series of
 // accesslog.PrioritiesRequestDurationMetric, under the class of its status, and none to any other:
 // under 2xx where it answers, and under 5xx where the table it reads is gone.
 func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
@@ -136,11 +136,11 @@ func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 	requireRecorded := func(t *testing.T, request prioritytest.RouteForm, code string) {
 		t.Helper()
 		before := string(rig.registry.Text(metric))
-		took := rig.timed(t, "/api/"+request.API+"/priorities", code, request.Target, "alice")
+		took := rig.timed(t, "/api/v2/priorities", code, request.Target, "alice")
 		after := string(rig.registry.Text(metric))
 		for _, form := range prioritytest.RouteForms {
 			for _, class := range []string{"2xx", "5xx"} {
-				labels := `{api="` + form.API + `",form="` + form.Form + `",code="` + class + `"}`
+				labels := `{api="v2",form="` + form.Name + `",code="` + class + `"}`
 				was, _ := accesslogtest.HistogramSeries(t, before, metric, labels)
 				is, _ := accesslogtest.HistogramSeries(t, after, metric, labels)
 				var wantCount int64

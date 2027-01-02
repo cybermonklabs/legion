@@ -287,7 +287,7 @@ A route declares its own bound where its code bounds the work before its answer 
 | Read | Declared bound | From |
 | --- | --- | --- |
 | `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` at a past time | 145 s | the handler's start |
-| `GET /api/v1/priorities` and `GET /api/v2/priorities`, unless `summary` | 75 s | before the read of the live priorities, and again before the statement that reads the work under them |
+| `GET /api/v2/priorities`, unless it answers the counts alone (`limit=0` without `include=fault_issues`) | 75 s | before the read of the live priorities, and again before the statement that reads the work under them |
 | a file version's file-store open | 35 s | right before the open |
 | `GET /api/v2/repositories/{owner}/{repo}/forward-merge` | 305 s | the handler's start and again before the conflict worker's call |
 | the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before each shared read, of which a request can have two |

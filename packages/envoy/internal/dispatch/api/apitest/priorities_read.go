@@ -11,17 +11,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func ReadPriorities(t *testing.T, handler http.Handler, query string) displaymodel.Priorities {
+// PrioritiesTarget asks for every live priority, up to the 200 rows of a page, and for both faults with
+// their issues. PrioritySummaryTarget asks for the counts of the faults alone.
+const (
+	PrioritiesTarget      = "/api/v2/priorities?limit=200&include=fault_issues"
+	PrioritySummaryTarget = "/api/v2/priorities?limit=0"
+)
+
+func ReadPriorities(t *testing.T, handler http.Handler, target string) displaymodel.Priorities {
 	t.Helper()
-	return DecodeBody[displaymodel.Priorities](t, ReadPrioritiesResponse(t, handler, query))
+	return DecodePriorities(t, ReadPrioritiesResponse(t, handler, target).Body.Bytes())
 }
 
-func ReadPrioritiesResponse(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
+// DecodePriorities reads an answer of GET /api/v2/priorities. The counts by project and by priority
+// and the issues of a fault are nil where the answer leaves them out.
+func DecodePriorities(t *testing.T, body []byte) displaymodel.Priorities {
 	t.Helper()
-	target := "/api/v1/priorities"
-	if query != "" {
-		target += "?" + query
-	}
+	page := DecodeAnswer[struct {
+		displaymodel.Priorities
+		Items []displaymodel.PriorityRow `json:"items"`
+	}](t, body)
+	page.Priorities.Priorities = page.Items
+	return page.Priorities
+}
+
+func ReadPrioritiesResponse(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
+	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())

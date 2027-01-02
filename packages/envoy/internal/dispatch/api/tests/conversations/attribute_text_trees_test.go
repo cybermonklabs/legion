@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
@@ -25,18 +26,22 @@ func TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		t.Fatalf("create the priority: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
-	for _, test := range []struct{ name, pattern, target, textPath, treePath string }{
-		{"an issue's reason for touching no component", "/api/v1/issues/{key}",
+	for _, test := range []struct {
+		name                                string
+		version                             core.ApiVersionForTest
+		pattern, target, textPath, treePath string
+	}{
+		{"an issue's reason for touching no component", core.ApiV1ForTest, "/api/v1/issues/{key}",
 			"/api/v1/issues/" + issue.Key, "components.reason", "components_reason_tree"},
-		{"a Not architectural row's reason", "/api/v1/projects/{key}/architecture",
+		{"a Not architectural row's reason", core.ApiV1ForTest, "/api/v1/projects/{key}/architecture",
 			"/api/v1/projects/CORE/architecture", "not_architectural.0.reason", "not_architectural.0.reason_tree"},
-		{"a priority's description", "/api/v1/priorities",
-			"/api/v1/priorities", "priorities.0.description", "priorities.0.description_tree"},
+		{"a priority's description", core.ApiV2ForTest, "/api/v2/priorities",
+			"/api/v2/priorities", "items.0.description", "items.0.description_tree"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			apitest.RequireDisplayTree(t, handler, test.target, test.textPath, test.treePath)
+			node, _ := testserver.ReadOpenAPITreeOf(t, test.version)
+			document, _ := node.(map[string]any)
 			apitest.RequireTreeInAnswerSchema(t, document, test.pattern, test.treePath)
 		})
 	}

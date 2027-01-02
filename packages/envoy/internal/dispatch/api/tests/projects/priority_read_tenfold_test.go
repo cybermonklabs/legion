@@ -3,7 +3,6 @@
 package projects_test
 
 import (
-	"bytes"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -25,8 +23,8 @@ const tenfold = 10
 // TestThePrioritiesReadAtTenTimesTheMembers times both forms of the read on the corpus at ten
 // times its issues, members and pairs: as seeded, with the newest events of the largest priority's
 // members in one hour, and with those of every member in one hour, the most rows of the newest hour
-// that the read can take the newest time from (priorityReadQuery's newest_by_project). Each answer
-// is the walk's, byte for byte.
+// that the read can take the newest time from (priorityReadQuery's newest_by_project). Each part of
+// an answer holds the walk's bytes (prioritiesPartsDiffering).
 //
 // The limits are for a cache that holds the heap of issues, where the read visits the page of every
 // open issue in flight. So the test prints shared_buffers beside the size of that heap before each
@@ -140,10 +138,11 @@ func requireTenfoldReads(t *testing.T, database *store.Store, state string, full
 					if !slices.ContainsFunc(statements, func(s prioritiesReadStatement) bool { return s.Sql == stored }) {
 						t.Fatalf("%s sends no statement over the stored membership and its fields", form.called)
 					}
-					if got, want := testserver.ListRead(t, served.handler, target, apitest.ListReadOptions{}).Body.Bytes(), walked[form.summary]; !bytes.Equal(got, want) {
-						t.Fatalf("%s answers %d bytes over the stored membership and %d over the walk: %s", form.called, len(got), len(want), apitest.BodyDifference(string(got), string(want)))
+					got := testserver.ListRead(t, served.handler, target, apitest.ListReadOptions{}).Body.Bytes()
+					if differing := prioritiesPartsDiffering(got, walked[form.summary], form.summary); len(differing) > 0 {
+						t.Fatalf("%s over the stored membership answers otherwise than the walk: %s", form.called, strings.Join(differing, "; "))
 					}
-					if faults := readCorpusAnswerFaultsAt(apitest.DecodeBody[displaymodel.Priorities](t, answer), form.summary, tenfold); len(faults) > 0 {
+					if faults := readCorpusAnswerFaultsAt(apitest.DecodePriorities(t, answer.Body.Bytes()), form.summary, tenfold); len(faults) > 0 {
 						t.Fatalf("%s differs from the tenfold corpus's answer: %s", form.called, strings.Join(faults, "; "))
 					}
 					reads := make([]time.Duration, prioritiesReadReads)
