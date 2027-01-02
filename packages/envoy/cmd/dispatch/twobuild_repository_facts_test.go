@@ -26,17 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var (
-	repositoryFactsFor = flag.Duration("repository-facts-for", 2*time.Second,
-		"how long both builds write together in each part of TestBothBuildsShareTheFactsOfARepository that runs both")
-	repositoryFactsControl = flag.String("repository-facts-control", "",
-		"the trigger to take out, one of repositoryFactsTriggers, so that TestBothBuildsShareTheFactsOfARepository must fail")
-)
-
-var repositoryFactsTriggers = map[string]string{
-	"github_repository_decision_from_old": "github_repository_visibility",
-	"github_repository_decision_to_old":   "github_repository_generations",
-}
+var repositoryFactsFor = flag.Duration("repository-facts-for", 2*time.Second,
+	"how long both builds write together in each part of TestBothBuildsShareTheFactsOfARepository that runs both")
 
 const (
 	repositoryFactsWithin = 3 * time.Second
@@ -97,8 +88,7 @@ var (
 // release and a return to the earlier build do. In each round GitHub changes its answer about a
 // repository, and every running build is asked for lines of a file there. The first build asks GitHub
 // and stores what follows from the answer. The second must answer by what the first stored, without a
-// question of its own, whichever of the two comes first. The older form's change of a repository clears
-// its files.
+// question of its own, whichever of the two comes first. A change of a repository clears its files.
 func TestBothBuildsShareTheFactsOfARepository(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
@@ -126,9 +116,6 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 		facts.reach(repositoryFactsMigrating)
 		page := lanePage(t)
 		requireLaneMigrate(t, b.database, page, startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil))
-		if *repositoryFactsControl != "" {
-			facts.takeOut(t, *repositoryFactsControl)
-		}
 		facts.reach(repositoryFactsMigrated)
 		current = b.startCurrent(t, env)
 	})
@@ -208,17 +195,6 @@ func (f *repositoryFacts) reach(schema repositoryFactsSchema) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.schema = schema
-}
-
-func (f *repositoryFacts) takeOut(t *testing.T, trigger string) {
-	t.Helper()
-	table, known := repositoryFactsTriggers[trigger]
-	if !known {
-		t.Fatalf("-repository-facts-control names %q, want one of %q", trigger, slices.Sorted(maps.Keys(repositoryFactsTriggers)))
-	}
-	if _, err := f.database.Pool.Exec(testwait.Context(t), `drop trigger `+trigger+` on `+table); err != nil {
-		t.Fatalf("take out the trigger that serves the earlier build: %v", err)
-	}
 }
 
 func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchProcess, act func()) {
