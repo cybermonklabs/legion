@@ -74,7 +74,7 @@ func standsOnTodaysServers(stream string) bool {
 var nativeStoreAccounts = []string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, StoreAccount}
 
 var nativeProgramAccounts = []string{
-	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, FanoutAccount, TopologyAccount, StepDownAccount,
+	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount,
 }
 
 var nativeWhys = map[string]string{
@@ -88,8 +88,8 @@ var nativeWhys = map[string]string{
 	ProgramsAccount: "Every program that follows topics under its own name, with the read service's half of what crosses for a session. " +
 		"It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.",
 	ClientsAccount: "The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and " +
-		"the audit reader. What the read service and the role service send goes through the services that the accounts of the sessions " +
-		"and of the programs offer, which carry no answer of " +
+		"the audit reader. What the read service and the role service send goes through the services that the accounts of the sessions, " +
+		"of the programs and of the move tool offer, which carry no answer of " +
 		"the server. What Dispatch sends for the live view crosses as streams, which can carry one.",
 	CatchupStoreAccount: "The read service's login for its stores alone, since a login that also answered sessions could aim a store's " +
 		"answer at one.",
@@ -97,6 +97,8 @@ var nativeWhys = map[string]string{
 	FanoutAccount:   "Fan-out's storing login alone, the only account from which a session's mail is stored.",
 	TopologyAccount: "The job that makes the stores, the only identity that may create or change one.",
 	StepDownAccount: "The login that moves a store's leader, apart from the programs, so none of them can move one.",
+	MoveToolAccount: "The tool that takes a session from one path to the other. Here it reads fan-out's places and the read service's " +
+		"records, and asks the read service to end a session's list; what it writes stands on the log's servers.",
 }
 
 var nativeAbsent = []string{
@@ -104,7 +106,7 @@ var nativeAbsent = []string{
 	natsgrant.KindDaemon, natsgrant.KindClickHouse, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-	natsgrant.KindCaptureRead, natsgrant.KindSessionMove, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
+	natsgrant.KindCaptureRead, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
 }
 
 func declareNative() (Layout, error) {
@@ -135,6 +137,7 @@ func declareNative() (Layout, error) {
 	n.right(TopologyAccount, natsgrant.Topology().Publish)
 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
+	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
 			n.service(account, ReaderAccount(account), read, readResponse)
@@ -157,6 +160,8 @@ func declareNative() (Layout, error) {
 	for _, asked := range []string{contracts.AgentStreamControlSubject("*"), acprelay.Subject("*", "open"), acprelay.Subject("*", "down.*")} {
 		n.stream(ClientsAccount, SessionAccount, asked)
 	}
+	n.stream(MoveToolAccount, ClientsAccount, natsgrant.CatchupMoveEnds)
+	n.service(MoveToolAccount, ClientsAccount, natsgrant.CatchupSessionMoveInbox+".>", Response{})
 	n.stream(RoleLeasesAccount, RoleAccount, natsgrant.RoleStorageInbox+".>")
 	for _, account := range nativeStoreAccounts {
 		n.streamAs(account, ClientsAccount, natsgrant.AuditSubject, natsgrant.AuditAccountSubject(AccountWord(account)))
@@ -209,6 +214,7 @@ func nativePlacements() []Placement {
 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, StepDownAccount),
+		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 		place(KindStatic, "", GlobalAccount),
 	)
@@ -297,7 +303,7 @@ const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answ
 
 const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
 
-var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject)
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject, natsgrant.CatchupMoveEnds)
 
 func todaysSubjects(stores []nativeStore) []string {
 	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}

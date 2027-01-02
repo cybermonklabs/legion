@@ -60,12 +60,13 @@ func (k *Keeper) NoteLed(ctx context.Context, store *stores.Store, session strin
 const nameRounds = 8
 
 // NameAgain gives the name of a replaced session back to the session at the end of its way, whose names can be from a
-// backup that is older than the handover. It changes nothing where the name stands or where nobody replaced the session,
-// and fails while a list on the way is not compared yet. It fails too while the names are closed for a handover that can
+// backup that is older than the handover. It changes nothing where the name stands or where nobody replaced the session.
+// It fails while a list on the way is not compared yet. It fails too while the names are closed for a handover that can
 // still come, since that gives away the names alone and leaves the unfinished ones behind. Where it came, the next try
-// leads to the session that took over. Names that stayed closed after a handover that never came are opened. Where they
-// have no room for all, they stay closed and the name waits in the unfinished ones of the record, since only the
-// session's own call can tell what ends for those that are left out.
+// leads to the session that took over. Names that stayed closed after a handover that never came are opened, also where
+// the session at the end has no entry, since it takes its names along once it signs in. Where they have no room for all,
+// they stay closed and the name waits in the unfinished ones of the record, since only the session's own call can tell
+// what ends for those that are left out.
 func (k *Keeper) NameAgain(ctx context.Context, store *stores.Store, session string) error {
 	_, held, err := store.ReadListCopy(ctx, session)
 	if err != nil {

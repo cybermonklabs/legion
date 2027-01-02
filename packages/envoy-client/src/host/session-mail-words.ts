@@ -1,4 +1,9 @@
-import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
+import {
+  AGENT_INPUT_IN_FAMILY,
+  parseAgentInputSubject,
+  type SessionMailPageGap,
+  type SessionTopicGap,
+} from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
 import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
@@ -18,6 +23,13 @@ export const HANDLED_ELSEWHERE =
 export const GIVEN_AGAIN = "An operator gives this message again. You may have handled it before.";
 export const COMMAND_NOT_RUN =
   "This command did not run now. It may have run before. Send it again to run it.";
+
+export function daemonLines(verifiedSubject: string): readonly string[] {
+  const parsed = parseAgentInputSubject(verifiedSubject);
+  return parsed.class === AGENT_INPUT_IN_FAMILY
+    ? [`Legion's daemon for ${parsed.input.project} sent this, and Envoy confirms it.`]
+    : [];
+}
 
 const REFUSED_BECAUSE: Readonly<Record<string, string>> = {
   not_a_topic: "it is not written as a topic",

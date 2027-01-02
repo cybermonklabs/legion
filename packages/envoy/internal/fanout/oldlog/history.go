@@ -126,7 +126,7 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			if i := slices.IndexFunc(v.known, func(e Listed) bool { return e.Entry.WriteID == entry.WriteID }); i >= 0 {
 				entry.StoredAt = v.known[i].Entry.StoredAt
 			}
-			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
+			entry.FirstSeq, entry.Seq, entry.OwnSeq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom, mark.ListLogSeq
 			entries = append(entries, entry)
 			follow(entry)
 			continue
@@ -287,7 +287,7 @@ func first(e Listed) uint64 { return cmp.Or(e.Entry.FirstSeq, e.Entry.Seq) }
 
 func inForce(e Listed, from uint64) *route.ListEntry {
 	entry := e.Entry
-	entry.FirstSeq = first(e)
+	entry.FirstSeq, entry.OwnSeq = first(e), e.Entry.Seq
 	entry.Seq = min(from, entry.FirstSeq)
 	return &entry
 }
