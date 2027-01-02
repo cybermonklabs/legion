@@ -689,7 +689,7 @@ test("a sign-in whose token holds approve has no approve route and trades no pla
 
 test("a review and an ask's answer by a sign-in holding approve reach Dispatch with the session's own DPoP headers", async () => {
   const reviewPath = "/api/v2/artifacts/artifact-1/reviews";
-  const answerPath = "/api/v2/asks/ask-1/state";
+  const answerPath = "/api/v2/answers";
   const asked: { method: string; pathname: string; authorization: string | null; proof: string }[] =
     [];
   const dispatch = Bun.serve({
@@ -718,17 +718,13 @@ test("a review and an ask's answer by a sign-in holding approve reach Dispatch w
   const client = await dispatchOf(env, "ses_01a9");
 
   await client.reviewArtifact("artifact-1", 3, { state: "approved" });
-  await client.sendRoute(
-    "PUT",
-    answerPath,
-    JSON.stringify({ state: "answered", selected: ["Yes"], expected_edited_at: null })
-  );
+  await client.answerAsk("ask-1", { selected: ["Yes"], expected_edited_at: null });
 
   expect(broker.trades.map(({ form }) => form.get(FORM_REQUESTED_TOKEN_TYPE))).toEqual([null]);
   expect(broker.trades[0]?.form.get("session")).toBe("ses_01a9");
   expect(asked.map(({ method, pathname }) => [method, pathname])).toEqual([
     ["POST", reviewPath],
-    ["PUT", answerPath],
+    ["POST", answerPath],
   ]);
   for (const { authorization, method, pathname, proof } of asked) {
     expect(authorization).toBe(`DPoP ${broker.trades[0]?.token}`);

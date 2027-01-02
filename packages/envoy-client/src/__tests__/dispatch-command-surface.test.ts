@@ -413,23 +413,34 @@ function answerFor(
       201
     );
   }
+  if (segments[2] === "answers") {
+    return response(
+      {
+        id: "1",
+        type: "answer",
+        kind: "person",
+        outcome: "answered",
+        actor: { kind: "user", id: "alice@example.com" },
+        by_person: true,
+        carried: false,
+        created_at: AT,
+        selected: ["Ship"],
+        text: null,
+        ask_id: UUID,
+        artifacts: [],
+      },
+      201
+    );
+  }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadAnswer(askReadBody()) : askBody());
     if (rest === "state") {
       const { state } = JSON.parse(String(body)) as { state: string };
-      return response(
-        state === "answered"
-          ? {
-              ...askBody(),
-              state,
-              answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
-            }
-          : {
-              ...askBody(),
-              state: "resolved",
-              resolution: { kind: state, reason: "A newer question supersedes this one.", actor },
-            }
-      );
+      return response({
+        ...askBody(),
+        state: "resolved",
+        resolution: { kind: state, reason: "A newer question supersedes this one.", actor },
+      });
     }
     if (rest.startsWith("followers")) {
       return method === "PUT"

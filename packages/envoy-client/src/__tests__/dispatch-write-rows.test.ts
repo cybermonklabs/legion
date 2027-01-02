@@ -181,7 +181,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "answerAsk",
-    route: "PUT /api/v2/asks/{id}/state",
+    route: "POST /api/v2/answers",
     call: (client) =>
       client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   },

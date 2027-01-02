@@ -70,7 +70,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/issues/{key}/asks": "POST /api/v2/asks",
   "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
   "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
-  "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
+  "POST /api/v1/asks/{id}/answer": "POST /api/v2/answers",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
   "POST /api/v1/issues/{key}/messages": "POST /api/v2/issues/{key}/messages",

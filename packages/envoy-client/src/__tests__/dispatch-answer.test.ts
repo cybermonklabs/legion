@@ -25,6 +25,7 @@ interface Recorded {
 const requests: Recorded[] = [];
 
 let ask: Record<string, unknown> = {};
+let stands = false;
 let refusal: { readonly status: number; readonly code: string; readonly error: string } | null =
   null;
 
@@ -58,7 +59,7 @@ const server = Bun.serve({
     if (pathname === `/api/v2/asks/${ASK_ID}` && request.method === "GET") {
       return Response.json(askReadAnswer({ ask }));
     }
-    if (pathname === `/api/v2/asks/${ASK_ID}/state` && request.method === "PUT") {
+    if (pathname === "/api/v2/answers" && request.method === "POST") {
       if (refusal !== null) {
         return Response.json(
           { code: refusal.code, error: refusal.error },
@@ -66,17 +67,24 @@ const server = Bun.serve({
         );
       }
       const sent = body as { selected: string[]; text: string | null };
-      return Response.json({
-        ...ask,
-        state: "answered",
-        answer: {
-          user: PERSON,
+      return Response.json(
+        {
+          id: "48211",
+          type: "answer",
+          kind: "person",
+          outcome: "answered",
+          actor: { kind: "user", id: PERSON, act: { session: "ses-1" } },
+          by_person: true,
+          carried: false,
+          created_at: "2026-12-03T04:00:00Z",
           selected: sent.selected,
           text: sent.text,
-          at: "2026-12-03T04:00:00Z",
-          act: { session: "ses-1" },
+          ask_id: ASK_ID,
+          ask: { id: ASK_ID, kind: "question", state: "answered", current: true },
+          artifacts: [],
         },
-      });
+        { status: stands ? 200 : 201 }
+      );
     }
     if (pathname === "/api/v1/artifacts/artifact-notes" && request.method === "GET") {
       return Response.json({
@@ -99,6 +107,7 @@ beforeEach(() => {
   requests.length = 0;
   ask = question();
   refusal = null;
+  stands = false;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -161,13 +170,14 @@ describe("dispatch answer", () => {
     expect(code).toBe(0);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v2/asks/${ASK_ID}`,
-      `PUT /api/v2/asks/${ASK_ID}/state`,
+      "POST /api/v2/answers",
     ]);
     expect(written()).toEqual([
       {
-        path: `/api/v2/asks/${ASK_ID}/state`,
+        path: "/api/v2/answers",
         body: {
-          state: "answered",
+          ask: ASK_ID,
+          outcome: "answered",
           selected: ["Hold"],
           text: "Hold until the Monday freeze lifts.",
           expected_edited_at: EDITED,
@@ -198,12 +208,25 @@ describe("dispatch answer", () => {
     expect(code).toBe(0);
     expect(written().map(({ body }) => body)).toEqual([
       {
-        state: "answered",
+        ask: ASK_ID,
+        outcome: "answered",
         selected: [],
         text: "Ask the release manager.",
         expected_edited_at: null,
         actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
       },
+    ]);
+  });
+
+  test("an answer that stands already is told as such, and not as a new one", async () => {
+    stands = true;
+    const { code, stdout } = await run(ANSWER);
+
+    expect(code).toBe(0);
+    expect(stdout.split("\n")).toEqual([
+      `Ask ${ASK_ID} on DSP-1 already holds this answer of user ${PERSON}, acting through session ses-1, so nothing was recorded.`,
+      "Selected: Ship",
+      "",
     ]);
   });
 
@@ -244,7 +267,7 @@ describe("dispatch answer", () => {
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       `GET /api/v2/asks/${ASK_ID}`,
       "GET /api/v1/artifacts/artifact-notes",
-      `PUT /api/v2/asks/${ASK_ID}/state`,
+      "POST /api/v2/answers",
     ]);
   });
 
@@ -254,7 +277,7 @@ describe("dispatch answer", () => {
       "OAUTH_SCOPE_REQUIRED",
       "this request's credential does not hold the person scope, which this route requires",
     ],
-    [400, "INVALID_ANSWER", "selected answers must be ask option labels"],
+    [400, "INVALID_INPUT", "selected must name options of the ask"],
     [404, "ASK_NOT_FOUND", `no ask has the id ${ASK_ID}`],
     [409, "ASK_ANSWERED", "ask is already answered"],
     [409, "ASK_RESOLVED", "ask is already resolved"],

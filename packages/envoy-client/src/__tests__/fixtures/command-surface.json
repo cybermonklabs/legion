@@ -110,8 +110,8 @@
           "body": null
         },
         {
-          "method": "PUT",
-          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
+          "method": "POST",
+          "path": "/api/v2/answers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -129,11 +129,12 @@
                 "session_title": "Record the command surface"
               }
             },
+            "ask": "<id>",
             "expected_edited_at": null,
+            "outcome": "answered",
             "selected": [
               "Ship"
             ],
-            "state": "answered",
             "text": null
           }
         }

@@ -133,7 +133,6 @@ import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-internal";
 import {
   type AcceptedCommentDelivery,
   type AgentStateRow,
-  type AnswerAskStateInput,
   type ApprovalRequestV2,
   type ArchitectureSource,
   type ArtifactUploadV2,
@@ -151,6 +150,7 @@ import {
   type DispatchLimitSet,
   type EditArtifactResponseV2,
   type FinishedIssue,
+  type GivenAnswer,
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
@@ -160,6 +160,7 @@ import {
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
+  type NewAnswer,
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfAgentStateRow,
@@ -951,6 +952,8 @@ export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
 
 const ASKS_PATH = ["api", "v2", "asks"];
+
+const ANSWERS_PATH = ["api", "v2", "answers"];
 
 function everyRowFrom<Row>(
   first: ListPage<Row>,
@@ -1862,6 +1865,8 @@ export interface DispatchClientOptions {
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
+export type DecisionWrite = WithWriteRecipients<GivenAnswer> & { readonly recorded: boolean };
+
 export type AskOwner =
   | { readonly kind: "issue"; readonly issue: string }
   | { readonly kind: "document"; readonly id: string };
@@ -2567,9 +2572,29 @@ export class DispatchClient {
     return this.#write("PUT", ["api", "v2", "asks", id, "state"], WRITE_ROWS.resolveAsk, input);
   }
 
-  async answerAsk(id: string, input: Omit<AnswerAskStateInput, "state">): Promise<AskWriteV2> {
-    const state: AnswerAskStateInput = { state: "answered", ...input };
-    return this.#write("PUT", ["api", "v2", "asks", id, "state"], WRITE_ROWS.answerAsk, state);
+  async answerAsk(
+    id: string,
+    input: Pick<NewAnswer, "selected" | "text" | "actor"> & {
+      readonly expected_edited_at: string | null;
+    }
+  ): Promise<DecisionWrite> {
+    const answer = { ask: id, outcome: "answered", ...input } satisfies NewAnswer;
+    return this.#decide(WRITE_ROWS.answerAsk, answer);
+  }
+
+  async #decide(
+    row: WriteRow,
+    decision: NewAnswer,
+    options: WriteOptions = {}
+  ): Promise<DecisionWrite> {
+    const answer = await this.#writeAnswer<WithWriteRecipients<GivenAnswer>>(
+      "POST",
+      ANSWERS_PATH,
+      row,
+      decision,
+      options
+    );
+    return { ...answer.payload, recorded: answer.status === 201 };
   }
 
   async requestApproval(

@@ -2394,7 +2394,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   ask: "ask",
   editAsk: "edit-ask",
   resolveAsk: ["answer", "resolve-ask"],
-  answerAsk: ["answer", "resolve-ask"],
+  answerAsk: "answer",
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
