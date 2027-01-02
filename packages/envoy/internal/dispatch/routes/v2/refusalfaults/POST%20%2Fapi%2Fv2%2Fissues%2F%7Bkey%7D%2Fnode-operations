@@ -10,5 +10,4 @@ NODE_OPERATION_INPUT op other than move on an ask or a comment, or a move of a r
 NOT_FOUND ask or comment missing
 NOT_FOUND requirement or check missing
 UNDER_INPUT after names no node under under
-UNDER_INPUT comment moved under a message
 UNDER_INPUT under names no node

@@ -20,7 +20,7 @@ import (
 
 func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"issue", "ask", "message", "comment", "document"} {
+	for _, kind := range []string{"issue", "ask", "comment", "document"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			const project = "LEFT"
@@ -35,9 +35,6 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 			case "ask":
 				id = apitest.CreateSearchAsk(t, w.handler, w.issue, "Which signal do we use?", "Blue", "Red")
 				windowKind, owner, hide = "ask_part", "ask/"+id, `delete from asks where id = '`+id+`'`
-			case "message":
-				id = w.Message(t, "A message about a signal.")
-				windowKind, owner, hide = "message_block", "message/"+id, `update messages set deleted_at = now() where id = '`+id+`'`
 			case "comment":
 				id, windowKind, owner = w.comment, "comment_block", "comment/"+w.comment
 				hide = `update comments set deleted_at = now() where id = '` + id + `'`
@@ -62,7 +59,6 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 			storetest.StopMeaningVectorSync(t, w.database)
 			apitest.SeedExec(t, w.database, "disable hiding triggers to leave an old repair's copy", `alter table issues disable trigger meaning_vectors_issue_hidden_delete;
 				alter table asks disable trigger meaning_vectors_ask_hidden_delete;
-				alter table messages disable trigger meaning_vectors_message_hidden;
 				alter table comments disable trigger meaning_vectors_comment_hidden;
 				alter table artifact_deletions disable trigger meaning_vectors_document_marked`)
 			apitest.SeedExec(t, w.database, "hide the source owner while leaving its copy", hide)
@@ -82,7 +78,7 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 					t.Errorf("%s: deleted %s counted or answered: hits %v, total %d, reachable %d", form.name, kind, answer.hits, answer.total, answer.reachable)
 				}
 			}
-			if kind == "issue" || kind == "ask" || kind == "message" {
+			if kind == "issue" || kind == "ask" {
 				cut := w.Cut(t)
 				w.Fill(t, cut)
 				answer := w.searchAt(t, query, cut)

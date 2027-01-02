@@ -1,4 +1,4 @@
-import type { Message, MessageDeliveryMode } from "@legion/contracts";
+import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -25,11 +25,11 @@ import { Link } from "react-router-dom";
 import {
   AGENT_RUNNING_UNKNOWN,
   ApiError,
-  agentMessageRequest,
   apiErrorMessage,
+  directPostRequest,
   interruptRequest,
 } from "../../api/client";
-import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
+import { agentCommentsQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import { ContextRing } from "../../components/ContextRing";
 import { pressOfWrite } from "../../components/focus-place";
@@ -37,6 +37,7 @@ import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
+import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
 import {
@@ -67,7 +68,6 @@ import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentNam
 import { type AgentState, useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
@@ -343,12 +343,12 @@ export function AgentConversationPage({
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
 
-  const stored = useQuery(agentMessagesQuery(sessionId));
+  const stored = useQuery(agentCommentsQuery(sessionId));
   const viewer = useQuery(whoAmIQuery()).data;
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<CommentWithTrees, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
@@ -356,10 +356,10 @@ export function AgentConversationPage({
         : `Switch ${label}'s thinking level to ${request.value}`,
     onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
-      void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
+      void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) => directPostRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{
     turnId: string;
@@ -405,7 +405,7 @@ export function AgentConversationPage({
       switch (answer?.outcome) {
         case "stopped":
           holdUntilTurnEnds(press);
-          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(sessionId).queryKey });
           result = "The turn stopped.";
           break;
         case "nothing_to_stop":
@@ -432,7 +432,7 @@ export function AgentConversationPage({
     setStopPress((press) => (press === null ? null : { ...press, result }));
   };
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
-  const [, holdThroughRead] = useReadBound(agentMessagesQuery(sessionId).queryKey);
+  const [, holdThroughRead] = useReadBound(agentCommentsQuery(sessionId).queryKey);
   const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
   useSessionSendLandings(sessionId, (send, _answer, readBack) => {
     const turn = sentAgainTurn(send.mutationKey);
