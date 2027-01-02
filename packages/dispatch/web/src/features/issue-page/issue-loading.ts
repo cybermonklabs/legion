@@ -10,7 +10,7 @@ export function useFrameShown(): boolean {
   return useSyncExternalStore(frameShown.subscribe, frameShown.get);
 }
 
-export function useLoadingHold(): boolean {
+export function useLoadingHold(said = true): boolean {
   const [since] = useState(() => heldSince ?? performance.now());
   const [over, setOver] = useState(() => performance.now() - since >= LOADING_HOLD_MS);
   useLayoutEffect(() => {
@@ -22,9 +22,9 @@ export function useLoadingHold(): boolean {
     };
   }, [since]);
   useLayoutEffect(() => {
-    if (!over) return;
+    if (!over || !said) return;
     frameShown.set(true);
     return () => frameShown.set(false);
-  }, [over]);
+  }, [over, said]);
   return over;
 }

@@ -26,6 +26,7 @@ import {
   treeNode,
   withShortWait,
 } from "./tree-fixtures";
+import type { TreeLoading } from "./tree-waits";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -100,7 +101,12 @@ afterEach(async () => {
   onlineManager.setOnline(true);
 });
 
-function openTab(given: Reads, client: QueryClient, target: string | null = null): Tab {
+function openTab(
+  given: Reads,
+  client: QueryClient,
+  target: string | null = null,
+  Loading?: TreeLoading
+): Tab {
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", async () => {
@@ -140,7 +146,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   const tab = (at: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={false} issueKey={KEY} target={at} />
+        <ConversationTreeTab Loading={Loading} isClosed={false} issueKey={KEY} target={at} />
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -182,6 +188,25 @@ test("a tree that holds a question is first drawn when the questions' read answe
     expect(tab.firstQ2(), "the first paint drew the question without its options").toContain(
       Q2_OPTION
     );
+  });
+});
+
+test("a tree that waits for its questions' read draws what the page gives it to wait with, until the tree is drawn", async () => {
+  await withoutTheWait(async () => {
+    const given = reads();
+    const asks = Promise.withResolvers<void>();
+    given.asksHeld = asks.promise;
+    const tab = openTab(given, treeClient(), null, ({ part }) => (
+      <p data-testid="tree-waits">{part}</p>
+    ));
+    const waits = () => tab.box.querySelector('[data-testid="tree-waits"]')?.textContent === "tab";
+    expect(waits(), "the tree's place stood empty before its read went out").toBe(true);
+    await waitFor(() => expect(given.tree).toBe(1), SEEN);
+    await rest(100);
+    expect(waits(), "the tree's place stood empty while it waited").toBe(true);
+    await act(async () => asks.resolve());
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    expect(waits(), "the frame stayed beside the drawn tree").toBe(false);
   });
 });
 

@@ -41,6 +41,7 @@ import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
+import { TreeWaits } from "../conversation-tree/tree-waits";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
@@ -812,8 +813,9 @@ function IssueDetail({
             conversationTree === undefined ? (
               <p className={textMutedOnCanvas}>Loading conversation…</p>
             ) : conversationTree ? (
-              <React.Suspense fallback={null}>
+              <React.Suspense fallback={<TreeWaits Loading={Loading} />}>
                 <ConversationTreeTab
+                  Loading={Loading}
                   contentsInSheet={contentsInSheet}
                   isClosed={isClosed}
                   issueKey={issueKey}

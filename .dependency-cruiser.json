@@ -89,6 +89,7 @@
           "^packages/dispatch/web/src/features/conversation-tree/tree-here\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-reply\\.tsx$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-text-writes\\.ts$",
+          "^packages/dispatch/web/src/features/conversation-tree/tree-waits\\.tsx$",
           "^packages/dispatch/web/src/features/conversation-tree/tree-words\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/useConversationTree\\.ts$",
           "^packages/dispatch/web/src/features/conversation-tree/views/TreeView\\.tsx$",
