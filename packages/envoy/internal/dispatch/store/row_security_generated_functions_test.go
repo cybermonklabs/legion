@@ -318,7 +318,7 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		held("20270102002800_comment_act_tables"),
-		held(nodeCarryKeysMigration),
+		RowSecurityCommentWrittenSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -326,6 +326,14 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		texts = append(texts, migration.Up)
+	}
+	texts = append(texts, heldMigration(t, "migrations/"+nodeCarryKeysMigration+".up.sql"))
 	var statements []string
 	for _, text := range texts {
 		statements = append(statements, statedFunctions(t, text)...)

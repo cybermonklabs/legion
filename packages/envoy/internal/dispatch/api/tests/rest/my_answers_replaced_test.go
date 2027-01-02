@@ -99,7 +99,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		&row.Ref, &row.Question, &row.AskKind, &state, &askAnswer, &nodeAnswer, &editedAt,
 		&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
 	}, func() error {
-		listed := displaymodel.MyAnswerRow{MyAnswerItem: row.MyAnswerItem}
+		listed := displaymodel.MyAnswerRow{MyAnswerAsk: row.MyAnswerAsk}
 		listed.EditedAt, listed.WaitingOnPerson, listed.Root = apiform.TimestampPtr(editedAt), core.DerefForTest(person), core.DerefForTest(root)
 		listed.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		if issueKey != nil {
@@ -182,14 +182,32 @@ func requireReplacedMyAnswers(t *testing.T, handler http.Handler, served *api.Se
 		if filters != "" {
 			continue
 		}
-		items := make([]displaymodel.MyAnswerV2, len(replaced.Rows))
+		items := make([]map[string]json.RawMessage, len(replaced.Rows))
 		for index, row := range replaced.Rows {
-			items[index] = displaymodel.MyAnswerV2{MyAnswerRowV2: displaymodel.MyAnswerRowV2(row), Labels: []string{}}
+			encoded, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var item map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &item); err != nil {
+				t.Fatal(err)
+			}
+			if row.WaitingOnPerson == "" {
+				item["waiting_on_person"] = json.RawMessage("null")
+			}
+			if row.Kind == "answer" {
+				item["agreement"], item["answer_event_id"] = json.RawMessage("null"), item["event_id"]
+				if row.ThroughToken == nil {
+					item["through_token"] = json.RawMessage("null")
+				}
+			}
+			item["labels"] = json.RawMessage("[]")
+			items[index] = item
 		}
 		want = httptest.NewRecorder()
 		core.WriteJSON(want, http.StatusOK, routing.NewPage(items, total, routing.PageQuery{Limit: page[0], Offset: page[1]}))
 		got = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
-		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+		if got.Code != http.StatusOK || !apitest.SameJSON(t, got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v2/me/answers%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)
 		}
 	}

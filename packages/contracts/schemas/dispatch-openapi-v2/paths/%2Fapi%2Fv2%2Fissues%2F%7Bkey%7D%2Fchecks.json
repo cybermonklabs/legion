@@ -31,6 +31,13 @@
         }
       },
       {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
         "name": "at",
         "in": "query",
         "schema": {
@@ -159,7 +166,7 @@
     },
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
-      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "AS_OF_NOT_SERVED": 400,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -171,8 +178,11 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "FILE_MISSING": 500,
+      "FILE_STORE_UNCONFIGURED": 503,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
       "INVALID_LIMIT": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_OFFSET": 400,
