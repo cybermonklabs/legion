@@ -67,7 +67,8 @@ import (
 // none, so that a value the record holds stays whatever the write sends; Now names each body
 // member that takes the moment the bar reads the request where the write sends the member it maps
 // to, and the bar asks where the person's words give the first another value ("ended_at":
-// "result"); and Together names each set of body members of which the write takes all or none.
+// "result"); Together names each set of body members of which the write takes all or none; and
+// Pull says which body member takes the head of the pull request the write names (PullHead).
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -106,6 +107,95 @@ type Declared struct {
 	Once          bool
 	Now           map[string]string
 	Together      [][]string
+	Pull          PullHead
+}
+
+// PullHead is how a write takes the commit at the head of a pull request its body names, as
+// Dispatch knows it. Commit is the body member that takes the commit, Repo and Number the body
+// members that name the pull request, and Read the read, by its method and pattern, that lists the
+// pull requests of the record the write's path names, each item with its repo, number and
+// head_sha. When gives the body values under which the write must send a commit: there the bar
+// fills the head where the person's words give no commit, and asks for one where Dispatch knows
+// no head. The row names the pull request by its repository and number, with the short commit,
+// and says whether that commit is the head; it changes, and waits again, once the head moves.
+type PullHead struct {
+	Commit string
+	Repo   string
+	Number string
+	Read   string
+	When   map[string]any
+}
+
+// Takes says whether the write declares one.
+func (h PullHead) Takes() bool { return h.Commit != "" }
+
+// Names says whether body names a pull request.
+func (h PullHead) Names(body map[string]any) bool {
+	return body[h.Repo] != nil && body[h.Number] != nil
+}
+
+// Needs says whether body, which names a pull request, must send a commit of it.
+func (h PullHead) Needs(body map[string]any) bool {
+	for member, value := range h.When {
+		if !sameJSON(body[member], value) {
+			return false
+		}
+	}
+	return h.Names(body)
+}
+
+// Named is the pull request body names, as its repository and number ("acme/widgets#70").
+func (h PullHead) Named(body map[string]any) string {
+	return fmt.Sprintf("%v#%v", body[h.Repo], body[h.Number])
+}
+
+// Of is the head of the pull request body names among items, the items of Read's answer, and
+// whether one of them is that pull request.
+func (h PullHead) Of(items []map[string]any, body map[string]any) (string, bool) {
+	for _, item := range items {
+		if strings.EqualFold(fmt.Sprint(item["repo"]), fmt.Sprint(body[h.Repo])) && fmt.Sprint(item["number"]) == fmt.Sprint(body[h.Number]) {
+			head, _ := item["head_sha"].(string)
+			return head, true
+		}
+	}
+	return "", false
+}
+
+// Fold gives values, the values of a write whose body names a pull request and sends a commit of
+// it, with the commit's words naming the pull request and the short commit, and whether it is
+// head, which Dispatch holds as the pull request's head where it is not empty, and without the
+// values that name the pull request apart.
+func (h PullHead) Fold(values []Value, body map[string]any, head string) []Value {
+	sent, _ := body[h.Commit].(string)
+	if sent == "" || !h.Names(body) {
+		return values
+	}
+	named := h.Named(body)
+	words := fmt.Sprintf("%s at %s, not at its head %s", named, shortCommit(sent), shortCommit(head))
+	switch {
+	case head == "":
+		words = fmt.Sprintf("%s at %s; Dispatch knows no head of it", named, shortCommit(sent))
+	case strings.EqualFold(sent, head):
+		words = fmt.Sprintf("%s at its head %s", named, shortCommit(sent))
+	}
+	folded := make([]Value, 0, len(values))
+	for _, value := range values {
+		switch {
+		case value.In == "body" && (value.Name == h.Repo || value.Name == h.Number):
+			continue
+		case value.In == "body" && value.Name == h.Commit:
+			value.Shown = words
+		}
+		folded = append(folded, value)
+	}
+	return folded
+}
+
+func shortCommit(commit string) string {
+	if len(commit) > 7 {
+		return commit[:7]
+	}
+	return commit
 }
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
@@ -292,9 +382,9 @@ type Parameter struct {
 // replays that answer rather than writing again; a route that chooses per request whether it keys
 // counts as unkeyed. Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading,
 // Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves, Unfilled, New,
-// Once, Now and Together are as the route declares them, Records naming each read, Copied its read
-// and Same a write by the name of its operation in the catalogue, and Of a served pattern; Needs
-// holds the arm's.
+// Once, Now, Together and Pull are as the route declares them, Records naming each read, Copied and
+// Pull their read and Same a write by the name of its operation in the catalogue, and Of a served
+// pattern; Needs holds the arm's, and Arm names the body member whose value picks the arm.
 type Operation struct {
 	Name          string
 	Method        string
@@ -342,6 +432,8 @@ type Operation struct {
 	Once          bool
 	Now           map[string]string
 	Together      [][]string
+	Pull          PullHead
+	Arm           string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -401,6 +493,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s picks body values that are no JSON: %w", operation.Name, err)
 		}
 		held[at].Picks = fixed
+		if held[at].Pull.When, err = jsonValues(operation.Pull.When); err != nil {
+			return Catalogue{}, fmt.Errorf("%s takes the head of a pull request under values that are no JSON: %w", operation.Name, err)
+		}
 		switch {
 		case operation.Method == "" || operation.Pattern == "":
 			return Catalogue{}, fmt.Errorf("the catalogue holds an operation with no method or pattern: %q", operation.Name)
@@ -460,6 +555,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		case operation.Once && (operation.Kept != "" || operation.Since.Kept()):
 			return Catalogue{}, fmt.Errorf("%s keeps each value its record holds, and its row reads the record by a kept change or a Since read, "+
 				"which the bar does not compare with what the write sends", operation.Name)
+		case operation.Pull.Takes() && (!operation.Writes() || operation.Since.Kept() || operation.Pull.Repo == "" || operation.Pull.Number == ""):
+			return Catalogue{}, fmt.Errorf("%s takes the head of a pull request, and it is no write, reads its record by a Since read, "+
+				"or names no members that name the pull request: %+v", operation.Name, operation.Pull)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
@@ -487,6 +585,15 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 					return Catalogue{}, fmt.Errorf("%s sends %s the query %s=%v, and that read takes no such key or the write names no such path value",
 						operation.Name, read, key, sent[key])
 				}
+			}
+		}
+		if read := operation.Pull.Read; operation.Pull.Takes() {
+			at, named := index[read]
+			if !named || held[at].Method != http.MethodGet || slices.ContainsFunc(placeholders(held[at].Pattern), func(name string) bool {
+				return !slices.Contains(placeholders(operation.Pattern), name)
+			}) {
+				return Catalogue{}, fmt.Errorf("%s takes the head of a pull request from %q, and the catalogue holds no such read of a list its path names",
+					operation.Name, read)
 			}
 		}
 		if read := operation.Copied.Read; read != "" {

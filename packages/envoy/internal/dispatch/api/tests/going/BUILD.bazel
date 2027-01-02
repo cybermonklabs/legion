@@ -165,6 +165,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/websearch",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",

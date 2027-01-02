@@ -439,3 +439,33 @@ func TestAPickedValueMatchesOnlyAValueOfItsOwnType(t *testing.T) {
 		}
 	}
 }
+
+func TestAPullHeadNamesThePullRequestAndSaysWhetherTheCommitIsItsHead(t *testing.T) {
+	t.Parallel()
+	head := PullHead{Commit: "end_commit", Repo: "repo", Number: "pull_request", When: map[string]any{"result": "passed"}}
+	items := []map[string]any{
+		{"repo": "acme/widgets", "number": json.Number("70"), "head_sha": "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d"},
+		{"repo": "acme/gears", "number": json.Number("70"), "head_sha": "2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f"},
+	}
+	body := map[string]any{"repo": "Acme/Gears", "pull_request": json.Number("70"), "result": "passed"}
+	if held, found := head.Of(items, body); !found || held != "2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f" {
+		t.Errorf("the head of %s is %q (found %t), want that of acme/gears#70", head.Named(body), held, found)
+	}
+	if !head.Needs(body) || head.Needs(map[string]any{"repo": "acme/gears", "pull_request": 70, "result": "failed"}) || head.Needs(map[string]any{"result": "passed"}) {
+		t.Error("a write needs a commit where it is not a passed acceptance of a pull request, or needs none where it is one")
+	}
+	values := []Value{{In: "body", Name: "repo"}, {In: "body", Name: "pull_request"}, {In: "body", Name: "end_commit"}, {In: "body", Name: "result"}}
+	for sent, words := range map[string]string{
+		"2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f": "Acme/Gears#70 at its head 2c3d4e5",
+		"9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a": "Acme/Gears#70 at 9f2e1c0, not at its head 2c3d4e5",
+	} {
+		body["end_commit"] = sent
+		folded := head.Fold(values, body, "2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f")
+		if len(folded) != 2 || folded[0].Name != "end_commit" || folded[0].Shown != words {
+			t.Errorf("the commit %s folds into %+v, want its words %q and no repository or number apart", sent, folded, words)
+		}
+	}
+	if folded := head.Fold(values, body, ""); folded[0].Shown != "Acme/Gears#70 at 9f2e1c0; Dispatch knows no head of it" {
+		t.Errorf("a commit of a pull request with no head folds into %+v", folded)
+	}
+}

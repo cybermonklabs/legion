@@ -187,10 +187,43 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 			}
 		}
 	}
+	if err == nil && operation.Pull.Takes() && operation.Pull.Names(call.Body) {
+		err = showPullHead(ctx, lookups, operation, call, values, &shown)
+	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+func showPullHead(ctx context.Context, lookups Lookups, operation goingapi.Operation, call goingapi.Call, values map[string]string, shown *Observation) error {
+	head := operation.Pull
+	list, listed := lookups.Catalogue.Named(head.Read)
+	path, err := goingapi.Path(list.Pattern, values)
+	if !listed || err != nil {
+		return fmt.Errorf("%s takes the head of a pull request from %s, which the catalogue cannot read", operation.Name, head.Read)
+	}
+	records, _, whole, err := listedRecords(ctx, lookups, list, path, nil, "")
+	if err != nil {
+		return err
+	}
+	held, found := head.Of(records, call.Body)
+	if !found && !whole {
+		return refusal("it cannot read every pull request of the record, so not the head of %s", head.Named(call.Body))
+	}
+	var sha any
+	if held != "" {
+		sha = held
+	}
+	if shown.Before, err = json.Marshal(map[string]any{"head_sha": sha}); err != nil {
+		return err
+	}
+	if call.Body[head.Commit] == nil && head.Needs(call.Body) {
+		return refusal("Dispatch knows no head of %s, and the write sends no commit of it", head.Named(call.Body))
+	}
+	shown.Values = head.Fold(shown.Values, call.Body, held)
+	shown.Says = goingapi.Said(operation, shown.Values)
+	return nil
 }
 
 func heldOnce(operation goingapi.Operation, call goingapi.Call, shown Observation, unread bool) error {

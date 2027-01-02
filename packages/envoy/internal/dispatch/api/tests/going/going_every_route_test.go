@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,13 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const (
@@ -26,6 +30,8 @@ const (
 	goingAcceptanceEnded = "2026-12-30T09:00:00Z"
 	goingAcceptanceRun   = "5b0e3c1d-2f4a-4b6c-8d9e-0a1b2c3d4e5f"
 	goingAcceptedCommit  = "9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a9f2e1c0a"
+	goingPullRepo        = "acme/widgets"
+	goingPullNumber      = 70
 )
 
 // TestTheGoingCatalogueOffersTheWritesAPersonsOwnSignInMayCall: the gate of a step's write and of
@@ -246,4 +252,222 @@ func TestCommandBarClearsAProjectsControllerOnlyAfterThePersonApproves(t *testin
 			}
 		})
 	}
+}
+
+// TestReviewAnAcceptanceFromTheBarLeavesThePullRequestAccepted: the merge gate counts only the
+// person's newest acceptance of a pull request, and only with a result of passed and a commit. An
+// acceptance of a pull request Dispatch knows no head of, asked in the bar, writes no passed
+// acceptance without a commit over the one that counts.
+func TestReviewAnAcceptanceFromTheBarLeavesThePullRequestAccepted(t *testing.T) {
+	t.Parallel()
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	accepted := func(when string) bool {
+		t.Helper()
+		step, found, err := workflowstore.AcceptanceForPR(t.Context(), w.Db.Pool, issue, "acme/widgets", 70, "feature/x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit, passed := workflowstore.AcceptedCommit(step)
+		t.Logf("%s: found %t, record %s, result %q, commit %q, accepted %t", when, found, step.ID, step.Result, commit, passed)
+		return found && passed
+	}
+	body := map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed",
+		"ended_at": goingAcceptanceEnded, "repo": "acme/widgets", "pull_request": 70, "end_commit": goingAcceptedCommit}
+	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+goingAcceptanceRun, body, ""), http.StatusOK)
+	if !accepted("before the bar") {
+		t.Fatal("control: the acceptance that names its commit does not count")
+	}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   []string{"instructs", "touch:result", "touch:repo", "touch:pull_request"},
+		Picks: map[string]string{"group": "issues", "route": goingStepWrite, "path:key": issue, "value:result": "passed", "value:pull_request": "70"},
+	}, `{"repo":"acme/widgets"}`)
+	path := w.Ask(t, going.GoingRunInputForTest{Words: "record that I accept pull request 70 of acme/widgets on " + issue + ": passed", Line: "do"})
+	run := w.Settled(t, path)
+	t.Logf("the run is %s and says %q", run.State, w.Replies(t, path))
+	if run.State == "waiting" {
+		for _, row := range run.Plan.Rows {
+			t.Logf("row: %q %s also %q", row.Says, row.Arguments, row.Also)
+		}
+		w.Approve(t, path)
+		w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+	}
+	if !accepted("after the bar") {
+		t.Fatal("after the person accepted the pull request again in the bar, the merge gate no longer counts it as accepted")
+	}
+}
+
+func goingCreditedPull(t *testing.T, w testserver.CommandWitness, issue, repo string, head string) {
+	t.Helper()
+	apitest.WritePullRequestHeads(t, w.Db, apitest.PullRequestHead{Repo: repo, Number: goingPullNumber, State: "open", Issue: issue})
+	apitest.SeedExec(t, w.Db, "give "+repo+" its head", `update pull_request_heads set head_sha = $1 where repo = $2 and number = $3`, head, repo, goingPullNumber)
+}
+
+func goingPullAcceptanceAsk(t *testing.T, w testserver.CommandWitness, issue, repo, result, commit string) string {
+	t.Helper()
+	yes := []string{"instructs", "touch:result", "touch:repo", "touch:pull_request"}
+	written := map[string]any{"repo": repo}
+	if commit != "" {
+		yes, written["end_commit"] = append(yes, "touch:end_commit"), commit
+	}
+	writer, err := json.Marshal(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
+		Yes:   yes,
+		Picks: map[string]string{"group": "issues", "route": goingStepWrite, "path:key": issue, "value:result": result, "value:pull_request": fmt.Sprint(goingPullNumber)},
+	}, string(writer))
+	return w.Ask(t, going.GoingRunInputForTest{Words: fmt.Sprintf("record that I accept pull request %d of %s on %s: %s", goingPullNumber, repo, issue, result), Line: "do"})
+}
+
+func goingPullAccepted(t *testing.T, w testserver.CommandWitness, issue, repo string) (string, bool) {
+	t.Helper()
+	step, found, err := workflowstore.AcceptanceForPR(t.Context(), w.Db.Pool, issue, repo, goingPullNumber, "feature/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, passed := workflowstore.AcceptedCommit(step)
+	return commit, found && passed
+}
+
+// TestCommandBarAcceptsAPullRequestAtTheHeadDispatchKnows: the person accepts a pull request of
+// the issue and names no commit, so the bar fills the head Dispatch knows. The row names the pull
+// request with the short commit and none of the values the route fixes, and once approved the
+// merge gate counts the acceptance at that head.
+func TestCommandBarAcceptsAPullRequestAtTheHeadDispatchKnows(t *testing.T) {
+	t.Parallel()
+	const head = "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d"
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	goingCreditedPull(t, w, issue, goingPullRepo, head)
+	path := goingPullAcceptanceAsk(t, w, issue, goingPullRepo, "passed", "")
+	run := w.Reaches(t, path, "waiting")
+	if len(run.Plan.Rows) != 1 {
+		t.Fatalf("plan = %+v and reply %q; want the acceptance's one row", run.Plan, w.Replies(t, path))
+	}
+	row := run.Plan.Rows[0]
+	call, err := goingapi.ParseCall(row.Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.Body["end_commit"] != head {
+		t.Fatalf("the row sends %v, want the head %s that Dispatch knows", call.Body, head)
+	}
+	if !strings.Contains(row.Says, "acme/widgets#70 at its head 1a2b3c4") || strings.Contains(row.Says, head) || strings.Contains(row.Says, "assignee-acceptance") ||
+		strings.Contains(row.Says, "role") {
+		t.Fatalf("the row says %q; want the pull request with its short head, and none of the values the route fixes", row.Says)
+	}
+	w.Approve(t, path)
+	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+	if commit, counted := goingPullAccepted(t, w, issue, goingPullRepo); !counted || commit != head {
+		t.Fatalf("the merge gate reads the acceptance at %q (counted %t), want it counted at the head %s", commit, counted, head)
+	}
+}
+
+// TestCommandBarAcceptanceOfAPullRequestWaitsAgainOnceItsHeadMoves: the pull request takes a new
+// head between the person's approval and the write, so the row writes nothing, says the commit is
+// no longer the head, and waits for the person again.
+func TestCommandBarAcceptanceOfAPullRequestWaitsAgainOnceItsHeadMoves(t *testing.T) {
+	t.Parallel()
+	const head, moved = "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d", "5e6f7a8b5e6f7a8b5e6f7a8b5e6f7a8b5e6f7a8b"
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	goingCreditedPull(t, w, issue, goingPullRepo, head)
+	body := map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed",
+		"ended_at": goingAcceptanceEnded, "repo": goingPullRepo, "pull_request": goingPullNumber, "end_commit": head}
+	path, client := w.Propose(t, "accept pull request 70", apitest.CommandCall(t, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+goingAcceptanceRun, body))
+	if shown := w.ReadPlan(t, path).Rows[0]; !strings.Contains(shown.Says, "acme/widgets#70 at its head 1a2b3c4") {
+		t.Fatalf("the row says %q, want the pull request at its head", shown.Says)
+	}
+	apitest.RequireCommandStatus(t, "approve the acceptance", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	apitest.SeedExec(t, w.Db, "move the head", `update pull_request_heads set head_sha = $1 where repo = $2 and number = $3`, moved, goingPullRepo, goingPullNumber)
+	row := run.Rows[0]
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+	fresh := w.ReadPlan(t, path)
+	if fresh.Rows[0].State != "waiting" || !fresh.Rows[0].ChangedSinceApproval || !strings.Contains(fresh.Rows[0].Says, "not at its head 5e6f7a8") {
+		t.Fatalf("the row is %s (changed since approval %t) and says %q, want it waiting again and saying the commit is no longer the head",
+			fresh.Rows[0].State, fresh.Rows[0].ChangedSinceApproval, fresh.Rows[0].Says)
+	}
+	if made := goingAcceptances(t, w, issue); len(made) != 0 {
+		t.Fatalf("the issue holds the acceptances %+v, want none", made)
+	}
+}
+
+// TestCommandBarRecordsTheCommitAPersonNamesAndSaysWhetherItIsTheHead: the person names a commit
+// of the pull request that is not its head. The bar writes that commit, which the merge gate then
+// judges, and the row says it is not the head.
+func TestCommandBarRecordsTheCommitAPersonNamesAndSaysWhetherItIsTheHead(t *testing.T) {
+	t.Parallel()
+	const head = "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d"
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	goingCreditedPull(t, w, issue, goingPullRepo, head)
+	path := goingPullAcceptanceAsk(t, w, issue, goingPullRepo, "passed", goingAcceptedCommit)
+	run := w.Reaches(t, path, "waiting")
+	if len(run.Plan.Rows) != 1 || !strings.Contains(run.Plan.Rows[0].Says, "acme/widgets#70 at 9f2e1c0, not at its head 1a2b3c4") {
+		t.Fatalf("plan = %+v and reply %q; want one row that names the commit and says it is not the head", run.Plan, w.Replies(t, path))
+	}
+	w.Approve(t, path)
+	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+	if made := goingAcceptances(t, w, issue); len(made) != 1 || made[0].EndCommit == nil || *made[0].EndCommit != goingAcceptedCommit {
+		t.Fatalf("the issue holds the acceptances %+v, want one at the commit %s the person named", made, goingAcceptedCommit)
+	}
+}
+
+// TestCommandBarNamesThePullRequestByItsRepositoryWhereTwoShareItsNumber: two repositories of the
+// issue hold a pull request 70. The bar takes the head of the one the person names, and the row
+// names it by its repository.
+func TestCommandBarNamesThePullRequestByItsRepositoryWhereTwoShareItsNumber(t *testing.T) {
+	t.Parallel()
+	const widgets, gears = "1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d1a2b3c4d", "2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f2c3d4e5f"
+	w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+	goingCreditedPull(t, w, issue, goingPullRepo, widgets)
+	goingCreditedPull(t, w, issue, "acme/gears", gears)
+	path := goingPullAcceptanceAsk(t, w, issue, "acme/gears", "passed", "")
+	run := w.Reaches(t, path, "waiting")
+	if len(run.Plan.Rows) != 1 {
+		t.Fatalf("plan = %+v and reply %q; want the acceptance's one row", run.Plan, w.Replies(t, path))
+	}
+	call, err := goingapi.ParseCall(run.Plan.Rows[0].Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if says := run.Plan.Rows[0].Says; call.Body["end_commit"] != gears || !strings.Contains(says, "acme/gears#70 at its head 2c3d4e5") || strings.Contains(says, "widgets") {
+		t.Fatalf("the row sends %v and says %q, want the head of acme/gears#70, named by its repository", call.Body, says)
+	}
+}
+
+// TestCommandBarAsksForTheCommitOfAPullRequestTheIssueDoesNotHold: Dispatch credits no pull
+// request 70 of the repository to the issue, so it knows no head of it. A passed acceptance asks for
+// the commit and writes nothing; a failed one needs no commit, so its row waits without one.
+func TestCommandBarAsksForTheCommitOfAPullRequestTheIssueDoesNotHold(t *testing.T) {
+	t.Parallel()
+	t.Run("passed", func(t *testing.T) {
+		t.Parallel()
+		w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+		path := goingPullAcceptanceAsk(t, w, issue, goingPullRepo, "passed", "")
+		ended := w.Settled(t, path)
+		if asked := w.Replies(t, path); ended.Plan != nil && len(ended.Plan.Rows) != 0 || !strings.Contains(asked, "Dispatch knows no head of acme/widgets#70") {
+			t.Fatalf("the run is %s with the plan %+v and says %q; want no row and a question about the commit", ended.State, ended.Plan, asked)
+		}
+		if made := goingAcceptances(t, w, issue); len(made) != 0 {
+			t.Fatalf("the issue holds the acceptances %+v, want none", made)
+		}
+	})
+	t.Run("failed", func(t *testing.T) {
+		t.Parallel()
+		w, issue := goingAssignedIssue(t, apitest.CommandWitnessAlice)
+		path := goingPullAcceptanceAsk(t, w, issue, goingPullRepo, "failed", "")
+		run := w.Reaches(t, path, "waiting")
+		if len(run.Plan.Rows) != 1 {
+			t.Fatalf("plan = %+v and reply %q; want the failed acceptance's one row", run.Plan, w.Replies(t, path))
+		}
+		call, err := goingapi.ParseCall(run.Plan.Rows[0].Arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, sent := call.Body["end_commit"]; sent || call.Body["result"] != "failed" {
+			t.Fatalf("the row sends %v, want a failed result and no commit", call.Body)
+		}
+	})
 }

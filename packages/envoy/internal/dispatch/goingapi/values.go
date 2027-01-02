@@ -69,7 +69,8 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 		properties, _ = c.Schema(schema)["properties"].(map[string]any)
 	}
 	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
-		if _, copied := operation.Copied.Members[name]; copied {
+		_, copied := operation.Copied.Members[name]
+		if _, fixed := operation.Picks[name]; copied || fixed && name != operation.Arm {
 			continue
 		}
 		raw, _ := json.Marshal(call.Body[name])

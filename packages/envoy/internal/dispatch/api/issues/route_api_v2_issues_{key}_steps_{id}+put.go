@@ -42,7 +42,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals:    stepWriteRefusals(),
 		RefusalForm: routing.RefusalProblem,
 		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Record your acceptance of", Picks: goingAcceptancePicks, New: "id", Fills: []string{"result"}, Now: map[string]string{"ended_at": "result"},
-			Together: [][]string{{"repo", "pull_request"}}, Words: goingAcceptanceWords, Leaves: goingapi.LeavesMade, Example: "record that I accept the pull request of this issue: passed",
+			Together: [][]string{{"repo", "pull_request"}}, Words: goingAcceptanceWords, Leaves: goingapi.LeavesMade, Example: "record that I accept pull request 70 of acme/widgets on this issue: passed",
+			Pull:     goingapi.PullHead{Commit: "end_commit", Repo: "repo", Number: "pull_request", Read: "GET /issues/{key}/pull-requests", When: map[string]any{"result": "passed"}},
 			Unfilled: goingAcceptanceUnfilled("actor", "type", "agent", "session", "model", "set_model", "profile", "answers", "returned_to", "report", "start_ordinal")},
 	}
 })

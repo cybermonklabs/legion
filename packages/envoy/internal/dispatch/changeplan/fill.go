@@ -235,7 +235,33 @@ func (f *filler) fill() error {
 	if err := f.together(); err != nil {
 		return err
 	}
+	if err := f.pullHead(fields); err != nil {
+		return err
+	}
 	return f.changesSomething(fields)
+}
+
+func (f *filler) pullHead(fields []field) error {
+	head := f.operation.Pull
+	if !head.Takes() || f.body[head.Commit] != nil || !head.Needs(f.body) {
+		return nil
+	}
+	list, listed := f.catalogue.Named(head.Read)
+	path, err := goingapi.Path(list.Pattern, f.escapedPath())
+	if !listed || err != nil {
+		return fmt.Errorf("%s takes the head of a pull request from %s, which the catalogue cannot read", f.operation.Name, head.Read)
+	}
+	items, _, _, err := f.pagedRecords(path, list, nil)
+	if err != nil {
+		return err
+	}
+	held, _ := head.Of(items, f.body)
+	at := slices.IndexFunc(fields, func(field field) bool { return field.name == head.Commit && !field.query })
+	if held == "" || at < 0 {
+		return ask("Dispatch knows no head of %s on this issue, so I cannot tell its %s. Which commit is it?", head.Named(f.body), f.worded(head.Commit))
+	}
+	f.put(fields[at], held)
+	return nil
 }
 
 func (f *filler) worded(member string) string {
