@@ -157,26 +157,25 @@ create function verification_dependents(p_issues text[]) returns setof text lang
 $$;
 
 -- verification_owe_on_pull_request_merges marks owed, where a head row comes, goes or changes, the
--- owners of each merged pull request whose merge-target chain reads the row before or after
--- (verification_landed_owners). Where the row's merge commit moves, it also marks the row's own
--- owners (verification_pull_owners), whose chain steps from it; the head row's own trigger
--- (verification_owe_on_pull_request_heads) marks them where anything else it reads moves. It runs
+-- issues that read the row before or after as their own pull request (verification_pull_owners),
+-- and the owners of each merged pull request whose merge-target chain reads it
+-- (verification_landed_owners). The head row's own trigger (verification_owe_on_pull_request_heads)
+-- marks only the issue the row names, or the issue that links it; an issue whose task the pull
+-- request is bound to, or whose task run's launch or report names it, reads the row too. It runs
 -- as its owner, so a writer whose reads a policy limits still marks every owner, and it is not
 -- open to PUBLIC.
 create function verification_owe_on_pull_request_merges() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_op <> 'INSERT' then
+    perform verification_owe(owner) from verification_pull_owners(old.repo, old.number) owner;
     perform verification_owe(owner) from verification_landed_owners(old.repo, old.number, old.head_sha, old.base_ref,
       old.pull_repository_id, old.pull_request_id) owner;
   end if;
   if tg_op <> 'DELETE' then
+    perform verification_owe(owner) from verification_pull_owners(new.repo, new.number) owner;
     perform verification_owe(owner) from verification_landed_owners(new.repo, new.number, new.head_sha, new.base_ref,
       new.pull_repository_id, new.pull_request_id) owner;
-  end if;
-  if tg_op = 'UPDATE' and old.merge_commit_sha is distinct from new.merge_commit_sha then
-    perform verification_owe(owner) from verification_pull_owners(old.repo, old.number) owner;
-    perform verification_owe(owner) from verification_pull_owners(new.repo, new.number) owner;
   end if;
   return null;
 end

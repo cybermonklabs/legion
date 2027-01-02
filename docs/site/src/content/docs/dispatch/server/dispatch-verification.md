@@ -106,8 +106,8 @@ An input write queues each affected issue in its transaction.
 At commit PostgreSQL advances each issue's `verification_owed` generation once in issue-key order and notifies the writer.
 The issues a transaction queues, a catch-up's included, bring at commit each issue whose decision reads one of them, and each issue that depends on those in turn: the issues it blocks, the issues whose newest plan names it as a child issue or a need, and the owners of the merged pull requests that landed through one of its pull requests.
 The owners of a pull request are the issues that read it as their own: the issue its head row names, the issue whose task it is bound to, each issue that links it, and each issue with a task run whose launch is placed on it or whose report names it as its result.
-A change to a head row that a merge-target chain reads marks the owners of each merged pull request that landed through the row, before and after the change, whichever issue owns the row, or none: the row comes or goes, or its repository, number, head, base, state, merge commit, issue, merge time, attribution or GitHub ids move.
-A move of a row's merge commit also marks the row's own owners.
+A change to a head row marks the row's own owners, before and after the change, where anything that the row's decision or a merge-target chain reads moves: the row comes or goes, or its repository, number, head, head branch, base, state, issue, read-through repository, event and check times, repository proof, merge commit, merge time, attribution or GitHub ids move.
+The same change marks the owners of each merged pull request that landed through the row, whichever issue owns the row, or none.
 An open input transaction can queue marks without locking another open input transaction's issue mark.
 A change to head ownership or membership marks the affected issues, including the issues of other open pull requests at the old and new heads.
 Head branch changes also mark the pull request's own head, and a stacked pull request is marked when its base pull request opens or closes.
