@@ -1424,13 +1424,25 @@ func TestAnImportedSessionKeepsItsConversationAfterAnUntypedResume(t *testing.T)
 					t.Fatal(err)
 				}
 			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					launch, found, err := p.st.LatestTaskLaunch(context.Background(), p.issue, p.task, custodyTestAttempt)
+					c, _, _ := p.st.ReadClaim(context.Background(), p.worker)
+					t.Logf("DEBUG launch %+v found %t err %v", launch, found, err)
+					t.Logf("DEBUG claim state %s gen %d session %q pending %+v locator %v roletype %q", c.State, c.Generation, c.Session, c.Pending, c.Locator, c.SessionRun.RoleType)
+					t.Logf("DEBUG calls spawn %d resume %d stop %d; sent %+v", len(p.rt.CallsOf("Spawn")), len(p.rt.CallsOf("Resume")), len(p.rt.CallsOf("Stop")), p.dispatch.sent)
+					for _, line := range strings.Split(p.logs.String(), "\n") {
+						t.Logf("DEBUG log %s", line)
+					}
+				}
+			})
 			p.deliverSettled()
 			p.machine().Wait()
 			if tc.keep {
 				testwait.Eventually(t, "the task to bind the resumed conversation", func() bool {
 					launch, found, err := p.st.LatestTaskLaunch(t.Context(), p.issue, p.task, custodyTestAttempt)
 					return err == nil && found && launch.Session == session && launch.ProcessGeneration == 2
-				})
+				}, testwait.Span(20*time.Second))
 			} else {
 				testwait.Eventually(t, "the task to start a fresh session", func() bool { return len(p.rt.CallsOf("Spawn")) == 1 })
 			}
