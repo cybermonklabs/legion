@@ -127,7 +127,7 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, gates m
 		offer = &record.WorkerApprovalOffer{Key: key, Text: workflow.RenderTaskNews(tree, worker.Issue, worker.Task, gates, items), Items: worker.Items}
 		var saved bool
 		if err := store.TransactScoped(ctx, r.pool, "prepare exact task approval notice", treelock.ForIssueIfRecorded(worker.Issue), func(ctx context.Context, tx pgx.Tx) (err error) {
-			saved, err = record.PrepareWorkerApproval(ctx, tx, worker, *offer)
+			saved, err = record.PrepareWorkerApproval(ctx, tx, tree, worker, *offer)
 			return err
 		}); err != nil || !saved {
 			return err
@@ -171,7 +171,7 @@ func (r *outbox) deliverWorkerApproval(ctx context.Context, tree string, gates m
 		return fmt.Errorf("design notice %s has unknown delivery state %q", offer.Key, receipt.DeliveryState)
 	}
 	return store.TransactScoped(ctx, r.pool, "settle exact task approval notice", treelock.ForIssueIfRecorded(worker.Issue), func(ctx context.Context, tx pgx.Tx) error {
-		open, continues, err := record.SettleWorkerApproval(ctx, tx, worker, *offer, delivered, expiredMessageID)
+		open, continues, err := record.SettleWorkerApproval(ctx, tx, tree, worker, *offer, delivered, expiredMessageID)
 		if err != nil {
 			return err
 		}

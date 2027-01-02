@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // WorkerApproval is an open task binding and the design its session started with or received.
@@ -58,7 +59,7 @@ func OwedWorkerApprovals(ctx context.Context, tx pgx.Tx, tree string, facts News
 		        and l.issue = any($3) and c.token is not null and (l.issue <> $2 or c.role <> 'architect')
 		        and ((l.design_notice is not null and not coalesce((l.design_notice->>'Failed')::boolean, false))
 		             or not exists (select from task_agent_launches prior
-		                 where prior.issue = l.issue and prior.session = l.session and prior.binding_id <> l.binding_id
+		                 where prior.issue = any($1) and prior.session = l.session and prior.binding_id <> l.binding_id
 		                   and prior.design_notice is not null and not coalesce((prior.design_notice->>'Failed')::boolean, false))))
 		       or (l.design_notice is not null and not coalesce((l.design_notice->>'Failed')::boolean, false)
 		           and (l.ended_at is not null or l.execution_ended_at is not null or l.scope_end is not null)))
@@ -102,23 +103,31 @@ func OwedWorkerApprovals(ctx context.Context, tx pgx.Tx, tree string, facts News
 }
 
 // PrepareWorkerApproval saves one exact request if the binding still holds its previously read offer.
-func PrepareWorkerApproval(ctx context.Context, tx pgx.Tx, worker WorkerApproval, offer WorkerApprovalOffer) (bool, error) {
+func PrepareWorkerApproval(ctx context.Context, tx pgx.Tx, tree string, worker WorkerApproval, offer WorkerApprovalOffer) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	previous := ""
 	if worker.Offer != nil {
 		previous = worker.Offer.Key
 	}
 	tag, err := tx.Exec(ctx, `update task_agent_launches l set design_notice = $3::jsonb
-		where l.binding_id = $1::uuid and l.session = $2 and l.ended_at is null and l.execution_ended_at is null and l.scope_end is null
+		from issues member
+		where l.issue = member.key and member.tree = $6 and l.binding_id = $1::uuid and l.session = $2
+		  and l.ended_at is null and l.execution_ended_at is null and l.scope_end is null
 		  and coalesce(l.design_notice->>'Key', '') = $4 and l.design_versions = $5::jsonb
-		  and not exists (select from task_agent_launches prior
-		    where prior.issue = l.issue and prior.session = l.session and prior.binding_id <> l.binding_id
+		  and not exists (select from task_agent_launches prior join issues sibling on sibling.key = prior.issue
+		    where sibling.tree = $6 and prior.session = l.session and prior.binding_id <> l.binding_id
 		      and prior.design_notice is not null and not coalesce((prior.design_notice->>'Failed')::boolean, false))`,
-		worker.BindingID, worker.Session, offer, previous, worker.versions)
+		worker.BindingID, worker.Session, offer, previous, worker.versions, tree)
 	return tag.RowsAffected() == 1, err
 }
 
 // SettleWorkerApproval credits the proven recipient even if its session took another task before the receipt arrived.
-func SettleWorkerApproval(ctx context.Context, tx pgx.Tx, worker WorkerApproval, offer WorkerApprovalOffer, delivered bool, expiredMessageID string) (open, continues bool, err error) {
+func SettleWorkerApproval(ctx context.Context, tx pgx.Tx, tree string, worker WorkerApproval, offer WorkerApprovalOffer, delivered bool, expiredMessageID string) (open, continues bool, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, false, err
+	}
 	var versions []byte
 	if delivered {
 		told := make(map[string]int, len(offer.Items))
@@ -144,16 +153,17 @@ func SettleWorkerApproval(ctx context.Context, tx pgx.Tx, worker WorkerApproval,
 	if err != nil || open {
 		return open, false, err
 	}
-	const continuing = `from task_agent_launches
-		where issue = $1 and session = $2 and binding_id <> $3::uuid and design_versions is not null
-		  and ended_at is null and execution_ended_at is null and scope_end is null`
+	const continuing = `from task_agent_launches next join issues member on member.key = next.issue
+		join issues original on original.key = $4 and original.tree = member.tree
+		where member.tree = $1 and next.session = $2 and next.binding_id <> $3::uuid and next.design_versions is not null
+		  and next.ended_at is null and next.execution_ended_at is null and next.scope_end is null`
 	if delivered {
-		tag, err := tx.Exec(ctx, `update task_agent_launches set design_versions = design_versions || $4::jsonb,
-			design_versions_at = clock_timestamp() where binding_id in (select binding_id `+continuing+`)`,
-			worker.Issue, worker.Session, worker.BindingID, versions)
+		tag, err := tx.Exec(ctx, `update task_agent_launches set design_versions = design_versions || $5::jsonb,
+			design_versions_at = clock_timestamp() where binding_id in (select next.binding_id `+continuing+`)`,
+			tree, worker.Session, worker.BindingID, worker.Issue, versions)
 		return false, tag.RowsAffected() != 0, err
 	}
-	err = tx.QueryRow(ctx, `select exists(select `+continuing+`)`, worker.Issue, worker.Session, worker.BindingID).Scan(&continues)
+	err = tx.QueryRow(ctx, `select exists(select `+continuing+`)`, tree, worker.Session, worker.BindingID, worker.Issue).Scan(&continues)
 	return false, continues, err
 }
 

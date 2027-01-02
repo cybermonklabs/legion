@@ -25,7 +25,9 @@ const startingDesignVersions = `coalesce(
 	'{}'::jsonb)`
 
 const sessionDesignVersions = `(select own.design_versions from task_agent_launches own
-	where own.issue = $1 and own.session = l.session and own.binding_id <> l.binding_id
+	join issues member on member.key = own.issue
+	join issues current on current.key = $1 and current.tree = member.tree
+	where own.session = l.session and own.binding_id <> l.binding_id
 	  and own.design_versions is not null
 	order by own.design_versions_at desc nulls last, own.binding_id limit 1)`
 

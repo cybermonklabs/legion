@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A worker owed news of the approved design gets a news-only start. A worker's claim that the task
@@ -107,6 +109,12 @@ func TestApprovingTheDesignOfAParkedRootDoesNotLaunchOrNotifyAWorker(t *testing.
 			t.Parallel()
 			r := newNewsReconcileRig(t)
 			worker := r.holder(reconcileRoot, claim.RolePlanner, supervise.StateIdle, 1)
+			r.client.before = func(artifact string, version int) (int, error) {
+				if artifact != reconcileDoc || version != 5 {
+					return 0, fmt.Errorf("read history for %s before %d, want %s before version 5", artifact, version, reconcileDoc)
+				}
+				return 4, nil
+			}
 			stoppedBy := reconcileRoot
 			if status == "in_progress" {
 				stoppedBy = ""
@@ -334,38 +342,92 @@ func TestAWorkerApprovalUsesACatchUpKeyOnlyAfterItsRetryWindowEnds(t *testing.T)
 func TestASessionDoesNotRepeatStoredApprovalAfterTakingAnotherTask(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name   string
-		stored bool
-	}{{"stored", true}, {"not stored", false}} {
+		name       string
+		stored     bool
+		crossIssue bool
+	}{
+		{name: "stored", stored: true},
+		{name: "not stored"},
+		{name: "stored across issues", stored: true, crossIssue: true},
+		{name: "not stored across issues", crossIssue: true},
+	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			r := newNewsReconcileRig(t)
 			worker := r.holder(reconcileRoot, claim.RolePlanner, supervise.StateWorking, 1)
+			firstIssue, firstWorker := reconcileRoot, worker
+			if scenario.crossIssue {
+				firstIssue = reconcileChild
+				r.member(firstIssue, reconcileRoot, phase.Implementing)
+				firstWorker = r.holder(firstIssue, claim.RoleImplementer, supervise.StateWorking, 1)
+			}
+			st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(st.Close)
 			const session = "continuing-worker"
 			const versionKey = "spec:artifact-600"
 			const firstID = "73eb230b-65a0-47a0-81a5-01bf2c251d02"
 			const nextID = "98c425a2-52b5-4ae5-944c-a2190e31596c"
-			first := claim.TaskLaunch{Issue: reconcileRoot, Task: "plan", Attempt: "4510e669-a5d7-4c21-8d7e-a5e614d4145d", Launch: 1}
+			first := claim.TaskLaunch{Issue: firstIssue, Task: "plan", Attempt: "4510e669-a5d7-4c21-8d7e-a5e614d4145d", Launch: 1}
 			next := claim.TaskLaunch{Issue: reconcileRoot, Task: "build", Attempt: "6f3ac539-0ca4-46fa-ab78-f62de4503dc7", Launch: 1}
 			firstProof := claim.TaskLaunchProof{TeamRun: "1aa8d40c-caee-4040-a138-e07ceaba3d92", BindingID: "b7577c15-437b-4215-a53c-465cce4e0782"}
 			nextProof := claim.TaskLaunchProof{TeamRun: firstProof.TeamRun, BindingID: "741f2caa-6372-41a1-9380-914de8ed596d"}
-			insert := func(tx pgx.Tx, launch claim.TaskLaunch, proof claim.TaskLaunchProof) error {
-				_, err := tx.Exec(r.ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, team_run, binding_id, claim_token, session, design_versions)
-					values ($1, $2, $3, $4, $5, $6, $7, $8, jsonb_build_object($9::text, 4))`,
-					launch.Issue, launch.Task, launch.Attempt, launch.Launch, proof.TeamRun, proof.BindingID, worker, session, versionKey)
-				return err
-			}
 			r.inTx(func(tx pgx.Tx) error {
-				if _, err := tx.Exec(r.ctx, `insert into task_issue_custody (issue, team_run) values ($1, $2)`, first.Issue, firstProof.TeamRun); err != nil {
-					return err
-				}
-				if err := insert(tx, first, firstProof); err != nil {
-					return err
-				}
-				version := 5
-				return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: first.Issue, Step: record.DesignStepSpec, ArtifactID: reconcileDoc,
-					LatestVersion: version, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: 35}, EverOpened: true})
+				_, err := tx.Exec(r.ctx, `insert into task_issue_custody (issue, team_run) values ($1, $2)`, reconcileRoot, firstProof.TeamRun)
+				return err
 			})
+			bind := func(launch claim.TaskLaunch, proof claim.TaskLaunchProof, token claim.Token) {
+				t.Helper()
+				r.inTx(func(tx pgx.Tx) error {
+					if _, err := tx.Exec(r.ctx, `insert into task_issue_custody (issue) values ($1) on conflict do nothing`, launch.Issue); err != nil {
+						return err
+					}
+					_, err := tx.Exec(r.ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, team_run, binding_id, claim_token)
+						values ($1, $2, $3, $4, $5, $6, $7)`,
+						launch.Issue, launch.Task, launch.Attempt, launch.Launch, proof.TeamRun, proof.BindingID, token)
+					return err
+				})
+				if err := st.RecordTaskSession(r.ctx, store.SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: proof, Claim: token}, session); err != nil {
+					t.Fatalf("bind %s's %s to %s: %v", launch.Issue, launch.Task, session, err)
+				}
+			}
+			retire := func(proof claim.TaskLaunchProof) {
+				t.Helper()
+				r.inTx(func(tx pgx.Tx) error {
+					_, err := tx.Exec(r.ctx, `update task_agent_launches set ended_at = now() where binding_id = $1`, proof.BindingID)
+					return err
+				})
+			}
+			approve := func(version int) {
+				t.Helper()
+				r.inTx(func(tx pgx.Tx) error {
+					return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: reconcileRoot, Step: record.DesignStepSpec,
+						ArtifactID: reconcileDoc, LatestVersion: version, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(30 + version)}, EverOpened: true})
+				})
+			}
+			approvalOf := func(proof claim.TaskLaunchProof) int {
+				t.Helper()
+				var version int
+				if err := r.pool.QueryRow(r.ctx, `select coalesce((design_versions->>$2)::int, 0) from task_agent_launches where binding_id = $1`,
+					proof.BindingID, versionKey).Scan(&version); err != nil {
+					t.Fatal(err)
+				}
+				return version
+			}
+			approve(4)
+			if scenario.crossIssue {
+				previous := claim.TaskLaunch{Issue: reconcileRoot, Task: "research", Attempt: "ef2334a6-3136-4d9c-ab7d-1c59a5452531", Launch: 1}
+				previousProof := claim.TaskLaunchProof{TeamRun: firstProof.TeamRun, BindingID: "c664408e-77ee-4983-8409-a56085d31497"}
+				bind(previous, previousProof, worker)
+				if version := approvalOf(previousProof); version != 4 {
+					t.Fatalf("the earlier task started at version %d, want 4", version)
+				}
+				retire(previousProof)
+			}
+			bind(first, firstProof, firstWorker)
+			approve(5)
 			client := &workerApprovalNoticeStub{changeSetDispatch: r.client}
 			r.runner.dispatch = client
 			reconcile := func() error {
@@ -377,35 +439,50 @@ func TestASessionDoesNotRepeatStoredApprovalAfterTakingAnotherTask(t *testing.T)
 					DeliveryState: report.TaskNoticeSent, EnvelopeID: "envelope-" + id}
 			}
 			var initialKey, initialText string
+			var deliveries int
 			client.reply = func(method string, launch claim.TaskLaunch, recipient string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
-				if method != "POST" || launch != first || proof != firstProof || recipient != session || initialKey != "" {
+				if method != "POST" || launch != first || proof != firstProof || recipient != session || initialKey != "" || !strings.Contains(text, ": version 5,") {
 					t.Fatalf("unexpected initial send %s %s to %s", method, key, recipient)
 				}
 				initialKey, initialText = key, text
+				if scenario.stored {
+					deliveries++
+				}
 				return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("lost approval response")
 			}
 			if err := reconcile(); initialKey == "" || err == nil || !strings.Contains(err.Error(), "lost approval response") {
 				t.Fatalf("the first notice did not lose its response: %v", err)
 			}
-			r.inTx(func(tx pgx.Tx) error {
-				if _, err := tx.Exec(r.ctx, `update task_agent_launches set ended_at = now() where binding_id = $1`, firstProof.BindingID); err != nil {
-					return err
-				}
-				return insert(tx, next, nextProof)
-			})
+			retire(firstProof)
+			bind(next, nextProof, worker)
+			if version := approvalOf(nextProof); version != 4 {
+				t.Fatalf("the new binding started at version %d with the version 5 receipt unresolved, want 4", version)
+			}
 			var replays int
+			var receiptAvailable bool
 			client.reply = func(method string, launch claim.TaskLaunch, recipient string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
 				if method != "PUT" || launch != first || proof != firstProof || recipient != session || key != initialKey || text != initialText {
 					t.Fatalf("continuing worker got a fresh send before the original receipt settled: %s %s", method, key)
 				}
 				replays++
+				if !receiptAvailable {
+					return report.TaskLaunchNoticeReceipt{DeliveryState: report.TaskNoticePending}, nil
+				}
 				if scenario.stored {
 					return sent(first, firstProof, firstID, key), nil
 				}
 				return report.TaskLaunchNoticeReceipt{}, &dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND"}
 			}
+			if err := reconcile(); err == nil || !strings.Contains(err.Error(), "waits for the listener's receipt") || replays != 1 {
+				t.Fatalf("the new task did not wait for the original receipt: replays=%d, error=%v", replays, err)
+			}
+			receiptAvailable = true
+			r.inTx(func(tx pgx.Tx) error {
+				_, err := tx.Exec(r.ctx, `update outbox set lease_until = now() + interval '1 hour' where kind = 'design_changes' and issue = $1`, reconcileRoot)
+				return err
+			})
 			queued := r.reconcilesQueued()
-			if err := reconcile(); err != nil || replays != 1 || r.reconcilesQueued() <= queued {
+			if err := reconcile(); err != nil || replays != 2 || r.reconcilesQueued() <= queued {
 				t.Fatalf("resolve the original receipt and recheck the current binding: replays=%d, error=%v", replays, err)
 			}
 			var sends int
@@ -414,6 +491,7 @@ func TestASessionDoesNotRepeatStoredApprovalAfterTakingAnotherTask(t *testing.T)
 					t.Fatalf("unexpected notice after original lookup: %s %s", method, key)
 				}
 				sends++
+				deliveries++
 				return sent(next, nextProof, nextID, key), nil
 			}
 			if err := reconcile(); err != nil || (sends == 0) != scenario.stored || sends > 1 {
@@ -421,6 +499,18 @@ func TestASessionDoesNotRepeatStoredApprovalAfterTakingAnotherTask(t *testing.T)
 			}
 			if err := reconcile(); err != nil || (sends == 0) != scenario.stored || sends > 1 {
 				t.Fatalf("repeated reconcile sent another approval: sends=%d, error=%v", sends, err)
+			}
+			if version := approvalOf(nextProof); version != 5 || deliveries != 1 {
+				t.Fatalf("the current binding has version %d and this session saw %d effective notices, want version 5 and one", version, deliveries)
+			}
+			if scenario.crossIssue && !scenario.stored {
+				retire(nextProof)
+				returning := claim.TaskLaunch{Issue: firstIssue, Task: "review", Attempt: "84f645ac-6c18-423d-9191-d4050cc8a8d4", Launch: 1}
+				returningProof := claim.TaskLaunchProof{TeamRun: firstProof.TeamRun, BindingID: "04544e67-ff66-4b66-9c28-25d193172bf6"}
+				bind(returning, returningProof, firstWorker)
+				if version := approvalOf(returningProof); version != 5 {
+					t.Fatalf("the task in the earlier issue inherited version %d, want the current session's version 5", version)
+				}
 			}
 		})
 	}
