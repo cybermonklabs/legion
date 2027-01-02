@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 
-import type { AskOption } from "../web/src/api/types";
+import type { AskOption } from "@legion/contracts";
 import { setLiveSessions, toggleAgentGroup } from "./agents";
 import {
   answerAsk,
@@ -36,6 +36,7 @@ import {
   ORDER_MESSAGE,
 } from "./ask-card-fixtures";
 import { itemOf, waitingOf } from "./dashboard-support";
+import { openedTurnThread } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { describeFocus, frameAndTask } from "./focus";
 import { nextFrames, scrollOffsets } from "./frames";
@@ -1104,8 +1105,12 @@ test("words selected in a message on the Conversation tab stay selected for Quot
   );
   await page.goto(`/issues/${issue.key}/conversation`);
   const turns = page.getByRole("list", { name: "Conversation turns" }).locator("[data-turn]");
-  const body = page.locator(`[data-turn="message:${message.id}"] .dispatch-markdown`).first();
   await expect(turns.first()).toContainText("The ledger follows on Thursday.");
+  const turn = await openedTurnThread(page, page.locator(`[data-turn="comment:${message.id}"]`));
+  const box = turn.getByRole("textbox", { name: "Reply" });
+  await expect(box).toBeVisible();
+  await releaseFocus(page);
+  const body = turn.locator(".dispatch-markdown").first();
   await selectAcross(body, "The ledger", body, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
 
@@ -1115,12 +1120,7 @@ test("words selected in a message on the Conversation tab stay selected for Quot
   );
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(
-    page
-      .getByRole("form", { name: "Comment composer" })
-      .getByRole("textbox", { exact: true, name: "Comment" }),
-    "> The ledger follows on **Thursday**.\n\n"
-  );
+  await expectQuoted(box, "> The ledger follows on **Thursday**.\n\n");
 });
 
 interface OpenedAgent {
@@ -1214,7 +1214,7 @@ test("words selected in an agent while nothing has the focus stay selected for Q
 });
 
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.
-test("a message on the Conversation tab and on the Agents page sets the composer to reply to it with the quote, and one read in the Inbox quotes into its thread's reply box", async ({
+test("a message quotes into its thread's reply box on the Conversation tab and in the Inbox, and on the Agents page into the composer that replies to it", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -1243,21 +1243,18 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   });
 
   await page.goto(`/issues/${issue.key}/conversation`);
-  const turn = page.locator(`[data-turn="message:${message.id}"]`);
+  const turn = await openedTurnThread(page, page.locator(`[data-turn="comment:${message.id}"]`));
+  const box = turn.getByRole("textbox", { name: "Reply" });
+  await expect(box).toBeVisible();
+  await releaseFocus(page);
   const body = turn.locator(".dispatch-markdown").first();
   await expect(body).toContainText("The ledger follows on Thursday.");
   await selectAcross(body, "The ledger", body, ".");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  const docked = page
-    .getByRole("form", { name: "Comment composer" })
-    .filter({ has: page.getByRole("textbox", { exact: true, name: "Comment" }) });
-  await expectQuoted(
-    docked.getByRole("textbox", { exact: true, name: "Comment" }),
-    "> The ledger follows on **Thursday**.\n\n"
-  );
-  await expect(docked).toContainText("Replying to");
+  await expectQuoted(box, "> The ledger follows on **Thursday**.\n\n");
 
+  page.on("dialog", (dialog) => void dialog.accept());
   const read = await holdRequests(page, "PUT", AGENT_READ);
   await page.goto("/agents");
   const { reply, row } = await openUnreadAgent(page);
@@ -1279,7 +1276,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
 
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
-  const thread = inboxPane(page).locator('[data-inbox-thread-body="message"]');
+  const thread = inboxPane(page).locator('[data-inbox-thread-body="comment"]');
   const answer = thread.locator(".dispatch-markdown").filter({ hasText: "It moved" });
   await expect(answer).toBeVisible();
   const emptyReply = await heightWhenEmpty(thread.locator("textarea"));

@@ -390,8 +390,8 @@ func TestCallerKeySendUnderADispatchDeliveryKeyLeavesDispatchsCopiesHandoffAndWa
 		queued, ack := callerKeyPublishQueued(t, rig.harness.client, target, key, false)
 		handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), ack.Sequence)
 		awaitNoWakeInFlight(t, rig.deps.wakes)
-		callerWake := agentWakeKeyOf(target, bus.MsgIDKey(contracts.AgentSendEnvelope(target, key, contracts.Message{Source: "agent", Text: "delivery message"})))
-		dispatchWake := agentWakeKeyOf(target, bus.MsgIDKey(queued))
+		callerWake := id.Keyed(agentWakeKeyOf(target, bus.MsgIDKey(contracts.AgentSendEnvelope(target, key, contracts.Message{Source: "agent", Text: "delivery message"}))))
+		dispatchWake := id.Keyed(agentWakeKeyOf(target, bus.MsgIDKey(queued)))
 		wakes := storedWakeCopies(t, rig.harness.client, wakeKindAgent, target)[bus.LegionWakeTopic]
 		if len(wakes) != 2 || !slices.ContainsFunc(wakes, func(w wakeCopy) bool { return w.msgID == callerWake }) ||
 			!slices.ContainsFunc(wakes, func(w wakeCopy) bool { return w.msgID == dispatchWake }) {
