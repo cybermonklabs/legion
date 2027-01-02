@@ -68,8 +68,8 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 		`insert into messages (id, issue_key, author, body) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.')`)
 	const noted = "saved-before-the-boot"
 	execForTest(t, session, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
-		values ('message', '`+noted+`', now(), 'message', '`+noted+`', 'a note', to_tsvector('english', 'a note'))`)
-	items := []rankedItem{{Kind: "issue", ID: "RANK-1"}, {Kind: "message", ID: message}}
+		values ('comment', '`+noted+`', now(), 'comment', '`+noted+`', 'a note', to_tsvector('english', 'a note'))`)
+	items := []rankedItem{{Kind: "issue", ID: "RANK-1"}, {Kind: "comment", ID: message}}
 
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
 	process.waitHealthy(t)
@@ -107,8 +107,7 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 
 	execForTest(t, session, "drop index search_items_bm25")
 	answer := building.rankedSearch(t, "/api/v1/search", rankedKeywords)
-	found, want := answer.ids(), []string{message, "RANK-1"}
-	slices.Sort(found)
+	found, want := answer.ids(), []string{"RANK-1"}
 	if answer.status != http.StatusOK || answer.Degraded != contracts.SearchDegradedIndexesBuilding || !slices.Equal(found, want) {
 		t.Fatalf("with search_items_bm25 and the comments' index missing a search answers %+v, want 200 marked %q with %q alone", answer, contracts.SearchDegradedIndexesBuilding, want)
 	}

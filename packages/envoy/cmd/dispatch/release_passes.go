@@ -38,6 +38,12 @@ type releasePassEnv struct {
 
 var releasePasses = [...]releasePass{
 	{
+		Name: readiness.PassMovedPostsCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return copyMovedPosts(ctx, env.Database)
+		},
+	},
+	{
 		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)

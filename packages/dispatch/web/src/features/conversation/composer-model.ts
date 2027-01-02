@@ -3,6 +3,7 @@ import type { BlockQuoteRange } from "@legion/proof-editor/display";
 import type { QueryKey } from "@tanstack/react-query";
 import type { RecordMarkPlacement, RetypedMark } from "../doc/editor";
 import type { DeletablePost } from "../refs/post-marks";
+import { type DeliveredPost, newestDelivery } from "./delivery";
 
 export type ComposerOwner =
   | { readonly kind: "issue"; readonly issueKey: string }
@@ -152,6 +153,7 @@ export interface ReplyTarget {
   readonly parentKind: "ask" | "comment" | "message";
   readonly questionDocument?: string | null;
   readonly mentions?: readonly { readonly target: string; readonly title: string }[];
+  readonly root?: string;
   readonly thread?: {
     readonly delivery: DeliveryCapability;
     readonly target: string;
@@ -159,25 +161,56 @@ export interface ReplyTarget {
   readonly to?: string;
 }
 
+export type BeginReply = (target: ReplyTarget, start: "press" | "quote") => boolean;
+
 export type ReplyParent = DeletablePost & { readonly edited_at?: string | null };
 
 type ReadPost = ReplyParent & { readonly id: string };
 
 export function replyParentOf(
   target: ReplyTarget | null,
-  comments: readonly ReadPost[],
-  messages: readonly { readonly message: ReadPost; readonly replies: readonly ReadPost[] | null }[]
+  posts: readonly ReadPost[]
 ): ReplyParent | undefined {
-  if (target === null) return undefined;
-  if (target.parentKind === "comment") {
-    return comments.find((comment) => comment.id === target.id);
-  }
-  for (const read of messages) {
-    if (read.message.id === target.id) return read.message;
-    const reply = read.replies?.find((message) => message.id === target.id);
-    if (reply !== undefined) return reply;
-  }
-  return undefined;
+  if (target === null || target.parentKind === "ask") return undefined;
+  return posts.find((post) => post.id === target.id);
+}
+
+export function repliedThread(target: ReplyTarget): string {
+  return target.root ?? target.id;
+}
+
+interface Mentioning {
+  readonly mentions?: readonly { readonly added_at?: string; readonly target: string }[] | null;
+  readonly moved?: boolean;
+}
+
+/**
+ * The parties a reply to `post` goes to, `head` the first post of its thread. In the thread of a
+ * post that was a message they are the mentions `post` was written with, since an edit never gave a
+ * message a target; in any other, all it has now.
+ */
+export function replyTargets(post: Mentioning, head: Mentioning = post): readonly string[] {
+  return (post.mentions ?? []).flatMap((mention) =>
+    head.moved === true && mention.added_at !== undefined ? [] : [mention.target]
+  );
+}
+
+/** The thread with `target` that holds `posts`, in the mode of the newest delivery to it. */
+export function threadWith(
+  target: string,
+  posts: readonly DeliveredPost[]
+): NonNullable<ReplyTarget["thread"]> {
+  return { delivery: newestDelivery(posts, target) ?? "steer", target };
+}
+
+export function agentThreadOf(
+  root: { readonly addressed_to?: string; readonly direct_session_id?: string | null },
+  posts: readonly DeliveredPost[]
+): ReplyTarget["thread"] {
+  const party =
+    root.addressed_to ??
+    (typeof root.direct_session_id === "string" ? `session:${root.direct_session_id}` : undefined);
+  return party === undefined ? undefined : threadWith(party, posts);
 }
 
 export type ListedReplies = ReadonlyMap<string, ListedReply>;
