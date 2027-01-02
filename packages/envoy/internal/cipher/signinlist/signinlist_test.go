@@ -515,6 +515,28 @@ func TestTwoEntriesOfOneNumberAreAStopUntilTheCommand(t *testing.T) {
 	}
 }
 
+func TestAnotherEntryAtTheAppliedNumberIsAStopBeforeAnybodyStoresTheDoubt(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	service.End("token", "token-1")
+	following(t, s, service)
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	other := signinends.Position{History: "h1", Number: 1, EntryID: "other"}
+	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Seen, Start: start, Position: other}))
+	require.LessOrEqual(t, standing(t, s).Left, time.Duration(0))
+	stopped, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []any{true, true}, []any{stopped.Doubted, stopped.Broken})
+	service.End("token", "token-2")
+	require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "the applied entry is back at its number")
+	doubt, err := s.ClearDoubt(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, start.Position, doubt.At)
+	require.Contains(t, doubt.Seen, other)
+	following(t, s, service)
+}
+
 func TestOnlyADoubtIsClearedAndItTakesThePositionWithIt(t *testing.T) {
 	t.Parallel()
 	refused := func(t *testing.T, s signinlist.Store) {
