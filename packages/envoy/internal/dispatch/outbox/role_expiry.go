@@ -156,13 +156,45 @@ func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (fail
 }
 
 func deleteKeptDeliveryForwards(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
-	tag, err := pool.Exec(ctx, `
-		delete from kept_delivery_forwards k
-		where k.recorded_at < now() - make_interval(secs => $1)
-		  and not exists (select 1 from comment_deliveries d where `+store.KeptAttemptQueuedSQL+`)
-		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
-	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
-	return tag.RowsAffected(), err
+	rows, err := pool.Query(ctx, `
+		select envelope_id, role, post_kind, post_id::text from kept_delivery_forwards
+		where recorded_at < now() - make_interval(secs => $1)
+	`, store.KeptDeliveryExpiryRetention.Seconds())
+	if err != nil {
+		return 0, err
+	}
+	forwards, err := pgx.CollectRows(rows, pgx.RowToStructByPos[store.KeptDeliveryCopy])
+	if err != nil {
+		return 0, err
+	}
+	var pruned int64
+	for _, kept := range forwards {
+		deleted, err := deleteKeptDeliveryForward(ctx, pool, holder, kept)
+		if err != nil {
+			return pruned, err
+		}
+		pruned += deleted
+	}
+	return pruned, nil
+}
+
+func deleteKeptDeliveryForward(ctx context.Context, pool *store.Pool, holder uuid.UUID, kept store.KeptDeliveryCopy) (int64, error) {
+	var deleted int64
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := store.LockKeptCopyAttempts(ctx, tx, kept); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			delete from kept_delivery_forwards k
+			where k.envelope_id = $1 and k.role = $2 and k.post_kind = $3 and k.post_id = $4
+			  and k.recorded_at < now() - make_interval(secs => $5)
+			  and not exists (select 1 from comment_deliveries d where `+store.KeptAttemptQueuedSQL+`)
+			  and exists (select 1 from duty_holds where name = $6 and holder = $7 and expires_at > now())
+		`, kept.EnvelopeID, kept.Role, kept.PostKind, kept.PostID, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
+		deleted = tag.RowsAffected()
+		return err
+	})
+	return deleted, err
 }
 
 var errNotTheHolder = errors.New("the publisher hold is not this process's")

@@ -191,3 +191,52 @@ func TestTheForwardOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 		t.Errorf("the attempts are %+v, want %+v", got, want)
 	}
 }
+
+func TestThePruneOfAKeptCopysForwardWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
+	const role, envelope, session = "kept-copy-pruned-beside-a-relay", "pruned-beside-the-relay", "ses_pruned_beside_a_relay"
+	ctx := testwait.Context(t)
+	rig := newRoleRig(t)
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+	pending := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull, expiryEnvelope: sqlNull}
+	seedRoleAttempts(t, rig.database, post, role, pending)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id, recorded_at)
+		values ($1, $2, $3, $4, $5, now() - make_interval(secs => $6))`,
+		envelope, role, post.Kind, post.ID, session, 2*store.KeptDeliveryExpiryRetention.Seconds()); err != nil {
+		t.Fatalf("record the forward of the copy past its retention: %v", err)
+	}
+	relay := beginBeside(t, rig.database)
+	if _, err := relay.Exec(ctx, `update comment_deliveries set state = 'queued', envelope_id = $2 where comment_id = $1`, post.ID, envelope); err != nil {
+		t.Fatalf("record the kept copy on its attempt: %v", err)
+	}
+	var deleted int64
+	pruned := make(chan error, 1)
+	go func() {
+		var err error
+		deleted, err = deleteKeptDeliveryForwards(ctx, rig.database.Pool, outbox.instance)
+		pruned <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the prune to wait for the held attempt", "the prune", pruned, func() (int, bool) {
+		waiting, err := storetest.LockWaiters(ctx, relay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
+	if err := relay.Commit(ctx); err != nil {
+		t.Fatalf("commit the kept copy: %v", err)
+	}
+	if err := testwait.Receive(t, "the prune", pruned); err != nil {
+		t.Fatalf("the prune of the forward: %v", err)
+	}
+	var stands bool
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select exists (select 1 from kept_delivery_forwards where envelope_id = $1 and post_id = $2)`, envelope, post.ID).Scan(&stands); err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 0 || !stands {
+		t.Errorf("the prune deleted %d forwards, and the forward of the queued copy stands: %v; want 0 and true", deleted, stands)
+	}
+}
