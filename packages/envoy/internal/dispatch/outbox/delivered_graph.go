@@ -73,9 +73,10 @@ type resolvedRole struct {
 // receipts states it first: a session that answers its pending or failed attempt states the
 // delivery under its comment.answered (api's queueAnsweredDelivery) in the transaction that
 // appends the attempt's receipt, and an older build's relay can append a second receipt of an
-// attempt, so a receipt whose delivery the store already states (graphReads.stated), or that an
-// earlier receipt of the batch stated, states nothing again. The comment's own event
-// cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
+// attempt. The answer to an attempt that the listener had taken states none: where that attempt
+// waited for a role and named no session, its receipt does. So a receipt whose delivery the store
+// already states (graphReads.stated), or that an earlier receipt of the batch stated, states nothing
+// again. The comment's own event cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
 // for a mention of a session it sends no copy to, so that batch commonly runs before the send is
 // answered and a delivery that settled after it would be recorded nowhere; and stated by both
 // events, one delivery would be two rows of the log. The outbox sends a session a mention
@@ -395,13 +396,25 @@ func readGraphFacts(ctx context.Context, deps Deps, events []*batchEvent) (*grap
 
 const statedMentionDeliverySQL = `
 	select exists (
-		select 1 from events e
-		where e.id = any($1::bigint[])
-		  and ((e.type = 'comment.delivery' and e.payload->>'comment_id' = $2::text
-		        and e.payload->>'target' = $3::text and e.payload->>'attempt' = $4::int::text)
-		    or (e.type = 'comment.answered' and e.payload->>'id' = (
-		        select d.reply_id::text from comment_deliveries d
-		        where d.comment_id = $2::text::uuid and d.target = $3::text and d.attempt = $4::int)))
+		select from events e
+		where e.type = 'comment.delivery' and e.payload->>'comment_id' = $2::text and e.id < $1
+		  and e.payload->>'target' = $3::text and e.payload->>'attempt' = $4::int::text
+		  and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + ` and btrim(e.payload->>'session_id') = $5::text
+	) or exists (
+		select from (
+			select min(e.id) as id from events e
+			where e.type = 'comment.answered' and e.id < $1 and e.payload->>'id' = (
+				select d.reply_id::text from comment_deliveries d
+				where d.comment_id = $2::text::uuid and d.target = $3::text and d.attempt = $4::int and btrim(d.session_id) = $5::text
+			)
+		) answer
+		where answer.id is not null and (
+			select before.payload->>'state' in ` + model.DeliveryTakenStatesSQL + ` from events before
+			where before.type in ('comment.delivery', 'message.delivery')
+			  and coalesce(before.payload->>'comment_id', before.payload->>'message_id') = $2::text and before.id < answer.id
+			  and coalesce(before.payload->>'target', $3::text) = $3::text and before.payload->>'attempt' = $4::int::text
+			order by before.id desc limit 1
+		) is not true
 	)`
 
 func statedMentionDeliveries(ctx context.Context, deps Deps, events []*batchEvent) (map[int64]struct{}, error) {
@@ -412,23 +425,9 @@ func statedMentionDeliveries(ctx context.Context, deps Deps, events []*batchEven
 			if !sent {
 				continue
 			}
-			delivered, err := graphstore.History(ctx, deps.Store.Pool, graphstore.KindComment, reached.comment, graphstore.TupleDeliveredTo)
-			if err != nil {
-				return err
-			}
-			var causes []int64
-			for _, tuple := range delivered {
-				if tuple.Asserted && tuple.ToKind == graphstore.KindSession && tuple.ToID == reached.session &&
-					tuple.SourceEvent != event.event.ID {
-					causes = append(causes, tuple.SourceEvent)
-				}
-			}
-			if len(causes) == 0 {
-				continue
-			}
 			var held bool
 			if err := deps.Store.Pool.QueryRow(ctx, statedMentionDeliverySQL,
-				causes, reached.comment, reached.target, reached.attempt).Scan(&held); err != nil {
+				event.event.ID, reached.comment, reached.target, reached.attempt, reached.session).Scan(&held); err != nil {
 				return err
 			}
 			if held {

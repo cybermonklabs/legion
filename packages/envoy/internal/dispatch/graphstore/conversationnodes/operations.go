@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,7 +54,9 @@ const (
 // same write placed under that parent, and a move without it after every node under the parent, but
 // a move to the parent the node already has, without it, changes nothing.
 // Every op but create may take the node's revision, and a revision that is not the node's current
-// one refuses the write. A text or set by a writer without approve that names none, where no
+// one refuses the write. For a comment each revision from its last change on is taken, because a
+// delivery of it or a follower of its thread gives it a later revision and changes nothing a move
+// reads. A text or set by a writer without approve that names none, where no
 // earlier op of the write named the node's revision, is refused the same way when it would replace
 // a value whose newest tuple a person's act that held approve wrote: an agent never replaces a
 // person's words unseen. In serves and under of a create, op:N names the node that op N of the same
@@ -106,7 +109,7 @@ type batch struct {
 	at      time.Time
 	checked map[nodeKey]bool
 	placed  map[nodeKey]bool
-	before  map[nodeKey]string
+	before  map[nodeKey]nodeRevision
 	ops     []NodeOperation
 	made    []nodeKey
 	current int
@@ -129,7 +132,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 	}
 	b := &batch{
 		tx: tx, writer: writer, issue: issue, checked: map[nodeKey]bool{}, placed: map[nodeKey]bool{},
-		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
+		before: map[nodeKey]nodeRevision{}, ops: ops, made: make([]nodeKey, len(ops)),
 	}
 	var open bool
 	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), store.IssueProjectAndOpenSQL, []any{issue}, &b.project, &open)
@@ -279,23 +282,48 @@ func (b *batch) refuseOldRevision(ctx context.Context, op NodeOperation, key nod
 	if err != nil || op.Revision == "" {
 		return err
 	}
-	if current != op.Revision {
+	if !current.named(op.Revision) {
 		return &Refusal{
-			Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current,
-			Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current),
+			Code: apicode.NodeChanged, Node: op.Node, CurrentRevision: current.current,
+			Detail: fmt.Sprintf("node %s changed: revision %s is not its current revision %s", op.Node, op.Revision, current.current),
 		}
 	}
 	b.checked[key] = true
 	return nil
 }
 
-func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (string, error) {
+// nodeRevision is the revision of a node before the write. changed is set for a comment alone: the seq of its last change.
+type nodeRevision struct {
+	current string
+	changed *int64
+}
+
+// named says whether an op that names revision may write the node. A delivery of a comment and a follower of its thread are
+// no change of the comment, and a tuple that recorded one can be deleted, so a comment takes each revision from its last
+// change on.
+func (r nodeRevision) named(revision string) bool {
+	if r.changed == nil {
+		return revision == r.current
+	}
+	seq, err := strconv.ParseInt(revision, 10, 64)
+	return err == nil && seq >= *r.changed
+}
+
+func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (nodeRevision, error) {
 	if revision, read := b.before[key]; read {
 		return revision, nil
 	}
-	revision, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
 	if err != nil {
-		return "", err
+		return nodeRevision{}, err
+	}
+	revision := nodeRevision{current: current}
+	if key.kind == graphstore.KindComment {
+		changed, err := graphstore.CommentChangedSeq(ctx, b.tx, key.id)
+		if err != nil {
+			return nodeRevision{}, err
+		}
+		revision.changed = &changed
 	}
 	b.before[key] = revision
 	return revision, nil
@@ -584,9 +612,9 @@ func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphst
 	}
 	address := Address(key.kind, key.id)
 	return &Refusal{
-		Code: apicode.NodeChanged, Node: address, CurrentRevision: current,
+		Code: apicode.NodeChanged, Node: address, CurrentRevision: current.current,
 		Detail: fmt.Sprintf("a person who holds approve wrote the %s of node %s, and this op names no revision: read the node, "+
-			"then send the op again with its revision, now %s", approved, address, current),
+			"then send the op again with its revision, now %s", approved, address, current.current),
 	}
 }
 
