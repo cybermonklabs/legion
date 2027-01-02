@@ -5,6 +5,6 @@
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
 @@ -281,3 +281,3 @@
 -	} else if restored {
-+	} else if false {
++	} else if restored && false {
  		gap = gap.join(restoredListGap(f))
  	}

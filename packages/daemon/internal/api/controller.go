@@ -153,6 +153,16 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
+// RecordLaunchedController writes the record of a controller that the daemon launched. It replaces the record before
+// it, whose grants replaced revokes. The caller holds the lock of the record.
+func RecordLaunchedController(ctx context.Context, records ControllerStore, project, session string, secretHash []byte, contract int, replaced func(generation uint64)) (bool, error) {
+	generation, err := records.MintControllerThen(ctx, project, controller.UnheldCapability(), replaced)
+	if err != nil {
+		return false, err
+	}
+	return records.RegisterController(ctx, project, generation, session, secretHash, time.Now().UTC(), contract)
+}
+
 func (s *server) revokeReplacedControllers(generation uint64) {
 	s.grants.RevokeControllersBelow(generation)
 	s.log.Info("api: minted a controller capability; the previous controller's registration and grants are revoked", "generation", generation)
@@ -317,13 +327,7 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	replaced := replacedSession(m.Claim(), req.SessionID)
-	generation, err := s.controller.MintControllerThen(ctx, s.project, controller.UnheldCapability(), s.revokeReplacedControllers)
-	if err != nil {
-		s.logFailure("api: record the launched controller's capability", "claim", launch.Claim, "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not record its controller")
-		return
-	}
-	registered, err := s.controller.RegisterController(ctx, s.project, generation, req.SessionID, capabilityHash(secret), time.Now().UTC(), req.PluginContract)
+	registered, err := RecordLaunchedController(ctx, s.controller, s.project, req.SessionID, capabilityHash(secret), req.PluginContract, s.revokeReplacedControllers)
 	if err != nil || !registered {
 		s.logFailure("api: record the launched controller's registration", "claim", launch.Claim, "registered", registered, "error", err)
 		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not record its controller")

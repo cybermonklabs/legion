@@ -551,6 +551,39 @@ func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
 	}
 }
 
+// A build of an index on a table that is a view by now is not owed: its rows moved into another table,
+// and no index can stand on the view. The table is the control, and so is a name that has no relation
+// at all, which a person has to look at.
+func TestAnIndexOnATableThatBecameAViewIsNotOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _ := owedStore(t, map[string]string{
+		"0001_tables.up.sql": "create table t (k integer); insert into t values (1); create table u (k integer)",
+		"0002_ib_x.up.sql":   markedSQL("ib_x", "t (k)"),
+	})
+	want := func(when string, names ...string) {
+		t.Helper()
+		if got := owedNames(t, store); !slices.Equal(got, names) {
+			t.Errorf("%s OwedIndexes answers %v, want %v", when, got, names)
+		}
+		if got := declaredNames(t, store); !slices.Equal(got, names) {
+			t.Errorf("%s DeclaredIndexes answers %v, want %v", when, got, names)
+		}
+	}
+	want("while t is a table", "public.ib_x")
+	if _, err := store.Pool.Exec(ctx, "drop table t"); err != nil {
+		t.Fatal(err)
+	}
+	want("with no t", "public.ib_x")
+	if _, err := store.Pool.Exec(ctx, "create view t as select k from u"); err != nil {
+		t.Fatal(err)
+	}
+	want("with t a view")
+	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || len(built) != 0 {
+		t.Errorf("BuildOwedIndexes answers %q, %v; want nothing built", built, err)
+	}
+}
+
 // A valid index of an owed name on another table hides no owed build: ib_x of t is recorded owed,
 // and an operator builds ib_x on u by hand. OwedIndexes holds public.ib_x and DeclaredIndexes reads
 // its declaration as not valid, since each reads the index of that name on t alone, and the job's

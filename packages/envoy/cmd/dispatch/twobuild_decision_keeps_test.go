@@ -198,6 +198,17 @@ func TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOthe
 		}
 	}
 	onPrevious, onCurrent = keepsEntries(t, previous, issue.Key), keepsEntries(t, current, issue.Key)
+	for _, keep := range keeps {
+		var stored string
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select coalesce(string_agg(login || ' ' || text_sha256, ', ' order by id), 'none') from agreements where artifact_id = $1::uuid and block_id = $2
+		`, keep.document, keep.block).Scan(&stored); err != nil {
+			t.Fatalf("read the agreements with %s: %v", keep.block, err)
+		}
+		if want := dispatchTestLogin + " " + onCurrent[keep.block].TextSHA256; stored != want {
+			t.Errorf("after the Keep of %s through the %s its agreements are %s, want %s", keep.block, builds.buildName(keep.through), stored, want)
+		}
+	}
 	for _, block := range blocks {
 		for _, read := range []struct {
 			name  string

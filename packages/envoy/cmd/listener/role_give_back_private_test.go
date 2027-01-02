@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -624,15 +625,20 @@ func (kv *roleDeleteRefusal) Delete(key string, opts ...natsgo.DeleteOpt) error 
 
 func (g *roleGiveBackRig) refuseRoleDeletes(t *testing.T) *roleDeleteRefusal {
 	t.Helper()
+	return refuseRoleDeletesOf(t, g.rig.deps.registry, g.key)
+}
+
+func refuseRoleDeletesOf(t *testing.T, registry *store.Registry, role string) *roleDeleteRefusal {
+	t.Helper()
 	var previous bus.KeyValue
-	refusal := &roleDeleteRefusal{role: g.key}
-	swapRegistryRoleHandle(t, g.rig.deps.registry, func(base bus.KeyValue) bus.KeyValue {
+	refusal := &roleDeleteRefusal{role: role}
+	swapRegistryRoleHandle(t, registry, func(base bus.KeyValue) bus.KeyValue {
 		previous = base
 		refusal.KeyValue, refusal.base = base.Legacy(), base
 		return bus.NewKeyValue(refusal, base.WatchHandle(), base.Streams())
 	})
 	t.Cleanup(func() {
-		swapRegistryRoleHandle(t, g.rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return previous })
+		swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return previous })
 	})
 	return refusal
 }

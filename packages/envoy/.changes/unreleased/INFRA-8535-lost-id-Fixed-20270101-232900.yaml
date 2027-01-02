@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After the role service lost a mailbox, another text under the id of a message that lay there is refused
+  with `key_taken`, as before the loss. It was stored, and a late receipt of the lost message could
+  confirm it although nobody had read it.
+time: 2027-01-01T23:29:00Z
+custom:
+  Issue: INFRA-8535

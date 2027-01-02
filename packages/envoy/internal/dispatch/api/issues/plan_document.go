@@ -20,6 +20,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func (s *Server) requireAuthoredCancellation(ctx context.Context, q core.Queryer, issue string, selected *workflowstore.Plan, replacement workflowstore.PlanDocument) error {
+	_, _, blocks, err := s.readPlanTaskBlocks(ctx, q, issue, *selected.Document)
+	if err != nil {
+		return err
+	}
+	authored := make(map[string]bool, len(selected.Tasks))
+	for _, block := range blocks {
+		if block.Type != "plan_task" {
+			continue
+		}
+		for _, attribute := range block.Attributes {
+			if attribute.Name == "role" && attribute.Value != "" {
+				authored[block.ID] = true
+			}
+		}
+	}
+	for _, task := range selected.Tasks {
+		if !authored[task.ID] {
+			return core.Errorf(apicode.PlanInput, "task %s in the selected plan document must use task-form before cancellation", task.ID)
+		}
+	}
+	_, _, blocks, err = s.readPlanTaskBlocks(ctx, q, issue, replacement)
+	if err != nil {
+		return err
+	}
+	for _, block := range blocks {
+		if block.Type == "plan_task" {
+			return core.Errorf(apicode.PlanInput, "task %s must be removed from the new plan document before selecting an empty plan", block.ID)
+		}
+	}
+	return nil
+}
+
 func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {
 	if document.ArtifactID == "" || document.Version == 0 {
 		return nil

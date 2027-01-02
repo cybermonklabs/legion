@@ -15,6 +15,84 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// BesideRequests is register for a server that has a request pool beside its store, which open opens: storetest.Request with
+// row security on, storetest.RequestAsReleased with it off. Each transaction that one of its routes runs there reports its
+// database role to the RequestRoles that roles answers when the request comes.
+func BesideRequests(t *testing.T, roles func() *storetest.RequestRoles, open func(testing.TB, *store.Store) *store.Store, register RegisterServer) RegisterServer {
+	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		t.Helper()
+		deps.Requests = open(t, deps.Store)
+		return register(watchedRoutes{mux, roles}, lifetime, deps)
+	}
+}
+
+// RowSecurityState is a state of row security, in which a route on the request pool answers as in every other. Policies says
+// whether the row policies hold a request in it.
+type RowSecurityState struct {
+	Name        string
+	Policies    bool
+	role, owner string
+	roles       *atomic.Pointer[storetest.RequestRoles]
+}
+
+// InEachRowSecurityState runs check while row security is off and nobody is limited, while it is off and limit has made
+// somebody a limited member, and while it is on. Without limit, the second state is left out. roles is the one that the
+// server's BesideRequests watches.
+func InEachRowSecurityState(t *testing.T, database *store.Store, roles *atomic.Pointer[storetest.RequestRoles], limit func(), check func(RowSecurityState)) {
+	t.Helper()
+	owner := storetest.Login(t, database)
+	check(RowSecurityState{Name: "row security is off and nobody is limited", role: store.OpenRole, owner: owner, roles: roles})
+	if limit != nil {
+		limit()
+		check(RowSecurityState{Name: "row security is off and a member is limited", Policies: true, role: store.RequestRole, owner: owner, roles: roles})
+	}
+	storetest.TurnRowSecurityOn(t, database)
+	check(RowSecurityState{Name: "row security is on", Policies: true, role: store.RequestRole, owner: owner, roles: roles})
+}
+
+// RequireRole runs send, and what its requests run on the request pool has to have the database role of the state. A route
+// that never asks that pool fails, so send is for one route alone. What a route still runs as the tables' owner beside it
+// stays unseen here: storetest.HideFromRequests shows that.
+func (state RowSecurityState) RequireRole(t *testing.T, route string, send func()) {
+	t.Helper()
+	state.watch(send).Require(t, route+" while "+state.Name, state.role)
+}
+
+// RequireOwnerRules is RequireRole for a route whose every statement runs under an owner rule that the route declares: it asks
+// the request pool, and each transaction there runs as the tables' owner.
+func (state RowSecurityState) RequireOwnerRules(t *testing.T, route string, send func()) {
+	t.Helper()
+	state.watch(send).Require(t, route+" while "+state.Name, state.owner)
+}
+
+// RequireNoStatement is RequireRole for a route that answers without a statement of its own: it never asks the request pool.
+func (state RowSecurityState) RequireNoStatement(t *testing.T, route string, send func()) {
+	t.Helper()
+	state.watch(send).RequireNone(t, route+" while "+state.Name)
+}
+
+func (state RowSecurityState) watch(send func()) *storetest.RequestRoles {
+	roles := &storetest.RequestRoles{}
+	state.roles.Store(roles)
+	send()
+	return roles
+}
+
+type watchedRoutes struct {
+	api.RouteMux
+	roles func() *storetest.RequestRoles
+}
+
+func (routes watchedRoutes) Handle(pattern string, handler http.Handler) {
+	routes.RouteMux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(routes.roles().Watch(r.Context(), pattern)))
+	}))
+}
+
+func (routes watchedRoutes) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	routes.Handle(pattern, http.HandlerFunc(handler))
+}
+
 // RoutesOnRequests mounts the named routes of served with handlers that work on a request store of database. The layers in
 // front of them, which decide who calls, stay on the store of served.
 func RoutesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) http.Handler {
@@ -28,6 +106,7 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	t.Helper()
 	deps := served.Deps
 	deps.Store = storetest.Request(t, database)
+	deps.Requests = deps.Store
 	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})

@@ -31,6 +31,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -58,6 +59,7 @@ const (
 	workBlock    = "block"
 	workReadBack = "read-back"
 	workLoad     = "load"
+	workCopy     = "copy"
 )
 
 type editStatement struct {
@@ -248,6 +250,7 @@ type editServer struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
+	served    *api.ServerForTest
 	stop      func()
 }
 
@@ -269,9 +272,9 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, 
 	for _, change := range customize {
 		change(&options)
 	}
-	handler, deps, _, stop := testserver.NewStoppableTestServer(t, options)
+	handler, deps, served, stop := testserver.NewStoppableTestServer(t, options)
 	testcleanup.Add(t, stop)
-	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
+	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), served: served, stop: stop}
 }
 
 func (s *editServer) issue(t *testing.T, title, spec string) string {

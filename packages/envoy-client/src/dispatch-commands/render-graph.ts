@@ -7,7 +7,6 @@ import type {
   GraphNode,
   GraphReferences,
   IssueCoverage,
-  IssueReferencesAnswer,
 } from "@legion/contracts";
 import type { IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
@@ -123,12 +122,11 @@ export function issueReferencesOrUnavailable(
   client: DispatchClient,
   key: string,
   cut?: ReadCut
-): Promise<ReferenceSummaryV2 | IssueReferencesAnswer | string> {
+): Promise<ReferenceSummaryV2 | string> {
   return presentOrUnavailable(cut, LEFT_OUT.issueReferences, async () => {
     try {
       return await client.getIssueReferenceSummary(key);
     } catch (error) {
-      if (answeredByOlderBuild(error)) return client.getIssueReferences(key);
       if (!referencesTimedOut(error)) throw error;
       return client.getIssueReferenceSummary(key, { mentions: false }).catch(() => {
         throw error;

@@ -60,6 +60,11 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "table-controls":
+    "the controls of a document table: Sort, Search and filter, and pages " +
+    "(features/doc/MarkdownTableFrame.tsx), which the document editor loads when a reader first " +
+    "sorts, searches or pages a table, or opens a table of more than 50 rows " +
+    "(features/doc/editor-table-frames.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

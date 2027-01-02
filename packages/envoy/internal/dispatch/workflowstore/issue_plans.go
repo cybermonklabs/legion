@@ -191,11 +191,11 @@ func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[strin
 		}
 		switch {
 		case tasks != nil:
-			var steps []PlanTask
+			var steps []storedPlanTask
 			if err := json.Unmarshal(tasks, &steps); err != nil {
 				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id, err)
 			}
-			node.tasks = append(node.tasks, tasksTuple{tasks: steps, at: at.Time})
+			node.tasks = append(node.tasks, tasksTuple{tasks: restorePlanTasks(steps), at: at.Time})
 		case version.Valid:
 			node.versions = append(node.versions, versionTuple{version: int(version.Int64), at: at.Time})
 		}
@@ -262,13 +262,13 @@ type versionTuple struct {
 // tuple, one from the node's row at its made_at. A version holds the node's row with the tasks of
 // its `tasks` tuple and the document version of its `version` tuple, and none of either where it
 // has no such tuple: the row's own are its newest write's, and would give an older version the
-// newest's. A plan with no document holds no document version (planFrom).
+// newest's. A version names the row's document only with a document version of its own, from 1,
+// as PlanDocument holds: a version of the default plan, which names no document, names none after
+// the node takes an owner's document.
 func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
+	document := node.plan.Document
 	base := node.plan
-	base.Tasks = nil
-	if base.Document != nil {
-		base.Document = &PlanDocument{ArtifactID: base.Document.ArtifactID}
-	}
+	base.Tasks, base.Document = nil, nil
 	if len(node.tasks) == 0 {
 		return append(versions, MadePlan{Plan: base, Made: node.made.UTC()})
 	}
@@ -287,8 +287,8 @@ func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
 				break
 			}
 			versioned := plan
-			if plan.Document != nil {
-				versioned.Document = &PlanDocument{ArtifactID: plan.Document.ArtifactID, Version: tuple.version}
+			if document != nil && tuple.version > 0 {
+				versioned.Document = &PlanDocument{ArtifactID: document.ArtifactID, Version: tuple.version}
 			}
 			versions = append(versions, MadePlan{Plan: versioned, Made: tasks.at.UTC()})
 		}
