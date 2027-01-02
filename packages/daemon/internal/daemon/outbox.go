@@ -3077,6 +3077,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if isTaskEnd(payload) {
 		composed.Topic = topic
 	}
+	if r.claimByCommand(held.Claim) {
+		notice.Reason = claim.CommandWords(notice.Reason)
+	}
 	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding, nil)
 	if err != nil {
 		return err

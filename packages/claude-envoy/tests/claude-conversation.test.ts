@@ -186,3 +186,18 @@ test("the wait for a row ends at its bound, and at once where no row is known", 
   expect(await rowReachesDisk(find, [], 60_000)).toBe(false)
   expect(finds).toBe(0)
 })
+
+const answer = (uuid: string, parentUuid: string) => row(uuid, parentUuid, { type: "assistant" })
+
+test.each([
+  { after: "nothing", rows: [], isUnread: true },
+  { after: "another note", rows: [row("note", "line", { type: "attachment" })], isUnread: true },
+  { after: "an answer of the model", rows: [answer("answer", "line")], isUnread: false },
+  { after: "a prompt, which a request may carry", rows: [row("next", "line")], isUnread: false },
+  { after: "an answer on a branch without it", rows: [answer("aside", "first")], isUnread: false },
+])("a line that $after follows counts as unread: $isUnread", ({ rows, isUnread }) => {
+  const conversation = claudeConversation(SESSION)
+  const line = row("line", "first", { type: "attachment" })
+  for (const each of [row("first", null), line, ...rows]) conversation.add(each)
+  expect(conversation.isUnread("line")).toBe(isUnread)
+})

@@ -29,6 +29,7 @@ import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
+import { TreeDecided } from "./TreeDecided";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
@@ -695,6 +696,7 @@ function TreeRowView({
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          <TreeDecided row={row} />
         </div>
       </div>
       <span className="sr-only" data-tree-note={row.id} role="status">
