@@ -447,7 +447,6 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 		if clock.runs.ordered(c.Token, c.Generation) {
 			switch {
 			case !clock.runs.stateTold(c.Token, c.Generation) && runsInItsPod(c):
-				holds.unread = append(holds.unread, name)
 			case clock.runs.owesTurnEnd(c.Token, c.Generation):
 				holds.reports = append(holds.reports, name)
 			}
