@@ -1,7 +1,8 @@
 import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
-import type { HostRecord, OwedPayload, RecordView } from "./records";
+import { hadByName } from "../project-record";
+import type { Debt, DurableEffect, HostRecord, OwedPayload, RecordView } from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -81,8 +82,17 @@ export type NativeSession = MissingMailFacts & {
   readonly notices: ReadonlyMap<string, Notice>;
   readonly noticeIds: ReadonlySet<string>;
   readonly gapIds: ReadonlySet<string>;
+  readonly shownGap?: { readonly detail: string; readonly effect: DurableEffect } | undefined;
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
+
+/** @internal The debt as the session that replaces `left` owes it. */
+export function movedDebt(debt: Debt, left: string, { projectRecord }: NativeSession): Debt {
+  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt;
+  const { from = left, ...card } = debt.handledElsewhere;
+  const wasNamed = card.wasNamed === true || hadByName(projectRecord, card.project);
+  return { ...debt, handledElsewhere: { ...card, from, wasNamed } };
+}
 
 export function wasNative({ native }: { readonly native: NativeSession }): boolean {
   return typeof native.connectedAt === "number" || native.list !== undefined;
@@ -222,14 +232,14 @@ export function createNativeProjection(): NativeProjection {
     }
     for (const id of news.repeats ?? []) messageIds.add(id);
     if (news.replaces !== undefined) {
-      const known = new Set(native.replaced.map(({ session }) => session));
-      const added: ReplacedSession[] = [];
+      const known = new Map(native.replaced.map((earlier) => [earlier.session, earlier]));
+      const named = new Map<string, ReplacedSession>();
       for (const earlier of news.replaces) {
-        if (known.has(earlier.session)) continue;
-        known.add(earlier.session);
-        added.push(earlier);
+        const { session } = earlier;
+        if (!named.has(session)) named.set(session, known.get(session) ?? earlier);
       }
-      native.replaced = [...added, ...native.replaced];
+      const others = native.replaced.filter(({ session }) => !named.has(session));
+      native.replaced = [...named.values(), ...others];
     }
     for (const { session, ...answer } of news.replaced ?? [])
       native.replaced = native.replaced.map((earlier) =>
@@ -276,9 +286,16 @@ export function createNativeProjection(): NativeProjection {
             if (ended.has(normalizeSubscriptionTopic(topic))) changes.delete(id);
           break;
         }
-        case "notice-shown":
-          noticeIds.add(record.payload.noticeId);
-          notices.delete(record.payload.noticeId);
+        case "notice-shown": {
+          const { effect, noticeId } = record.payload;
+          const notice = notices.get(noticeId);
+          if (notice?.gapId !== undefined) native.shownGap = { detail: notice.text, effect };
+          noticeIds.add(noticeId);
+          notices.delete(noticeId);
+          break;
+        }
+        case "gap":
+          native.shownGap = record.payload;
           break;
         case "operator-replay": {
           const { messageId, givenAt } = record.payload;
