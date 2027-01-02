@@ -143,6 +143,9 @@ func (w *TaskWorkflow) recordCIFailure(ctx context.Context, tx pgx.Tx, slot *Tas
 		}
 	}
 	fix, round := w.ciRepairRound(slot, source)
+	if f := w.Attempt(fix); f != nil && f.FixCheck != check.ID {
+		fix = ""
+	}
 	if fix == "" {
 		kept := w.keptResult(slot, source)
 		if !source.Current && !kept {
