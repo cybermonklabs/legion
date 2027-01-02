@@ -38,6 +38,7 @@ type V2Decoder struct {
 	orders                  []keyset.Order
 	ownPage                 routing.OwnPage
 	tooLarge                *apicode.Refused
+	form                    routing.FormFields
 }
 
 var (
@@ -85,10 +86,14 @@ func buildV2Decoder(key requestkit.V2DecoderKey, route core.ApiRoute) (*V2Decode
 	if err := requestkit.CheckV2Body(route.Body); err != nil {
 		return nil, fmt.Errorf("its Body: %w", err)
 	}
-	return &V2Decoder{
+	decoder := &V2Decoder{
 		V2DecoderKey: key, arms: maps.Clone(route.Body.Arms), query: query,
 		orders: route.Orders, ownPage: route.OwnPage, tooLarge: core.BodyLimitRefusal(key.BodyLimit),
-	}, nil
+	}
+	if key.BodyKind == routing.BodyUpload {
+		decoder.form = routing.FormFieldsOf(key.BodyType)
+	}
+	return decoder, nil
 }
 
 func MustV2Decoder(route core.ApiRoute) *V2Decoder {
@@ -516,17 +521,23 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			ignored = append(ignored, name)
 		}
 	}
-	for name := range form.File {
-		if name != requestkit.UploadFilePart {
-			ignored = append(ignored, name)
+	for _, name := range slices.Sorted(maps.Keys(form.File)) {
+		if name == requestkit.UploadFilePart {
+			continue
 		}
+		if d.HumaReads {
+			return d.formFault(name, "%s is given with a file name, and an upload has one file, in the part %s: give %s as a field with none", name, requestkit.UploadFilePart, name)
+		}
+		ignored = append(ignored, name)
 	}
 	if len(ignored) > 0 {
 		slices.Sort(ignored)
 		if err := d.refuseNamesForTheSwitch(ignored); err != nil {
 			return err
 		}
-		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
+		if !d.HumaReads {
+			slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
+		}
 	}
 	files := form.File[requestkit.UploadFilePart]
 	switch len(files) {
@@ -554,11 +565,11 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 
 func (d *V2Decoder) readFields(values map[string][]string, decoded *core.V2Request) error {
 	if !d.HumaReads {
-		body, err := requestkit.DecodeUploadForm(d.BodyType, values)
+		body, err := requestkit.DecodeUploadForm(d.BodyType, d.form, values)
 		decoded.Body = body
 		return err
 	}
-	fields, err := requestkit.FormAsJSON(d.BodyType, values)
+	fields, err := requestkit.FormAsJSON(d.form, values)
 	if err != nil {
 		return err
 	}

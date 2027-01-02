@@ -130,11 +130,11 @@ func (e *BodyInputRefusal) Error() string { return e.Refusal.Error() }
 
 func (e *BodyInputRefusal) Unwrap() error { return e.Refusal }
 
-func DecodeUploadForm(typ reflect.Type, values map[string][]string) (any, error) {
+func DecodeUploadForm(typ reflect.Type, form routing.FormFields, values map[string][]string) (any, error) {
 	if refusal := documentkit.UnstorableForm(values); refusal != nil {
 		return nil, refusal
 	}
-	fields, err := uploadFields(typ, values)
+	fields, err := uploadFields(typ, form, values)
 	if err != nil {
 		return nil, err
 	}
@@ -148,17 +148,17 @@ func DecodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	return value.Elem().Interface(), nil
 }
 
-// FormAsJSON is a form's fields as one JSON object, which Huma and the layers before it then read as they
-// read a JSON body: text where the member of typ is text, and where typ declares none, so that a handler can
-// refuse that field by its name; any other field is the JSON that it holds. It leaves out the field that only
-// says how the page chose the file.
-func FormAsJSON(typ reflect.Type, values map[string][]string) ([]byte, error) {
-	members := map[string]reflect.Type{}
-	core.EachDeclaredMember(typ, func(name string, member reflect.Type) { members[name] = member })
+// FormAsJSON is the values of a form as one JSON object, which Huma and the layers before it then read as they
+// read a JSON body. A field that the body does not declare is in it as text, so that a handler can refuse it by
+// its name. It leaves out the field that only says how the page chose the file.
+func FormAsJSON(form routing.FormFields, values map[string][]string) ([]byte, error) {
 	object := map[string]json.RawMessage{}
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		if name == contracts.DispatchUploadSourceField {
 			continue
+		}
+		if refusal := core.UnstorableText("", "a field's name", name); refusal != nil {
+			return nil, core.Errorf(apicode.InvalidInput, "%s", refusal.Error())
 		}
 		given := values[name]
 		if len(given) != 1 {
@@ -167,7 +167,7 @@ func FormAsJSON(typ reflect.Type, values map[string][]string) ([]byte, error) {
 		if refusal := core.UnstorableText(name, name, given[0]); refusal != nil {
 			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s", refusal.Error())
 		}
-		field, isJSON := formField(members[name], given[0])
+		field, isJSON := formField(form.TakesText(name), given[0])
 		if !isJSON {
 			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s holds no JSON value", name)
 		}
@@ -176,23 +176,19 @@ func FormAsJSON(typ reflect.Type, values map[string][]string) ([]byte, error) {
 	return json.Marshal(object)
 }
 
-// formField is the JSON of a field whose member is of typ, which is nil for one that no type declares.
-func formField(typ reflect.Type, given string) (field json.RawMessage, isJSON bool) {
-	if typ != nil && typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
-	if typ != nil && typ.Kind() != reflect.String {
+func formField(text bool, given string) (field json.RawMessage, isJSON bool) {
+	if !text {
 		return json.RawMessage(given), json.Valid([]byte(given))
 	}
 	encoded, err := json.Marshal(given)
 	return encoded, err == nil
 }
 
-func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {
-	members := map[string]reflect.Type{}
-	core.EachDeclaredMember(typ, func(name string, member reflect.Type) { members[name] = member })
+func uploadFields(typ reflect.Type, form routing.FormFields, values map[string][]string) ([]byte, error) {
+	var members []string
+	core.EachDeclaredMember(typ, func(name string, _ reflect.Type) { members = append(members, name) })
 	object := map[string]json.RawMessage{}
-	for _, name := range slices.Sorted(maps.Keys(members)) {
+	for _, name := range slices.Sorted(slices.Values(members)) {
 		given, ok := values[name]
 		if !ok {
 			continue
@@ -200,7 +196,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 		if len(given) != 1 {
 			return nil, core.InputErrorf(name, apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
 		}
-		field, isJSON := formField(members[name], given[0])
+		field, isJSON := formField(form.TakesText(name), given[0])
 		if !isJSON {
 			return nil, core.InputErrorf(name, apicode.InvalidBody, "the upload's field %s holds no JSON value", name)
 		}
