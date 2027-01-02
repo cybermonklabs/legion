@@ -26,6 +26,7 @@ import { PriorityWord } from "../../components/list/priority";
 import { StatusWord } from "../../components/list/status";
 import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { remPixels } from "../../lib/rem-pixels";
 import {
   textMutedOnCanvas,
@@ -42,7 +43,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
 import {
   type CardWords,
