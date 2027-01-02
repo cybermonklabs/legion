@@ -459,6 +459,20 @@ func (s *src) rawPath(path string) string {
 	}
 }
 
+// answer is the Go's decision on one case: whether Validate accepts its rules, Decide's answer
+// and Rewrite's request.
+type answer struct {
+	Valid   bool
+	Allow   bool
+	Reason  string
+	Rewrite *Request
+}
+
+func goAnswer(c wireCase) answer {
+	allow, reason := Decide(c.Rules, c.Grant, c.Value, c.Request)
+	return answer{Valid: Validate(c.Rules) == nil, Allow: allow, Reason: reason, Rewrite: Rewrite(c.Rules, c.Grant, c.Value, c.Request)}
+}
+
 type exactRouteTrial struct {
 	name    string
 	row     Allow

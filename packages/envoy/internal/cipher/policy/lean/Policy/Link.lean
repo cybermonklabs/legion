@@ -20,6 +20,8 @@ def readSecret (j : J) (at_ : String) : Except String Secret := do
            project := ← (j.get "project").str? s!"{at_}.project",
            projectChannels := ← (j.get "projectChannels").str? s!"{at_}.projectChannels",
            proxy := ← (j.get "proxy").str? s!"{at_}.proxy",
+           requesterRole := ← (j.get "requesterRole").str? s!"{at_}.requesterRole",
+           oneLiveToken := ← (j.get "oneLiveToken").bool? s!"{at_}.oneLiveToken",
            ownership := ← (j.get "ownership").int? s!"{at_}.ownership" }
 
 def readRefusal (j : J) (at_ : String) : Except String Refusal := do
@@ -49,11 +51,13 @@ def readSet (j : J) (at_ : String) : Except String PolicySet := do
 def readRequester (j : J) (at_ : String) : Except String Requester := do
   return { operator := ← (j.get "operator").str? s!"{at_}.operator",
            service := ← (j.get "service").str? s!"{at_}.service",
+           googleSessionService := ← (j.get "googleSessionService").str? s!"{at_}.googleSessionService",
            withheld := ← readStrings (j.get "withheld") s!"{at_}.withheld",
            restricted := ← (j.get "restricted").bool? s!"{at_}.restricted",
            projects := ← readStrings (j.get "projects") s!"{at_}.projects",
            named := ← readStrings (j.get "named") s!"{at_}.named",
-           projectStates := ← (j.get "projectStates").map? s!"{at_}.projectStates" fun j at_ => j.int? at_ }
+           projectStates := ← (j.get "projectStates").map? s!"{at_}.projectStates" fun j at_ => j.int? at_,
+           placementRole := ← (j.get "placementRole").str? s!"{at_}.placementRole" }
 
 def sentinelName : Sentinel → String
   | .unknownSecret => "ErrUnknownSecret"
@@ -68,7 +72,10 @@ def errorJ (e : GoError) : J :=
 
 def decisionJ (d : Decision) : J :=
   .obj [("outcome", .str d.outcome), ("approver", .str d.approver), ("source", .str d.source),
-    ("reason", .str d.reason)]
+    ("reason", .str d.reason), ("unreadGroups", .str d.unreadGroups)]
+
+def groupsJ (groups : List String) : J :=
+  J.ofSlice .str (if groups.isEmpty then none else some groups)
 
 def dispatch (call : J) : Except String J := do
   let fn ← (call.get "fn").str? "fn"
@@ -78,7 +85,7 @@ def dispatch (call : J) : Except String J := do
   | "Evaluate" =>
     match evaluate (← arg "set" readSet) (← arg "name" readStr) (← arg "requester" readRequester) with
     | .ok d => return .obj [("decision", decisionJ d), ("error", .null)]
-    | .error e => return .obj [("decision", decisionJ ⟨"", "", "", ""⟩), ("error", errorJ e)]
+    | .error e => return .obj [("decision", decisionJ ⟨"", "", "", "", ""⟩), ("error", errorJ e)]
   | "ProjectRule" =>
     match projectRule (← arg "project" readStr) (← arg "requester" readRequester) with
     | .ok reason => return .obj [("reason", .str reason), ("error", .null)]
@@ -97,7 +104,16 @@ def dispatch (call : J) : Except String J := do
   | "Lists" =>
     let (listed, unread) := lists (← arg "secret" readSecret) (← arg "requester" readRequester)
       (setGroups (← arg "set" readSet))
-    return .obj [("listed", .bool listed), ("unread", .bool unread)]
+    return .obj [("listed", .bool listed), ("unread", groupsJ unread)]
+  | "RequesterRestriction" =>
+    let (reason, unread) :=
+      requesterRestriction (← arg "set" readSet) (← arg "name" readStr) (← arg "requester" readRequester)
+    return .obj [("reason", .str reason), ("unreadGroups", groupsJ unread)]
+  | "Type" => return .str (secretType (← arg "secret" readSecret))
+  | "ParseTypeSource" =>
+    let (secretType, storeSource, minted, err) := parseTypeSource (← arg "source" readStr)
+    return .obj [("type", .str secretType), ("source", .str storeSource), ("minted", .bool minted),
+      ("error", match err with | some e => errorJ e | none => .null)]
   | "Approver" => return .str (approver (← arg "secret" readSecret))
   | "CanonicalLogin" => return .str (canonicalLogin (← arg "s" readStr))
   | "GroupOf" =>

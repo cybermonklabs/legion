@@ -70,7 +70,8 @@ type evaluateCase struct {
 
 func wireSecret(s Secret) map[string]any {
 	return map[string]any{"source": s.Source, "owner": s.Owner, "tier": s.Tier, "requesters": s.Requesters,
-		"project": s.Project, "projectChannels": s.ProjectChannels, "proxy": s.Proxy, "ownership": int(s.ownership)}
+		"project": s.Project, "projectChannels": s.ProjectChannels, "proxy": s.Proxy, "requesterRole": s.RequesterRole,
+		"oneLiveToken": s.OneLiveToken, "ownership": int(s.ownership)}
 }
 
 func (c evaluateCase) wireSet() map[string]any {
@@ -98,8 +99,9 @@ func wireRequester(r Requester) map[string]any {
 	for k, v := range r.ProjectStates {
 		states[k] = int(v)
 	}
-	return map[string]any{"operator": r.Operator, "service": r.Service, "withheld": r.Withheld, "restricted": r.Restricted,
-		"projects": r.Projects, "named": r.Named, "projectStates": states}
+	return map[string]any{"operator": r.Operator, "service": r.Service, "googleSessionService": r.GoogleSessionService,
+		"withheld": r.Withheld, "restricted": r.Restricted, "projects": r.Projects, "named": r.Named, "projectStates": states,
+		"placementRole": r.PlacementRole}
 }
 
 var sentinelNames = []struct {
@@ -126,7 +128,13 @@ func errorAnswer(err error) any {
 }
 
 func decisionAnswer(d Decision) map[string]any {
-	return map[string]any{"outcome": d.Outcome, "approver": d.Approver, "source": d.Source, "reason": d.Reason}
+	return map[string]any{"outcome": d.Outcome, "approver": d.Approver, "source": d.Source, "reason": d.Reason, "unreadGroups": d.UnreadGroups}
+}
+
+func typeSourceProbe(source string) leanwire.Probe {
+	secretType, store, minted, err := ParseTypeSource(source)
+	return leanwire.Probe{Call: map[string]any{"fn": "ParseTypeSource", "source": source},
+		Answer: map[string]any{"type": secretType, "source": store, "minted": minted, "error": errorAnswer(err)}}
 }
 
 func evaluateProbes(c evaluateCase) []leanwire.Probe {
@@ -135,6 +143,7 @@ func evaluateProbes(c evaluateCase) []leanwire.Probe {
 	readsProfiles := withSet(set, "sources")
 	readsProfileNames := withSet(set, "of")
 	readsUnserved := withSet(set, "secrets", "profileRefused", "of")
+	readsRequesters := withSet(set, "secrets", "groups")
 	groups := c.set.Groups()
 	probes := []leanwire.Probe{
 		{Call: map[string]any{"fn": "Groups", "set": readsGroups}, Answer: groups != nil},
@@ -145,9 +154,12 @@ func evaluateProbes(c evaluateCase) []leanwire.Probe {
 	for _, name := range c.names {
 		d, err := c.set.Evaluate(name, c.requester)
 		source, isProfile := c.set.profiles.SourceOf(name)
+		reason, unread := c.set.RequesterRestriction(name, c.requester)
 		probes = append(probes,
 			leanwire.Probe{Call: map[string]any{"fn": "Evaluate", "set": set, "name": name, "requester": r},
 				Answer: map[string]any{"decision": decisionAnswer(d), "error": errorAnswer(err)}},
+			leanwire.Probe{Call: map[string]any{"fn": "RequesterRestriction", "set": readsRequesters, "name": name, "requester": r},
+				Answer: map[string]any{"reason": reason, "unreadGroups": unread}},
 			leanwire.Probe{Call: map[string]any{"fn": "Withholds", "set": readsProfiles, "requester": r, "name": name}, Answer: c.set.Withholds(c.requester, name)},
 			leanwire.Probe{Call: map[string]any{"fn": "UnservedError", "set": readsUnserved, "name": name}, Answer: errorAnswer(c.set.unservedError(name))},
 			leanwire.Probe{Call: map[string]any{"fn": "SourceOf", "set": readsProfiles, "name": name},
@@ -170,6 +182,8 @@ func evaluateProbes(c evaluateCase) []leanwire.Probe {
 				Answer: map[string]any{"listed": listed, "unread": unread}},
 			leanwire.Probe{Call: map[string]any{"fn": "Approver", "secret": wireSecret(s)}, Answer: s.approver()},
 			leanwire.Probe{Call: map[string]any{"fn": "RequesterNames", "secret": wireSecret(s)}, Answer: s.requesterNames()},
+			leanwire.Probe{Call: map[string]any{"fn": "Type", "secret": wireSecret(s)}, Answer: s.Type()},
+			typeSourceProbe(s.Source),
 			leanwire.Probe{Call: map[string]any{"fn": "Fields", "s": s.Requesters}, Answer: strings.Fields(s.Requesters)})
 	}
 	for _, approver := range c.logins {
@@ -249,6 +263,11 @@ var (
 	loginPool   = []string{"alice@example.com", "bob@example.com", "", "legion-daemon"}
 	groupPool   = []string{"eng@example.com", "ops@example.com"}
 	reasonPool  = []string{"github-app-no-profile", "source-refused", ""}
+	// typePool, mintPool and rolePool feed withRequesterRules alone, so a pool entry added
+	// here leaves what genEvaluateCase makes of a committed seed unchanged.
+	typePool = []string{TypeGoogleServiceAccount, TypeGoogleSession, "github-app", ""}
+	mintPool = []string{"mint:", "mint:" + TypeGoogleSession, "mint::arn:src1", "mint:" + TypeGoogleServiceAccount + ":"}
+	rolePool = []string{"", "ci", "release"}
 )
 
 func (g *gen) requesters() string {
@@ -350,13 +369,41 @@ func genEvaluateCase(data []byte) evaluateCase {
 		projects: slices.Compact(projects), logins: slices.Compact(logins)}
 }
 
+// withRequesterRules is c with each secret's source kept, minted as a type's or malformed, its
+// requester role and one-live-token flag drawn, and the requester's placement role and
+// google-session service drawn. It reads data again after its first byte, so a committed seed
+// keeps what it means for genEvaluateCase.
+func withRequesterRules(c evaluateCase, data []byte) evaluateCase {
+	g := &gen{b: data}
+	g.u8()
+	set := *c.set
+	set.Secrets = make(map[string]Secret, len(c.set.Secrets))
+	for _, name := range slices.Sorted(maps.Keys(c.set.Secrets)) {
+		s := c.set.Secrets[name]
+		switch g.u8() % 8 {
+		case 0, 1, 2:
+		case 7:
+			s.Source = g.pick(mintPool)
+		default:
+			s.Source = "mint:" + g.pick(typePool) + ":" + s.Source
+		}
+		s.RequesterRole, s.OneLiveToken = g.pick(rolePool), g.u8()%2 == 1
+		set.Secrets[name] = s
+	}
+	c.set = &set
+	c.requester.PlacementRole, c.requester.GoogleSessionService = g.pick(rolePool), g.pick(servicePool)
+	return c
+}
+
 func FuzzEvaluate(f *testing.F) {
 	if !policyCopy.Available() {
 		f.Skip(skipNoPolicyModel)
 	}
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
-		policyCopy.Compare(t, evaluateProbes(genEvaluateCase(data)))
+		c := genEvaluateCase(data)
+		policyCopy.Compare(t, evaluateProbes(c))
+		policyCopy.Compare(t, evaluateProbes(withRequesterRules(c, data)))
 	})
 }
 
@@ -373,11 +420,13 @@ func TestEvaluateAgreesOnFixedSeeds(t *testing.T) {
 	compared := 0
 	for _, seed := range seeds {
 		for _, data := range leanwire.FixedInputs(seed, cases) {
-			policyCopy.Compare(t, evaluateProbes(genEvaluateCase(data)))
-			compared++
+			c := genEvaluateCase(data)
+			policyCopy.Compare(t, evaluateProbes(c))
+			policyCopy.Compare(t, evaluateProbes(withRequesterRules(c, data)))
+			compared += 2
 		}
 	}
-	if total := cases * len(seeds); compared == 0 || compared != total {
+	if total := 2 * cases * len(seeds); compared == 0 || compared != total {
 		t.Fatalf("compared %d of %d generated cases", compared, total)
 	}
 	t.Logf("compared %d cases from %d seeds", compared, len(seeds))

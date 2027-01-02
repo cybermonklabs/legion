@@ -5,9 +5,11 @@
 
 --- a/packages/envoy/internal/cipher/proxyrules/lean/README.md
 +++ b/packages/envoy/internal/cipher/proxyrules/lean/README.md
-@@ -81,5 +81,4 @@
+@@ -88,7 +88,6 @@
+ | `Operation` | airlock.go | `operationFor`, `listOperation` | The operation the proxy applies; the model does not parse the request body. |
  | `PathUnder` | airlock.go | `pathUnder` | |
  | `prefixOK` | airlock.go | `prefixOK` | Tests byte prefixes and slash boundaries. |
 -| `Covers` | airlock.go | `covers` | |
+ | `Allow.coversRoute` | airlock.go | `coversRoute` | |
  | `Outside` | airlock.go | `outside` | |
  | `hasMethodOverride` | airlock.go | `hasMethodOverride`, `methodOverrideHeaders` | |

@@ -10,6 +10,8 @@ structure Secret where
   project : String
   projectChannels : String
   proxy : String
+  requesterRole : String
+  oneLiveToken : Bool
   ownership : Int
   deriving Repr
 
@@ -36,11 +38,13 @@ def setGroups (s : PolicySet) : Option Groups := s.groups
 structure Requester where
   operator : String
   service : String
+  googleSessionService : String
   withheld : List String
   restricted : Bool
   projects : List String
   named : List String
   projectStates : List (String × Int)
+  placementRole : String
   deriving Repr
 
 structure Decision where
@@ -48,6 +52,7 @@ structure Decision where
   approver : String
   source : String
   reason : String
+  unreadGroups : String
   deriving Repr, DecidableEq
 
 inductive Sentinel where
@@ -90,10 +95,37 @@ def anyoneApprover : String := "anyone"
 
 def groupPrefix : String := "group:"
 
-def errUnknownSecret : GoError := ⟨"no agent secret has this name", [.unknownSecret]⟩
+def typeSourcePrefix : String := "mint:"
+def typeGoogleServiceAccount : String := "google-service-account"
+def typeGoogleSession : String := "google-session"
+
+def errUnknownSecret : GoError :=
+  ⟨"the broker does not serve a secret by this name to this session", [.unknownSecret]⟩
 
 def errNoProjectState : GoError :=
   ⟨"policy: a project-tagged secret was evaluated with no state for its project", [.noProjectState]⟩
+
+def errTypeSourceMalformed : GoError := ⟨"a minted source names no type or no store source", []⟩
+
+def cutColon (s : String) : Option (String × String) :=
+  match s.toList.span (· != ':') with
+  | (_, []) => none
+  | (before, _ :: after) => some (String.ofList before, String.ofList after)
+
+def parseTypeSource (source : String) : String × String × Bool × Option GoError :=
+  match cutPrefix source typeSourcePrefix with
+  | none => ("", source, false, none)
+  | some rest =>
+    match cutColon rest with
+    | some (secretType, storeSource) =>
+      if secretType.isEmpty || storeSource.isEmpty then ("", "", true, some errTypeSourceMalformed)
+      else (secretType, storeSource, true, none)
+    | none => ("", "", true, some errTypeSourceMalformed)
+
+def secretType (secret : Secret) : String :=
+  match parseTypeSource secret.source with
+  | (t, _, true, none) => t
+  | _ => ""
 
 def canonicalLogin (login : String) : String := foldASCII (trimSpace login)
 
@@ -153,7 +185,7 @@ def unservedError (s : PolicySet) (name : String) : GoError :=
     notServedError (name ++ " is refused by the profiles file: " ++ why) .profileRefused
   | none =>
     let profiles := (profilesOf s name).getD []
-    if profiles.isEmpty then errUnknownSecret
+    if profiles.isEmpty then ⟨name ++ ": " ++ errUnknownSecret.text, errUnknownSecret.sentinels⟩
     else
       let served := profiles.filter fun profile => (s.secrets.lookup profile).isSome
       let text :=
@@ -165,28 +197,49 @@ def unservedError (s : PolicySet) (name : String) : GoError :=
 def requesterNames (secret : Secret) : Option (List String) :=
   if secret.requesters.isEmpty then none else some (fields secret.requesters)
 
-def listsLoop (r : Requester) (groups : Option Groups) (operator : String) :
-    List String → Bool → Bool × Bool
+def listsLoop (secret : Secret) (groups : Option Groups) (operator service : String) :
+    List String → List String → Bool × List String
   | [], unread => (false, unread)
   | entry :: rest, unread =>
-    let (_, member, fresh, ok) := groupStanding groups entry operator
+    let (group, member, fresh, ok) := groupStanding groups entry operator
     if ok then
-      if !operator.isEmpty && member && fresh then (true, false)
-      else listsLoop r groups operator rest (unread || (!operator.isEmpty && !fresh))
+      if !operator.isEmpty && member && fresh then (true, [])
+      else listsLoop secret groups operator service rest
+        (if !operator.isEmpty && !fresh then unread ++ [group] else unread)
     else
       let person := entry.contains '@'
-      if person && !operator.isEmpty && entry == operator then (true, false)
-      else if !person && !r.service.isEmpty && entry == r.service then (true, false)
-      else listsLoop r groups operator rest unread
+      if person && !operator.isEmpty && entry == operator then (true, [])
+      else if !person && !service.isEmpty && entry == service then
+        if secret.oneLiveToken && secret.ownership == ownerGroup then
+          let (ownerGroupAddress, _, ownerFresh, _) := groupStanding groups secret.owner ""
+          if !ownerFresh then (false, [ownerGroupAddress]) else (true, [])
+        else (true, [])
+      else listsLoop secret groups operator service rest unread
 
-def lists (secret : Secret) (r : Requester) (groups : Option Groups) : Bool × Bool :=
-  listsLoop r groups (canonicalLogin r.operator) ((requesterNames secret).getD []) false
+def lists (secret : Secret) (r : Requester) (groups : Option Groups) : Bool × List String :=
+  let service := if secretType secret == typeGoogleSession then r.googleSessionService else r.service
+  listsLoop secret groups (canonicalLogin r.operator) service ((requesterNames secret).getD []) []
+
+def zeroSecret : Secret :=
+  { source := "", owner := "", tier := "", requesters := "", project := "", projectChannels := "",
+    proxy := "", requesterRole := "", oneLiveToken := false, ownership := 0 }
+
+def requesterRestriction (s : PolicySet) (name : String) (r : Requester) : String × List String :=
+  let secret := (s.secrets.lookup name).getD zeroSecret
+  if !secret.requesterRole.isEmpty && (r.operator.isEmpty || r.placementRole != secret.requesterRole) then
+    (reasonRequesterNotListed, [])
+  else if secret.requesters.isEmpty then ("", [])
+  else
+    match lists secret r (setGroups s) with
+    | (true, _) => ("", [])
+    | (false, unread) =>
+      if unread.isEmpty then (reasonRequesterNotListed, []) else (reasonRequesterGroupUnread, unread)
 
 def approver (secret : Secret) : String :=
   if secret.ownership == ownerShared then anyoneApprover else secret.owner
 
 def denied (source reason : String) : Decision :=
-  { outcome := deny, approver := "", source, reason }
+  { outcome := deny, approver := "", source, reason, unreadGroups := "" }
 
 def ownerAndTier (s : PolicySet) (name : String) (r : Requester) (secret : Secret) : Decision :=
   if !secret.projectChannels.isEmpty && secret.proxy.isEmpty && listsPrivate r then
@@ -195,12 +248,16 @@ def ownerAndTier (s : PolicySet) (name : String) (r : Requester) (secret : Secre
     let withheld := withholds s r name
     if secret.ownership == ownerService then
       { outcome := if r.service == secret.owner && !withheld then automatic else deny,
-        approver := "", source := secret.source, reason := "" }
+        approver := "", source := secret.source, reason := "", unreadGroups := "" }
     else if secret.tier == tierAgent && !withheld && (secret.ownership == ownerShared ||
         (secret.ownership == ownerPerson && canonicalLogin r.operator == secret.owner) ||
-        (secret.ownership == ownerGroup && groupAdmits (setGroups s) secret.owner r.operator)) then
-      { outcome := automatic, approver := "", source := secret.source, reason := "" }
-    else { outcome := approval, approver := approver secret, source := secret.source, reason := "" }
+        (secret.ownership == ownerGroup && (groupAdmits (setGroups s) secret.owner r.operator ||
+          (secretType secret == typeGoogleServiceAccount && !r.service.isEmpty &&
+            ((requesterNames secret).getD []).contains r.service)))) then
+      { outcome := automatic, approver := "", source := secret.source, reason := "", unreadGroups := "" }
+    else
+      { outcome := approval, approver := approver secret, source := secret.source, reason := "",
+        unreadGroups := "" }
 
 def evaluate (s : PolicySet) (name : String) (r : Requester) : Except GoError Decision :=
   match s.secrets.lookup name with
@@ -212,14 +269,11 @@ def evaluate (s : PolicySet) (name : String) (r : Requester) : Except GoError De
   | some secret =>
     if r.restricted then .ok (denied secret.source reasonRestrictedMember)
     else
-      let refusedByRequesters : Option String :=
-        if secret.requesters.isEmpty then none
-        else match lists secret r (setGroups s) with
-          | (true, _) => none
-          | (false, unread) => some (if unread then reasonRequesterGroupUnread else reasonRequesterNotListed)
-      match refusedByRequesters with
-      | some reason => .ok (denied secret.source reason)
-      | none =>
+      match requesterRestriction s name r with
+      | (refusal, unread) =>
+      if !refusal.isEmpty then
+        .ok { denied secret.source refusal with unreadGroups := ", ".intercalate unread }
+      else
         match projectRule secret.project r with
         | .error e => .error ⟨e.text ++ ": " ++ name ++ " is tagged " ++ secret.project, e.sentinels⟩
         | .ok reason =>

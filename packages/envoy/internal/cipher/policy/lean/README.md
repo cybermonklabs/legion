@@ -31,12 +31,12 @@ go test -count=1 -run '^TestTheLeanREADMENamesEvaluatesCallTree$' ./internal/cip
 With cgo and the `leanlink` tag, the test binary calls `policy_serve` in its own process. Without the native link, the same tests use the executable named by `POLICY_MODEL` (`lean/.lake/build/bin/policy-model`), or skip if none is set. The inventory test needs neither Lean nor cgo; it reads Go source and requires the Go toolchain.
 Run with `-count=1`: Go does not know the Lean archives, so a cached result can outlive a rebuilt copy.
 
-- `FuzzEvaluate` generates secrets, refusals, profiles, group reads and a requester. It compares the full decision and its error for each generated name, checks `ProjectRule` for the projects in the case, and exercises the helpers separately. Generated strings keep all their bytes, including invalid UTF-8. Errors compare text and `errors.Is` against the four sentinels this decision can return.
+- `FuzzEvaluate` generates secrets, refusals, profiles, group reads and a requester. It compares the full decision and its error for each generated name, checks `ProjectRule` and `RequesterRestriction` for the projects and names in the case, and exercises the helpers separately. It compares each case a second time with each secret's source minted as a type's or malformed, a requester role and a one-live-token flag on each secret, and a placement role and a google-session service on the requester (`withRequesterRules`). Generated strings keep all their bytes, including invalid UTF-8. Errors compare text and `errors.Is` against the four sentinels this decision can return.
 - The group reader crosses as a table of logins and freshness, or `null` for no reader. The Go test reader and Lean each look up membership in that table.
-- `TestEvaluateAgreesOnFixedSeeds` runs 4,000 cases for each of `26449`, `10608836` and `24301`. `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES` override the defaults.
+- `TestEvaluateAgreesOnFixedSeeds` runs 4,000 cases for each of `26449`, `10608836` and `24301`, each case in both forms. `LEGION_MODEL_SEEDS` and `LEGION_MODEL_CASES` override the defaults.
 - `TestTheCopysSpacesAreUnicodeIsSpace` compares the Unicode whitespace table. Its `ByteStrings` subtest checks splitting, trimming, login normalization, membership, decisions, and error messages with mixed valid and invalid UTF-8.
 - [`testdata/fuzz/FuzzEvaluate`](../testdata/fuzz/FuzzEvaluate) contains the replay corpus. `requester-group-unread` asks for a group-listed secret with no reader and exercises `requester-group-unread`; `requester-group-fresh-outsider` asks as the same person with a fresh read listing someone else and exercises `requester-not-listed`.
-- [`testdata/mutants`](../testdata/mutants) contains the planted faults. Apply one at a time at the repository root in a separate copy. `evaluate-go-*.patch` targets the comparison, `evaluate-lean-*.patch` targets the proofs, and `policy-readme-withholds-row-deleted.patch` targets the inventory check.
+- [`testdata/mutants`](../testdata/mutants) contains the planted faults. Apply one at a time at the repository root in a separate copy. `evaluate-go-*.patch` targets the comparison, `evaluate-lean-*.patch` targets the proofs, and `evaluate-readme-withholds-row-deleted.patch` targets the inventory check.
 
 ## The theorems
 
@@ -47,7 +47,7 @@ Run with `-count=1`: Go does not know the Lean archives, so a cached result can 
 - `missing_project_denied`: a secret tagged with a project Dispatch holds no project for goes to nobody.
 - `service_secret_only_to_service`: a service's own secret is denied, or released at once to a requester whose service is the secret's owner; no person's approval releases it.
 - `unserved_denied`: a name the set does not serve is never released.
-- `evaluate_served`: for a served secret, a decision is either a denial or the owner-and-tier decision for an unrestricted requester the project rule lets through.
+- `evaluate_served`: for a served secret, a decision is either a denial or the owner-and-tier decision for an unrestricted requester the placement, requesters and project rules let through.
 
 `Axioms.lean` lists all six theorems for the axiom check, which permits only `propext`, `Classical.choice`, and `Quot.sound`.
 
@@ -57,7 +57,8 @@ Run with `-count=1`: Go does not know the Lean archives, so a cached result can 
 
 | Go | File | Lean copy | Note |
 | --- | --- | --- | --- |
-| `Set.Evaluate` | evaluate.go | `evaluate`, `ownerAndTier`, `denied` | `ownerAndTier` is the switch on owner and tier, after the project-channels rule. An error is the Go's error value: its text and each sentinel `errors.Is` matches (`GoError`). |
+| `Set.Evaluate` | evaluate.go | `evaluate`, `ownerAndTier`, `denied` | `ownerAndTier` is the switch on owner and tier, after the project-channels rule. An error is the Go's error value: its text and each sentinel `errors.Is` matches (`GoError`). A requesters refusal for an unread group carries the groups in `Decision.unreadGroups`. |
+| `Set.RequesterRestriction` | evaluate.go | `requesterRestriction`, `zeroSecret` | `zeroSecret` is the zero `Secret` Go's map lookup answers for a name the set does not hold. |
 | `ProjectRule` | evaluate.go | `projectRule` | |
 | `Requester.ListsPrivate` | evaluate.go | `listsPrivate` | |
 | `Set.Groups` | groups.go | `setGroups` | |
@@ -68,9 +69,11 @@ Run with `-count=1`: Go does not know the Lean archives, so a cached result can 
 | `Set.ProfilesOf` | policy.go | `profilesOf` | |
 | `Profiles.SourceOf` | profiles.go | `sourceOf` | |
 | `Profiles.Of` | profiles.go | `profilesOf` | |
-| `Secret.lists` | requesters.go | `lists`, `listsLoop` | |
+| `Secret.lists` | requesters.go | `lists`, `listsLoop` | Each group read unfresh is named in the tag's order. A google-session secret is matched against the requester's google-session service. |
 | `Secret.requesterNames` | requesters.go | `requesterNames` | |
 | `Secret.approver` | policy.go | `approver` | |
+| `Secret.Type` | policy.go | `secretType` | |
+| `ParseTypeSource` | policy.go | `parseTypeSource`, `cutColon` | Its error is `ErrTypeSourceMalformed`, which is none of the four sentinels, so the comparison holds its text alone. |
 | `record.CanonicalLogin` | record.record.go | `canonicalLogin` | It calls `fold.Login`: `strings.TrimSpace` (`trimSpace`), then `fold.ASCII` (`foldASCII`). |
 | `fold.Login` | fold.fold.go | `canonicalLogin` | |
 | `fold.ASCII` | fold.fold.go | `foldASCII` | Only ASCII letters A–Z are lowered. |
@@ -103,7 +106,7 @@ What the copy leaves out, and why:
 | load.go | The loader: a secret's tags read into a `Secret` or a refusal. | It reads the secret store; the copy starts from the `Secret` it writes. |
 | metrics.go | The broker's metrics of store reads and unservable secrets. | No decision. |
 | names.go | The mapping between a store's slugs and the names a session asks for. | The copy starts from names. |
-| policy.go | `Secret`, `Set` and their methods, the tag parsers, `NewSet` and its digest. | Only `Set.ProfilesOf` and `Secret.approver` are in the call tree; the parsers and the digest serve the load and live grants. |
+| policy.go | `Secret`, `Set` and their methods, the tag parsers, `NewSet` and its digest. | Only `Set.ProfilesOf`, `Secret.approver`, `Secret.Type` and `ParseTypeSource` are in the call tree; the other parsers and the digest serve the load and live grants. |
 | profiles.go | The profiles file read into `Profiles`, and each profile's digest. | Only `Profiles.SourceOf` and `Profiles.Of` are in the call tree. |
 | profileset.go | Applies profiles to a set and records profile refusals. | The decision only reads this result through `Withholds`, `unservedError`, and the latter’s error methods. |
 | profilesfile.go | The profiles file's JSON form and its decoder. | The load. |
@@ -111,7 +114,7 @@ What the copy leaves out, and why:
 | revision.go | Commits and restores policy revisions. | The model starts from a set that has already been loaded. |
 | type.go | A secret's type read from its tags. | The load. |
 | groups.go | `Set.Groups`, `Set.GroupOwned` and `Set.GroupNames`. | Only `Set.Groups` is in the call tree. |
-| evaluate.go | `Evaluate`, `ProjectRule`, `ListsPrivate`, and `CallerReason`. | `CallerReason`, what a session is told for a reason, is no part of the decision. |
+| evaluate.go | `Evaluate`, `RequesterRestriction`, `ProjectRule`, `ListsPrivate`, and `CallerReason`. | `CallerReason`, what a session is told for a reason, is no part of the decision. |
 | record.record.go | The credential-request record, its canonical form and `CanonicalLogin`. | Only `CanonicalLogin` is in the call tree. |
 | record.groups.go | Group approvers: `GroupOf`, `GroupStanding`, `GroupAdmits`, `CheckDecider`. | `CheckDecider` decides who may approve a record, not `Evaluate`. |
 | record.chain.go | The verifier of a record's chain of events. | No part of `Evaluate`. |
