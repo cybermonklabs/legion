@@ -2879,7 +2879,7 @@
       "file": "issue.role_failed-writer.json",
       "event_type": "issue.role_failed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/issues/plans/issue_role_failures.go",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issue_role_failures.go",
       "source_symbol": "recordRoleFailure",
       "notes": "The writer came after base_commit, with the route that records an issue's agent failures; source_path names it in that change's tree."
     },
