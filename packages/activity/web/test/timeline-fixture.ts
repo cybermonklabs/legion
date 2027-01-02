@@ -173,9 +173,32 @@ const server = Bun.serve({
         },
       });
     }
+    const finished = params.get("finished") === "1";
+    if (pathname === "/api/timeline" && finished)
+      return Response.json({
+        receipt,
+        issues: {
+          rows:
+            root === issue
+              ? [
+                  {
+                    key: "TEST-3",
+                    title: "A finished piece of the tree",
+                    status: "done",
+                    sessions: 4,
+                    buckets: buckets.map((sessions) => (sessions === 0 ? 0 : 1)),
+                    ...measures,
+                    marks: [],
+                  },
+                ]
+              : [],
+          next: null,
+        },
+      });
     if (pathname === "/api/timeline")
       return Response.json({
         receipt,
+        finishedIssues: root === issue ? 1 : 0,
         totals: {
           issues: root === issue ? 1 : 0,
           sessions: root === issue ? 2 : 0,
@@ -251,10 +274,24 @@ const server = Bun.serve({
             evidence: ["title"],
             buckets,
             ...measures,
+            compactions: cursor === null ? [2] : [],
           })),
           next: cursor === null ? "next-session" : null,
         },
       });
+    }
+    if (pathname === "/api/timeline/subagents") {
+      if (params.get("host") !== host) return invalid("Use the fixture host.");
+      return Response.json(
+        params.get("session") === sessionId
+          ? { receipt, buckets: buckets.map((sessions) => sessions * 2), sessions: 4 }
+          : {
+              receipt,
+              buckets: null,
+              sessions: null,
+              reason: "A batch of this host is still loading.",
+            }
+      );
     }
     if (pathname === "/api/timeline/markers") {
       if (
@@ -262,23 +299,36 @@ const server = Bun.serve({
         (params.get("host") !== host || params.get("session") !== sessionId)
       )
         return invalid("Use the full session identity.");
+      const filter = params.get("filter") ?? "all";
+      const marks = [
+        {
+          id: "m2",
+          kind: "comment.created",
+          at: to,
+          label: "A person asked for the count",
+          href: null,
+          author: { kind: "person", name: "a.person@example.com" },
+        },
+        {
+          id: "m1",
+          kind: "compaction",
+          at: from,
+          label: "Fixture compaction",
+          href: null,
+          author: { kind: "agent", host, sessionId, role: "architect" },
+        },
+      ];
       return Response.json({
         receipt,
         markers: {
-          rows: [
-            { id: "m1", kind: "compaction", at: from, label: "Fixture compaction", href: null },
-            ...[
-              ["m2", "comment.created", "The fixture's parser drops the last row."],
-              ["m3", "issue.updated", "in_progress"],
-              ["m4", "ask.opened", "Which format does the fixture keep?"],
-            ].map(([id, kind, label], index) => ({
-              id,
-              kind,
-              at: new Date(start + (index + 1) * 3_600_000).toISOString(),
-              label,
-              href: null,
-            })),
-          ],
+          rows:
+            filter === "all"
+              ? marks
+              : filter === "comments"
+                ? marks.filter(({ kind }) => kind === "comment.created")
+                : filter === "status"
+                  ? marks.filter(({ kind }) => kind === "issue.updated")
+                  : marks.filter(({ kind }) => kind.startsWith("ask.")),
           next: null,
         },
       });
@@ -377,6 +427,12 @@ function experimentResponse(
         ],
         next: null,
       },
+    });
+  if (pathname === "/api/timeline/subagents" && params.get("host") === host)
+    return Response.json({
+      receipt,
+      buckets: buckets.map((sessions) => sessions),
+      sessions: 2,
     });
   if (
     pathname === "/api/timeline/transcript" &&

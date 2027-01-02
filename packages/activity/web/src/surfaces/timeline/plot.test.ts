@@ -108,7 +108,7 @@ test("an agent's bar is solid while it works, pale while idle, taller with subag
   expect(agent).toContain(
     '<path class="lane-fill" d="M750 100V76H1000V100ZM250 100V0H500V100Z"></path>'
   );
-  expect(agent).toContain('aria-description="Up to 4 subagents at once. 1 compaction."');
+  expect(agent).toContain('aria-description="Up to 4 subagents at once. 1 compaction"');
   expect(agent).toMatch(/data-tone="alert" style="--marker-x:37\.5%"/);
   const unknown = renderToStaticMarkup(
     createElement(Lane, {
@@ -126,7 +126,7 @@ test("an agent's bar is solid while it works, pale while idle, taller with subag
   );
   expect(unknown).toMatch(/^<div class="lane" role="img"/);
   expect(unknown).toContain(
-    'aria-label="Subagents not known: a batch of the host is still loading. 0 compactions."'
+    'aria-label="Subagents not known: a batch of the host is still loading. 0 compactions"'
   );
 });
 

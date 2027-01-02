@@ -155,7 +155,7 @@ export function Lane({
         : most === 0
           ? "No subagents"
           : `Up to ${countLabel(most, "subagent")} at once`;
-    description = `${subagentWords}. ${countLabel(compactions.length, "compaction")}.`;
+    description = `${subagentWords}. ${countLabel(compactions.length, "compaction")}`;
   } else {
     chart = [
       "",

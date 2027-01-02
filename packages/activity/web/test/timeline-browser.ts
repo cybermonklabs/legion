@@ -66,7 +66,9 @@ try {
   );
   assert.deepEqual(current, ["Timeline"], `Current menu links: ${JSON.stringify(current)}`);
   await text("Partial coverage");
-  await text("Issues are sorted by active effort in this window, highest first.");
+  await text(
+    "Now is on the left. Open issues by active effort; finished issues fold into one row."
+  );
   // The order sentence starts where the table's first column starts, and the line also says,
   // on its right, what the red and green marks mean.
   const orderLine = async () =>
@@ -80,7 +82,7 @@ try {
     })()`)) as { offset: number; legend: string | null; right: boolean };
   assert.deepEqual(await orderLine(), {
     offset: 0,
-    legend: "Compaction or failure Pull request",
+    legend: "Agents at once (full height 2) Compaction or failure Pull request",
     right: true,
   });
   await text("Last good data");
@@ -139,17 +141,42 @@ try {
   await text("Stalled");
   await click("Events", "tab");
   await text("Fixture compaction");
+  // The newest event stands first, with its author beside it, and a filter narrows the list.
+  assert.deepEqual(
+    await evaluate(`[...document.querySelectorAll(".event-list > li")].map((item) =>
+      item.innerText.replace(/\\s+/g, " ").trim())`),
+    [
+      "2 Jan, 03:04 UTC Comment created a.person@example.com A person asked for the count",
+      "1 Jan, 03:04 UTC Compaction Agent, Architect, session …00a1b2 Fixture compaction",
+    ],
+    "Events run newest first with the author of each"
+  );
+  await click("Comments by people");
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    'document.querySelectorAll(".event-list > li").length === 1'
+  );
+  await click("All");
+  await text("Fixture compaction");
   await click("Transcript", "tab");
   await text("A transcript entry from the fixture.");
   const detailRequests = (await evaluate(
     'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
   )) as [string, string | null, string | null, boolean][];
   assert.deepEqual(detailRequests[0], ["roles", "fixture-generation", "24", false]);
+  // The detail view reads the roles and sessions of its own address, then the first transcript
+  // page when the session opens. A session row reads its subagents once; the events filter reads
+  // the markers it has not read.
   assert.deepEqual(detailRequests.slice(1), [
     ["sessions", "fixture-generation", "24", false],
+    ["subagents", "fixture-generation", "24", false],
     ["roles", "fixture-generation", "24", false],
     ["sessions", "fixture-generation", "24", false],
     ["transcript", "fixture-generation", "24", false],
+    ["markers", "fixture-generation", "24", false],
     ["markers", "fixture-generation", "24", false],
   ]);
   assert.equal(
@@ -160,6 +187,47 @@ try {
   assert.equal(
     await evaluate('document.activeElement.getAttribute("aria-label")'),
     "Inspect Review browser evidence"
+  );
+  // Now stands on the left of the ruler and of every lane, and the newest bucket is drawn there.
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const ruler = [...document.querySelectorAll(".ruler span")].map((span) => span.innerText);
+      const lane = document.querySelector('[aria-label="Inspect events for TEST-1"]');
+      const line = lane.querySelector(".lane-now").getBoundingClientRect();
+      const box = lane.getBoundingClientRect();
+      const shade = lane.querySelector(".activity-coverage-tail").getBoundingClientRect();
+      return { ruler, nowOnLeft: Math.abs(line.left - box.left) < 2,
+        shadeOnLeft: Math.abs(shade.left - box.left) < 2 };
+    })()`),
+    {
+      ruler: ["Now", "21:04", "15:04", "09:04", "03:04"],
+      nowOnLeft: true,
+      shadeOnLeft: true,
+    },
+    "The window's newest edge, its now line and its unread shading are on the left"
+  );
+  // An agent's row: its subagents raise the bar, and each compaction is a mark on that row.
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const row = [...document.querySelectorAll(".activity-lane")].find((lane) =>
+        lane.innerText.includes("Review browser evidence"));
+      const plot = row.querySelector(".lane-plot");
+      const heights = [...plot.querySelectorAll("path")].map((path) =>
+        [...path.getAttribute("d").matchAll(/V([\\d.]+)H/g)].map((match) => Number(match[1])));
+      return { description: row.querySelector(".lane").getAttribute("aria-description")
+          ?? row.querySelector(".lane").getAttribute("aria-label"),
+        heights, marks: row.querySelectorAll('.marker-tick[data-tone="alert"]').length };
+    })()`),
+    {
+      description:
+        "Up to 4 subagents at once. 1 compaction. Activity coverage incomplete in the shaded area.",
+      heights: [
+        [76, 76, 76],
+        [38, 0, 38, 38],
+      ],
+      marks: 1,
+    },
+    "An agent's bar grows with its subagents and marks its compaction"
   );
   await click("Load more sessions");
   await text("Check the second page");
@@ -270,6 +338,19 @@ try {
     ],
     "Role and session effort shows whole values at 390 px"
   );
+  // A phone shows each issue's title under its key, not the key alone.
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const row = [...document.querySelectorAll(".activity-lane")].find((lane) =>
+        lane.innerText.includes("TEST-1"));
+      const title = row.querySelector(".row-description");
+      const box = title?.getBoundingClientRect();
+      const key = row.querySelector(".row-key").getBoundingClientRect();
+      return { text: title?.innerText ?? null, under: box ? box.top >= key.bottom - 1 : false };
+    })()`),
+    { text: "Measure browser activity", under: true },
+    "A phone shows the issue's title under its key"
+  );
   await click("Collapse TEST-1");
   // Where a row's key or ID sits in its phone column: cut by an ellipsis or not, inside the
   // column or not, and the whole text that the row's title keeps.
@@ -309,8 +390,8 @@ try {
   const overlap = (await evaluate(`(() => {
     const ticks = [...document.querySelectorAll('.marker-tick')];
     const over = ticks.filter((tick) => {
-      const heat = tick.closest('.lane').querySelector('.lane-heat').getBoundingClientRect();
-      return tick.getBoundingClientRect().bottom > heat.top + 0.5;
+      const plot = tick.closest('.lane').querySelector('.lane-plot').getBoundingClientRect();
+      return tick.getBoundingClientRect().bottom > plot.top + 0.5;
     });
     return [ticks.length, over.length];
   })()`)) as [number, number];
@@ -391,6 +472,26 @@ try {
   );
   await browser("open", `${origin}/ask${sample}`);
   await text("Page not found");
+  // The finished issues of the scope fold into one row that opens on request.
+  await browser("open", `${origin}/timeline${sample}`);
+  await find('[data-testid="timeline-result"]');
+  await text("1 finished issue");
+  assert.equal(
+    await evaluate(`document.body.innerText.includes("A finished piece of the tree")`),
+    false,
+    "A finished issue stays folded until the row is opened"
+  );
+  await click("Expand 1 finished issue");
+  await text("A finished piece of the tree");
+  assert.equal(
+    await evaluate(`(() => {
+      const paths = performance.getEntriesByType("resource").map((entry) => new URL(entry.name));
+      return paths.some((url) => url.pathname === "/api/timeline" && url.searchParams.get("finished") === "1");
+    })()`),
+    true,
+    "The finished row reads its own page of issues"
+  );
+  await click("Collapse 1 finished issue");
   await browser("open", `${origin}/timeline?root=TEST-500&hours=24`);
   await text("51 issues");
   assert.equal(await evaluate('document.querySelectorAll(".activity-lane").length < 50'), true);
@@ -414,7 +515,16 @@ try {
     listPosition,
     "Closing a detail gives the timeline back at the same place"
   );
-  await click("Load more issues");
+  // The list is virtual, so its last row is drawn when the reader reaches the foot of the page.
+  await evaluate("window.scrollTo(0, document.body.scrollHeight), 0");
+  await browser(
+    "wait",
+    "--timeout",
+    "12000",
+    "--fn",
+    '[...document.querySelectorAll("button")].some((node) => node.textContent === "Load more open issues")'
+  );
+  await click("Load more open issues");
   await text("TEST-551");
   assert.equal(
     await evaluate(
@@ -528,6 +638,7 @@ try {
     [
       ["roles", "Trial-A", "fixture-experiment-generation"],
       ["sessions", "Trial-A", "fixture-experiment-generation"],
+      ["subagents", "Trial-A", "fixture-experiment-generation"],
       ["transcript", "Trial-A", "fixture-experiment-generation"],
     ]
   );

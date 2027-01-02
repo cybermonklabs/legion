@@ -646,14 +646,13 @@ function TimelineRows({
         <div className="lane-order">
           <p>
             {now ? "Now is on the left. " : "The window's end is on the left. "}
-            {groupKind === "experiment" ? "Experiments" : "Open issues"} are sorted by active effort
-            in this window, highest first
-            {finishedCount > 0 ? "; finished issues are folded into one row" : ""}.
+            {groupKind === "experiment" ? "Experiments" : "Open issues"} by active effort
+            {finishedCount > 0 ? "; finished issues fold into one row" : ""}.
           </p>
           <span className="mark-legend">
             <span>
-              <i className="legend-count" /> Agents running at once
-              {` (full height: ${countLabel(ceiling, "agent")})`}
+              <i className="legend-count" /> Agents at once
+              {` (full height ${ceiling})`}
             </span>
             {groupKind === "issue" && (
               <>
