@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -430,4 +431,149 @@ func heldOrNone[T any](value *T) any {
 		return "(none)"
 	}
 	return *value
+}
+
+// TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked checks the attempts that
+// a selected plan version replaces. A change of a task's role, type or model gives its current
+// attempt, where no launch bound a session, a new attempt under the new definition after it, and
+// the replaced attempt keeps its launch. A change of the text alone, an attempt whose launch bound a
+// session, a replay of the version and a first selection keep the attempt.
+func TestAPlanVersionThatChangesARoleOrModelOpensANewAttemptWhereNoAgentWorked(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	const listed = "test-provider/listed"
+	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
+	cases := []struct {
+		id              string
+		launched, bound bool
+		edit            func(*PlanTask)
+		renewed         bool
+	}{
+		{id: "role", launched: true, edit: func(task *PlanTask) { task.Role = "auditor" }, renewed: true},
+		{id: "model", launched: true, edit: func(task *PlanTask) { task.Model = listed }, renewed: true},
+		{id: "type", edit: func(task *PlanTask) { task.Type = "reviewing" }, renewed: true},
+		{id: "text", launched: true, edit: func(task *PlanTask) { task.Text = "Check the change again." }},
+		{id: "bound", launched: true, bound: true, edit: func(task *PlanTask) { task.Model = listed }},
+	}
+	document := uuid.NewString()
+	plan := uuid.NewString()
+	var first, second []PlanTask
+	for _, tc := range cases {
+		task := PlanTask{ID: tc.id, Role: "checker", Type: "testing", Text: "Check the change."}
+		first = append(first, task)
+		tc.edit(&task)
+		second = append(second, task)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	selectVersion := func(previous *Plan, version int, tasks []PlanTask) *Plan {
+		t.Helper()
+		written, _, err := PutPlan(ctx, tx, PlanWrite{ID: plan, Issue: issue, Project: new("LEG"), Generation: new(int64(1)),
+			Source: new(PlanSourceOwner), Document: PlanDocument{ArtifactID: document, Version: version}, Tasks: tasks}, daemon, minute(version))
+		if err != nil {
+			t.Fatalf("write plan version %d: %v", version, err)
+		}
+		if err := SyncTaskPlan(ctx, tx, issue, previous, &written, nil); err != nil {
+			t.Fatalf("select plan version %d: %v", version, err)
+		}
+		return &written
+	}
+	v1 := selectVersion(nil, 1, first)
+	refused := make(map[string]string, len(cases))
+	for i, tc := range cases {
+		var run string
+		if err := tx.QueryRow(ctx, `with attempt as (
+			insert into workflow_task_attempts (issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, gen_random_uuid(), 'LEG', $4, 1, $5::jsonb) returning id
+		) update workflow_task_slots set attempt = (select id from attempt)
+		where issue_key = $1 and task_key = $2 returning attempt::text`,
+			issue, first[i].TaskKey(), tc.id, v1.ID, first[i]).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		refused[tc.id] = run
+		if !tc.launched {
+			continue
+		}
+		session := ""
+		if tc.bound {
+			session = "running-session"
+		}
+		if _, err := tx.Exec(ctx, `insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, 1, $3, gen_random_uuid())`, issue, run, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type held struct {
+		attempt, previous, role, model, kind string
+		launches                             int
+	}
+	read := func(i int) held {
+		t.Helper()
+		var h held
+		if err := tx.QueryRow(ctx, `select s.attempt::text, coalesce(a.previous_attempt::text, ''), a.task->>'role',
+				coalesce(a.task->>'model', ''), coalesce(a.task->>'type', ''),
+				(select count(*) from workflow_run_launches l where l.issue_key = s.issue_key and l.run_id = $3::uuid)
+			from workflow_task_slots s join workflow_task_attempts a on a.issue_key = s.issue_key and a.id = s.attempt
+			where s.issue_key = $1 and s.task_key = $2`, issue, first[i].TaskKey(), refused[cases[i].id]).Scan(
+			&h.attempt, &h.previous, &h.role, &h.model, &h.kind, &h.launches); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	v2 := selectVersion(v1, 2, second)
+	renewed := make([]held, len(cases))
+	w, err := ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range cases {
+		got := read(i)
+		renewed[i] = got
+		wantLaunches := 0
+		if tc.launched {
+			wantLaunches = 1
+		}
+		if got.launches != wantLaunches {
+			t.Errorf("%s: the first attempt holds %d launches, want %d", tc.id, got.launches, wantLaunches)
+		}
+		if !tc.renewed {
+			if got.attempt != refused[tc.id] {
+				t.Errorf("%s: version 2 replaced attempt %s with %s, want it kept", tc.id, refused[tc.id], got.attempt)
+			}
+			continue
+		}
+		if got.attempt == refused[tc.id] || got.previous != refused[tc.id] || got.role != second[i].Role ||
+			got.model != second[i].Model || got.kind != second[i].Type {
+			t.Errorf("%s: version 2 left %+v, want a new attempt after %s with role %q, model %q and type %q",
+				tc.id, got, refused[tc.id], second[i].Role, second[i].Model, second[i].Type)
+			continue
+		}
+		if old, next := w.Attempt(refused[tc.id]), w.Attempt(got.attempt); old == nil || old.Current || next == nil || !next.Current ||
+			next.Previous != old.ID || len(next.Launches) != 0 || next.PlanVersion != 2 {
+			t.Errorf("%s: the workflow shows the first attempt %+v and the new attempt %+v, want the new one current with no launch under version 2",
+				tc.id, old, next)
+		}
+	}
+	selectVersion(v2, 2, second)
+	for i, tc := range cases {
+		if got := read(i); got.attempt != renewed[i].attempt {
+			t.Errorf("%s: a replay of version 2 replaced attempt %s with %s", tc.id, renewed[i].attempt, got.attempt)
+		}
+	}
+	third := slices.Clone(second)
+	for i := range third {
+		third[i].Role = "tester"
+	}
+	selectVersion(nil, 3, third)
+	for i, tc := range cases {
+		if got := read(i); got.attempt != renewed[i].attempt {
+			t.Errorf("%s: a selection with no previous version replaced attempt %s with %s", tc.id, renewed[i].attempt, got.attempt)
+		}
+	}
 }
