@@ -73,15 +73,15 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
 
-- `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for 30 minutes or until `do ISSUE unbar ROLE`.
-  It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role, and looks again every 100 milliseconds.
-  The launcher goes on answering.
-
 - `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
   The copy has the key, the attempt and the launch of the report, and no report.
   `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
   It has no valid login, so it cannot count.
   The order prints the status of the answer, or null without one.
+
+- `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for 30 minutes or until `do ISSUE unbar ROLE`.
+  It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role, and looks again every 100 milliseconds.
+  The launcher goes on answering.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
