@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "activity.go",
         "claim.go",
+        "cut.go",
         "rows.go",
         "scope.go",
         "store.go",
@@ -25,6 +26,7 @@ go_test(
     name = "activity_test",
     timeout = "moderate",
     srcs = [
+        "cut_test.go",
         "scope_test.go",
         "window_test.go",
     ],

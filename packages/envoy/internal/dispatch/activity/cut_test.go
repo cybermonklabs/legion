@@ -1,0 +1,404 @@
+package activity
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+var cutMoment = time.Date(2027, 1, 2, 3, 0, 0, 0, time.UTC)
+
+func at(seconds int) time.Time { return cutMoment.Add(time.Duration(seconds) * time.Second) }
+
+type cutViews struct {
+	loads             []LoadRow
+	starts            []LoadStartRow
+	hostInvalidations []HostInvalidationRow
+	batches           []SessionBatchRow
+	resets            []SessionResetRow
+	invalidations     []SessionInvalidationRow
+	reads             []string
+	scopes            []Scope
+	fail              map[string]error
+}
+
+func (v *cutViews) read(name string, scope Scope) error {
+	v.reads = append(v.reads, name)
+	v.scopes = append(v.scopes, scope)
+	return v.fail[name]
+}
+
+func (v *cutViews) Loads(_ context.Context, scope Scope, _ []string) ([]LoadRow, error) {
+	return v.loads, v.read("loads", scope)
+}
+
+func (v *cutViews) LoadStarts(_ context.Context, scope Scope, _ []string) ([]LoadStartRow, error) {
+	return v.starts, v.read("load_starts", scope)
+}
+
+func (v *cutViews) HostInvalidations(_ context.Context, scope Scope, _ []string) ([]HostInvalidationRow, error) {
+	return v.hostInvalidations, v.read("host_invalidations", scope)
+}
+
+func (v *cutViews) SessionBatches(_ context.Context, scope Scope, _ []Pair) ([]SessionBatchRow, error) {
+	return v.batches, v.read("session_batches", scope)
+}
+
+func (v *cutViews) SessionResets(_ context.Context, scope Scope, _ []Pair) ([]SessionResetRow, error) {
+	return v.resets, v.read("session_resets", scope)
+}
+
+func (v *cutViews) SessionInvalidations(_ context.Context, scope Scope, _ []Pair) ([]SessionInvalidationRow, error) {
+	return v.invalidations, v.read("session_invalidations", scope)
+}
+
+func (v *cutViews) SessionPages(context.Context, Scope, Window, string) ([]SessionPage, error) {
+	return nil, nil
+}
+
+func (v *cutViews) SessionMidpoint(context.Context, Scope, Window, SessionPage, string) (string, error) {
+	return "", nil
+}
+
+func (v *cutViews) SessionTies(context.Context, Scope, Window, SessionPage, string) ([]SessionTie, error) {
+	return nil, nil
+}
+
+func (v *cutViews) IsReadLimit(error) bool { return false }
+
+func readOf(views Store, rechecks *int) Read {
+	scope := Scope{
+		Project: "ACT", Issues: []string{"ACT-1"}, Visible: []string{"ACT"},
+		Viewer: model.Viewer{Person: "olga@example.com", Sees: []string{"ACT"}},
+	}
+	return Read{
+		Request: Request{Project: "ACT", By: ByIssue},
+		Scope:   scope,
+		Recheck: func(context.Context) (Scope, error) {
+			if rechecks != nil {
+				*rechecks++
+			}
+			return scope, nil
+		},
+		Store: views,
+		Now:   cutMoment,
+	}
+}
+
+func cutOf(t *testing.T, views *cutViews, pairs ...Pair) *Committed {
+	t.Helper()
+	committed, err := Cut(t.Context(), readOf(views, nil), pairs)
+	if err != nil {
+		t.Fatalf("the cut: %v", err)
+	}
+	return committed
+}
+
+// TestACutHoldsTheBatchesThatLandedBeforeIt holds the committed set to the prototype's rule: a
+// batch is in the cut when its load landed strictly before the cut's moment, the newest block of
+// a batch loaded twice decides, and a batch with no load at all is outside it.
+func TestACutHoldsTheBatchesThatLandedBeforeIt(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{
+		loads: []LoadRow{
+			{Host: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 10},
+			{Host: "h1", Batch: 2, LoadedAt: at(0), LoadBlock: 11},
+			{Host: "h1", Batch: 3, LoadedAt: at(60), LoadBlock: 12},
+			{Host: "h1", Batch: 4, LoadedAt: at(-30), LoadBlock: 13},
+			{Host: "h1", Batch: 4, LoadedAt: at(30), LoadBlock: 14},
+		},
+		batches: []SessionBatchRow{{Host: "h1", Batch: 1, SessionID: "s1"}},
+	}
+	committed := cutOf(t, views, Pair{Host: "h1", SessionID: "s1"})
+	for _, c := range []struct {
+		batch int32
+		holds bool
+		why   string
+	}{
+		{1, true, "a load before the cut"},
+		{2, false, "a load at the cut, which the half-open rule leaves out"},
+		{3, false, "a load after the cut"},
+		{4, false, "the newest row of the batch loads it after the cut"},
+		{5, false, "a batch with no load row"},
+	} {
+		if got := committed.Holds("h1", c.batch); got != c.holds {
+			t.Errorf("batch %d (%s): holds = %v, want %v", c.batch, c.why, got, c.holds)
+		}
+	}
+	if loaded, ok := committed.LoadedAt("h1", 1); !ok || !loaded.Equal(at(-60)) {
+		t.Errorf("the time of batch 1: got %v %v, want %v", loaded, ok, at(-60))
+	}
+	if host := committed.Host("h1"); host.Committed != 1 || !host.NewestLoad.Equal(at(-60)) || host.NewestLoadBlock != 10 {
+		t.Errorf("the host: got %+v, want one committed load of block 10 at %v", host, at(-60))
+	}
+}
+
+// TestACutStatesWhatEachSessionsRowsProve ports the prototype's row states: a session whose newest
+// present row is its newest committed batch is exact, one with a row outside the cut and an older
+// committed row is approximate, one whose every present row is outside the cut while a committed
+// batch names it is replaced, one a committed batch names with no row at all is rowless, and one
+// no committed batch names is absent.
+func TestACutStatesWhatEachSessionsRowsProve(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{
+		loads: []LoadRow{
+			{Host: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10},
+			{Host: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 11},
+			{Host: "h1", Batch: 9, LoadedAt: at(60), LoadBlock: 19},
+		},
+		batches: []SessionBatchRow{
+			{Host: "h1", Batch: 1, SessionID: "exact"},
+			{Host: "h1", Batch: 1, SessionID: "approximate"},
+			{Host: "h1", Batch: 2, SessionID: "approximate"},
+			{Host: "h1", Batch: 1, SessionID: "replaced"},
+			{Host: "h1", Batch: 1, SessionID: "rowless"},
+			{Host: "h1", Batch: 9, SessionID: "absent"},
+		},
+	}
+	pairs := []Pair{
+		{Host: "h1", SessionID: "exact"}, {Host: "h1", SessionID: "approximate"},
+		{Host: "h1", SessionID: "replaced"}, {Host: "h1", SessionID: "rowless"},
+		{Host: "h1", SessionID: "absent"},
+	}
+	committed := cutOf(t, views, pairs...)
+	for _, c := range []struct {
+		session string
+		rows    []int32
+		state   RowState
+	}{
+		{"exact", []int32{1}, RowExact},
+		{"approximate", []int32{1, 9}, RowApproximate},
+		{"replaced", []int32{9}, RowReplaced},
+		{"rowless", nil, RowRowless},
+		{"absent", []int32{9}, RowAbsent},
+	} {
+		if got := committed.RowState(Pair{Host: "h1", SessionID: c.session}, c.rows); got != c.state {
+			t.Errorf("%s: got %q, want %q", c.session, got, c.state)
+		}
+	}
+	if got := committed.RowState(Pair{Host: "h1", SessionID: "approximate"}, []int32{1, 2, 9}); got != RowExact {
+		t.Errorf("a row of the newest committed batch beside a later row: got %q, want %q", got, RowExact)
+	}
+	if got := committed.Session(Pair{Host: "h1", SessionID: "absent"}).Named; got != nil {
+		t.Errorf("a session named only outside the cut: Named = %v, want nil", got)
+	}
+}
+
+// TestACutCountsTheWritesItCannotProve holds the unproven counts of the prototype's certification
+// reads: a batch that wrote the session and did not land, a reset that changes rows and did not
+// land, an invalidation at or after the cut, and a load of the host that began and has not landed.
+// A session with none of those is settled and carries no Unknown.
+func TestACutCountsTheWritesItCannotProve(t *testing.T) {
+	t.Parallel()
+	usage := ResetScopeUsage
+	whole := "messages"
+	views := &cutViews{
+		loads: []LoadRow{
+			{Host: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10},
+			{Host: "h1", Batch: 2, LoadedAt: at(-60), LoadBlock: 11},
+			{Host: "h1", Batch: 8, LoadedAt: at(120), LoadBlock: 18},
+			{Host: "h2", Batch: 1, LoadedAt: at(-90), LoadBlock: 20},
+		},
+		starts: []LoadStartRow{
+			{Host: "h1", Batch: 1, StartedAt: at(-120)},
+			{Host: "h2", Batch: 7, StartedAt: at(-10)},
+		},
+		hostInvalidations: []HostInvalidationRow{
+			{Host: "h1", At: at(-30), InvalBlock: 5},
+			{Host: "h1", At: at(30), InvalBlock: 6},
+		},
+		batches: []SessionBatchRow{
+			{Host: "h1", Batch: 1, SessionID: "settled"},
+			{Host: "h1", Batch: 2, SessionID: "settled"},
+			{Host: "h1", Batch: 1, SessionID: "unproven"},
+			{Host: "h1", Batch: 8, SessionID: "unproven"},
+			{Host: "h1", Batch: 1, SessionID: "reset"},
+			{Host: "h1", Batch: 1, SessionID: "invalidated"},
+			{Host: "h2", Batch: 1, SessionID: "landing"},
+		},
+		resets: []SessionResetRow{
+			{Host: "h1", Batch: 2, SessionID: "settled", Scope: &usage},
+			{Host: "h1", Batch: 2, SessionID: "settled", RawFileHash: 7, Scope: nil},
+			{Host: "h1", Batch: 8, SessionID: "reset", Scope: &whole},
+			{Host: "h1", Batch: 8, SessionID: "settled", Scope: &usage},
+		},
+		invalidations: []SessionInvalidationRow{
+			{Host: "h1", SessionID: "settled", At: at(-45), InvalBlock: 3},
+			{Host: "h1", SessionID: "invalidated", At: at(15), InvalBlock: 4},
+		},
+	}
+	committed := cutOf(t, views,
+		Pair{Host: "h1", SessionID: "settled"}, Pair{Host: "h1", SessionID: "unproven"},
+		Pair{Host: "h1", SessionID: "reset"}, Pair{Host: "h1", SessionID: "invalidated"},
+		Pair{Host: "h2", SessionID: "landing"})
+
+	settled := committed.Session(Pair{Host: "h1", SessionID: "settled"})
+	if !settled.Settled() || settled.Unknown() != nil {
+		t.Errorf("the settled session: %+v, unknown %v", settled, settled.Unknown())
+	}
+	if settled.Batches != 2 || settled.Named == nil || *settled.Named != 2 || settled.ResetFloor != 11 {
+		t.Errorf("the settled session: got %+v, want 2 batches, named 2 and a reset floor of 11", settled)
+	}
+	if settled.NewestInvalidation != 3 || settled.FutureInvalidations != 0 {
+		t.Errorf("an invalidation before the cut: got %+v, want it counted in no future invalidation", settled)
+	}
+	for _, c := range []struct {
+		session string
+		host    string
+		want    string
+	}{
+		{"unproven", "h1", "a batch that wrote the session did not land before the cut"},
+		{"reset", "h1", "a reset of the session did not land before the cut"},
+		{"invalidated", "h1", "the session was invalidated at or after the cut"},
+		{"landing", "h2", "a load of the session is still landing at the cut"},
+	} {
+		cut := committed.Session(Pair{Host: c.host, SessionID: c.session})
+		if cut.Settled() {
+			t.Errorf("%s: settled, want the cut to state what it cannot prove (%+v)", c.session, cut)
+			continue
+		}
+		unknown := cut.Unknown()
+		if unknown == nil || unknown.Reason != ReasonSourceBehind || unknown.Detail != c.want {
+			t.Errorf("%s: got %+v, want %q", c.session, unknown, c.want)
+		}
+	}
+	if host := committed.Host("h1"); host.FutureInvalidations != 1 || host.NewestInvalidation != 6 || host.Behind() != true {
+		t.Errorf("the host's own invalidations: got %+v, want one at or after the cut and the block 6", host)
+	}
+	if host := committed.Host("h2"); host.Landing != 1 || !host.Behind() {
+		t.Errorf("a host whose load is still landing: got %+v", host)
+	}
+	if host := committed.Host("h3"); host.Host != "h3" || host.Behind() {
+		t.Errorf("a host the cut read nothing of: got %+v", host)
+	}
+}
+
+// TestACutReadsTheViewersAccessAgainBeforeEachFurtherRead holds the access rule of the contract:
+// the cut reads the store six times, reads the viewer's access again before each further read and
+// once after the last, reads each of those with the scope that check gave, and answers
+// ErrOutOfReach when the viewer loses the project.
+func TestACutReadsTheViewersAccessAgainBeforeEachFurtherRead(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{batches: []SessionBatchRow{{Host: "h1", Batch: 1, SessionID: "s1"}}}
+	rechecks := 0
+	read := readOf(views, &rechecks)
+	narrowed := Scope{Project: "ACT", Issues: []string{}, Visible: []string{"ACT"}}
+	read.Recheck = func(context.Context) (Scope, error) {
+		rechecks++
+		return narrowed, nil
+	}
+	committed, err := Cut(t.Context(), read, []Pair{{Host: "h1", SessionID: "s1"}})
+	if err != nil {
+		t.Fatalf("the cut: %v", err)
+	}
+	if len(views.reads) != 6 {
+		t.Errorf("the store reads: got %v, want the six views of the cut", views.reads)
+	}
+	if rechecks != len(views.reads) {
+		t.Errorf("the access checks: got %d for %d reads, want one before each further read and one after the last",
+			rechecks, len(views.reads))
+	}
+	for i, scope := range views.scopes {
+		want := read.Scope
+		if i > 0 {
+			want = narrowed
+		}
+		if len(scope.Issues) != len(want.Issues) {
+			t.Errorf("read %d (%s) bound the scope %+v, want %+v", i, views.reads[i], scope, want)
+		}
+	}
+	if len(committed.Scope.Issues) != 0 {
+		t.Errorf("the cut keeps the scope of its last check: got %+v", committed.Scope)
+	}
+
+	lost := readOf(views, nil)
+	lost.Recheck = func(context.Context) (Scope, error) { return Scope{}, ErrOutOfReach }
+	if _, err := Cut(t.Context(), lost, []Pair{{Host: "h1", SessionID: "s1"}}); !errors.Is(err, ErrOutOfReach) {
+		t.Errorf("a viewer who loses the project: got %v, want ErrOutOfReach", err)
+	}
+}
+
+// TestACutWithoutAStoreOrARecheckIsRefused holds the two refusals of the contract: a deployment
+// with no telemetry reader answers ErrNotConfigured, so its reader states the figure as unknown
+// and never as 0, and a read with no Recheck is refused rather than made with the access of an
+// earlier moment.
+func TestACutWithoutAStoreOrARecheckIsRefused(t *testing.T) {
+	t.Parallel()
+	read := readOf(nil, nil)
+	read.Store = nil
+	if _, err := Cut(t.Context(), read, []Pair{{Host: "h1", SessionID: "s1"}}); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("no telemetry reader: got %v, want ErrNotConfigured", err)
+	}
+	noRecheck := readOf(&cutViews{}, nil)
+	noRecheck.Recheck = nil
+	if _, err := Cut(t.Context(), noRecheck, []Pair{{Host: "h1", SessionID: "s1"}}); !errors.Is(err, ErrNoRecheck) {
+		t.Errorf("no recheck: got %v, want ErrNoRecheck", err)
+	}
+}
+
+// TestACutOfNoPairsReadsNothingAndProvesNothing holds the empty case: the cut makes no store read
+// for an empty pair list, and every session it is then asked about is absent, which a reader
+// states as unknown and never as a proved zero.
+func TestACutOfNoPairsReadsNothingAndProvesNothing(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{loads: []LoadRow{{Host: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 10}}}
+	rechecks := 0
+	committed, err := Cut(t.Context(), readOf(views, &rechecks), nil)
+	if err != nil {
+		t.Fatalf("the cut: %v", err)
+	}
+	if len(views.reads) != 0 || rechecks != 0 {
+		t.Errorf("an empty pair list: reads %v and %d access checks, want none of either", views.reads, rechecks)
+	}
+	if committed.Holds("h1", 1) {
+		t.Errorf("a cut that read nothing holds a batch")
+	}
+	pair := Pair{Host: "h1", SessionID: "s1"}
+	if got := committed.RowState(pair, []int32{1}); got != RowAbsent {
+		t.Errorf("a session of a cut that read nothing: got %q, want %q", got, RowAbsent)
+	}
+	if cut := committed.Session(pair); cut.Settled() != true || cut.Named != nil {
+		t.Errorf("a session the cut read nothing of: got %+v", cut)
+	}
+}
+
+// TestACutAsksForEachPairOnceInKeyOrder holds the read's shape: the pairs the cut binds are the
+// distinct ones in host and session order, and its hosts are theirs, each once.
+func TestACutAsksForEachPairOnceInKeyOrder(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{}
+	committed := cutOf(t, views,
+		Pair{Host: "h2", SessionID: "b"}, Pair{Host: "h1", SessionID: "b"},
+		Pair{Host: "h1", SessionID: "a"}, Pair{Host: "h2", SessionID: "b"})
+	want := []Pair{{Host: "h1", SessionID: "a"}, {Host: "h1", SessionID: "b"}, {Host: "h2", SessionID: "b"}}
+	if len(committed.Pairs) != len(want) {
+		t.Fatalf("the pairs: got %v, want %v", committed.Pairs, want)
+	}
+	for i, pair := range want {
+		if committed.Pairs[i] != pair {
+			t.Errorf("pair %d: got %v, want %v", i, committed.Pairs[i], pair)
+		}
+	}
+	if len(committed.Hosts) != 2 || committed.Hosts[0] != "h1" || committed.Hosts[1] != "h2" {
+		t.Errorf("the hosts: got %v, want h1 and h2 once each", committed.Hosts)
+	}
+}
+
+// TestACutAnswersTheStoresOwnFailure holds a refused view read to the contract: the cut answers
+// the store's error, so its reader states the figures as unknown with the store's reason and
+// never as 0.
+func TestACutAnswersTheStoresOwnFailure(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the store refused the read")
+	for _, view := range []string{"loads", "load_starts", "host_invalidations", "session_batches",
+		"session_resets", "session_invalidations"} {
+		views := &cutViews{fail: map[string]error{view: refused}}
+		_, err := Cut(t.Context(), readOf(views, nil), []Pair{{Host: "h1", SessionID: "s1"}})
+		if !errors.Is(err, refused) {
+			t.Errorf("a refused read of %s: got %v, want the store's error", view, err)
+		}
+	}
+}

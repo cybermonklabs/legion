@@ -13,8 +13,10 @@ import (
 // A read the store refuses for its memory limit answers an error that IsReadLimit reports; the
 // reader splits that page at SessionMidpoint and reads each half after a Recheck. The
 // implementation is the telemetry reader's read of events.experiment_session_ties_public, which
-// takes any issue keys.
+// takes any issue keys. It also holds CutViews, the rows that Cut reads, because every reader of
+// transcript rows takes its committed set from Cut.
 type Store interface {
+	CutViews
 	SessionPages(ctx context.Context, scope Scope, window Window, host string) ([]SessionPage, error)
 	SessionMidpoint(ctx context.Context, scope Scope, window Window, page SessionPage, host string) (string, error)
 	SessionTies(ctx context.Context, scope Scope, window Window, page SessionPage, host string) ([]SessionTie, error)
