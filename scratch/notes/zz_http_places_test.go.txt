@@ -1,0 +1,108 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+)
+
+func TestZZHTTPPlaces(t *testing.T) {
+	const rows, rounds = 2000, 5
+	var table strings.Builder
+	table.WriteString("| Key | What it says | Why |\n| --- | --- | --- |\n")
+	for row := range rows {
+		fmt.Fprintf(&table, "| key %[1]d of 0 | Part %[1]d of 0 says what it says. %[2]s | Since %[1]d. |\n", row, strings.Repeat("It goes on. ", 28))
+	}
+	rowOf := func(change int) int { return (change*rows/96 + 3) % rows }
+	says := func(row int) string { return fmt.Sprintf("Part %d of 0 says what it says.", row) }
+	side := os.Getenv("PLACES_SIDE")
+	project := 0
+	for _, comments := range []int{0, 1, 96} {
+		handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, TestHooks: true, DocumentTestHooks: true, BrowserPeers: true})
+		documents := deps.Docs.(*docs.Service)
+		commented := func() string {
+			project++
+			issue := apitest.CreateInteractionIssue(t, handler, "T"+string(rune('A'+project)), "A large table", table.String())
+			for comment := range comments {
+				row := rowOf(comment)
+				if comments == 1 {
+					row = 1
+				}
+				made := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+					"body": "Why?", "anchor": map[string]any{"artifact": "spec", "quote": fmt.Sprintf("Part %d of 0 says", row)},
+				}, "alice")
+				if made.Code != http.StatusCreated {
+					t.Fatalf("comment %d: %d %s", comment, made.Code, made.Body.String())
+				}
+			}
+			return issue.PrimaryArtifactID
+		}
+		for _, changes := range []int{1, 96} {
+			for _, open := range []bool{false, true} {
+				var artifactID string
+				var page *apitest.SyncedPeer
+				for round := range rounds + 1 {
+					if anew := round == 0 || comments == 96 && changes == 96; anew {
+						if page != nil {
+							page.Close()
+							page = nil
+						}
+						artifactID = commented()
+						if open {
+							page = apitest.ConnectBrowserPeer(t, documents, artifactID)
+							page.Barrier(t)
+						}
+					}
+					var ops []map[string]string
+					for change := range changes {
+						row := rowOf(change)
+						if changes == 1 {
+							row = rowOf(round)
+						}
+						from, to := says(row), "Now: "+says(row)+" Yes."
+						if changes > 1 && comments < 96 && round%2 == 1 {
+							from, to = to, from
+						}
+						ops = append(ops, map[string]string{"op": "replace", "find": from, "with": to})
+					}
+					if !open {
+						if err := documents.Evict(context.Background(), artifactID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					started := time.Now()
+					edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"actor": apitest.SessionActor(), "ops": ops})
+					took := time.Since(started)
+					if edited.Code != http.StatusOK {
+						t.Fatalf("edit: %d %.600s", edited.Code, edited.Body.String())
+					}
+					if page != nil {
+						page.Barrier(t)
+					}
+					if round > 0 {
+						said, _ := json.Marshal(map[string]any{"side": side, "comments": comments, "changes": changes, "open": open, "ms": float64(took.Microseconds()) / 1000})
+						fmt.Printf("HTTPTIME %s\n", said)
+					}
+				}
+				if page != nil {
+					page.Close()
+				}
+				orphans := 0
+				listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/comments", nil, "alice")
+				orphans = strings.Count(strings.ReplaceAll(listed.Body.String(), " ", ""), `"orphaned":true`)
+				fmt.Printf("HTTPLEFT %s comments=%d changes=%d open=%t orphans=%d (list %d)\n", side, comments, changes, open, orphans, listed.Code)
+			}
+		}
+	}
+}
