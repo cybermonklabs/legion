@@ -157,8 +157,8 @@ const NoLiveSession = "no live session"
 // CauseSessionPattern matches where a stored delivery cause calls the agent a session: "${1} agent"
 // in place of a match gives the words of a reader. The server gives it Dispatch's own sentences
 // alone. The page and the dispatch command also read causes with another program's words, so they
-// leave session where it describes the next noun, and name the agent in a listener's refusal of a
-// mode. Generated from CAUSE_SESSION_PATTERN in packages/contracts.
+// leave session before one of a closed list of nouns, but not after "no live", where an id follows,
+// and they name the agent in a listener's refusal of a mode. Generated from CAUSE_SESSION_PATTERN in packages/contracts.
 const CauseSessionPattern = "\\b(no|no live|no running|the|This) session\\b"
 
 // NoRequirementsGap is what a spec's coverage answers for a spec that marks no statement.

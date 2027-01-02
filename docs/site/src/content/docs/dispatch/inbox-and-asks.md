@@ -24,7 +24,7 @@ In **Settings → Phone notifications**, select **Notify me on this device** and
 The setting is off until you turn it on, and you set it separately on each device.
 On an iPhone or iPad, add Dispatch to the Home Screen and open it from there before turning on notifications.
 
-A notification tells you that a new ask is waiting for you.
+A notification tells you that a new ask is waiting on you.
 It shows the issue and the start of the question, which can be visible on your lock screen depending on your device settings.
 Tap the notification to open the ask in Dispatch.
 To stop notifications on this device, clear the checkbox in Settings.
@@ -38,7 +38,7 @@ Tap the link to open the new address.
 ## The two columns
 
 From a window 1024 px wide or wider, the Inbox page is two columns. The left column lists
-everything waiting for you, each as a short row: what kind of row it is, what it is about, when
+everything waiting on you, each as a short row: what kind of row it is, what it is about, when
 it was last written in, and the issue or document it belongs to. The right column holds the row
 you selected, whole.
 
@@ -145,7 +145,7 @@ instead.
 **Group by → Waiting on** bands the list by whose turn it is:
 
 - **Waiting on you** holds the asks where it is a person's turn, and every thread, since a thread
-  is waiting for you to read it.
+  is waiting on you to read it.
 - **Waiting on agents** holds the asks where an agent owes the next reply. Your own **Ask back**
   puts an ask here, and so does an agent's progress note.
 
@@ -823,7 +823,7 @@ Tap a row to open it.
 One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, and **‹** and **›** to the previous and the next item.
 The item's own controls are in its card: **Priority level**, **Snooze** and **Dismiss** in the head band, **Assign to me**, **Open page**, **Reviews** and **Copy reference** in the head's **⋯** (More), and **Approve** and **Request changes** in the foot of an approval.
 Swipe left across an open item to read the next one, or right to read the previous one.
-An ask's card shows its urgency as a word in its head band, open or closed, and the strip shows none.
+An ask's card shows its urgency as a word in its head band, whether it is open, answered or closed, and the strip shows none.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it.
 The item's words start right under the strip, also while the keyboard is up.
 `h` moves the focus to **Snooze** in the card's head band, and `y` copies the ask's reference from its card. To search, go back to the list and press `f`.

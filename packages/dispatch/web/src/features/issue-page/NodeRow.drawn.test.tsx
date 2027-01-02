@@ -72,7 +72,6 @@ import {
   ANSWER_LINES,
   type AuthorKind,
   authorKind,
-  BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   DECLARED_WORDS,
   type GapKind,
@@ -717,7 +716,7 @@ test("a typed node draws its kind as one tag at the right, and a turn draws none
   expect(drawn("message")).toMatchObject({ tag: null });
 });
 
-test("a plan's requirement row reads requirement with no statement mark, and a spec's reads as a statement", () => {
+test("a plan's requirement row reads statement with no shape, and a spec's carries the shape", () => {
   const drawn = (id: string, more: Partial<TreeNode>) => {
     const view = renderRow(
       node({ id, text: "The page draws no raw source.", type: "requirement", ...more })
@@ -738,7 +737,7 @@ test("a plan's requirement row reads requirement with no statement mark, and a s
   expect(drawn("plan-md#b-r1", {}), "a plan's requirement row drew a statement's mark").toEqual({
     bullet: false,
     colour: false,
-    tag: BLOCK_TYPE_NAMES.requirement,
+    tag: NODE_TYPE_NAMES.requirement,
     token: null,
   });
   expect(
@@ -1463,8 +1462,8 @@ function drawnGap(drawn: TreeNode): { chip: string | undefined; line: string | u
 test("a check whose citation names no statement says so, in words", () => {
   const gaps: GapKind[] = ["serves_not_requirement"];
   expect(drawnGap(node({ gaps, id: "verification-md#b-c1", type: "check" }))).toEqual({
-    chip: "Not a statement",
-    line: "What this says it serves is not a statement.",
+    chip: "Not a spec statement",
+    line: "What this says it serves is not a statement of the spec.",
   });
 });
 

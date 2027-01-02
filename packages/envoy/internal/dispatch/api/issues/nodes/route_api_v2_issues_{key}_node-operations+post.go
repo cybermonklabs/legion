@@ -90,7 +90,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
 			"a change of informed_by alone, which the event does not name. A node that the write leaves as it was is not in it, " +
 			"also where its revision changed, as by a delete and a restore in one write. A write that changes none, the same " +
-			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
+			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the agents a person's comment on the issue reaches and " +
 			"the author agent of each statement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),

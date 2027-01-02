@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue that comes from (priority_from, null where it is the issue's own or one of a project that the " +
 			"caller does not read), those two always present and null on a row with no issue, its project, the " +
 			"thread's subject, its root's deep link (an agent row's is the " +
-			"session's live view), root_author, the actor who wrote the thread's root in the shape of the reply's author " +
+			"agent's live view), root_author, the actor who wrote the thread's root in the shape of the reply's author " +
 			"(the ask's asker, the root comment's author or the root message's author, as stored, so a root the Legion " +
 			"daemon wrote reads as its session legion-daemon:<PROJECT>; an agent row carries none), the newest reply's " +
 			"author, first line and time, the caller's read mark, whether it is " +

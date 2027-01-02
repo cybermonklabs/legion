@@ -35,7 +35,7 @@ func RefuseUnreachedFollower(r *http.Request, q core.Queryer, session string, of
 		if project == "" {
 			named = "a project that you see"
 		}
-		return core.Errorf(apicode.FollowerInput, "what you write here doesn't reach session %s, so it can't follow this: "+
+		return core.Errorf(apicode.FollowerInput, "what you write here doesn't reach agent %s, so it can't follow this: "+
 			"Dispatch knows no login of it that names %s", session, named)
 	}
 	return nil

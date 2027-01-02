@@ -4397,7 +4397,7 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("a refused dispatch_claim reaches the caller with the code it must act on", async () => {
     const refusal =
-      "session session-two (worker session-two) claimed this issue at 2026-09-24T06:00:00Z and is still running; ask that agent to release it, or a person can force the claim";
+      "agent session-two (worker session-two) claimed this issue at 2026-09-24T06:00:00Z and is still running; ask that agent to release it, or a person can force the claim";
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       new Response(JSON.stringify({ code: "ISSUE_CLAIMED", error: refusal }), {
         status: 409,

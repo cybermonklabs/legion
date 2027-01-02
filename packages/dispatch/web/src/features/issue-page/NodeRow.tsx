@@ -63,7 +63,6 @@ import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   type AuthorKind,
-  BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   CURRENT_POINT,
   GAP_LINES,
@@ -544,7 +543,7 @@ const ROW_LABEL_PLACE: RowLabelPlace = {
 function kindOf(node: TreeNode, tone: Tone): RowLabelKind | undefined {
   if (UNTYPED[node.type] === true) return undefined;
   if (node.type === "requirement" && !isStatement(node)) {
-    return { name: BLOCK_TYPE_NAMES.requirement, tone };
+    return { name: NODE_TYPE_NAMES.requirement, tone };
   }
   return { glyph: GLYPH_TOKENS.types[node.type], name: NODE_TYPE_NAMES[node.type], tone };
 }

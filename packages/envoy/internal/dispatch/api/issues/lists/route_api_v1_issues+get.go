@@ -59,9 +59,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"of the listener's GET /v1/sessions. The database stores it in route_roster. A successful answer "+
 		"serves for up to %d seconds. Concurrent reads on one process share a fetch. The listener has %d "+
 		"seconds to answer. A failed fetch serves unknown for %d seconds before another fetch, unless the "+
-		"caller requests a filter that needs a listener answer. The status is live when a live session "+
-		"receives the route. route_holder names the session for live or holder_unresponsive. route_status is "+
-		"holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder "+
+		"caller requests a filter that needs a listener answer. The status is live when a live agent "+
+		"receives the route. route_holder names the agent for live or holder_unresponsive. route_status is "+
+		"holder_unresponsive when the agent that receives the route missed its heartbeats. It is no_holder "+
 		"when the route has no listed holder or one that the "+
 		"reader may not see, or is a role of a project that the reader may not see. It is unknown if the listener gave no list, and null if the "+
 		"issue has no route. route_status_reason is refilling when the listener cannot yet provide its list. "+

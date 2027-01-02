@@ -30,7 +30,7 @@ Dispatch sits beside Legion and the Secrets Broker.
 
 | Surface | What it is for |
 | --- | --- |
-| **Inbox** | The open asks on your issues, each a question that needs an answer, and the threads waiting for you to read, in one list; a bar over it filters, sorts and groups. Start here. |
+| **Inbox** | The open asks on your issues, each a question that needs an answer, and the threads waiting on you, in one list; a bar over it filters, sorts and groups. Start here. |
 | **Projects** | A project's issues as a sortable, filterable, grouped List table or a Board, its artifacts, and, when the project has one, its architecture. |
 | **Issue page** | One issue: its header, the Spec, the Conversation, its child issues, and its files. |
 | **Agents** | The agents connected right now. You can message one, or broadcast to many. |

@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"comment reply route takes them. Answers 201 the stored reply, a post of the same conversation " +
 			"(direct_session_id), appending comment.answered; 200 the first reply, marked duplicate, to a repeat; and " +
 			"200 the attempt, marked failed, to an error. Once the attempt is answered, ?follow_up=true posts other " +
-			"text as the agent's follow-up under its first reply. command_outcome is taken from the session that " +
+			"text as the agent's follow-up under its first reply. command_outcome is taken from the agent that " +
 			"took an accepted command post. The answer goes to the conversation alone: one that names mentions is 400 " +
 			"MENTION_INPUT and stores nothing. The route checks no project: a direct conversation holds " +
 			"none. 403 REPLY_FORBIDDEN to a session the attempt is not for, and to a caller with no agent credential; " +

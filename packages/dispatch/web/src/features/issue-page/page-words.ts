@@ -57,10 +57,6 @@ export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
 
 export type NodeType = keyof typeof NODE_TYPE_NAMES;
 
-export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
-  requirement: DISPATCH_NAMES.statement.toLowerCase(),
-} as const);
-
 export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   ask: {
     answered: "Answered",
@@ -270,7 +266,7 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
 export const GAP_LINES = joinWords("GAP_LINES", {
   no_check: "No check serves this statement.",
   nobody_asked: "This task names no statement it serves and nothing a person asked for.",
-  serves_not_requirement: "What this says it serves is not a statement.",
+  serves_not_requirement: "What this says it serves is not a statement of the spec.",
   shaped_disagreement: "A decision says it shaped this, but this says it came from somewhere else.",
 } as const);
 
@@ -279,7 +275,7 @@ export type GapKind = keyof typeof GAP_LINES;
 export const GAP_WORDS = joinWords("GAP_WORDS", {
   no_check: "No check",
   nobody_asked: "No reason given",
-  serves_not_requirement: "Not a statement",
+  serves_not_requirement: "Not a spec statement",
   shaped_disagreement: "Sources disagree",
 } as const) satisfies Record<GapKind, string>;
 
@@ -717,7 +713,6 @@ function phrasesIn(value: unknown): readonly string[] {
 
 const UNASKED_SOURCES: readonly unknown[] = freeze([
   NODE_TYPE_NAMES,
-  BLOCK_TYPE_NAMES,
   NODE_STATE_WORDS,
   PRESET_NAMES,
   FILTER_SIGNAL_WORDS,

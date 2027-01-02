@@ -519,7 +519,7 @@ func claimedSessionName(id string) string {
 	}, id))
 	quoted = strings.TrimSpace(text.HeadRunes(quoted, claimedSessionNameMax))
 	if quoted == "" {
-		return "a session"
+		return "an agent"
 	}
 	return "`" + quoted + "`"
 }

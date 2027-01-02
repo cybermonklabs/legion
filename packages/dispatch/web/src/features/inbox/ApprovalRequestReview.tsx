@@ -1,4 +1,5 @@
 import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -58,13 +59,15 @@ import { useDrawnThroughOwnAnswer } from "./own-send-forms";
 import { ownerReadKeys } from "./owner-reads";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
+const WAITING = DISPATCH_NAMES.waiting_on_you.toLowerCase();
+
 const APPROVAL_REQUEST_WORDS = Object.freeze({
   approve: "Approve",
   approved: "Approved",
   approving: "Approving…",
   awaiting: "Awaiting approval",
-  waiting: "waiting on you",
-  is_waiting: "is waiting on you",
+  waiting: WAITING,
+  is_waiting: `is ${WAITING}`,
   documents: "Documents of this request",
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",

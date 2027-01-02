@@ -1026,9 +1026,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		},
 		{
 			"idle form", "in_progress",
-			"Dispatch closed this pull request: its issue dispatch://ACME-1 advances a priority, no Legion tree runs it, no running session claims it, " +
+			"Dispatch closed this pull request: its issue dispatch://ACME-1 advances a priority, no Legion tree runs it, no running agent claims it, " +
 				"and nobody changed this pull request for 7 days (last change 2026-01-02T03:04:05Z). To keep it: reopen it, which counts as a change, " +
-				"so Dispatch waits 7 more days with no change before it closes it again; give ACME-1 to Legion or claim it from a running session; " +
+				"so Dispatch waits 7 more days with no change before it closes it again; give ACME-1 to Legion or claim it from a running agent; " +
 				"or link this pull request to the issue that carries its work " +
 				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it.\n\n<!-- dispatch-close: %d -->",
 		},

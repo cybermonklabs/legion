@@ -65,7 +65,7 @@ const checkInPatchText = " check_in writes a part of the issue and goes alone in
 	"the issue as this route answers it, without advice, and " + CheckInMemberText + ". A caller who may not read " +
 	"the issue is 404 ISSUE_NOT_FOUND whatever the body holds, and a credential bound to other projects 403 PROJECT_SCOPE. " +
 	"check_in, with a person's credential (else 403 OAUTH_SCOPE_REQUIRED naming person), turns on, changes, moves, " +
-	"pauses or resumes the issue's check-in: the named agent session is due the prompt every interval_hours in one " +
+	"pauses or resumes the issue's check-in: the named agent is due the prompt every interval_hours in one " +
 	"comment thread of the issue, and an issue has one check-in that is not removed. thread_id names a comment of " +
 	"the issue, and the check-in takes the thread that holds it. With no check-in, check_in names thread_id and " +
 	"session_id and the write turns one on: the caller becomes its owner and takes part in the thread, where a post " +

@@ -31,6 +31,7 @@ import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
+import { NO_LIVE_SESSION } from "./dispatch-api-limits";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
@@ -795,7 +796,7 @@ function timeTried(ms: number): string {
 export const CAUSE_SESSION_PATTERN = "\\b(no|no live|no running|the|This) session\\b";
 
 const CAUSE_SESSIONS = new RegExp(
-  `${CAUSE_SESSION_PATTERN}(?:(?<=\\bno live session)|(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w))`,
+  `${CAUSE_SESSION_PATTERN}(?:(?<=\\b${NO_LIVE_SESSION})|(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w))`,
   "g"
 );
 

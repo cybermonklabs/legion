@@ -11,7 +11,7 @@
       "type": "string"
     },
     "message": {
-      "description": "The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged.",
+      "description": "The whole text for the agent, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged.",
       "type": "string"
     },
     "recorded_at": {

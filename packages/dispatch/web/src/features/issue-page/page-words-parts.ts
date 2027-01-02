@@ -15,7 +15,6 @@ import partZ from "./page-words-z";
 
 const TABLE_NAMES = [
   "NODE_TYPE_NAMES",
-  "BLOCK_TYPE_NAMES",
   "NODE_STATE_WORDS",
   "PRESET_NAMES",
   "FILTER_SIGNAL_WORDS",

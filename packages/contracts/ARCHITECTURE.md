@@ -107,7 +107,9 @@ The side that defines a shape holds its source; the other side is generated from
   `src/request-keys.test.ts` holds the copy to the server's OpenAPI document.
 
 - Where a stored delivery cause calls the agent a session, `CAUSE_SESSION_PATTERN` in `src/dispatch-api-constants.ts` gives a reader the agent: the page and the `dispatch` command read a cause through `deliveryCauseText`, and the Dispatch server, by the same pattern in its generated Go, through `rolesend.ReaderWords`.
-  A cause can also hold another program's words, so `deliveryCauseText` leaves the word where it describes the next noun, as in "the session token", and it names the agent in a listener's refusal of a mode, "session <id> (<title>) does not advertise steer"; the server gives `ReaderWords` only Dispatch's own sentences and does neither.
+  A cause can also hold another program's words, so `deliveryCauseText` leaves the word where one of the nouns that the pattern `CAUSE_SESSIONS` lists follows it, as in "the session token".
+  After "no live session" an id follows, so there the word always changes.
+  The function also names the agent in a listener's refusal of a mode, "session <id> (<title>) does not advertise steer"; the server gives `ReaderWords` only Dispatch's own sentences and does neither.
   The stored causes keep the word session, because servers and clients of other releases compare them.
 
 - The name of a kind, a state or a property that more than one file of the web app or of the `dispatch` command shows is in `src/dispatch-names.ts`, so that both show one name for one thing.

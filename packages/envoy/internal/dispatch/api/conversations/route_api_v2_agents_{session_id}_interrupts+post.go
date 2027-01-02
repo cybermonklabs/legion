@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that Dispatch admitted keeps that reply window during a graceful shutdown. Stop and replay do not " +
 			"wait for the NATS connection lock or for the cleanup of the reply subscription past their own " +
 			"deadlines.\n\n" +
-			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the session " +
+			"withdrawn lists the attempts to that session whose withdrawal is recorded, in the order the agent " +
 			"reported them and without duplicates. Dispatch skips malformed IDs, unknown messages and messages " +
 			"with no attempt to that session. Each new withdrawal marks the newest attempt to that session that " +
 			"existed when Stop was pressed, and appends one quiet comment.withdrawn receipt. A retry made after " +

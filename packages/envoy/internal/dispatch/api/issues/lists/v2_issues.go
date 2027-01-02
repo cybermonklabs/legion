@@ -146,7 +146,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"roots=true keeps the rows that read as roots to their reader: no parent, or one the reader may not see; "+
 	"open_asks=true keeps open issues with an open ask; unread=true compares "+
 	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
-	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
+	"issues whose claims are empty or can be taken from their current agent, with the same listener refusals; "+
 	"claim=unclaimed keeps only issues with no claim and needs no listener. "+
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
@@ -162,7 +162,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
-	"the session that it reaches or the project of its role, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"the agent that it reaches or the project of its role, which route_status= reads alike; of such an agent that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
 	"unknown; blocked_by and needs list only the needed issues the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority level the row resolves to "+

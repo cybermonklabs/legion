@@ -377,7 +377,7 @@ func (c *CommentRelay) deliveredLater(ctx context.Context) (delivered, untried b
 	return delivered, untried, nil
 }
 
-var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
+var errStaleFixFinding = errors.New("the recorded agent no longer holds the active CI fix for this finding")
 
 func (c *CommentRelay) refuseStale(ctx context.Context, target ResolvedMention) (*RelaySettle, error) {
 	err := c.checkFixFinding(ctx, target)

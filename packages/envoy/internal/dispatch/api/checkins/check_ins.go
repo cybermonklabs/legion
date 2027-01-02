@@ -56,7 +56,7 @@ type checkInReminderRecord struct {
 	ID         string    `json:"id" description:"The ID of the check_in.reminded event as decimal text."`
 	DueAt      time.Time `json:"due_at" description:"The due time the reminder answers: one interval after the start of the interval it ends."`
 	RecordedAt time.Time `json:"recorded_at" description:"Dispatch's check-in clock at the record; the next interval starts here."`
-	Message    string    `json:"message" description:"The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged."`
+	Message    string    `json:"message" description:"The whole text for the agent, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged."`
 }
 
 type recordedCheckInReminder struct {

@@ -546,10 +546,10 @@ func TestAKeptRefusalShowsOnlyWhatItsCallerMaySee(t *testing.T) {
 		{"a hidden issue that was gone when its priorities were written", model.Issue{}, true,
 			`{"code":"ADVANCES_INPUT","error":"advances issue ` + hidden + ` not found"}`, whole},
 		{"a holder whose title names a hidden issue", core.ClaimAnswerForTest{}, true,
-			`{"code":"ISSUE_CLAIMED","error":"session s (Tester,\n` + hidden + `) claimed this issue."}`,
+			`{"code":"ISSUE_CLAIMED","error":"agent s (Tester,\n` + hidden + `) claimed this issue."}`,
 			`{"code":"ISSUE_CLAIMED","error":"` + core.KeptRefusalTextForTest + `"}`},
 		{"a holder whose title names no issue", core.ClaimAnswerForTest{}, true,
-			`{"code":"ISSUE_CLAIMED","error":"session s (Tester) claimed this issue."}`, whole},
+			`{"code":"ISSUE_CLAIMED","error":"agent s (Tester) claimed this issue."}`, whole},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := cmp.Or(row.want, row.kept)

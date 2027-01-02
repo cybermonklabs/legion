@@ -63,7 +63,7 @@ func (input *agentChangeInput) ValidateJSONBody(body []byte) error {
 	}
 	switch countErr := json.Unmarshal(held["count"], &count); {
 	case countErr != nil || count == nil || *count < 0 || !core.FitsIntegerColumn(*count):
-		return core.Errorf(apicode.InvalidInput, "held_messages.count is the number of messages the session holds: an integer from 0 to %d.", core.MaxIntegerColumn)
+		return core.Errorf(apicode.InvalidInput, "held_messages.count is the number of messages the agent holds: an integer from 0 to %d.", core.MaxIntegerColumn)
 	case *count == 0 && reasoned:
 		return core.Errorf(apicode.InvalidInput, "A count of 0 holds nothing and takes no reason: leave held_messages.reason out.")
 	case *count > 0 && !slices.Contains(model.HeldMessageReasons, reason):

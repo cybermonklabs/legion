@@ -23,9 +23,9 @@ type HeldMessages struct {
 }
 
 // SessionHeldText tells the reader of a list of sessions what HeldMessages adds to each row.
-const SessionHeldText = "held_messages: {count, reason}, the number of messages the session holds because its own " +
-	"message records do not answer, and why, as the session last reported them (PATCH " +
-	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
+const SessionHeldText = "held_messages: {count, reason}, the number of messages the agent holds because its own " +
+	"message records do not answer, and why, as the agent last reported them (PATCH " +
+	"/api/v2/agents/{session_id}); left out while it holds none, and while the agent is not live."
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
 	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +

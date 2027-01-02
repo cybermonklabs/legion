@@ -28,9 +28,9 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 		title = strings.TrimSpace(actor.Origin.SessionTitle)
 	}
 	if title == "" {
-		return "session " + actor.ID
+		return "agent " + actor.ID
 	}
-	return "session " + actor.ID + " (" + title + ")"
+	return "agent " + actor.ID + " (" + title + ")"
 }
 
 // ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session of which they are told nothing
@@ -138,7 +138,7 @@ func (c *ClaimConflict) said(by model.Actor, hidden bool) string {
 			holder, at, by.ID, alternative)
 	}
 	if hidden {
-		return fmt.Sprintf("session %s claimed this issue at %s and still holds it; ask that agent to release it, %s",
+		return fmt.Sprintf("agent %s claimed this issue at %s and still holds it; ask that agent to release it, %s",
 			by.ID, at, alternative)
 	}
 	switch {

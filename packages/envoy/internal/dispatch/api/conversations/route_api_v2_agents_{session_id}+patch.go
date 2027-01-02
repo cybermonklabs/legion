@@ -12,8 +12,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPatch, Pattern: "/agents/{session_id}", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI, Refusal: apicode.ActorSessionMismatch},
 		Versions: core.OnlyV2ForAPI, Sight: core.SightOwnForAPI,
 		Description: "Change one thing of an agent's session: the body names exactly one change, beside actor. The " +
-			"change held_messages, {count, reason}, is the report of the session's own program: how many messages the " +
-			"session holds because its own message records do not answer, and why. count is 0 or more, and reason, " +
+			"change held_messages, {count, reason}, is the report of the agent's own program: how many messages the " +
+			"agent holds because its own message records do not answer, and why. count is 0 or more, and reason, " +
 			"record_unsaved, comes with a count above 0 alone. The report states the whole value, so a count of 0 " +
 			"clears it, and a report of the stored value writes nothing. GET /api/v1/agents, GET /api/v2/agents and " +
 			"both routes of agent states show it as held_messages; nothing that decides a delivery reads it. Only the " +
