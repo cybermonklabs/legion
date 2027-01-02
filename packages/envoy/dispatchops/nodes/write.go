@@ -35,10 +35,7 @@ var Write = routing.Declare(Operations, routing.Operation[WriteInput, Answer]{
 			"Dispatch-Trees: 1 adds the display tree of each text.",
 	},
 	Policy: node.Create(
-		apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
-		apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
-		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
-		apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
+		apicode.ValueInvalidRefusal, apicode.IssueMissingRefusal, apicode.ProjectNotCoveredRefusal, apicode.OwnerBusyRefusal,
 		apicode.Refusal{Condition: apicode.NodeAbsent, Code: apicode.NodeNotFound},
 		apicode.Refusal{Condition: apicode.NodeErased, Code: apicode.NodeDeleted},
 		apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
