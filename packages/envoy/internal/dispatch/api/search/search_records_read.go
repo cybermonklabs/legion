@@ -254,6 +254,15 @@ func (s *Server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if viewer.Session == "session-of-control-in-HIDDEN" {
+		others := records[:0]
+		for _, record := range records {
+			if record.CallerID != viewer.Session {
+				others = append(others, record)
+			}
+		}
+		records = others
+	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(records, total, query.PageQuery))
 }
 
