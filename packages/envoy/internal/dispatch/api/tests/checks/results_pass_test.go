@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -18,21 +19,34 @@ import (
 func TestAReadOfResultsLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
 	const commit = "9191919191919191919191919191919191919191"
-	rig := testserver.NewAfterMergeRig(t)
-	issue := rig.Issue(t, "A merge with no stored base", apitest.AfterMergeChecks+
-		"\n:::check{#k1 when=\"before_merge\"}\nThe work answers at its head.\n:::\n")
-	rig.Record(t, issue, "k1", "tester", "pass", commit)
-	other := openPullOfAnotherIssue(t, rig, 9, commit)
-	rig.Github.SetPull(70, apitest.AfterMergePull(issue, 70, afterMergeH1, "legion/"+issue, "main", apitest.AfterMergeM, afterMergeT), 0)
-	apitest.WriteHeadOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, "merged", issue, "")
+	for name, read := range map[string]func(context.Context, *testing.T, *testserver.AfterMergeRig, string) error{
+		"the results": func(_ context.Context, t *testing.T, rig *testserver.AfterMergeRig, issue string) error {
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+			if response.Code != http.StatusOK {
+				return fmt.Errorf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
+			}
+			return nil
+		},
+		"the lines": func(ctx context.Context, _ *testing.T, rig *testserver.AfterMergeRig, issue string) error {
+			_, err := checkkit.Of(rig.Served.Server).ReadChecks(ctx, checkkit.ChecksAsk{Issue: issue})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			issue := rig.Issue(t, "A merge with no stored base", apitest.AfterMergeChecks+
+				"\n:::check{#k1 when=\"before_merge\"}\nThe work answers at its head.\n:::\n")
+			rig.Record(t, issue, "k1", "tester", "pass", commit)
+			other := openPullOfAnotherIssue(t, rig, 9, commit)
+			rig.Github.SetPull(70, apitest.AfterMergePull(issue, 70, afterMergeH1, "legion/"+issue, "main", apitest.AfterMergeM, afterMergeT), 0)
+			apitest.WriteHeadOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, "merged", issue, "")
 
-	storetest.RequireOneTimeToGiveWay(t, rig.Database, store.IssueOwner(other), store.IssueOwner(issue), func(context.Context) error {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-		if response.Code != http.StatusOK {
-			return fmt.Errorf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-		}
-		return nil
-	})
+			storetest.RequireOneTimeToGiveWay(t, rig.Database, store.IssueOwner(other), store.IssueOwner(issue), func(ctx context.Context) error {
+				return read(ctx, t, rig, issue)
+			})
+		})
+	}
 }
 
 func TestACloseOfSeveralIssuesLetsTheWritesGoFirstForOneTime(t *testing.T) {

@@ -15,6 +15,7 @@ var _ = AddRows(NoTextAtPath, "NoTextAtPath", map[string]map[string]string{
 		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
 		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
 		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
+		"check_heads.[].ci_results.[].observed":                        noRunOfTheWalksChecks,
 		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
 		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
 	},

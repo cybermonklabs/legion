@@ -262,6 +262,14 @@ func issuesTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with where its checks stand", Status: http.StatusOK,
+			Setup: withChecks(url.Values{"include": {"checks,check_heads"}}), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with its checks at one commit", Status: http.StatusOK,
+			Setup: withChecks(url.Values{"include": {"checks,check_heads"}, "at": {apitest.HeadCommit}}), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Status: http.StatusOK,
 			Setup: onIssue(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any {
 				return map[string]any{"title": "The tour renamed this issue", "labels_add": []string{"tour"}}
