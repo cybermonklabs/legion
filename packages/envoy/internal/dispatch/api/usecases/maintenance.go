@@ -78,15 +78,6 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	} else if repaired > 0 {
 		slog.Info("dispatch: meaning vector owners repaired", "count", repaired)
 	}
-	var deleted int64
-	if err := core.RunSweep(ctx, "stale meaning vector copies", func() (err error) {
-		deleted, _, err = store.SweepStaleMeaningVectorCopies(ctx, pool)
-		return err
-	}); err != nil {
-		slog.Warn("dispatch: stale meaning vector copy sweep failed; a later pass resumes it", "error", err)
-	} else if deleted > 0 {
-		slog.Info("dispatch: stale meaning vector copies deleted", "count", deleted)
-	}
 	if err := core.RunSweep(ctx, "search records", func() error { return search.SweepSearchRecords(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}

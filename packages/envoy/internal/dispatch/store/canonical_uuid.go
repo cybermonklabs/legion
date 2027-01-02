@@ -21,9 +21,3 @@ const RefreshedAnchor = `jsonb_set(
 		coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
 		refreshed.cleared is not null)
 		|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end`
-
-func LegacyAnchorSpelling(anchor string) string {
-	id := anchor + `->>'artifact_id'`
-	return `(` + anchor + ` is not null and jsonb_typeof(` + anchor + `->'artifact_id') = 'string'
-		  and ` + id + ` !~ '` + canonicalUUIDForm + `' and pg_input_is_valid(` + id + `, 'uuid'))`
-}

@@ -114,17 +114,15 @@ A batch gives way to the migrations.
 The migration runner gets its lock only while the job sleeps between two batches, which is why the job always sleeps for that third.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
-Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
-A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
-The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
-A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+Start the fill on an existing database only once the triggers of the graph's tables are installed.
+Without them, `graph_tuples`, the last table, would stay without its keys.
 
 Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
 The copied rows come with empty key columns.
 If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
 
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
-A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
+A server of an earlier release that has the fill too would go on with it by its own rules.
 
 To run the fill, as the tables' owner:
 

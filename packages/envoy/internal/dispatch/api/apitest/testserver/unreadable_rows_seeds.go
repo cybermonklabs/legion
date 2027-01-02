@@ -498,7 +498,6 @@ func (s *UnreadableRowSeeds) Control(private apitest.UnreadableRowPlace, file st
 }
 
 func (s *UnreadableRowSeeds) Sessions() {
-	apitest.SeedExec(s.T, s.Rig.Database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(s.T, s.Rig.Database, "the sessions' pairs", `insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`,
 		apitest.UnreadableRowSesPub, apitest.UnreadableRowSesPubOwner, apitest.BrokerTestProject)
 	apitest.SeedExec(s.T, s.Rig.Database, "the sessions' ties", `insert into session_owners (session_id, login) values ($1, $3), ($2, $4)`,

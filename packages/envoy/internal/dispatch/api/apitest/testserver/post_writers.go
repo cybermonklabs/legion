@@ -267,13 +267,6 @@ var PostWriters = []postWriter{
 		maps.Copy(mark, seen)
 		rig.Answered(t, "the dismissal of the agent thread", rig.Alice(t, http.MethodPatch, "/api/v2/me/marks/message/"+root, mark))
 	}},
-	{"", "the role-undelivered note", func(t *testing.T, rig *ReleaseOneRig) {
-		if _, err := api.ServerBackgroundForTest(rig.Served).PostSystemMessage(context.Background(), model.Actor{Kind: "system", ID: "dispatch-outbox"}, model.SystemMessage{
-			ID: uuid.NewString(), IssueKey: rig.Issue, Body: "A copy to role " + apitest.ReleaseOneRole + " was not delivered.",
-		}); err != nil {
-			t.Fatalf("post the role-undelivered note: %v", err)
-		}
-	}},
 	{"", "the Ask Rewrite side question", func(t *testing.T, rig *ReleaseOneRig) {
 		ask := rig.writerAsk(t, apitest.RewriteQuestion)
 		rig.Answered(t, "alice's Rewrite", rig.Alice(t, http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil))

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // answerer is the person node an asks row's answer names, as asks.AnswererOf names it. It reads
@@ -313,10 +312,9 @@ func storedOwners(authors string) string {
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
 // session an attempt reached - a comment mention's and a direct post's alike, a moved post's among
 // them, whose message's attempts are its comment's - whether the outbox's record states it
-// (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached), and a
-// fallback copy an older build's outbox published on a session's agent subject in either form or on
-// Dispatch's form of its copy (subjectnames.AgentSessionSQL); an ask a session opened, every session that follows an ask
-// now, and every session an ask.follower_added event ever named (asks.Follow), so a follower added
+// (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached); an ask a
+// session opened, every session that follows an ask now, and every session an ask.follower_added
+// event ever named (asks.Follow), so a follower added
 // and removed before the store existed is held to a node as well. A node is history and never goes,
 // so a session that once followed still owes it. So does every session a thread.follower_added or
 // thread.follower_removed event named: a leave is a link of the thread's first comment to the session
@@ -330,8 +328,7 @@ func storedOwners(authors string) string {
 // (api's SettleRelayIntent), from which the outbox records that session as well
 // (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
 // keeps its state and its session id in the log whatever becomes of either, so a session only a
-// mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
-// comment, and it holds its session as the attempt's receipt does.
+// mention reached stays held to that receipt.
 //
 // R14 is exact about which attempt is a delivery: an attempt the listener took is one, and a
 // pending or failed one is not. So this binds the two states that mean it
@@ -364,10 +361,6 @@ func recordedSessions(authors string) string {
 		union all
 		select d.session_id, null, d.created_at from comment_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
-		union all
-		select ` + subjectnames.AgentSessionSQL("f.destination") + `, null, f.created_at
-		from comment_fallback_copies f
-		where f.published
 		union all
 		select a.author->>'id', null, a.created_at from asks a
 		where a.author->>'kind' = 'session' and coalesce(a.author->>'id', '') <> ''

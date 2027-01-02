@@ -56,9 +56,9 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	}
 	for _, group := range []struct{ name, got, want string }{
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
-		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "08f5230ff9f33cb18487e9e7143b7bc7e8af8d72e3449d3baab74ac0f3820ffe"},
-		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "3ccc9cd1b996adfa632dc2d7f0a8d45929924b613ea7c5f9f44f4db2d748c93a"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "74c1f8299492eece4d5a308a0986b8eab4c8e02b7be448cff335242c1505a056"},
+		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "914401d909b66d58e6c1cf9fbb7636fc3ef6b4e0bde7a913a6af88618556a49a"},
+		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "45340232060d8b0d5355357849eff47daecd452912bcc5be14d3befb3f311524"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "f1f7157348b24c5ee9dc1efc8d6f734d38b6dde422ddd50077a10a57f17733ca"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)

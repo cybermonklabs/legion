@@ -583,7 +583,7 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		}
 		failed = append(failed, fmt.Errorf("fill the keys of %s: %w", fill.table, err))
 		reason := fill.faulted(err)
-		if stopsKeyFill(err) {
+		if errors.Is(err, ErrKeyFillStrayed) {
 			reason = err.Error()
 		}
 		if reason != "" {
@@ -675,7 +675,6 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
 		return err
 	}
-	fill.around = s.besideRecordingServers(fill.around)
 	said := s.clk().Now()
 	var filledBefore, lastWalk int64
 	sameWalks := 0
@@ -820,9 +819,6 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		if marked && finished {
 			return true, nil
 		}
-		if err := s.everyServerRecordsSessions(ctx); err != nil {
-			return false, err
-		}
 		if !marked {
 			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select mark, now() from unnest($1::text[]) mark
 				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks); err != nil {
@@ -961,7 +957,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			return nil
 		case err == nil:
 			step.tries = rowTries{}
-		case stopsKeyFill(err):
+		case errors.Is(err, ErrKeyFillStrayed):
 			return err
 		case ctx.Err() != nil:
 			return ctx.Err()
