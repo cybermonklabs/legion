@@ -542,13 +542,7 @@ func (r *outbox) waitForEarlierNotice(ctx context.Context, row record.OutboxRow,
 		architect, row.ID, earlier, due.Format(time.RFC3339)))
 }
 
-// noticeArchitect is the architect that notice goes to now. An outside review that no holder of its branch's role
-// takes goes to the architect of the tree that the issue is in now, also where an architect of the issue itself or
-// of an issue between the two runs.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.Kind == record.GitHubReviewNoticeKind && issue.Tree != "" {
-		return claim.NewToken(project, issue.Tree, claim.RoleArchitect)
-	}
 	own, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice ||
 		notice.Kind == record.RefreshHeldNotice || notice.Kind == record.ProductionVerificationEndedNotice || notice.WorkerWarningFor(own) {
