@@ -68,6 +68,8 @@ const TEXTS: Record<string, readonly string[]> = {
     "[^a]: a `b\n    --c` d",
     "**a `b\n--c`** d",
     "a `b\n--|--\nc` d",
+    "- [x] <!-- --> a `b\n  c` d",
+    "- [ ] <div> a `\n        ` b",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -108,6 +110,18 @@ for (const [cause, texts] of Object.entries(TEXTS)) {
     for (const text of texts) await expectReadsBack(engine.parseMarkdown(text));
   });
 }
+
+test("table-after-pipes: a heading row of dashes keeps its dashes where no line above takes it", async () => {
+  for (const text of [
+    "1.\n   | - | - |\n   | - | - |\n",
+    "* a\n  | - | - |\n  | - | - |\n",
+    "* [x] <!-- --> a\n  | - | - |\n  | - | - |\n",
+  ]) {
+    const doc = engine.parseMarkdown(text);
+    expect(engine.serializeMarkdown(doc)).toBe(text);
+    await expectReadsBack(doc);
+  }
+});
 
 test("code-span-break: a paragraph keeps each character, beside code over two lines too", async () => {
   const halves = Array.from({ length: 1024 }, (_, low) => String.fromCodePoint(0x1f400 + low));
