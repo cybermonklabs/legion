@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -60,7 +60,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 	})
 	_, records := ciRecordReaders(publisher)
 	if warm {
-		_, records = ciRecordReaders(publisher, cistore.WithReaderClock(readerClock))
+		_, records = ciRecordReaders(publisher, cirecord.WithReaderClock(readerClock))
 	}
 
 	const issue, repo = "COLD-1", "acme/widgets"
@@ -165,7 +165,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 		default:
 		}
 		trace := traceOf(goroutinetest.Traces(), id)
-		frame := "cistore.OpenReader"
+		frame := "cirecord.OpenReader"
 		if warm {
 			frame = "cistore.(*Reader).Head"
 		}
@@ -229,12 +229,12 @@ func TestConcurrentColdCIReaderBindWaitHonorsCallerCancellation(t *testing.T) {
 	first, firstDone := start(firstCtx)
 	testwait.UntilPolling(t, 10*time.Millisecond, "the first caller to enter the cold bind", func() (string, bool) {
 		trace := traceOf(goroutinetest.Traces(), first)
-		return trace, strings.Contains(trace, "cistore.OpenReader")
+		return trace, strings.Contains(trace, "cirecord.OpenReader")
 	})
 	second, secondDone := start(secondCtx)
 	testwait.UntilPolling(t, 10*time.Millisecond, "the second caller to wait behind the cold bind", func() (string, bool) {
 		trace := traceOf(goroutinetest.Traces(), second)
-		return trace, strings.Contains(trace, "cistore.(*ClientReader).bind") && !strings.Contains(trace, "cistore.OpenReader")
+		return trace, strings.Contains(trace, "cistore.(*ClientReader).bind") && !strings.Contains(trace, "cirecord.OpenReader")
 	})
 	cancelSecond()
 	select {
