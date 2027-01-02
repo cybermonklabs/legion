@@ -405,6 +405,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
 			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
 		}
+		evaluation.InputReadAt = evaluation.PassAt
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
