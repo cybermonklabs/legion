@@ -160,6 +160,24 @@ func TestTheReadPrintsNoWords(t *testing.T) {
 	}
 }
 
+func TestTheReadCountsTheMessageEventsStillToPublish(t *testing.T) {
+	t.Parallel()
+	for schema, open := range schemas {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			database := open(t, "release_one_rows.sql")
+			inReplica(t, database, func(tx pgx.Tx) {
+				execIn(t, tx, `update event_delivery_state set published_at = now()`,
+					`update event_delivery_state set published_at = null where id = (
+						select min(id) from events where type like 'message.%' and (payload ->> 'pending') is distinct from 'true')`)
+				if got := valuesOf(readAll(t, tx), "message events not published"); !slices.Equal(got, []string{"1"}) {
+					t.Errorf("with one message event still to publish, the read counts %v, want 1", got)
+				}
+			})
+		})
+	}
+}
+
 func TestTheReadNamesTheNodesWithoutPeople(t *testing.T) {
 	t.Parallel()
 	for schema, open := range schemas {

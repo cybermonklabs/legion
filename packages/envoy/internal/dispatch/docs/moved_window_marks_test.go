@@ -227,6 +227,55 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 
 // If this test fails because it is brittle, delete it.
 //
+// TestTheMovedPostsTickEndsWithItsTable holds that the tick takes a dropped moved_posts_copy as work
+// that has ended: it marks no post and logs no error, whether the table goes before the process starts
+// or between two ticks. A post that a tick marked before the drop still gets its windows.
+//
+// Production change that fails it: the tick reading moved_posts_copy without asking whether it stands.
+func TestTheMovedPostsTickEndsWithItsTable(t *testing.T) {
+	t.Parallel()
+	for _, drop := range []struct {
+		when       string
+		ticksFirst bool
+	}{{"before the process starts", false}, {"between two ticks", true}} {
+		t.Run(drop.when, func(t *testing.T) {
+			t.Parallel()
+			database := openMovedPosts(t)
+			post := movedID(1)
+			writeMovedPost(t, database, post, movedIssue, "An old post.")
+			service, records := recordedProcess(t, database)
+			process := movedWindowsProcess{database, service, embedqueue.DevDepsForTest(database)}
+			embedPendingBatch(t, process.embedding)
+			if drop.ticksFirst {
+				service.movedPostsTick(t.Context())
+			}
+			movedExec(t, database, `
+				drop table moved_posts_copy, comment_parties_cursor;
+				alter table server_build_announcements drop column reads_no_message_table`)
+			for range 2 {
+				service.movedPostsTick(t.Context())
+			}
+			for _, record := range records.Records() {
+				if record.Level >= slog.LevelWarn {
+					record.Attrs(func(attribute slog.Attr) bool {
+						t.Errorf("the ticks log %q with %s", record.Message, attribute)
+						return true
+					})
+				}
+			}
+			if owed := process.owesWindows(t, post); owed != drop.ticksFirst {
+				t.Errorf("the old post owes windows: %t, want %t", owed, drop.ticksFirst)
+			}
+			if drop.ticksFirst {
+				process.settle(t)
+				process.requireWindows(t, "after the drop", post, "An old post.", "b1")
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
 // TestAPostOfNoIssueGetsNoWindow holds that a comment with no issue and no document has no window,
 // no window stamp and no mark that would give it one: a moved direct message, a moved copy of a
 // broadcast and a direct post of this release. It holds after the ticks and the queue, and after a

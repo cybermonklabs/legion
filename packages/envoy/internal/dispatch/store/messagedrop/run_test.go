@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package messagedrop_test
 
 import (
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/messagedrop"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,6 +54,23 @@ func stateAfterRun(t *testing.T, database *store.Store) string {
 	stop()
 	testwait.Receive(t, "Run", ended)
 	return read[string](t, database, stateOfThePause)
+}
+
+const theFillOfPosts = 20270101140100
+
+func beginCommentsAgain(t *testing.T, database *store.Store) {
+	t.Helper()
+	text, err := store.MigrationText(theFillOfPosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storetest.RunScript(t.Context(), database.Pool, text); err != nil {
+		t.Fatalf("run the file of the direct posts: %v", err)
+	}
+	const begunAgain = `select string_agg(table_name, ' ' order by table_name) from key_fills where started_at is not null and done_at is null and table_name not like 'message%'`
+	if steps, state := read[string](t, database, begunAgain), read[string](t, database, stateOfThePause); steps != "comments" || state != "paused -" {
+		t.Fatalf("the file of the direct posts begins %q again and leaves the fill %s", steps, state)
+	}
 }
 
 func TestTheFillIsAsItWasOnceTheTablesAreGone(t *testing.T) {
