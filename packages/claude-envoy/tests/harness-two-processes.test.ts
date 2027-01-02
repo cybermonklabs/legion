@@ -1264,6 +1264,31 @@ describe("a topic that one process leaves and the other one is asked for", () =>
     })
   })
 
+  test.each(["before-apply", "after-apply"] as const)(
+    "is refused where the other process left the topic while this one's registration was on its way (%s)",
+    async (when) => {
+      const { scheduler, listener, first, one, second, two, begin, end } = await bothFollow()
+      const registers = listener.holdNext(
+        ({ process, op }) => process === "p2" && op === "subscribe",
+        when,
+      )
+      const followed = await begin(second, "follow", () => two.follow([TEAM]))
+      await registers.reached
+      await scheduler.advance(1_500)
+      await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+      registers.release()
+      expect({ answer: await followed(), end: await end() }).toEqual({
+        answer: {
+          added: [],
+          already: [],
+          refused: [{ topic: TEAM, reason: LEFT_ELSEWHERE }],
+          warnings: [],
+        },
+        end: { row: false, followed: [false, false] },
+      })
+    },
+  )
+
   test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it", async () => {
     const { scheduler, first, one, second, two, begin, holdWrites, end } = await bothFollow()
     const landed = Promise.withResolvers<void>()
@@ -1455,7 +1480,7 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const three = await (await reachRow())()
     registers.release()
     await followed()
-    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
     expect(await end(three)).toEqual(STAYS)
   })
 
