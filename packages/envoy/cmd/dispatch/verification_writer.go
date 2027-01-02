@@ -59,7 +59,7 @@ func (state *startupState) verificationWriter(gitHub *githubapp.Client) (*verifi
 		Repos:  boot.VerificationRepos,
 		Log:    log,
 		Clock:  clk,
-		Origin: deps.Origins.Canonical(),
+		Origin: "",
 	}, ""
 }
 
