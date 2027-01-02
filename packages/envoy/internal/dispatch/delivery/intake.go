@@ -6,9 +6,13 @@
 // NATS, keeps what the work needs in the database, or gives the part up (fateOf). A failure is only
 // logged where other work makes the same thing again: issue.deployed and the production deploys
 // (recordDeployed; the next pass of the reconcile), and the time of the last event (RecordEventAt;
-// the next event). A push's hand-off to the architecture importer (PushImports) commits in the
-// transaction that claims the push's delivery, so a push whose hand-off committed is not handed
+// the next event). A push's hand-off to the architecture importer (ArchitectureImports) commits in
+// the transaction that claims the push's delivery, so a push whose hand-off committed is not handed
 // over again when it comes back or the reconcile replays it (eventApply.push).
+//
+// An access grant, as a push does, records the architecture sources it reaches with the claim of
+// its delivery. A failed grant mark retries within the delivery bound. An authority end that could
+// not commit keeps retrying because no later repair ends the authority it names.
 package delivery
 
 import (
@@ -54,7 +58,7 @@ type Intake struct {
 	windowRepos []string
 	windowCI    CIRecords
 	cancels     []cancel.Entry
-	pushes      PushImports
+	pushes      ArchitectureImports
 	settings    *SettingsCache
 	attributor  *Attributor
 	records     heldRecordWatch
@@ -138,24 +142,30 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 	}()
 }
 
-// PushImports is what the intake hands a push of a branch to: the architecture importer
-// (architecture.Importer.Pushed), which imports every enabled component source on that repository
-// and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
-// without `refs/heads/`. The delivery package declares it rather than importing the importer, so
-// that it depends on no architecture package.
+// ArchitectureImports is what the intake marks the architecture sources an event reaches through:
+// the architecture importer. The delivery package declares it rather than importing the importer,
+// so that it depends on no architecture package. Each mark commits with the claim of its event's
+// delivery, so a delivery the intake receives again, after an acknowledgement NATS never got or on
+// another worker, marks nothing, and a mark that committed is read by some process's claim even if
+// this one stops.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the source hand-off's own deadline
-// (pushSourceTimeout). It marks each source for the importer's next pass and writes through nothing
-// but tx, the transaction that claims the hand-off. It answers start, which begins importing the
-// marked sources. A nil start begins nothing.
-// The intake runs start only once tx has committed, so no import starts for a hand-off that did not
-// commit, and a push the intake acknowledges is imported by the importer's pass even when the
-// process stops before start runs. The message holds one of the intake's in-flight slots
-// (intakeMaxAckPending) until its handler returns, so start returns without waiting for the
-// import. A failure Pushed answers rolls tx back and is one of the push's (eventApply.push,
+// Pushed (architecture.Importer.Pushed) marks every enabled component source on repo at branch.
+// repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
+// `refs/heads/`. It runs on the push's key's goroutine (intakeKey) under the source hand-off's own
+// deadline (pushSourceTimeout), and writes through nothing but tx, the transaction that claims the
+// hand-off (effectPushHandOff). It answers start, which begins the reads of the marked sources; a
+// nil start begins nothing. The intake runs start only once tx has committed, so no read starts for
+// a hand-off that did not commit. The message holds one of the intake's in-flight slots
+// (intakeMaxAckPending) until its handler returns, so start returns without waiting for the reads.
+// A failure Pushed answers rolls tx back and is one of the push's (eventApply.push,
 // errPushNotHandedOver).
-type PushImports interface {
+//
+// MarkGranted records a grant in the transaction that claims its delivery, without scheduling
+// a read. An installation-wide grant passes nil repositories. A repository grant names only
+// its added repositories.
+type ArchitectureImports interface {
 	Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error)
+	MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
@@ -491,6 +501,8 @@ func (in *Intake) pullRequestWriter() pullRequestWriter {
 	}
 }
 
+// storeMergedDelivery reads current labels before deciding whether to store the merged pull
+// request or delete an older row. Labels can change after a merge.
 func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
@@ -524,11 +536,7 @@ func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings Del
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		left, err := DeletePullRequest(ctx, w.pool, settings, repoFull, number, readFrom)
-		if err == nil && left {
-			err = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
-		}
-		return false, err
+		return false, deleteMergedDelivery(ctx, w.pool, settings, repoFull, number, readFrom)
 	}
 
 	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -585,14 +593,20 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return false, fmt.Errorf("%w: the run_id of a workflow run of %s: %w", errMalformedPayload, repoFull, err)
 	}
+	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
+	handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, eventAttempt)
+	if err != nil {
+		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
+	}
+	if handled {
+		return true, nil
+	}
 
 	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
 	if err != nil {
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
-
 	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
-		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
 			readAttempt = *fetched.RunAttempt
@@ -616,14 +630,32 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
+	listing := listedAfterEnd(fetched.RunAttempt, whole).withJobAttempts(fetchedJobs)
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listing); err != nil {
 		return true, err
 	}
 	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
 		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
 	}
 	return true, nil
+}
+
+// workflowDeliveryReceipt reports whether a repeat of this workflow delivery can skip GitHub: the
+// delivery holds its run receipt (effectRun), the stored run has the delivery's route, and its jobs
+// are verified final for the attempt the delivery names. Main's repeat of such a delivery reads the
+// run and its jobs and writes no run: the run receipt stands. The jobs it would write are the ones
+// the store holds, final for that attempt.
+func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, eventAttempt int) (bool, error) {
+	ran, err := effectClaimed(ctx, pool, effectRun)
+	if err != nil || !ran {
+		return false, err
+	}
+	stored, err := storedRunJobs(ctx, pool, repo, runID)
+	if err != nil {
+		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
+	}
+	return stored.kind == kind && stored.final && eventAttempt > 0 && stored.attempt == eventAttempt, nil
 }
 
 const maxCommitPages = 5

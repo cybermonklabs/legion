@@ -230,6 +230,47 @@ func TestARoleThatIsNoneOfLegionsIsToldTheTypeOfItsStep(t *testing.T) {
 	}
 }
 
+func TestTheRetroSkillMarkerDistinguishesAGeneratedTaskFromAnAuthoredRole(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleRetro)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleRetro}
+	prompt := "Review the delivery."
+	for _, tc := range []struct {
+		id     string
+		prompt *string
+		want   string
+	}{
+		{id: "generated/retro/1/work", want: "1"},
+		{id: "review-delivery", prompt: &prompt},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
+				Definition: dispatch.WorkflowTask{
+					ID: tc.id, BlockID: tc.id, Role: "retro", Type: "review", RolePrompt: tc.prompt,
+				},
+			})
+			spec, err := s.SpawnSpec(ctx, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := spec.Env["LEGION_ROLE_TYPE"]; got != "review" {
+				t.Fatalf("launch type = %q, want review", got)
+			}
+			if got := spec.Env["LEGION_GENERATED_RETRO"]; got != tc.want {
+				t.Errorf("launch marker = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -1187,6 +1228,9 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 		appOwners: noAppOwners, backendFor: cfg.BackendFor,
 		planRole: planRoleOn("S1-2", record.PlanRole{Role: "prober", Type: "testing", Prompt: "# Prober"})}
 	exempt := noPluginInstall(cfg)
+	if c := (supervise.Claim{Role: "builder", SessionRun: supervise.SessionRun{ServesAs: claim.RoleImplementer}}); !exempt(c) {
+		t.Error("noPluginInstall of a plan's role that runs as the Claude Code implementer = false, want true")
+	}
 	worker := func(role claim.Role) supervise.Claim {
 		token, err := claim.NewToken("s1", "S1-2", role)
 		if err != nil {

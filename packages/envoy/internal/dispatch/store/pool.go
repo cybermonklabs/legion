@@ -146,18 +146,16 @@ type Conn interface {
 }
 
 // BeginOptions is what a Pool asks its Conn for in a transaction. Settings, where it is not empty, goes in
-// one message behind the begin, and may end in a comment. AcquireBound, where it is not nil, asks for a
-// connection that nobody has to wait for or dial, before that context ends. AcquireWait, where it is not 0,
-// is the longest wait for the connection, which the begin does not share. Snapshot asks for a transaction
-// with the refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which
-// the transaction takes as its own in the message of its begin.
+// one message behind the begin, and may end in a comment. AcquireWait, where it is not 0, is the longest
+// wait for the connection, which the begin does not share. Snapshot asks for a transaction with the
+// refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which the
+// transaction takes as its own in the message of its begin.
 type BeginOptions struct {
 	pgx.TxOptions
-	Settings     string
-	AcquireBound context.Context
-	AcquireWait  time.Duration
-	Snapshot     bool
-	Import       string
+	Settings    string
+	AcquireWait time.Duration
+	Snapshot    bool
+	Import      string
 }
 
 func (o BeginOptions) begins(viewer *viewerSettings) pgx.TxOptions {
@@ -394,8 +392,8 @@ func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *v
 
 func (p *Pool) acquireToBegin(ctx context.Context, options BeginOptions) (*pgxpool.Conn, error) {
 	pool := p.pgxFor(ctx)
-	if options.AcquireBound != nil {
-		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(options.AcquireBound, pool) })
+	if acquireCtx, _ := ctx.Value(acquireBoundKey{}).(context.Context); acquireCtx != nil {
+		return checkedConnOf(ctx, pool, func() (*pgxpool.Conn, error) { return acquireAtOnce(ctx, acquireCtx, pool) })
 	}
 	if options.AcquireWait == 0 {
 		return checkedConn(ctx, pool)
@@ -477,29 +475,32 @@ const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - Document
 
 const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
 
-// defaultSystemPoolSize is what divideShared leaves the owner's pool of a shared pool of
-// sharedPoolSize, for what runs as the tables' owner: the background loops, the document service and
-// the grant read of each request's caller. A process of every role divides workerSharedPoolSize in
-// the same proportion, since its background index builds have a pool of their own.
-const defaultSystemPoolSize = 13
+// requestPartSize is the most connections that the request pool takes of the shared pool of a process
+// that serves callers. Few reads of a request run there: the system pool keeps the rest, for every
+// other statement of a request and for the server's own work.
+const requestPartSize = 4
 
-// sharedPartFloor is the fewest connections of each part of a shared pool of at least twice as many.
+// sharedPartFloor is the fewest connections of each part of a shared pool.
 const sharedPartFloor = 2
+
+// systemPartFloor is the fewest connections of the system pool: the meaning graphs build there, and a
+// pass of them leaves graphPassReserve connections to all other callers.
+const systemPartFloor = graphPassReserve + 1
 
 // divideShared divides the shared pool of a process that runs set into the request pool and the
 // system pool. A process that serves no caller keeps the request pool at its floor: it does its own
 // work on the system pool, and a statement that reaches its request pool still runs under row
-// security. Other processes divide any size as they divide the default.
+// security.
 func divideShared(set roles.Set, shared int) (request, system int) {
-	if !set.Has(roles.API) && !set.Has(roles.Rooms) {
-		return sharedPartFloor, shared - sharedPartFloor
+	request = sharedPartFloor
+	if set.Has(roles.API) || set.Has(roles.Rooms) {
+		request = max(sharedPartFloor, min(requestPartSize, shared-systemPartFloor))
 	}
-	system = max(sharedPartFloor, shared*defaultSystemPoolSize/sharedPoolSize)
-	return shared - system, system
+	return request, shared - request
 }
 
 // SharedParts is how many connections of p's shared pool a request pool and the owner's pool beside
-// it would each take. Open does not divide the shared pool: it gives the owner's pool the whole size.
+// it each take. Open gives the owner's pool its part under WithSystemPart, and else the whole size.
 func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
 }
@@ -932,16 +933,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
-//   - architecture-import: the architecture import.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
 //   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
 //     what it recovers.
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
+//   - object-nodes: the object pass (docs.ObjectNodesLease), apart from the block index because it can
+//     hold its lease for more than a minute.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
@@ -974,9 +976,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
-//     seed-event-delivery-state: the three sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready and retire-plain-refresh-tokens: the two sequential boot
+//     repairs (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -994,7 +995,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex), nor the count of the lengths of the
+// search-index-compaction in the same way (CompactSearchIndex), and each of whose looks for a
+// session that waits for a step the lease search-index-compaction-end
+// (EndSearchIndexStepWaitedFor), nor the search index write-out
+// (search.RunSearchIndexWriteOut) with the lease search-index-write-out, nor the count of the lengths of the
 // search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
 // of the search words of document versions (search.RunVersionWords), each of whose transactions holds
 // a lease of one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion
@@ -1032,7 +1036,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // here - a leased loop, or another hold - takes a connection of its own in this count. They
 // cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
 // compaction, and the shared pool's sharedPoolSize connections are what every request reads
-// through. The document compaction holds only its lease here: each document it compacts reads and
+// through. The pass over the search pages (search.RunSearchPagesWarm) is the exception: one process
+// of all holds its lease search-pages-warm on a connection of the shared pool, for the minutes that
+// it reads, once after each start of the database. The document compaction holds only its lease here: each document it compacts reads and
 // writes on the compaction pool (Pool.Compaction).
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
@@ -1041,7 +1047,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the three sequential boot repairs one more, the three CI intake holds
+// delivery resume one more, the object pass one more, the two sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.
@@ -1780,8 +1786,6 @@ func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
 	return slot
 }
 
-const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
-
 // TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
 // advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
 // The caller defers release until it has processed its GitHub response.
@@ -2069,8 +2073,8 @@ type PoolStats struct {
 
 // Stats reports the connection counts of p, of each request pool beside it and of every opened
 // separate pool, in one fixed order. An unopened separate pool is omitted and never opened by
-// reading Stats, so scraping it opens no connection. A pool that serves the requests itself is named
-// "requests"; beside a request pool, which then has that name, p is "system".
+// reading Stats, so scraping it opens no connection. p is "requests", also beside a request pool,
+// which is "request-role".
 func (p *Pool) Stats() []PoolStats {
 	p.mu.Lock()
 	type entry struct {
@@ -2078,12 +2082,12 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries, own := make([]entry, 0, 17), "requests"
+	entries := make([]entry, 0, 17)
 	for _, request := range p.requests {
-		entries, own = append(entries, entry{"requests", requestPoolName, request.pool}), "system"
+		entries = append(entries, entry{"request-role", requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
-		{own, poolTable[sharedPool].Name, p.pool},
+		{"requests", poolTable[sharedPool].Name, p.pool},
 		{"rooms", poolTable[roomsPool].Name, p.rooms},
 		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
 		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
@@ -2342,8 +2346,7 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 // whose client has ended it, the transaction's Rollback rolls back on a context of its own
 // (Rollback), and its Commit answers CommitNotSentError after the same rollback, so the
 // connection is kept; a write detached from the request (context.WithoutCancel), whose own
-// context does not end, commits. The transactions of BeginTx, BeginTxWithAcquireBound, BeginSet and
-// Snapshot end by the same rule.
+// context does not end, commits. The transactions of BeginTx, BeginSet and Snapshot end by the same rule.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
@@ -2362,19 +2365,25 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // ErrAcquireWait reports that the pool waited for capacity or made a connection.
 var ErrAcquireWait = errors.New("pool acquisition waited or created a connection")
 
-// BeginTxWithAcquireBound waits for a connection with acquireCtx and opens the
-// transaction with ctx. A pool wait releases the connection without beginning.
-func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if err := p.guard(ctx); err != nil {
-		return nil, err
-	}
-	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, AcquireBound: acquireCtx})
+type acquireBoundKey struct{}
+
+// WithAcquireBound answers a context whose transactions wait for a connection with acquireCtx.
+// A pool wait releases the connection without beginning, and answers ErrAcquireWait, also where
+// acquireCtx ends during the wait. An acquireCtx that has ended before answers its own error.
+func WithAcquireBound(ctx, acquireCtx context.Context) context.Context {
+	return context.WithValue(ctx, acquireBoundKey{}, acquireCtx)
 }
 
-func acquireAtOnce(acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	if err := acquireCtx.Err(); err != nil {
+		return nil, err
+	}
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
+		if ctx.Err() == nil && acquireCtx.Err() != nil {
+			err = errors.Join(ErrAcquireWait, err)
+		}
 		return nil, err
 	}
 	if err := acquireCtx.Err(); err != nil {

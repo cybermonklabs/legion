@@ -1,8 +1,7 @@
+import type { ArtifactText } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
-
 import { api } from "../../api/client";
-import type { ArtifactText } from "../../api/types";
 import type { CitedBlock } from "./citation-label";
 
 export function blockQuestionMarkdown(

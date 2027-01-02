@@ -2861,6 +2861,43 @@
     "crosses": true
   },
   {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.0",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_fanout.sign.0",
+    "crosses": true
+  },
+
+  {
     "kind": "clickhouse",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
@@ -3152,6 +3189,30 @@
     "kind": "catchup-store",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-1",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-1",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-1",
     "crosses": true
   }
 ]

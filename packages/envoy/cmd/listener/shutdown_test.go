@@ -160,10 +160,12 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
 			}
 			defer pull.Stop()
-			next, err := pull.Next(testwait.Context(t))
+			handedBack, endWait := context.WithTimeout(testwait.Context(t), bus.SessionConsumerAckWait/2)
+			defer endWait()
+			next, err := pull.Next(handedBack)
 			if err != nil || eventIDOf(next.Data) != m2.EventID {
-				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v), want M2 (%s, stream sequence %d):\n%s",
-					run, eventIDOf(next.Data), next.StreamSeq, err, m2.EventID, m2Seq, afterSignal)
+				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v) within half its ack wait, %s, want M2 (%s, stream sequence %d), which the shutdown's hand-over gives back at once:\n%s",
+					run, eventIDOf(next.Data), next.StreamSeq, err, bus.SessionConsumerAckWait/2, m2.EventID, m2Seq, afterSignal)
 			}
 
 			var counted []string

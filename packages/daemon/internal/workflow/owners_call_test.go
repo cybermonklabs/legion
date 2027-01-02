@@ -260,7 +260,7 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 		given := ownersPlan(t, "LEGION-209", 0, 1, widget(t))
 		result := applyFacts(t, pool, engine)(id, given)
 
-		assertPlanRefusal(t, pool, engine, "LEGION-209", 0, id, result, intake.IssueOutsideTree("LEGION-209", given.GivenBy, "register_plan"), before)
+		assertPlanRefusal(t, pool, engine, "LEGION-209", 0, id, result, intake.IssueOutsideTree("LEGION-209", given.GivenBy, "plan registration"), before)
 	})
 
 	for _, left := range []bool{false, true} {
@@ -286,7 +286,7 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				mustTake(t, "the sub-architect's plan", result)
 				return
 			}
-			assertPlanRefusal(t, pool, engine, target.Key, target.Generation, id, result, intake.IssueOutsideTree(target.Key, given.GivenBy, "register_plan"), before)
+			assertPlanRefusal(t, pool, engine, target.Key, target.Generation, id, result, intake.IssueOutsideTree(target.Key, given.GivenBy, "plan registration"), before)
 		})
 	}
 }

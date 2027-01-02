@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -23,6 +24,12 @@ func bounds(first, last uint64) Bounds {
 
 func known(seq uint64, age time.Duration) Known {
 	return Known{LogID: logID, Seq: seq, StoredAt: ago(age)}
+}
+
+func listed(seq uint64, age time.Duration, write string) Known {
+	list := known(seq, age)
+	list.Write = write
+	return list
 }
 
 func TestNumber(t *testing.T) {
@@ -55,6 +62,10 @@ func TestNumber(t *testing.T) {
 		{"untimed-and-another-message", Known{LogID: logID, Seq: 50}, new(known(50, hour)), bounds(10, 90), NoLoss},
 		{"untimed-and-absent", Known{LogID: logID, Seq: 50}, nil, bounds(10, 90), NoLoss},
 		{"untimed-below-first", Known{LogID: logID, Seq: 9}, nil, bounds(10, 90), NoLoss},
+		{"a-list-by-its-write-at-another-time", listed(50, hour, "one"), new(listed(50, 2*hour, "one")), bounds(10, 90), NoLoss},
+		{"another-list-at-the-same-time", listed(50, hour, "one"), new(listed(50, hour, "two")), bounds(10, 90), Sign},
+		{"no-list-at-the-number-of-one", listed(50, hour, "one"), new(known(50, hour)), bounds(10, 90), Sign},
+		{"a-list-above-last", listed(91, hour, "one"), nil, bounds(10, 90), Sign},
 		{"another-identity-untimed", Known{LogID: otherID, Seq: 91}, nil, bounds(10, 90), Uncounted},
 		{"another-identity-absent", Known{LogID: otherID, Seq: 91, StoredAt: ago(hour)}, nil, bounds(10, 90), Uncounted},
 		{"another-identity-another-time", Known{LogID: otherID, Seq: 50, StoredAt: ago(hour)}, new(known(50, 2*hour)), bounds(10, 90), Uncounted},
@@ -409,7 +420,9 @@ func (fixedRights) Projects() []string { return nil }
 
 type wholeText struct{}
 
-func (wholeText) Judge(route.Judgement) (route.Answer, []byte, error) { return route.Whole, nil, nil }
+func (wholeText) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Whole}
+}
 
 func TestHearsStoodStill(t *testing.T) {
 	list := func(seq uint64) Entry { return Entry{Kind: route.EntryList, Seq: seq} }

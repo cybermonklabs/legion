@@ -35,7 +35,7 @@ import (
 // ReaderSilent is the case of a declared consumer that gives no answer or is not there.
 const ReaderSilent lists.Case = "reader_silent"
 
-// CopyBytes is what one held copy takes of the memory on average.
+// CopyBytes is what one held copy takes of the memory on average, with the 512 bytes of besideBody in it.
 const CopyBytes = 7567
 
 const besideBody = 512

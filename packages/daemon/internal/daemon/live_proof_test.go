@@ -65,13 +65,11 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
-	if migrate {
-		return newLiveProofWithConfig(t, workflowConfig(t, natsURL), createStream, migrate)
+	if !migrate {
+		cfg := workflowConfigWith(t, testConfigOn(t, testdb.Database(t, "legion_daemon_upgrade")), natsURL, workflowDispatch)
+		return newLiveProofWithConfig(t, cfg, createStream, migrate)
 	}
-	testdb.RequireUnderBazel(t)
-	database := testdb.Database(t, "legion_daemon_upgrade")
-	cfg := workflowConfigWith(t, testConfigOn(t, database), natsURL, workflowDispatch)
-	return newLiveProofWithConfig(t, cfg, createStream, migrate)
+	return newLiveProofWithConfig(t, workflowConfig(t, natsURL), createStream, migrate)
 }
 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {

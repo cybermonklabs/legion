@@ -100,6 +100,10 @@ var followerEventTypes = []string{
 	subscriptionRemoveRequested, "subscription.removed",
 }
 
+func (t Text) allowsSources(sees func(project string) bool) bool {
+	return len(t.SourceProjects) > 0 && !slices.ContainsFunc(t.SourceProjects, func(project string) bool { return !sees(project) })
+}
+
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
 //
@@ -132,7 +136,9 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	followerEvent := slices.Contains(followerEventTypes, kind)
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
-		reader.SeesUnknownQuote, reader.SeesCutReferences, func(contracts.DispatchReference) bool { return reader.seesUnplaced() })
+		reader.SeesUnknownQuote, reader.SeesCutReferences, func(contracts.DispatchReference) bool {
+			return t.allowsSources(reader.Sees) || reader.seesUnplaced()
+		})
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -146,7 +152,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 		if sees == nil {
 			sees, keepsUnsourced = reader.Sees, true
 		}
-		if resultsHidden, err = contracts.HideDispatchCheckResults(payload, sees, keepsUnsourced); err != nil {
+		if resultsHidden, err = contracts.HideDispatchCheckResults(payload, sees, keepsUnsourced || t.allowsSources(sees)); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}
 	}
@@ -227,41 +233,45 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 // WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone,
 // and the message itself where there is none of it: the list of protecting projects beside the payload
 // (contracts.ProtectedProjectsField), and what contracts.WithoutReferenceProjects takes out of the payload.
+// sources are the projects that the shown text speaks of and no longer names (contracts.SourceProjects).
 //
 // On an error the message is not to be shown: it can hold what no session may read, or its list of
 // protecting projects cannot be read (ErrProtectedProjectsUnread).
-func WithoutListenerFields(data []byte) (shown []byte, err error) {
+func WithoutListenerFields(data []byte) (shown []byte, sources []string, err error) {
 	var event map[string]json.RawMessage
 	defer recoverCut(&event, &err)
 	if !contracts.MayHoldReferenceProjects(data) && !bytes.Contains(data, []byte(contracts.ProtectedProjectsField)) {
-		return data, nil
+		return data, nil, nil
 	}
 	if source, _, sourceErr := roleframe.Field(data, "source"); sourceErr == nil && source != "dispatch" {
-		return data, nil
+		return data, nil, nil
 	}
 	var delivery json.RawMessage
 	if event, delivery, err = dispatchFrameEvent(data); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if event == nil {
-		return data, nil
+		return data, nil, nil
 	}
 	if _, err = protectedProjects(event); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err = roleframe.JSONObject(event["payload"]); err != nil {
-		return nil, err
+	fields, err := roleframe.JSONObject(event["payload"])
+	if err != nil {
+		return nil, nil, err
 	}
 	payload, err := contracts.WithoutReferenceProjects(event["payload"])
 	if err != nil {
-		return nil, ErrDispatchProjectUnread
+		return nil, nil, ErrDispatchProjectUnread
 	}
 	if _, listed := event[contracts.ProtectedProjectsField]; !listed && bytes.Equal(payload, event["payload"]) {
-		return data, nil
+		return data, nil, nil
 	}
+	sources = contracts.SourceProjects(fields, roleframe.JSONText(event["type"]) == CheckStateEventType)
 	delete(event, contracts.ProtectedProjectsField)
 	event["payload"] = payload
-	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
+	shown, err = Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
+	return shown, sources, err
 }
 
 func (t Text) encode(event map[string]json.RawMessage, alter func(envelope map[string]json.RawMessage)) ([]byte, error) {
@@ -412,12 +422,7 @@ func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, o
 		delete(payload, member)
 		return true, nil
 	}
-	for _, holder := range holders {
-		if hidden(holder) {
-			holder["session"] = json.RawMessage(blankSession)
-		}
-	}
-	payload[member], _ = json.Marshal(holders)
+	payload[member], _ = json.Marshal(slices.DeleteFunc(holders, hidden))
 	return true, nil
 }
 

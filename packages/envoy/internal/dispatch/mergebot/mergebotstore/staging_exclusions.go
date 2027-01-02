@@ -46,3 +46,41 @@ func (s *Store) ExcludedHeads(ctx context.Context, repo string, candidates []mer
 	}
 	return out, rows.Err()
 }
+
+const landedHeadsQuery = `with wanted as (select * from unnest($2::int[],$3::text[]) as keys(number,head))
+ select distinct w.number,w.head from wanted w
+ join merge_bot_merges a on a.repo=$1 and jsonb_path_query_array(a.layers,'$[*].number') @> jsonb_build_array(w.number)
+ cross join lateral jsonb_array_elements(a.layers) l
+ where (l->>'number')::integer=w.number and l->>'head'=w.head
+ and (` + layerMerged + ` or coalesce(l->>'direct_reply','')<>'')
+ order by 1,2`
+
+// LandedHeads is each candidate head that the bot landed: a layer of one of its merges holds the
+// head with a merge commit, GitHub's reply to the bot's merge call, or the bot's observation that
+// the head merged. GitHub closes a merged pull request for good, so such a head is never a
+// candidate again, whatever a read of the window still holds.
+func (s *Store) LandedHeads(ctx context.Context, repo string, candidates []mergebot.Member) (map[int][]string, error) {
+	return landedHeads(ctx, s.pool, repo, candidates)
+}
+
+func landedHeads(ctx context.Context, q stagingQuerier, repo string, candidates []mergebot.Member) (map[int][]string, error) {
+	out := map[int][]string{}
+	if len(candidates) == 0 {
+		return out, nil
+	}
+	numbers, heads := stagingHeadKeys(candidates)
+	rows, err := q.Query(ctx, landedHeadsQuery, repo, numbers, heads)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var number int
+		var head string
+		if err := rows.Scan(&number, &head); err != nil {
+			return nil, err
+		}
+		out[number] = append(out[number], head)
+	}
+	return out, rows.Err()
+}

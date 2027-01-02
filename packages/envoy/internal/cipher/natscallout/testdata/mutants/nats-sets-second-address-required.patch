@@ -1,0 +1,15 @@
+# nats-sets-second-address-required: a start without the address of the new servers is refused.
+# package: ./cmd/cipherd/
+# must fail: TestWithoutTheSettingTheBrokerHasOneSet
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -94,6 +94,9 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if urls == nil && todays != nil {
++		return nil, fmt.Errorf("%s is unset", NativeNATSURLsVariable)
++	}
+ 	if urls != nil && todays == nil {
+ 		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
+ 	}

@@ -66,6 +66,24 @@ func TestTheNextPromptSaysOnceThatTheWorkspaceIsNew(t *testing.T) {
 	})
 }
 
+// A message that begins with a path is a plain message, so it brings the words about the new workspace. A command of the
+// program gets none: words before it would make it a prompt to the model.
+func TestAMessageThatBeginsWithAPathSaysThatTheWorkspaceIsNew(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, made := onANewDisk(t)
+		r.agent.Commands = []string{"context"}
+		r.launch()
+		pass(time.Hour)
+		r.turn("m1", "/context").next()
+		pass(time.Second)
+		r.turn("m2", "/srv/app is broken. Repair it.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Earlier work.", "/context", "/srv/app is broken. Repair it.")
+		wantNewWorkspace(t, r, made, false, false, true)
+	})
+}
+
 // endsBetweenLooks plays a turn that ends before the runner looks into the conversation a second time.
 func endsBetweenLooks(turn *agentruntest.Turn) agentruntest.Outcome {
 	time.Sleep(10 * time.Millisecond)

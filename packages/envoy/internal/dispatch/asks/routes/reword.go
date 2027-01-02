@@ -21,7 +21,7 @@ type EditAskInput struct {
 	Multiple    *bool              `json:"multiple"`
 	Urgency     *string            `json:"urgency" closedset:"urgency"`
 	Actor       *model.Actor       `json:"actor"`
-	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
 }
 
 func (input EditAskInput) empty() bool {
@@ -219,7 +219,7 @@ func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Act
 	}
 	written, err := h.Asks.HandTo(r.Context(), id, login, person, read)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
+		h.Kit.Refuse(w, r, h.unreadRefused(r.Context(), &named, err))
 		return false
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)

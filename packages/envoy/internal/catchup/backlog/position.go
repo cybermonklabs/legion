@@ -1,6 +1,8 @@
 package backlog
 
 import (
+	"cmp"
+	"slices"
 	"sort"
 	"time"
 )
@@ -19,6 +21,7 @@ type position[T Copy] struct {
 	ways         int
 	came         []time.Time
 	first        uint64
+	hadRoom      time.Time
 }
 
 func (p *position[T]) prunesArrivals(now time.Time) {
@@ -89,8 +92,10 @@ func (m *Mail[T]) Work(now time.Time) (work Work[T]) {
 	if m.most != 0 {
 		m.makesRoom(Batch * m.average)
 		if room = min(room, (m.most-m.held)/m.average); room <= 0 {
+			m.givesBack(now)
 			return work
 		}
+		m.hadRoom = now
 	}
 	if next-way.position > m.ahead {
 		way.position = next
@@ -164,5 +169,28 @@ func (m *Mail[T]) makesRoom(wanted int) {
 	}
 	for m.most-m.held < wanted && len(m.pages.all) != 0 {
 		m.forgetsPage(m.pages.all[0])
+	}
+}
+
+func (m *Mail[T]) givesBack(now time.Time) {
+	if now.Sub(m.hadRoom) < PageKeep {
+		return
+	}
+	m.hadRoom = now
+	var waiting []*session[T]
+	for _, w := range m.sessions {
+		if len(w.proven()) == 0 && bytesOf(w.ready)+bytesOf(w.aside) != 0 {
+			waiting = append(waiting, w)
+		}
+	}
+	slices.SortFunc(waiting, func(a, b *session[T]) int {
+		return cmp.Or(b.came.Compare(a.came), cmp.Compare(b.session, a.session))
+	})
+	for _, w := range waiting {
+		if m.held <= m.most/2 {
+			return
+		}
+		m.waits(w, w.why())
+		m.drop(w)
 	}
 }

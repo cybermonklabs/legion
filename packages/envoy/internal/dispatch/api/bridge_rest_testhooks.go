@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -120,6 +121,10 @@ var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 }
 
+var ServerJudgeStepTargetsForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
+}
+
 var ServerKeptRoleHolderForTest = func(s *server, arg0 apicontext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
 	return (&conversations.Server{Server: s.Server}).KeptRoleHolder(arg0, arg1)
 }
@@ -156,8 +161,8 @@ var ServerRefusesSessionOtherThanProvedForTest = func(s *server, w apihttp.Respo
 	return apirequestkit.Of(s.Server).RefusesSessionOtherThanProved(w, r, method, pattern, addressed)
 }
 
-var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 apiissues.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
-	return (&apiissues.Server{Server: s.Server}).RequireCIAbsence(arg0, arg1, arg2)
+var ServerRequireCIAbsenceForTest = func(s *server, arg0 apicontext.Context, arg1 results.ResolvedCheck, arg2 checkkit.CheckStateSubject) error {
+	return results.Of(s.Server).RequireCIAbsence(arg0, arg1, arg2)
 }
 
 var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {

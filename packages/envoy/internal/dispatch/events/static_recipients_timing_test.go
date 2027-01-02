@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -57,16 +58,14 @@ func seedWideThread(t *testing.T, database *store.Store, issue, spec string) str
 	`, issue, chain, base, wideThreadReplies-recipients.MaxDepth, threadWriters, recipients.MaxDepth); err != nil {
 		t.Fatalf("write the replies of %s's thread: %v", issue, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comment_thread_follows (comment_id, session_id, follows, since)
-		select $1::uuid, 'thread-writer-' || k, false, $2::timestamptz + interval '1 day'
-		from generate_series(1, $3::integer) k
-		union all
-		select $1::uuid, 'thread-follower-' || k, true, $2::timestamptz + interval '1 day'
-		from generate_series(1, $4::integer) k
-	`, chain[0], base, threadLeavers, threadFollowers); err != nil {
-		t.Fatalf("write the leaves and follows of %s's thread: %v", issue, err)
+	var follows []storetest.ThreadFollow
+	for index := 1; index <= threadLeavers; index++ {
+		follows = append(follows, storetest.ThreadFollow{Root: chain[0], Session: fmt.Sprintf("thread-writer-%d", index), Since: base.AddDate(0, 0, 1)})
 	}
+	for index := 1; index <= threadFollowers; index++ {
+		follows = append(follows, storetest.ThreadFollow{Root: chain[0], Session: fmt.Sprintf("thread-follower-%d", index), Follows: true, Since: base.AddDate(0, 0, 1)})
+	}
+	storetest.FollowThreads(t, database, follows...)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body, created_at)
 		select $1, jsonb_build_object('kind', 'session', 'id', 'thread-writer-' || k), 'Elsewhere, after leaving.',

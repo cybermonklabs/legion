@@ -23,13 +23,6 @@ const daemonTestParallelism = 4
 var processDSN string
 
 func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && os.Args[1] == "-drop-task-import-dispatch-template" {
-		if err := dropTaskImportDispatchTemplate(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)

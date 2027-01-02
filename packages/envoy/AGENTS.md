@@ -51,6 +51,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
   See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
 
+- A program that stores messages in the log sends a new form of message name or text on a stack only once fan-out runs there with a release that reads that form.
+  Fan-out writes a gap instead of the copy for a message it cannot read, and never tries that message again.
+
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
 - No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.

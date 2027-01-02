@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { Chip } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -36,7 +37,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ArchitecturePage } from "./ArchitecturePage";
 
 beforeAll(async () => {
@@ -233,9 +234,15 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(source).toHaveTextContent("legion/legion/main");
     expect(source).toHaveTextContent("at 3be61df5");
     expect(source).toHaveTextContent("checked 2 minutes ago");
-    expect(screen.getByTestId("architecture-scope").textContent).toBe(
-      "3/8 issues done·1 component with no tracked work·1 unassigned·2 not architectural"
-    );
+    expect(
+      [...screen.getByTestId("architecture-scope").children].map((part) => part.textContent)
+    ).toEqual([
+      "3/8 issues done",
+      "·",
+      "1 component with no tracked work",
+      "1 unassigned",
+      "2 not architectural",
+    ]);
     const rows = within(screen.getByRole("list", { name: "Components" })).getAllByRole("article");
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
       "Legion, 1/3 issues done",
@@ -250,6 +257,32 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(docs.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("done");
     expect(docs.querySelector('[data-testid="progress-fill"]')).toBeNull();
     expect(legion.classList.contains("border-dashed")).toBe(false);
+  } finally {
+    pane.restore();
+  }
+});
+
+test("the scope line's counts are the package's chips, with no dot between them, and a press marks one chosen", async () => {
+  const user = userEvent.setup();
+  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone />);
+  const resting = probe.getByRole("button").className;
+  probe.unmount();
+  const pane = renderPane(fixture());
+  try {
+    const scope = await screen.findByTestId("architecture-scope");
+    const counts = within(scope).getAllByRole("button");
+    expect(counts.map((count) => [count.textContent, count.className])).toEqual([
+      ["1 component with no tracked work", resting],
+      ["1 unassigned", resting],
+      ["2 not architectural", resting],
+    ]);
+    expect([...scope.children].filter((part) => part.textContent === "·")).toHaveLength(1);
+    await user.click(within(scope).getByRole("button", { name: "1 unassigned" }));
+    expect(counts.map((count) => count.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
   } finally {
     pane.restore();
   }

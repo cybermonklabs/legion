@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -66,7 +67,7 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 			mainPool, err := pgxpool.NewWithConfig(ctx, config)
 			require.NoError(t, err)
 			t.Cleanup(mainPool.Close)
-			withoutAHub := sessionpath.Store{Pool: mainPool, Schema: login.Schema}
+			withoutAHub := sessionpath.Store{Pool: mainPool, Schema: login.Schema, Writes: logindb.NewWrites(mainPool)}
 			tokens, persons := oauthstore.New(mainPool), &store.Store{Pool: mainPool}
 			newSession := func() oauth2.Session { return oauthstore.NewExchangeSession() }
 			orNone := func(err error) error {
@@ -153,6 +154,10 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 				}},
 				{"a read of who holds a session's name", func(stored, _ string) error {
 					_, err := tokens.LiveSessionHolder(ctx, stored)
+					return err
+				}},
+				{"a read of who holds many sessions' names", func(stored, unknown string) error {
+					_, err := tokens.LiveSessionHolders(ctx, []string{stored, unknown})
 					return err
 				}},
 			}

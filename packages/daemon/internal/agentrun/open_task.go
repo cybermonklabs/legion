@@ -202,7 +202,8 @@ func (r *runner) endsItself(t *turn, ending journal.Ending, requests []savedRequ
 	switch {
 	case r.settings.Agent.Issue == "", r.settings.Agent.Role == string(claim.RoleArchitect):
 		return false
-	case ending.Reason != launcherwire.EndReasonCompleted, t.reason == acp.StopReasonRefusal, t.stopped:
+	case ending.Reason != launcherwire.EndReasonCompleted, t.reason == acp.StopReasonRefusal, t.stopped, !t.asked:
+		// A turn that asked the model nothing, such as a command that the program answers itself, is no work of the agent.
 		return false
 	case t.kind == journal.KindCompact, t.kind == journal.KindProgram && owes:
 		return false

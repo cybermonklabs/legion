@@ -1472,6 +1472,7 @@ type scratchDispatchOptions struct {
 	log                  io.Writer
 	env                  []string
 	github               string
+	addressed            func(base string) []string
 	acceptOwnProofOrigin bool
 }
 
@@ -1539,6 +1540,12 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
+	if options.addressed != nil || options.acceptOwnProofOrigin {
+		d.reservePort()
+	}
+	if options.addressed != nil {
+		d.env = append(d.env, options.addressed(d.base)...)
+	}
 	if d.natsURL != "" {
 		settings := testnatsstream.Settings{Environment: environLookup(d.env)}
 		if _, bounded := t.Deadline(); bounded {
@@ -1550,7 +1557,6 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
 	}
 	if options.acceptOwnProofOrigin {
-		d.reservePort()
 		d.addProofOrigin(d.base)
 	}
 	t.Cleanup(func() { d.stop() })

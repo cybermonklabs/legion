@@ -76,6 +76,9 @@ func undeliveredRoles() []undeliveredRole {
 		sendAgain = " To deliver it, find the session that should hold this role, and send it the work again."
 		lookFirst = " An agent may have received it and acted on it. Check whether the work is done before you ask for it again."
 		unnamed   = "Dispatch did not deliver WHAT to a role of another project. " + ended
+
+		nobodyHolds = "no session holds this role, and Envoy kept nothing (`unclaimed`)."
+		inTheLog    = "The details are in the server's log."
 	)
 	named := func(role string) string {
 		return "Dispatch did not deliver WHAT to the role `" + role + "`. " + ended + sendAgain
@@ -91,9 +94,14 @@ func undeliveredRoles() []undeliveredRole {
 		{"the own project in front of the name", "TEST.tester", false, nobody, named("TEST.tester"), false},
 		{"a typed name", typed, false, nobody, named(typed), false},
 		{"a refusal that names the role", another, false, rolesend.Tell("", "no holder for role "+another),
-			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME. The details are in the server's log.", true},
-		{"a refusal of a role of the own project", own, false, rolesend.Tell("", "no holder for role "+own),
-			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME: no holder for role " + own + "." + sendAgain, false},
+			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME: " + nobodyHolds, true},
+		{"a refusal of a role of the own project that names one of another", own, false,
+			rolesend.Tell("", "no holder for role "+own+"; a role of this name is held as notifications.role."+another),
+			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME: " + nobodyHolds + sendAgain, false},
+		{"another project, for a cause that is no sentence of Dispatch's own", another, false, rolesend.Tell("", "envoy listener: no answer of "+another),
+			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME. " + inTheLog, true},
+		{"the own project, for a cause that is no sentence of Dispatch's own", own, false, rolesend.Tell("", "envoy listener: no answer of "+another),
+			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME. " + inTheLog + sendAgain, false},
 		{"one that may have arrived", another, false, rolesend.TellExpiry("", true),
 			"Dispatch does not know whether WHAT reached a role of another project. BEGAN, and Dispatch stopped at TIME: " +
 				"Envoy did not confirm it, so it may have arrived." + lookFirst, true},

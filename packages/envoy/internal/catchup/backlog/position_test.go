@@ -12,7 +12,7 @@ func workMatchesScan(t *testing.T, m *Mail[fullText], now time.Time) Work[fullTe
 	t.Helper()
 	former := newFullScanMail(m.most, m.ahead, m.within, func(string, string) {})
 	former.mailbox, former.first, former.last, former.ways, former.held = m.mailbox, m.first, m.last, m.ways, m.held
-	former.came = slices.Clone(m.came)
+	former.came, former.hadRoom = slices.Clone(m.came), m.hadRoom
 	former.nears = sweep[fullText]{position: m.nears.position, since: m.nears.since}
 	former.fars = sweep[fullText]{position: m.fars.position, since: m.fars.since}
 	for id, w := range m.sessions {
@@ -107,7 +107,7 @@ func TestWorkMatchesScanBoundaries(t *testing.T) {
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{111}}
 		}, Work[fullText]{Mailbox: "first", From: 111, Until: 111, Reach: 111, Count: 1}, false},
 		{"full_without_pages", 0, func(m *Mail[fullText], now time.Time) {
-			m.most, m.held = 2, 2
+			m.most, m.held, m.hadRoom = 2, 2, now
 			m.sessions[1] = &session[fullText]{near: true, rides: true, came: now.Add(-time.Second), missing: []uint64{70}, ready: []heldCopy[fullText]{{Number: 20}, {Number: 30}}}
 		}, Work[fullText]{}, false},
 		{"sent_pages_release_room", 0, func(m *Mail[fullText], now time.Time) {

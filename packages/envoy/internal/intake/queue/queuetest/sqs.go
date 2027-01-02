@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,9 @@ const (
 )
 
 const sqsRequestHeader = "X-Fixture-Request"
+
+// ErrSQSSendAccessDenied makes the stand-in reject a hooked SendMessage with HTTP 403 AccessDenied.
+var ErrSQSSendAccessDenied = errors.New("access denied")
 
 // NewSQS serves just the SQS message operations. The clock controls receipt
 // expiry and may be advanced independently of the HTTP long poll: a receive
@@ -161,6 +165,10 @@ func (s *sqsFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id:                aws.ToString(req.MessageAttributes["id"].StringValue),
 	}
 	if err := s.fixture.record(r.Context(), call); err != nil {
+		if operation == "SendMessage" && errors.Is(err, ErrSQSSendAccessDenied) {
+			sqsErrorWithStatus(w, http.StatusForbidden, "AccessDenied", err.Error())
+			return
+		}
 		sqsError(w, "InvalidParameterValue", err.Error())
 		return
 	}
@@ -316,7 +324,11 @@ func (s *sqsFixture) settle(w http.ResponseWriter, operation string, req sqsWire
 }
 
 func sqsError(w http.ResponseWriter, code, message string) {
+	sqsErrorWithStatus(w, http.StatusBadRequest, code, message)
+}
+
+func sqsErrorWithStatus(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("X-Amzn-Errortype", code)
-	w.WriteHeader(http.StatusBadRequest)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"__type": code, "message": message})
 }

@@ -171,6 +171,20 @@ upgrade_runfile() {
   esac
 }
 
+if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DISPATCH:-}" ]]; then
+  LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$(upgrade_runfile "$LEGION_E2E_COVERED_MIGRATIONS_DISPATCH")
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH
+elif [[ -n "$readers_case$upgrade_case" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
+  fetch_base_commit "$root" "$covered_commit"
+  mkdir "$scratch/covered"
+  git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
+  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" ./cmd/dispatch
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
+fi
+
 upgrade_built_client() {
   local proof_evidence=$1 release=$2 built identity client_root files commit tree
   built=$(dirname "$(upgrade_runfile "$LEGION_E2E_UPGRADE_CLIENT")")
@@ -218,18 +232,6 @@ upgrade_built_writer() {
   sha256sum "$writer/dispatch" "$LEGION_E2E_TASK_UPGRADE_DISPATCH" >"$proof_evidence/dispatch-binaries.sha256"
 }
 
-finish_import_release() {
-  local status=$?
-  if [[ ! -x "$import_driver" ]]; then
-    if ((status == 0)); then status=1; fi
-    exit "$status"
-  fi
-  env -u XML_OUTPUT_FILE GO_TEST_WRAP=0 "$import_driver" -drop-task-import-dispatch-template || {
-    if ((status == 0)); then status=1; fi
-  }
-  exit "$status"
-}
-
 if [[ -n "$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
@@ -273,19 +275,9 @@ if [[ -n "$upgrade_case" ]]; then
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-      import_driver=''
       reusable_driver=''
-      unset LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE
-      if ((${#import_tests[@]} > 1)); then
-        if [[ -n "${LEGION_E2E_DRIVER:-}" ]]; then
-          import_driver=$(runfile "$LEGION_E2E_DRIVER")
-        else
-          import_driver=$scratch/$release-proof.test
-          reusable_driver=$import_driver
-        fi
-        LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE=$(python3 -I -c 'import secrets; print("dispatch_scratch_template_" + secrets.token_hex(16))')
-        export LEGION_E2E_TASK_IMPORT_DISPATCH_TEMPLATE
-        trap finish_import_release EXIT
+      if ((${#import_tests[@]} > 1)) && [[ -z "${LEGION_E2E_DRIVER:-}" ]]; then
+        reusable_driver=$scratch/$release-proof.test
       fi
       release_status=0
       set +e

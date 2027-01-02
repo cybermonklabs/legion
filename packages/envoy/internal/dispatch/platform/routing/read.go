@@ -8,7 +8,8 @@ import (
 )
 
 func IncludedPageText(bounds ListBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, IncludedPageDefault(bounds), includeMembersText(members, "or"))
+	least, _, _ := bounds.Limits()
+	return fmt.Sprintf("%d to %d (default %d) with %s", least, IncludedPageMax, IncludedPageDefault(bounds), includeMembersText(members, "or"))
 }
 
 func RendersEachRowText(members []string) string {

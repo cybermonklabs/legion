@@ -77,15 +77,21 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 	for _, test := range []struct {
 		name                           string
 		earlierIDLater                 bool
+		aProjectIsPrivate              bool
 		wantObserved, wantWithin1500ms int
 	}{
-		{"an event committed before the second page", false, 1, 0},
-		{"an earlier id committed after the second page", true, 3, 2},
+		{"an event committed before the second page", false, false, 1, 0},
+		{"an earlier id committed after the second page", true, false, 3, 2},
+		{"the same while a project is private", true, true, 3, 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newTimedSocketRig(t)
 			other := testserver.CreatePlainIssue(t, rig.Handler, "LATE")
+			if test.aProjectIsPrivate {
+				testserver.CreatePlainIssue(t, rig.Handler, "PRIVATE")
+				testserver.MakeProjectPrivate(t, rig.Database, *api.ServerDepsForTest(rig.Served), "PRIVATE")
+			}
 			reads := rig.holdableReads()
 			open := func() *testserver.SocketClient {
 				client := rig.OpenBuild(t, gws.DefaultDialer, "dev", apitest.AsUser("alice")).Read()

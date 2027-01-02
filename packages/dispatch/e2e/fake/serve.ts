@@ -25,6 +25,7 @@ const scenario = make();
 let fake: Fake;
 try {
   fake = startFake({
+    agentFrames: scenario.agentFrames,
     endpoints: scenario.endpoints,
     port: Number(values.port),
     scenario: values.scenario,

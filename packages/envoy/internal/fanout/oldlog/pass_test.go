@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -267,13 +268,13 @@ type rights struct {
 	readable bool
 }
 
-func (r *rights) Judge(j route.Judgement) (route.Answer, []byte, error) {
+func (r *rights) Judge(j route.Judgement) visible.Verdict {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if j.Session == r.unread && !r.readable {
-		return route.NotNow, nil, nil
+		return visible.Verdict{Answer: visible.NotNow}
 	}
-	return route.Whole, nil, nil
+	return visible.Verdict{Answer: visible.Whole}
 }
 
 func (r *rights) read() bool {
