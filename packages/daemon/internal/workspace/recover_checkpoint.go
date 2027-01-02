@@ -197,33 +197,31 @@ func (copy staleWorkspace) startCollectedRecovery(recorded string, steps Steps, 
 		if at == kept.Head {
 			parents, err := copy.gitParents(kept.Head)
 			if err != nil {
-				return err
-			}
-			if len(parents) > 1 && parents[0] == head {
+				log(fmt.Sprintf("Could not read previously kept Git merge %s for %s: %v", kept.Head, copy.ws.Dir, err))
+			} else if len(parents) > 1 && parents[0] == head {
 				state.Merge = kept.Head
 			}
 		}
 	}
 	if state.Merge == "" {
 		log(fmt.Sprintf("Searching Git for a retained merge of %s (up to %s)", copy.ws.Dir, mergeScanTimeout))
-		match, err := copy.findCollectedMerge(recorded, head)
+		candidates, err := copy.findCollectedMerges(recorded, head)
 		if err != nil {
+			log(fmt.Sprintf("Could not identify a retained merge for %s; using Git HEAD %s: %v", copy.ws.Dir, head, err))
+		} else {
+			state.Merge = copy.selectCollectedMerge(candidates, log)
+		}
+	}
+	if copy.ctx.Err() != nil {
+		return copy.ctx.Err()
+	}
+	if state.Merge == "" {
+		if _, err := copy.cloneGit("cat-file", "-e", head+"^{commit}"); err != nil {
 			if copy.ctx.Err() != nil {
 				return copy.ctx.Err()
 			}
-			if taskCheckoutLayoutMismatch(err) {
-				return err
-			}
-			log(fmt.Sprintf("Could not identify a retained merge for %s; using Git HEAD %s: %v", copy.ws.Dir, head, err))
-		} else if match != "" {
-			if err := copy.pinMerge(match); err != nil {
-				if _, readErr := copy.cloneGit("cat-file", "-e", match); readErr != nil {
-					return workspaceLayoutError{fmt.Errorf("workspace %s cannot reopen its recorded merge %s: %w",
-						copy.ws.Dir, match, errors.Join(err, readErr))}
-				}
-				log(fmt.Sprintf("Could not keep Git merge %s for %s: %v", match, copy.ws.Dir, err))
-			}
-			state.Merge = match
+			return workspaceLayoutError{fmt.Errorf("checkout mismatch in %s: operation %.12s was collected and no merge or Git HEAD %s can be read: %w",
+				copy.ws.Dir, recorded, head, err)}
 		}
 	}
 	if err := copy.writeRecovery(copyRecoveryFile, state); err != nil {

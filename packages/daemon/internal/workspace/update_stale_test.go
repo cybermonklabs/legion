@@ -552,7 +552,8 @@ func interruptRecoveryAfter(t *testing.T, run *recordingRunner, req Request, cut
 	t.Helper()
 	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperInterruptWorkspaceRecovery$", "-test.count=1")
 	child.Env = append(os.Environ(), "LEGION_TEST_RECOVERY_CUT="+cut, "LEGION_TEST_RECOVERY_STATE="+req.StateDir,
-		"LEGION_TEST_RECOVERY_REMOTE="+run.remote)
+		"LEGION_TEST_RECOVERY_REMOTE="+run.remote,
+		"TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
 	out, err := child.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
