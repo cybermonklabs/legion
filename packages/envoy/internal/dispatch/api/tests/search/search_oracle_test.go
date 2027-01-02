@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const mainAt4975SearchQuery = `
@@ -237,8 +239,22 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	return fixture
 }
 
+var phaseAt = map[string]time.Time{}
+var phaseMu sync.Mutex
+
+func phase(who, what string) {
+	phaseMu.Lock()
+	defer phaseMu.Unlock()
+	now := time.Now()
+	if last, ok := phaseAt[who]; ok {
+		fmt.Fprintf(os.Stderr, "PHASE %s | %s | %.3f\n", who, what, now.Sub(last).Seconds())
+	}
+	phaseAt[who] = now
+}
+
 func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
+	phase("corpus", "start")
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
@@ -250,7 +266,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}
 	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) error {
 		for _, step := range steps {
+			began := time.Now()
 			written, err := exec(step.statement, step.arguments...)
+			fmt.Fprintf(os.Stderr, "PHASE step | %s | %.3f\n", step.what, time.Since(began).Seconds())
 			if err != nil {
 				return fmt.Errorf("write %s: %w", step.what, err)
 			}
@@ -269,6 +287,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	}
+	phase("corpus", "server and projects")
 	// Each writer writes its own issues and all that stands on them: a comment and a message both write
 	// their issue's comment watermark at commit, so two writers on the same issues can deadlock.
 	writeItemsFrom := func(first int) error {
@@ -326,6 +345,16 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("corpus", "rows of both")
+	storetest.MakeVersionWords(t, database)
+	phase("corpus", "version words")
+	drained := make(chan error, 1)
+	go func() {
+		began := time.Now()
+		_, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		fmt.Fprintf(os.Stderr, "PHASE step | drain beside | %.3f\n", time.Since(began).Seconds())
+		drained <- err
+	}()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -371,7 +400,13 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		}
 	})
 	stop()
+	phase("corpus", "windows and graphs")
 	apitest.FillMeaningVectors(t, ctx, database)
+	phase("corpus", "meaning_vectors filled")
+	if err := <-drained; err != nil {
+		t.Fatalf("drain beside: %v", err)
+	}
+	phase("corpus", "waited for the drain")
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)
@@ -379,7 +414,10 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if copies != 6*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d: the five kinds' windows and those of the messages' comments", copies, 6*searchResultsItems)
 	}
+	apitest.DrainSearchItems(t, ctx, database)
+	phase("corpus", "drained the rest")
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	phase("corpus", "analyzed")
 }
 
 type searchFilterTotal int
