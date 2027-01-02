@@ -1,34 +1,52 @@
 first agent-report.sh --program omp --case through --spec-file agent-report-texts/work.md
 first agent-report.sh --program omp --case other --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case lost-answer --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case wait-lost-answer --spec-file agent-report-texts/waiting.md
 agent-report.sh --program omp --case killed --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case killed --control unsaved --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case killed --control daemon-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case killed-launcher --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case wait-killed --spec-file agent-report-texts/waiting.md
+agent-report.sh --program omp --case wait-killed --control unsaved --spec-file agent-report-texts/waiting.md
+agent-report.sh --program omp --case wait-killed-launcher --spec-file agent-report-texts/waiting.md
 agent-report.sh --program omp --case late-report --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case refused --spec-file agent-report-texts/refused.md
-agent-report.sh --program omp --case replaced --spec-file agent-report-texts/replaced.md
+agent-report.sh --program omp --case replaced --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case replaced --control end-pod --spec-file agent-report-texts/work.md
+agent-report.sh --program omp --case replaced-waiting --spec-file agent-report-texts/replaced-waiting.md
+agent-report.sh --program omp --case replaced-waiting --control end-pod --spec-file agent-report-texts/replaced-waiting.md
 agent-report.sh --program omp --case lost-disk-counted --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case lost-disk --spec-file agent-report-texts/work.md
 agent-report.sh --program omp --case lost-disk-unread --spec-file agent-report-texts/work.md
 alone agent-report.sh --program omp --case no-answer --spec-file agent-report-texts/work.md
+alone agent-report.sh --program omp --case no-answer --control told-twice --spec-file agent-report-texts/work.md
 alone agent-report.sh --program omp --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program omp --case killed-daemon-down --spec-file agent-report-texts/work.md
+alone agent-report.sh --program omp --case wait-killed-daemon-down --spec-file agent-report-texts/waiting.md
 first agent-report.sh --program claude-code --case through --spec-file agent-report-texts/work.md
 first agent-report.sh --program claude-code --case other --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-answer --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case wait-lost-answer --spec-file agent-report-texts/waiting.md
 agent-report.sh --program claude-code --case killed --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case killed --control unsaved --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case killed --control daemon-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case killed-launcher --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case wait-killed --spec-file agent-report-texts/waiting.md
+agent-report.sh --program claude-code --case wait-killed --control unsaved --spec-file agent-report-texts/waiting.md
+agent-report.sh --program claude-code --case wait-killed-launcher --spec-file agent-report-texts/waiting.md
 agent-report.sh --program claude-code --case late-report --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case late-report --control next-run-sends --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case refused --spec-file agent-report-texts/refused.md
-agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/replaced.md
+agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case replaced --control end-pod --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case replaced-waiting --spec-file agent-report-texts/replaced-waiting.md
+agent-report.sh --program claude-code --case replaced-waiting --control end-pod --spec-file agent-report-texts/replaced-waiting.md
 agent-report.sh --program claude-code --case lost-disk-counted --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-disk --spec-file agent-report-texts/work.md
 agent-report.sh --program claude-code --case lost-disk-unread --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case no-answer --control told-twice --spec-file agent-report-texts/work.md
 alone agent-report.sh --program claude-code --case no-answer-pull --spec-file agent-report-texts/no-answer.md
 alone agent-report.sh --program claude-code --case killed-daemon-down --spec-file agent-report-texts/work.md
+alone agent-report.sh --program claude-code --case wait-killed-daemon-down --spec-file agent-report-texts/waiting.md
