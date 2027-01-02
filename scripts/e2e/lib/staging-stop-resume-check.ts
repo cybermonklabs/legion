@@ -31,7 +31,7 @@ export interface DispatchEvent {
 export interface DispatchEventPage {
   store: string;
   request: { method: string; path: string; query: { after: number; limit: number } };
-  response: { status: number; body: DispatchEvent[] };
+  response: { status: number; body: { items: DispatchEvent[] } };
 }
 
 export function requireObservation(condition: unknown, detail: string): asserts condition {
@@ -74,7 +74,7 @@ export function readCommittedEvents(subject: StagingSubject, pages: DispatchEven
     const { request, response } = page;
     requireObservation(
       request?.method === "GET" &&
-        request.path === `/api/v1/issues/${encodeURIComponent(subject.issue)}/events` &&
+        request.path === `/api/v2/issues/${encodeURIComponent(subject.issue)}/events` &&
         request.query &&
         Object.keys(request.query).length === 2,
       "Capture used a different issue event route or query"
@@ -85,11 +85,13 @@ export function readCommittedEvents(subject: StagingSubject, pages: DispatchEven
       "Event pages are missing, repeated or out of order"
     );
     requireObservation(
-      response?.status === 200 && Array.isArray(response.body) && response.body.length <= limit,
+      response?.status === 200 &&
+        Array.isArray(response.body?.items) &&
+        response.body.items.length <= limit,
       "Invalid issue event response"
     );
-    more = response.body.length === limit;
-    for (const event of response.body) {
+    more = response.body.items.length === limit;
+    for (const event of response.body.items) {
       requireObservation(
         event.project === subject.project && event.issue_key === subject.issue,
         "Original event belongs to a different project or issue"

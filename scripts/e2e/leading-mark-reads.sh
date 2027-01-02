@@ -464,21 +464,21 @@ def main():
         check("version blocks read names the twin's blocks at the twin's ranges", shape(vblocks) == shape(vblocks_twin),
               f"{shape(vblocks)[:6]} vs {shape(vblocks_twin)[:6]}")
 
-    status, found = call("GET", "/api/v1/search?q=zephyrine", trees=True)
-    status_t, found_twin = call("GET", "/api/v1/search?q=zephyrinx", trees=True)
+    status, found = call("GET", "/api/v2/search-results?q=zephyrine", trees=True)
+    status_t, found_twin = call("GET", "/api/v2/search-results?q=zephyrinx", trees=True)
     check("search answers 200", status == 200 and status_t == 200, f"{status} {status_t}")
-    snip = snippet_of((found or {}).get("results") or [], doc)
-    snip_twin = snippet_of((found_twin or {}).get("results") or [], doc_twin)
+    snip = snippet_of((found or {}).get("items") or [], doc)
+    snip_twin = snippet_of((found_twin or {}).get("items") or [], doc_twin)
     observe("snippet of the seeded document", repr(snip))
     observe("snippet of the twin", repr(snip_twin))
     if check("search finds the seeded document and its twin", snip is not None and snip_twin is not None):
         check("the seeded snippet is a cut of the stored bytes", snip in seeded, repr(snip))
         check("the seeded snippet is the twin's, cut at the same bytes past the mark",
               snip.replace("zephyrine", "zephyrinx") in (snip_twin, MARK + snip_twin), f"{snip!r} vs {snip_twin!r}")
-    status, ffound = call("GET", "/api/v1/search?q=quillback", trees=True)
-    status_t, ffound_twin = call("GET", "/api/v1/search?q=quillbacx", trees=True)
-    fsnip = snippet_of((ffound or {}).get("results") or [], fdoc)
-    fsnip_twin = snippet_of((ffound_twin or {}).get("results") or [], fdoc_twin)
+    status, ffound = call("GET", "/api/v2/search-results?q=quillback", trees=True)
+    status_t, ffound_twin = call("GET", "/api/v2/search-results?q=quillbacx", trees=True)
+    fsnip = snippet_of((ffound or {}).get("items") or [], fdoc)
+    fsnip_twin = snippet_of((ffound_twin or {}).get("items") or [], fdoc_twin)
     observe("snippet of the fenced seeded document", repr(fsnip))
     observe("snippet of the fenced twin", repr(fsnip_twin))
     if check("search finds the fenced document and its twin", fsnip is not None and fsnip_twin is not None,
@@ -497,8 +497,8 @@ def main():
         source = " ".join(["Introduction words before the match."] * 20) + "\n\n" + piece + "\n\nTail."
         artifact = upload(key, f"snippet-{name}.md", source)["id"]
         time.sleep(1)
-        status, found = call("GET", "/api/v1/search?" + urllib.parse.urlencode({"q": needle}), trees=True)
-        hits = [hit for hit in (found or {}).get("results", []) if hit.get("id") == artifact]
+        status, found = call("GET", "/api/v2/search-results?" + urllib.parse.urlencode({"q": needle}), trees=True)
+        hits = [hit for hit in (found or {}).get("items", []) if hit.get("id") == artifact]
         check(f"content snippet {name}: search finds its document", status == 200 and len(hits) == 1,
               f"{status} {str(found)[:300]}")
         if not hits:
@@ -730,8 +730,8 @@ for name, piece in (
     time.sleep(1)
     r.seed(artifact, source)
     query = "under | quokka" if name == "literal" else "quokka"
-    status, answer = r.call("GET", "/api/v1/search?" + urllib.parse.urlencode({"q": query}), trees=True)
-    hits = [hit for hit in (answer or {}).get("results", []) if hit.get("id") == artifact]
+    status, answer = r.call("GET", "/api/v2/search-results?" + urllib.parse.urlencode({"q": query}), trees=True)
+    hits = [hit for hit in (answer or {}).get("items", []) if hit.get("id") == artifact]
     if not r.check(f"{name}: search returns the document", status == 200 and len(hits) == 1, f"{status} {str(answer)[:300]}"):
         continue
     snippet = r.html.unescape(re.sub(r"</?mark>", "", hits[0].get("snippet") or ""))

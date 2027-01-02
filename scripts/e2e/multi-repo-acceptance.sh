@@ -192,8 +192,8 @@ dispatch_issue_raw() {
 dispatch_events_raw() {
   local observation=$1 key=$2
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-events-$key.raw"
-  raw_fetch "$file" "GET $DISPATCH_URL/api/v1/issues/$key/events" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
-    "$DISPATCH_URL/api/v1/issues/$key/events?order=desc&limit=200"
+  raw_fetch "$file" "GET $DISPATCH_URL/api/v2/issues/$key/events" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
+    "$DISPATCH_URL/api/v2/issues/$key/events?sort=-seq&limit=200"
   printf '%s' "$file"
 }
 

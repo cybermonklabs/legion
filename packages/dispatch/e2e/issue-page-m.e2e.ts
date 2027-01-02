@@ -231,7 +231,7 @@ async function allEvents(key: string): Promise<DispatchEvent[]> {
   for (;;) {
     const page = await getIssueEvents(
       key,
-      before === undefined ? { limit: 200, order: "desc" } : { before, limit: 200 }
+      before === undefined ? { limit: 200, sort: "-seq" } : { before: `${before}`, limit: 200 }
     );
     all.push(...page);
     if (page.length < 200) return all;
@@ -1612,7 +1612,7 @@ async function seedRunAcrossPage(
     });
   for (let index = 0; index < 8; index += 1) await upload(index);
   await writeStatusMoves(key, between);
-  const [newestBetween] = await getIssueEvents(key, { limit: 1, order: "desc" });
+  const [newestBetween] = await getIssueEvents(key, { limit: 1, sort: "-seq" });
   if (newestBetween === undefined)
     throw new Error(`${key} holds no status move between the uploads`);
   for (let index = 8; index < 10; index += 1) await upload(index);

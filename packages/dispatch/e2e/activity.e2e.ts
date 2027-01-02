@@ -422,7 +422,7 @@ test("Activity mounts one window of 650 events and reads the next page only at t
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A long history" });
   await tenAtATime(650, (index) => createComment(issue.key, { body: `Note ${index + 1}.` }, agent));
-  const [newest] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const [newest] = await getIssueEvents(issue.key, { limit: 1, sort: "-seq" });
   expect(newest?.seq, "the seed wrote 650 events").toBeGreaterThan(650);
 
   const alice = await asUser(browser, "alice");
@@ -500,7 +500,7 @@ async function seedComments(count: number) {
   await tenAtATime(count, (index) =>
     createComment(issue.key, { body: `Note ${index + 1}.` }, agent)
   );
-  const [newest] = await getIssueEvents(issue.key, { limit: 1, order: "desc" });
+  const [newest] = await getIssueEvents(issue.key, { limit: 1, sort: "-seq" });
   expect(newest?.seq, `the seed wrote ${count} events`).toBeGreaterThan(count);
   return { issue, newest: newest?.seq ?? 0 };
 }

@@ -94,7 +94,7 @@ Keep the original records with the capture so the operator can check their authe
   A refusal from a proxy, an authentication failure or a response for another operation provides no retirement evidence.
 
 - Record each issue's baseline sequence before the run.
-  Keep each authenticated `GET /api/v1/issues/{key}/events` request and original HTTP status and array body.
+  Keep each authenticated `GET /api/v2/issues/{key}/events` request and original HTTP status and body.
   Record `readAt` when the response arrives.
   Start paging at the baseline, retain the two query parameters `after` and `limit`, and include the first response shorter than its limit.
   Use `limit=1` while approaching a workflow read that needs the next event, so a later event cannot delay capture of the earlier revision.

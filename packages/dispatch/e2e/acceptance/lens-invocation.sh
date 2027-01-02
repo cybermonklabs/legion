@@ -403,7 +403,7 @@ result_id="$(jq -er '.result.id' "$work/body")" || fail V2 "record a check resul
 readonly result_ref="dispatch://result/$result_id"
 pass V2 "recorded $result_ref on $key"
 
-person_send GET "/api/v1/issues/$key/events"
+person_send GET "/api/v2/issues/$key/events"
 want_status 200 V2 "read issue events before v2 lens writes"
 jq -cS '.' "$work/body" >"$work/events-before.json"
 
@@ -426,7 +426,7 @@ person_send POST "/api/v1/issues/$key/nodes/$(q "$result_ref")/state" '{"state":
 want_status 409 V2 "state route refuses moving a result to gone"
 expect V2 "result state refusal code is NODE_STATE_NOT_WRITABLE" '"NODE_STATE_NOT_WRITABLE"' '.code'
 
-person_send GET "/api/v1/issues/$key/events"
+person_send GET "/api/v2/issues/$key/events"
 want_status 200 V2 "read issue events after v2 lens writes"
 jq -cS '.' "$work/body" >"$work/events-after.json"
 cmp -s "$work/events-before.json" "$work/events-after.json" ||
