@@ -1,5 +1,7 @@
 env DISPATCH_STATE_DIR=$WORK/dispatch-state
 env DISPATCH_TOKEN=script-fixture
+env DISPATCH_HOST=omp
+env DISPATCH_SESSION_ID=0183e845-86cc-7faa-83b9-e504d7fc995c
 fake-start dispatch DISPATCH_URL
 fake-route dispatch GET /api/v2/openapi schema.route
 fake-route dispatch POST /api/v2/projects/DSP/related-searches reply.route

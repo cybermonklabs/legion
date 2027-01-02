@@ -113,9 +113,10 @@ func (f *runtimeFrame) run(cmd *cobra.Command, args []string, command Command, s
 		runtimeFrame: f, cmd: cmd, args: args, declaration: selected, guards: command.Guards,
 		dryRunReads: command.DryRunReads,
 		sessionless: cmd.CommandPath() == "dispatch result record" && flagValue(cmd, "project") != "",
+		rule:        sessionRuleOf(command.Tool),
 		stdout:      stdout,
 	}
-	err := command.Run(cmd.Context(), x, args)
+	err := x.identityLast(cmd.Context(), command.Tool, command.Run(cmd.Context(), x, args))
 	var exit ExitCode
 	if errors.As(err, &exit) {
 		f.exit = exit

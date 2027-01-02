@@ -126,7 +126,7 @@ func TestProgramFixture(t *testing.T) {
 	} {
 		var stdout, stderr bytes.Buffer
 		cmd := exec.CommandContext(t.Context(), binary, row.args...)
-		cmd.Env = []string{"HOME=" + root, "DISPATCH_STATE_DIR=" + root}
+		cmd.Env = []string{"HOME=" + root, "DISPATCH_STATE_DIR=" + root, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=0183e845-86cc-7faa-83b9-e504d7fc995c"}
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err := cmd.Run()
 		if err != nil && cmd.ProcessState == nil {

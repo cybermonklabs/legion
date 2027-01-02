@@ -68,6 +68,8 @@ func TestDispatchCredentialSource(t *testing.T) {
 					return settingsFile
 				case "DISPATCH_HOST":
 					return "omp"
+				case "DISPATCH_SESSION_ID":
+					return "0183e845-86cc-7faa-83b9-e504d7fc995c"
 				case "DISPATCH_STATE_DIR":
 					return root
 				default:

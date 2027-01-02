@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/agentsession"
 )
 
 func (x *commandExec) Origin(ctx context.Context) (Origin, error) {
@@ -24,11 +22,10 @@ func (x *commandExec) Origin(ctx context.Context) (Origin, error) {
 	if machine == "" {
 		machine, _ = os.Hostname()
 	}
-	origin := Origin{Cwd: cwd, Machine: machine, SessionID: identity.Session, SessionTitle: identity.Title}
+	origin := Origin{Cwd: cwd, Machine: machine, SessionID: identity.Session, SessionTitle: identity.Title, Host: identity.Host}
 	if x.sessionless {
 		return origin, nil
 	}
-	origin.Host = terminalHost(x.getenv, agentsession.ProcessAncestry)
 	if pane := x.Getenv("TMUX_PANE"); pane != "" && !x.DryRun() {
 		socket, _, _ := strings.Cut(x.Getenv("TMUX"), ",")
 		if socket != "" {

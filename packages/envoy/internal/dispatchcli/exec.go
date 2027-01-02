@@ -34,6 +34,7 @@ type commandExec struct {
 	declaration tools.Declaration
 	guards      map[string]Guard
 	sessionless bool
+	rule        sessionRule
 	dryRunReads bool
 
 	client dispatchclient.Client

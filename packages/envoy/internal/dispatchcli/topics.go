@@ -40,7 +40,11 @@ Session and local state
   CLAUDE_CODE_CHILD_SESSION=1 selects Claude Code when no host is set.
   Oh My Pi uses DISPATCH_SESSION_ID. Claude Code uses ENVOY_SESSION_ID,
   then CLAUDE_CODE_SESSION_ID. Codex uses AGENT_SESSION_OMP_ID, then
-  CODEX_THREAD_ID. DISPATCH_SESSION_TITLE takes precedence over the saved title.
+  CODEX_THREAD_ID. Outside a managed worker, a command that acts as a session
+  needs a host and its session variable. With no host, search, read, api and
+  auth view run with any session or none, and artifact upload and artifact
+  edit act as DISPATCH_SESSION_ID. DISPATCH_SESSION_TITLE takes precedence
+  over the saved title.
   ENVOY_MACHINE_ID sets the machine name. TMUX and TMUX_PANE locate the pane.
   DISPATCH_STATE_DIR sets the state directory. Otherwise use XDG_STATE_HOME/dispatch,
   or HOME/.local/state/dispatch. Offline help reads its held-rights.json only.`

@@ -2,9 +2,11 @@ package dispatchcli
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +22,43 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 )
 
+type sessionRule int
+
+const (
+	hostedSession sessionRule = iota
+	anySession
+	namedSession
+)
+
+var hostlessTools = map[string]sessionRule{
+	"dispatch_api":      anySession,
+	"dispatch_read":     anySession,
+	"dispatch_search":   anySession,
+	"dispatch_whoami":   anySession,
+	"dispatch_artifact": namedSession,
+	"dispatch_doc_edit": namedSession,
+}
+
+func sessionRuleOf(tool string) sessionRule {
+	if tool == "" {
+		return anySession
+	}
+	return hostlessTools[tool]
+}
+
+const (
+	noHost         = "DISPATCH_HOST is not set. The host plugin sets it in an agent's shell. From an agent's session, send the command as a bash call. To run dispatch by hand, set DISPATCH_HOST, and set DISPATCH_SESSION_ID to the id of your own session."
+	noNamedSession = "DISPATCH_SESSION_ID names no session. With no host, a write acts as the session DISPATCH_SESSION_ID names."
+)
+
+func jsonString(value string) string {
+	var text bytes.Buffer
+	encoder := json.NewEncoder(&text)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+	return strings.TrimSuffix(text.String(), "\n")
+}
+
 func (f *runtimeFrame) DetectedSession(context.Context) (string, error) {
 	return terminalIdentity(f.getenv, agentsession.ProcessAncestry)
 }
@@ -34,25 +73,56 @@ func (x *commandExec) Session(ctx context.Context) (Identity, error) {
 	return x.identity()
 }
 
-func (x *commandExec) readIdentity(ctx context.Context) (Identity, error) {
-	source := Terminal
-	terminal, err := x.DetectedSession(ctx)
-	if err != nil {
-		return Identity{}, err
+func (x *commandExec) identityLast(ctx context.Context, tool string, err error) error {
+	var exit ExitCode
+	if tool == "" || x.sessionless || err != nil && !errors.As(err, &exit) {
+		return err
 	}
-	session := terminal
-	if socket := x.Getenv(launcherwire.SocketVariable); socket != "" && !x.DryRun() {
-		managed, err := x.launcherIdentity(ctx, socket)
+	if _, refusal := x.Session(ctx); refusal != nil {
+		x.notices = nil
+		return refusal
+	}
+	return err
+}
+
+func (x *commandExec) readIdentity(ctx context.Context) (Identity, error) {
+	socket := x.Getenv(launcherwire.SocketVariable)
+	managed := ""
+	if socket != "" && !x.DryRun() {
+		session, err := x.launcherIdentity(ctx, socket)
 		if err != nil {
 			return Identity{}, clikit.Failure(clikit.Problem{Code: "LAUNCHER_IDENTITY", Detail: err.Error()})
 		}
-		if terminal != "" && !strings.EqualFold(managed, terminal) {
-			return Identity{}, clikit.Failure(clikit.Problem{Code: "SESSION_CONFLICT", Detail: fmt.Sprintf("The launcher session %q differs from the terminal session %q.", managed, terminal)})
-		}
+		managed = session
+	}
+	host := terminalHost(x.getenv, agentsession.ProcessAncestry)
+	terminal, variable, known := sessionOfHost(host, x.getenv)
+	hostless := x.rule != hostedSession && host == ""
+	if socket != "" {
+		hostless = !known
+	}
+	switch {
+	case hostless:
+		host, terminal = "", strings.TrimSpace(x.Getenv("DISPATCH_SESSION_ID"))
+	case host == "":
+		return Identity{}, clikit.Usage(noHost)
+	case !known:
+		return Identity{}, clikit.Usage(fmt.Sprintf("DISPATCH_HOST is %s, not omp, claude or codex.", jsonString(host)))
+	case terminal == "" && socket == "":
+		return Identity{}, clikit.Usage(fmt.Sprintf("%s is not set, so this call has no session to act as. The host plugin sets it in an agent's shell.", variable))
+	}
+	if managed != "" && terminal != "" && !strings.EqualFold(managed, terminal) {
+		return Identity{}, clikit.Failure(clikit.Problem{Code: "SESSION_CONFLICT", Detail: fmt.Sprintf("The launcher session %q differs from the terminal session %q.", managed, terminal)})
+	}
+	session, source := terminal, Terminal
+	if managed != "" {
 		session, source = managed, Launcher
 	}
 	if session == "" {
-		return Identity{Source: NoSession}, nil
+		if hostless && x.rule == namedSession && socket == "" {
+			return Identity{}, clikit.Usage(noNamedSession)
+		}
+		return Identity{Source: NoSession, Host: host}, nil
 	}
 	title := x.Getenv("DISPATCH_SESSION_TITLE")
 	if title == "" {
@@ -61,7 +131,7 @@ func (x *commandExec) readIdentity(ctx context.Context) (Identity, error) {
 			title = string(value)
 		}
 	}
-	return Identity{Session: session, Source: source, Title: title}, nil
+	return Identity{Session: session, Source: source, Title: title, Host: host}, nil
 }
 
 func (x *commandExec) launcherIdentity(parent context.Context, socket string) (string, error) {
@@ -103,18 +173,26 @@ func (x *commandExec) launcherIdentity(parent context.Context, socket string) (s
 
 func terminalIdentity(getenv func(string) string, ancestry agentsession.Ancestry) (string, error) {
 	host := terminalHost(getenv, ancestry)
-	switch host {
-	case "omp":
+	if host == "" {
 		return strings.TrimSpace(getenv("DISPATCH_SESSION_ID")), nil
-	case "claude":
-		return cmp.Or(strings.TrimSpace(getenv("ENVOY_SESSION_ID")), strings.TrimSpace(getenv("CLAUDE_CODE_SESSION_ID"))), nil
-	case "codex":
-		return cmp.Or(strings.TrimSpace(getenv("AGENT_SESSION_OMP_ID")), strings.TrimSpace(getenv("CODEX_THREAD_ID"))), nil
-	case "":
-		return strings.TrimSpace(getenv("DISPATCH_SESSION_ID")), nil
-	default:
+	}
+	session, _, known := sessionOfHost(host, getenv)
+	if !known {
 		return "", clikit.Failure(clikit.Problem{Code: "UNKNOWN_DISPATCH_HOST", Detail: fmt.Sprintf("DISPATCH_HOST is %q. Choose omp, claude, or codex.", host)})
 	}
+	return session, nil
+}
+
+func sessionOfHost(host string, getenv func(string) string) (session, variable string, known bool) {
+	switch host {
+	case "omp":
+		return strings.TrimSpace(getenv("DISPATCH_SESSION_ID")), "DISPATCH_SESSION_ID", true
+	case "claude":
+		return cmp.Or(strings.TrimSpace(getenv("ENVOY_SESSION_ID")), strings.TrimSpace(getenv("CLAUDE_CODE_SESSION_ID"))), "ENVOY_SESSION_ID or CLAUDE_CODE_SESSION_ID", true
+	case "codex":
+		return cmp.Or(strings.TrimSpace(getenv("AGENT_SESSION_OMP_ID")), strings.TrimSpace(getenv("CODEX_THREAD_ID"))), "CODEX_THREAD_ID", true
+	}
+	return "", "", false
 }
 
 func terminalHost(getenv func(string) string, ancestry agentsession.Ancestry) string {

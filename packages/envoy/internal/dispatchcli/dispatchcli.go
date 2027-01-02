@@ -75,11 +75,13 @@ const (
 )
 
 // Identity is the session that a call acts for (spec R7 and R24). A name selects a record and
-// grants no permission. Session is empty when Source is NoSession.
+// grants no permission. Session is empty when Source is NoSession. Host is the host program whose
+// variable names the session, omp, claude or codex, and is empty for a hostless call.
 type Identity struct {
 	Session string
 	Source  Source
 	Title   string
+	Host    string
 }
 
 // StepInput fills the request of one declared step: the route's {name} parameters, the query keys
@@ -102,10 +104,18 @@ type FormField = dispatchclient.FormField
 // of the part.
 type FormFile = dispatchclient.FormFile
 
-// Exec is what a leaf's Run uses for one call. Session reads the identity once; a launcher identity
-// that differs from the terminal's is refused after that one read and before any operation request,
-// naming both. Step sends the step of the leaf's declaration named name: it checks the route, fixes
-// the write mode at the first write, makes the step's key, runs its guards when the command made the
+// Exec is what a leaf's Run uses for one call. Session reads the identity once, before the first
+// request; a launcher identity that differs from the terminal's is refused after that one read and
+// before any operation request, naming both. Outside a managed worker, a call runs hostless only
+// when no host is found: search, read, api, auth view and each leaf with no Tool with any session
+// or none, and artifact upload and artifact edit as the session that DISPATCH_SESSION_ID names.
+// Each other leaf needs a known host and that host's session variable. A managed worker runs
+// hostless when no host with a plugin is found, and its dry run reads no launcher. Each such
+// refusal exits 2 before any request, in a dry run too: when a leaf with a Tool ends without
+// an error of its own, the frame reads the identity if the leaf did not, and a refusal then
+// replaces the leaf's output. A leaf's own refusal of its input comes before it. Step sends
+// the step of the leaf's declaration named name: it checks the route, fixes the write mode at the
+// first write, makes the step's key, runs its guards when the command made the
 // key, sends through the client, decodes a success into answer and records the step in order; a name
 // that the declaration lacks is a programming error. Raw sends the caller's bytes for dispatch api.
 // OpenAPI reads the document doc fresh, with no credential and no kept copy, for route check; served
