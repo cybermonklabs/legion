@@ -30,14 +30,22 @@ async function copy(
 ): Promise<{ calls: Call[]; tally: Tally }> {
   const dir = mkdtempSync(join(tmpdir(), "preview-copy-"));
   dirs.push(dir);
+  const asks = source.asks ?? [];
   const reads: Record<string, unknown> = {
     "/api/v1/projects": [{ key: "DEMO", name: "Demo" }],
     [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
     [`/api/v1/issues/${KEY}/artifacts`]: [],
-    [`/api/v1/issues/${KEY}/asks?thread=1`]: source.asks ?? [],
     [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
     [`/api/v1/issues/${KEY}/messages`]: [],
   };
+  for (let offset = 0; offset === 0 || offset < asks.length; offset += 20) {
+    reads[`/api/v2/issues/${KEY}/asks?include=thread&limit=20&offset=${offset}`] = {
+      items: asks.slice(offset, offset + 20),
+      limit: 20,
+      offset,
+      total: asks.length,
+    };
+  }
   writeFileSync(join(dir, "reads.json"), JSON.stringify(reads));
   writeFileSync(
     join(dir, "read.mjs"),
@@ -87,7 +95,15 @@ async function copy(
         case "PATCH /api/v2/asks/ask-copy":
           return failEdit ? json({ code: "EDIT_FAILED" }, 500) : json({ id: "ask-copy" });
         case "GET /api/v2/asks/ask-copy":
-          return json({ answer: null, edited_at: null, thread: {} });
+          return json({
+            answer: null,
+            edited_at: null,
+            multiple: false,
+            options: [],
+            question: QUESTION,
+            thread: {},
+            urgency: "med",
+          });
         case `POST /api/v1/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
       }

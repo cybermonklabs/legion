@@ -392,7 +392,9 @@ class FakeDispatch {
                 block_id: block.block_id,
               });
           }
-          const items = this.asks.filter((a) => a.issue_key === issue);
+          const items = this.asks
+            .filter((a) => a.issue_key === issue)
+            .map((a) => ({ ...a, urgency: "med" }));
           return json({ items, limit: 200, offset: 0, total: items.length });
         },
       ],
@@ -718,7 +720,7 @@ describe("spec-writing", () => {
       "alice /api/v1/issues/<id>/messages",
       "alice /api/v1/issues/<id>/messages",
     ]);
-    const posts = dispatch.calls.filter((call) => call.method === "POST");
+    const posts = dispatch.calls.filter((call) => call.method !== "GET");
     expect(posts[0]?.body).toEqual({
       project: WORLD_PROJECT.key,
       force: true,
@@ -738,6 +740,7 @@ describe("spec-writing", () => {
     });
     expect(seed.SEED_ASKER.id).not.toBe(runSession.id);
     expect(posts[4]?.body).toEqual({
+      state: "answered",
       selected: ["Shorten"],
       text: "The wait is the cost.",
       expected_edited_at: null,

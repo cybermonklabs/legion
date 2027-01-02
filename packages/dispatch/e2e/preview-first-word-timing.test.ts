@@ -171,7 +171,15 @@ function timingServer({
                 state: press.fault === "unfinished" ? "failed" : "defined",
                 definitions: [{ words: "revision log", meaning: wording }],
               }
-            : { id, question: wording, rewrite: { state: "rewritten" }, thread: {} }
+            : {
+                id,
+                multiple: false,
+                options: [],
+                question: wording,
+                rewrite: { state: "rewritten" },
+                thread: {},
+                urgency: "med",
+              }
         );
       } catch (error) {
         rejected.push(error);

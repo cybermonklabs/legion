@@ -691,12 +691,26 @@ export async function seedAskWithQuestion(
   return editAsk(ask.id, { question: input.question }, options);
 }
 
-export function listIssueAsks(issue: string, options: ApiOptions = {}) {
-  return everyRow(
+export function wholeAsk<A extends Omit<Result<"/api/v2/asks/{id}", "get">, "thread">>(ask: A) {
+  const { multiple, options, question, urgency } = ask;
+  if (
+    multiple === undefined ||
+    options === undefined ||
+    question === undefined ||
+    urgency === undefined
+  ) {
+    throw new Error(`the read of ask ${ask.id} lacks its question, options, multiple or urgency`);
+  }
+  return { ...ask, multiple, options, question, urgency };
+}
+
+export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
+  const asks = await everyRow(
     (page) => get("/api/v2/issues/{key}/asks", { params: { key: issue }, query: page }, options),
     (ask) => ask.id,
     `the asks of ${issue} kept changing while they were read`
   );
+  return asks.map((ask) => wholeAsk(ask));
 }
 
 export function createProjectDocument(
@@ -883,11 +897,7 @@ export function resolveAsk(
   return changeAskState(id, { reason, state: kind }, options);
 }
 
-export function declineAsk(
-  id: string,
-  { note }: { note?: string },
-  options: ApiOptions = {}
-) {
+export function declineAsk(id: string, { note }: { note?: string }, options: ApiOptions = {}) {
   return changeAskState(id, { reason: note, state: "declined" }, options);
 }
 
@@ -987,7 +997,7 @@ export async function getAsk(id: string, options: ApiOptions = {}) {
     options
   );
   if (thread === undefined) throw new Error(`the read of ask ${id} carries no thread`);
-  return { ...thread, ask };
+  return { ...thread, ask: wholeAsk(ask) };
 }
 
 export function listMyDefinitions(

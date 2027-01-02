@@ -8,6 +8,7 @@ import {
   createIssue,
   createProject,
   followAsk,
+  getAsk,
   getIssueEvents,
 } from "./api";
 import { openAskRecipients, openCardRecipients } from "./ask-card";
@@ -73,10 +74,9 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await expect(followers.locator(`[title='${replier.id}']`)).toHaveCount(0);
     await expect(followers.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect
-      .poll(
-        async () => ((await getAsk(ask.id)).followers ?? []).map((row) => row.session_id),
-        { intervals: [50, 50, 100, 200, 500] }
-      )
+      .poll(async () => ((await getAsk(ask.id)).followers ?? []).map((row) => row.session_id), {
+        intervals: [50, 50, 100, 200, 500],
+      })
       .toEqual([asker.id]);
     const removed = (await getIssueEvents(issue.key)).find(
       (event) => event.type === "ask.follower_removed"
@@ -113,9 +113,7 @@ test("the ask card lists the issue's subscribers and marks one whose unsubscribe
   await setInterests([
     { session_id: watcher, topics: [`notifications.dispatch.issue.${issue.key}.>`] },
   ]);
-  expect(((await getAsk(ask.id)).followers ?? []).map((row) => row.session_id)).toEqual([
-    asker.id,
-  ]);
+  expect(((await getAsk(ask.id)).followers ?? []).map((row) => row.session_id)).toEqual([asker.id]);
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
@@ -155,9 +153,9 @@ test("the ask card lists the issue's subscribers and marks one whose unsubscribe
     await expect
       .poll(async () => (await getUnsubscribeCalls()).some((call) => call.session_id === watcher))
       .toBe(true);
-    expect(((await getAsk(ask.id)).followers ?? []).map((row) => row.session_id)).toEqual(
-      [asker.id]
-    );
+    expect(((await getAsk(ask.id)).followers ?? []).map((row) => row.session_id)).toEqual([
+      asker.id,
+    ]);
   } finally {
     await alice.close();
   }
