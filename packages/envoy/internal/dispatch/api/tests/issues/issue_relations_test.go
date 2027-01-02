@@ -432,8 +432,8 @@ func TestV2TakesBlockedByOnlyBesideTheSameNeeds(t *testing.T) {
 			if created.Code != http.StatusCreated || patched.Code != http.StatusOK {
 				t.Fatalf("%s: the create answers %d %s and the patch %d %s", tc.name, created.Code, created.Body.String(), patched.Code, patched.Body.String())
 			}
-			requireIssueWaits(t, "the create with "+tc.name, apitest.DecodeBody[map[string]json.RawMessage](t, created), tc.want)
-			requireIssueWaits(t, "the patch with "+tc.name, apitest.DecodeBody[map[string]json.RawMessage](t, patched), tc.want)
+			requireIssueWaits(t, "/api/v2/issues", "the create with "+tc.name, apitest.DecodeBody[map[string]json.RawMessage](t, created), tc.want)
+			requireIssueWaits(t, "/api/v2/issues", "the patch with "+tc.name, apitest.DecodeBody[map[string]json.RawMessage](t, patched), tc.want)
 			continue
 		}
 		apitest.RequireRefusal(t, "the create with "+tc.name, created, "NEEDS_INPUT", "send the issues that this one needs as needs")
