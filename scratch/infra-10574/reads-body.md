@@ -12,11 +12,11 @@ Dispatch's web app reads comment threads, single comments and the batched read o
 
 INFRA-10574 moves the page's reads of comments to `/api/v2` before INFRA-10465 begins to end the `/api/v1` routes on 4 January, 16:00 UTC. The whole lists of comments follow in a second pull request.
 
-## Before this merges
+## After the merge
 
-Production serves the three addresses already. Its present commit, `750766b91417`, is from before #11493 and has all three routes, and none of them came only with #11493. What #11493 changes is which rows they answer: since then, every message is a comment. Once production runs #11493, the three reads are compared there again, old address against new.
+Production serves the three addresses already. Its present commit, `750766b91417`, is from before #11493 and has all three routes, and none of them came only with #11493. What #11493 changes is which rows they answer: since then, every message is a comment. Every build of `main` with this change also holds #11493. Once production runs #11493, the three reads are compared there again, old address against new.
 
-#22621 brings the new address of the batched read alone. This pull request carries the same change, because a comment inside the batched read needs it. When #22621 lands first, the next join of `main` takes that part out of this diff.
+#22621 brings the new address of the batched read alone. This pull request carries the same change, because a comment inside the batched read needs it. The two join in either order without conflict.
 
 ## Change
 
@@ -67,7 +67,7 @@ Production serves the three addresses already. Its present commit, `750766b91417
 
 ## Not proven
 
-- The reads on production with the rows of #11493. They are compared as soon as production runs #11493, before this merges.
+- The reads on production with the rows of #11493. They are compared as soon as production runs #11493, which is after this merges.
 - The pages of an agent's conversation and of a project's document are not in the comparison, because this pull request does not change their reads.
 
 ## Contract change census
