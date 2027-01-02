@@ -159,6 +159,28 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 				},
 			}
 		},
+		"a_suggestion_accept_after_its_quote_changed": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			document := testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n\nLow water at six.\n")
+			id := changedSinceID(t, changedSinceWrite(t, w, "suggest", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+				"body": "Say when it really is.", "anchor": map[string]string{"artifact": document.ID, "quote": "High water at noon."},
+				"suggestion": map[string]string{"replace_with": "High water at one."},
+			}, http.StatusCreated))
+			path := "/api/v2/comments/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPut, path+"/state", map[string]any{"state": "accepted"}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "change the quoted words", http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
+						"ops": []map[string]string{{"op": "replace", "find": "noon", "with": "half past noon"}}}, http.StatusOK)
+				},
+				shows: func(row goingplan.Row) bool { return strings.Contains(string(row.Before), "half past noon") },
+				done: func(t *testing.T) {
+					var read struct{ Suggestion struct{ Accepted *bool } }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the suggestion", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.Suggestion.Accepted == nil || !*read.Suggestion.Accepted {
+						t.Errorf("the suggestion is accepted=%v (%v) after the approved accept, want true", read.Suggestion.Accepted, err)
+					}
+				},
+			}
+		},
 		"a_priority_rename": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
 			const id = "ferry-times"
 			apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": id, "title": "Ferry times", "owner": "alice"}, "")
