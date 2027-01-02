@@ -45,8 +45,7 @@ func FullMembersOnlyRefusal(route core.ApiRoute, viewer model.Viewer) error {
 }
 
 func fullMembersMessage(route core.ApiRoute) string {
-	method, pattern := route.CalledAddress()
-	return method + " " + pattern + " is served to no restricted member"
+	return route.Method + " " + route.Pattern + " is served to no restricted member"
 }
 
 func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -182,8 +181,7 @@ func CarryViewer(viewerOf func(*http.Request) (*http.Request, error),
 }
 
 func SightClassMessage(route core.ApiRoute) (string, bool) {
-	method, pattern := route.CalledAddress()
-	name := method + " " + pattern
+	name := route.Method + " " + route.Pattern
 	switch route.Sight {
 	case routing.SightUntilPrivate:
 		return name + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member", true

@@ -19,12 +19,6 @@ type PageQuery struct {
 	Offset int `query:"offset"`
 }
 
-// ListQuery is the part of a list's query that names a page of it by the token that the page before it gave.
-type ListQuery struct {
-	Limit     int     `query:"limit"`
-	PageToken *string `query:"page_token"`
-}
-
 // QuerySort is the order that a list's query names.
 type QuerySort struct {
 	Field      string

@@ -1103,7 +1103,7 @@ func (answer callerAnswer) mounted() callerMounted {
 			IssueCreateScope: answer.IssueCreateScope == callerServerIssueCreateScopeSetting(callerfixture.CallerServer{IssueCreateScope: true}),
 			Public:           answer.Projects == callerServerProjectsSetting(callerfixture.CallerServer{Public: true}),
 		},
-		mount: callerfixture.CallerMountName(answer.Method, answer.Pattern, answer.Case),
+		mount: answer.Method + " " + answer.Pattern,
 	}
 }
 
@@ -1147,17 +1147,13 @@ func holdCallerPartition(t *testing.T, mounts []callerfixture.CallerMount) {
 	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Going)) {
 		t.Error(problem)
 	}
-	recording := readCallerAnswers(t)
-	want := recording.byRow(t)
+	want := readCallerAnswers(t).byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
 	}
 	dealt := dealtCallerParts(mounts)
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
-		t.Error(problem)
-	}
-	for _, problem := range slices.Concat(recording.misplacedCases(mounts), changedCaseAnswers(want, mounts, callerCodeChanges)) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
@@ -1212,7 +1208,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerfi
 				if !callerSentTo(kind, server, mount) {
 					continue
 				}
-				row := callerMountAnswer(mount, server, kind.Id).row()
+				row := callerRow{mount.Pattern, mount.Method, callerfixture.CallerSetting(server.Hooks), callerServerIssueCreateScopeSetting(server), callerServerProjectsSetting(server), kind.Id}
 				owed[row] = true
 				if _, ok := want[row]; !ok {
 					add("%s holds no row for %s as %s: a mount or a caller the table was not captured with", callerAnswersPath, at, kind.Id)

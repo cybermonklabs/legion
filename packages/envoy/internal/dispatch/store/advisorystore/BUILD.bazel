@@ -21,6 +21,7 @@ go_library(
         "take_keys_testhooks.go",
         "test_hook_testhooks.go",
         "timers.go",
+        "waiting_takes_testhooks.go",
         "writeclock.go",
         "writeclock_testhooks.go",
     ],

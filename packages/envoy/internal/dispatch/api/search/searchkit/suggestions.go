@@ -275,7 +275,7 @@ func (s *Server) RunRelatedCheck(
 	keyword := make(chan RelatedStage, 1)
 	if !s.GoReadWorker(ctx, func() {
 		var stage RelatedStage
-		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
+		if stage.err = s.Deps.TestHooks.BeforeSearchForAPI(keywordCtx, s.Deps.Store); stage.err != nil {
 			pick.chose(RelatedTerms{}, stage.err)
 		} else {
 			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, input.Text, input.Title, exclusion, excluded, input.Trees, pick)

@@ -21,13 +21,53 @@ const requestPoolName = "request"
 type requestPart struct {
 	requestObservation
 	system *Pool
-	form   settingsForm
 }
 
 // OpenRequestPool opens a pool of up to size connections, which run as RequestRole and whose SQL requires a viewer.
 // It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
 func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, int32(size))
+	if system.IsRequest() {
+		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")
+	}
+	config := system.ConfigNamed(requestPoolName)
+	config.MaxConns = int32(size)
+	config.MinConns = min(config.MinConns, config.MaxConns)
+	config.MinIdleConns = min(config.MinIdleConns, config.MaxConns)
+	if mode := config.ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeCacheStatement {
+		return nil, fmt.Errorf("store: a request pool sends each statement in one batch with its viewer, so it opens in the query mode %s alone, not %s", pgx.QueryExecModeCacheStatement, mode)
+	}
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
+	previousAfterConnect := config.AfterConnect
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if previousAfterConnect != nil {
+			if err := previousAfterConnect(ctx, conn); err != nil {
+				return err
+			}
+		}
+		_, err := conn.Exec(ctx, `set role `+RequestRole)
+		return err
+	}
+	opened, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("store: open the request pool: %w", err)
+	}
+	for _, role := range requestRoles {
+		if err := checkRoleOfRequests(ctx, opened, role); err != nil {
+			opened.Close()
+			return nil, err
+		}
+	}
+	request := (&Pool{
+		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
+		identity: system.identity, turns: system.turns,
+		request: &requestPart{requestObservation: newRequestObservation(), system: system},
+	}).under(system.decorators)
+	if err := system.adopt(request); err != nil {
+		opened.Close()
+		return nil, err
+	}
+	return request, nil
 }
 
 // ErrRequestRolesUnusable refuses a request store where row security could not hold requests: the database lacks one of
@@ -76,55 +116,6 @@ func requestRolesUnusable(ctx context.Context, q Queryer) ([]string, error) {
 		}
 	}
 	return unusable, nil
-}
-
-func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
-	if system.IsRequest() {
-		return nil, errors.New("store: a request pool opens beside the system pool, not beside another request pool")
-	}
-	config := system.ConfigNamed(requestPoolName)
-	config.MaxConns = size
-	config.MinConns = min(config.MinConns, size)
-	config.MinIdleConns = min(config.MinIdleConns, size)
-	if mode := config.ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeCacheStatement {
-		return nil, fmt.Errorf("store: a request pool sends each statement in one batch with its viewer, so it opens in the query mode %s alone, not %s", pgx.QueryExecModeCacheStatement, mode)
-	}
-	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
-	if form == asRequestRole {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
-		previousAfterConnect := config.AfterConnect
-		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
-			if previousAfterConnect != nil {
-				if err := previousAfterConnect(ctx, conn); err != nil {
-					return err
-				}
-			}
-			_, err := conn.Exec(ctx, `set role `+RequestRole)
-			return err
-		}
-	}
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return nil, fmt.Errorf("store: open the request pool: %w", err)
-	}
-	if form == asRequestRole {
-		for _, role := range requestRoles {
-			if err := checkRoleOfRequests(ctx, opened, role); err != nil {
-				opened.Close()
-				return nil, err
-			}
-		}
-	}
-	request := (&Pool{
-		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		identity: system.identity, turns: system.turns,
-		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
-	}).under(system.decorators)
-	if err := system.adopt(request); err != nil {
-		opened.Close()
-		return nil, err
-	}
-	return request, nil
 }
 
 func checkRoleOfRequests(ctx context.Context, pool *pgxpool.Pool, role string) error {
@@ -249,12 +240,9 @@ func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	if carried.viewer == nil {
 		return nil, nil, ErrNoViewer
 	}
-	form := p.request.form
+	form := asRequestRole
 	if ctx.Value(ownerStatementKey{}) != nil {
-		ctx = context.WithValue(ctx, ownerStatementKey{}, nil)
-		if form == asRequestRole {
-			form = asOwner
-		}
+		ctx, form = context.WithValue(ctx, ownerStatementKey{}, nil), asOwner
 	}
 	viewer, err := carried.viewer(ctx)
 	if err != nil {
@@ -272,7 +260,7 @@ func (p *Pool) routeTransaction(ctx context.Context, options pgx.TxOptions) (*Po
 	oneSnapshot := options.IsoLevel == pgx.RepeatableRead || options.IsoLevel == pgx.Serializable
 	if p.request != nil && oneSnapshot && carried != nil && !carried.system {
 		if source != nil {
-			return p, &viewerSettings{PreparedViewer: closedViewer, form: p.request.form}, source, nil
+			return p, &viewerSettings{PreparedViewer: closedViewer, form: asRequestRole}, source, nil
 		}
 		if !carried.fixed {
 			return nil, nil, nil, ErrNoTransactionViewer
@@ -296,42 +284,6 @@ func (s *transactionState) runUnder(request *requestPart, viewer *viewerSettings
 		s.role = &txRole{}
 	}
 	s.observer = request.observer(viewer, s.role)
-}
-
-func restartingViewer[T any](ctx context.Context, source TransactionViewerSource, attempt func(context.Context, TransactionViewerSource) (T, error)) (T, error) {
-	if ctx.Value(transactionViewerAttemptKey{}) != nil {
-		ctx = context.WithValue(ctx, transactionViewerAttemptKey{}, struct{}{})
-	}
-	opened, err := attempt(ctx, source)
-	var restart *TransactionViewerRestartError
-	if !errors.As(err, &restart) {
-		return opened, err
-	}
-	var none T
-	work, cancel := context.WithDeadlineCause(ctx, restart.Deadline, restart.Expired)
-	defer cancel()
-	ended := func() bool { return ctx.Err() == nil && work.Err() != nil }
-	for {
-		if work.Err() != nil {
-			return none, context.Cause(work)
-		}
-		if err := restart.AfterRollback(work); err != nil {
-			if ended() {
-				return none, context.Cause(work)
-			}
-			return none, err
-		}
-		sourceContext := context.WithValue(ctx, transactionViewerAttemptKey{}, work)
-		opened, err = attempt(work, func(_ context.Context, tx pgx.Tx, options pgx.TxOptions) (context.Context, *PreparedViewer, error) {
-			return source(sourceContext, tx, options)
-		})
-		if err != nil && ended() {
-			return none, context.Cause(work)
-		}
-		if !errors.As(err, &restart) {
-			return opened, err
-		}
-	}
 }
 
 func (t *classedTx) takeViewer(ctx context.Context, options pgx.TxOptions, installed *viewerSettings, source TransactionViewerSource) error {

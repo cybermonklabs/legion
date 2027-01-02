@@ -18,10 +18,6 @@ const (
 	KindPullRequestAttestation = "pull_request_attestation"
 )
 
-var workRecordTypes = [...]NodeType{
-	TypePriority, TypeStep, TypePlan, TypeMilestone, TypeAttestation, TypeAttestationRun, TypePullRequestAttestation,
-}
-
 // PriorityAttributes is what a priority's row carries.
 type PriorityAttributes struct {
 	Title       string `json:"title"`

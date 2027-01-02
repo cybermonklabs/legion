@@ -168,6 +168,8 @@ type DispatchArgs struct {
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
+	SignInFrontend *DispatchSignInFrontendArgs `pulumi:"signInFrontend,optional"`
+
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
 	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
@@ -764,6 +766,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "adoptedNetwork.subnetwork", true
 		}
 	}
+	if input, ok := dispatchSignInFrontendSeededInput(args.SignInFrontend); ok {
+		return input, true
+	}
 	return "", false
 }
 
@@ -783,6 +788,9 @@ type Dispatch struct {
 	ServiceAccountSubject     pulumi.StringOutput `pulumi:"serviceAccountSubject"`
 	ServiceAccountUid         pulumi.StringOutput `pulumi:"serviceAccountUid"`
 	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
+	SignInFrontendService     pulumi.StringOutput `pulumi:"signInFrontendService"`
+	SignInFrontendPort        pulumi.IntOutput    `pulumi:"signInFrontendPort"`
+	SignInFrontendClusterIp   pulumi.StringOutput `pulumi:"signInFrontendClusterIp"`
 }
 
 type dispatchSettings struct {
@@ -794,6 +802,7 @@ type dispatchSettings struct {
 	trustedProxyRanges                          []string
 	conversationFrameOrigins                    []string
 	iap                                         bool
+	signInFrontend                              *dispatchSignInFrontend
 	tags                                        []string
 	images                                      struct{ envoy, tailscale, proxy, tools string }
 	signIn                                      struct{ clientID, domain string }
@@ -1284,6 +1293,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"iapAudience", args.IapAudience != nil},
 		{"loadBalancerSourceRanges", len(args.LoadBalancerSourceRanges) > 0},
 		{"networkEndpointGroupName", args.NetworkEndpointGroupName != ""},
+		{"signInFrontend", args.SignInFrontend != nil},
 		{"envoyImage", args.EnvoyImage != ""},
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage != ""},
 		{"mergeWindowImage", args.MergeWindowImage != ""},
@@ -2476,6 +2486,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
 		return dispatchSettings{}, err
 	}
+	if s.signInFrontend, err = newDispatchSignInFrontend(args, s, taken); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchMeaningSlotConnections(s); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2989,6 +3002,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
 		comp.ListenerServiceAccountUid = empty
+		comp.SignInFrontendService, comp.SignInFrontendClusterIp, comp.SignInFrontendPort = empty, empty, pulumi.Int(0).ToIntOutput()
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
@@ -3003,6 +3017,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
 	comp.ListenerServiceAccountUid = uids.listener
+	comp.SignInFrontendService, comp.SignInFrontendPort, comp.SignInFrontendClusterIp = uids.signInFrontendService, uids.signInFrontendPort, uids.signInFrontendClusterIP
 	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	comp.ServiceAccountSubject = pulumi.String(dispatchServiceAccountSubject(s)).ToStringOutput()

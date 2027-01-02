@@ -117,7 +117,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	var declared []string
-	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.DeploysScope {
 			declared = append(declared, route.Method+" "+route.Pattern)
 		}
@@ -131,7 +131,7 @@ func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) 
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
+	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }
 
 func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {

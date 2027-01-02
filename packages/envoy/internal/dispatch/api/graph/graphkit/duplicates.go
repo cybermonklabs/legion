@@ -357,7 +357,7 @@ func (s *Server) readDuplicateCandidates(
 	}()
 	err = s.Hooks.BeforeDuplicateReadForAPI(ctx)
 	if err == nil {
-		err = searchkit.Of(s.Server).DrainSearchItemsBeforeSearch(ctx)
+		err = s.Deps.TestHooks.BeforeSearchForAPI(ctx, s.Deps.Store)
 	}
 	if err != nil {
 		return nil, err

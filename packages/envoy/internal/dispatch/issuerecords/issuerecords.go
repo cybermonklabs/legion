@@ -323,13 +323,7 @@ func (v visibleProjects) redact(project, eventType string, payload json.RawMessa
 	changed := false
 	switch {
 	case contracts.IsDispatchResultEvent(eventType):
-		withoutIssue, err := contracts.ProjectableDispatchRelationships(eventType).Apply(payload, fields, "", v.sees, nil)
-		if err != nil {
-			return nil, err
-		}
-		if withoutIssue != nil {
-			redacted = withoutIssue
-		}
+		changed = contracts.HideDispatchResultOfHiddenIssue(eventType, fields, v.sees)
 	case eventType == model.ResultSuperseded.Type():
 		changed = len(v.hidden) > 0 && contracts.HideDispatchResult(fields)
 	case eventType == model.CheckStateChangedEventType:

@@ -622,7 +622,7 @@ func (n *Names) publish(ctx context.Context, sel Selection, info *jetstream.Cons
 	if !slices.Contains(next.Record.Retired, old) {
 		return next, nil
 	}
-	kept, _ := next.Record.DropRetired(old, true, n.cfg.Now())
+	kept, _ := next.Record.DropRetired(old)
 	if dropped, err := n.write(ctx, next, kept); err == nil {
 		dropped.Info, dropped.Created = next.Info, next.Created
 		next = dropped
@@ -642,10 +642,10 @@ func (n *Names) settleRetired(ctx context.Context, logical string, record Record
 			_, err := n.cfg.Server.Delete(ctx, name)
 			n.observeErr(OperationCleanup, err)
 			if err == nil {
-				record, _ = record.DropRetired(name, true, now)
+				record, _ = record.DropRetired(name)
 			}
 		case errors.Is(err, ErrNotFound):
-			record, _ = record.dropRetired(name, false, now, n.cfg.SettleAge)
+			record, _ = record.dropAbsent(name, now, n.cfg.SettleAge)
 		}
 	}
 	return record
@@ -794,12 +794,12 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, *Deletion, er
 			}
 			deleted++
 			n.observe(OperationCleanup, OutcomeOK)
-			record, gone = record.DropRetired(name, true, now)
+			record, gone = record.DropRetired(name)
 		case errors.Is(err, ErrMalformedRecord):
 			n.observe(OperationCleanup, OutcomeRefused)
 			return deleted, sel.Deleted, err
 		case errors.Is(err, ErrNotFound):
-			record, gone = record.dropRetired(name, false, now, n.cfg.SettleAge)
+			record, gone = record.dropAbsent(name, now, n.cfg.SettleAge)
 		}
 		dropped = dropped || gone
 	}

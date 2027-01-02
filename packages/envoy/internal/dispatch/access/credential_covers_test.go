@@ -27,7 +27,7 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 		{"a token of no person that lost its whole list", Credential{Lost: true}, []string{"", "PUB"}},
 		{"a token of no person that lists PRIV", Credential{Listed: []string{"PRIV"}}, []string{"", "PRIV", "PUB"}},
 		{"the token that lists PRIV of a person who does not see it", Credential{Listed: []string{"PRIV"}, Unseen: true}, []string{"", "PUB"}},
-		{"the token that lists PUB of a restricted member who is not on its list", Credential{Listed: []string{"PUB"}, Restricted: true, Unseen: true}, []string{"PUB"}},
+		{"the token that lists PUB of a restricted member who is not on its list", Credential{Listed: []string{"PUB"}, Restricted: true, Unseen: true}, nil},
 	} {
 		for project, isPrivate := range private {
 			if got, want := CredentialCovers(test.cred, project, isPrivate), slices.Contains(test.covers, project); got != want {
@@ -89,7 +89,7 @@ func (c callerCredential) Sees(project string, private bool) bool {
 	if c.person && project != c.own && !slices.Contains(c.personSees, project) {
 		return false
 	}
-	return c.browser || c.Credential.Sees(project, private)
+	return c.browser || CredentialCovers(c.Credential, project, private)
 }
 
 func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
@@ -199,7 +199,7 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 			compared++
 			goForm, sqlForm := cred.Sees(project, private[project]), slices.Contains(viewer.Sees, project)
 			if goForm != sqlForm {
-				t.Errorf("%s, %s (private %t): Credential.Sees = %t, VisibleProjectsSQL = %t", c.name, project, private[project], goForm, sqlForm)
+				t.Errorf("%s, %s (private %t): CredentialCovers = %t, VisibleProjectsSQL = %t", c.name, project, private[project], goForm, sqlForm)
 			}
 			if argument := slices.Contains(argued, project); argument != sqlForm {
 				t.Errorf("%s, %s (private %t): ResolveArgumentSQL = %t, VisibleProjectsSQL = %t", c.name, project, private[project], argument, sqlForm)

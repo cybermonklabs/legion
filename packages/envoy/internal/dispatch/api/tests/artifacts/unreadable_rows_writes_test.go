@@ -480,8 +480,8 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	by := newUnreadableRowCallers(t, rig, issuer)
 
 	chains := http.NewServeMux()
-	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool { return route.HidesRow != nil })
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(rig.Served)) {
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool { return route.HidesRow != nil })
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if route.HidesRow == nil {
 			continue
 		}
@@ -541,8 +541,8 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	keyedAndHidesRows := func(route core.ApiRouteForTest) bool {
 		return route.HidesRow != nil && usecases.KeyedMethodForTest(route)
 	}
-	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, keyedAndHidesRows)
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(rig.Served)) {
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, keyedAndHidesRows)
+	for _, route := range testserver.ServedRoutes(rig.Served) {
 		if !keyedAndHidesRows(route) {
 			continue
 		}

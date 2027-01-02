@@ -36,7 +36,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = inFlight.Rollback(ctx) }()
-	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", "", ""); err != nil {
+	if _, err := access.LockForAccessWrite(ctx, inFlight, "PP", ""); err != nil {
 		t.Fatalf("take P's lock: %v", err)
 	}
 	_, x, err := access.SetVisibility(ctx, inFlight, events.NewBroker(), "PP", model.ProjectPrivate, by)

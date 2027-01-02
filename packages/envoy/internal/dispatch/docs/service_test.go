@@ -3901,13 +3901,13 @@ func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 	}
 }
 
-// The browser editor derives attributes that no rendering carries: every heading's id, slugged
-// from its text as soon as it opens the document (Milkdown's syncHeadingIdPlugin), and every
-// ordered list item's label and list type, rewritten on the first keyboard caret move or edit
-// (syncListOrderPlugin). The server parses headings with an empty id and every list item as a
-// bullet. A version records the rendered markdown alone, so such an update changes nothing a
-// version records: it credits no connected reader and settles without a version, which would
-// otherwise be a version and, over an approved document, a carried approval no change explains.
+// The browser editor derives an attribute that no rendering carries: every heading's id, slugged
+// from its text as soon as it opens the document (Milkdown's syncHeadingIdPlugin). No rendering
+// carries the label or the list type of a list item either. The server parses headings with an
+// empty id and every list item as a bullet. A version records the rendered markdown alone, so such
+// an update changes nothing a version records: it credits no connected reader and settles without a
+// version, which would otherwise be a version and, over an approved document, a carried approval no
+// change explains.
 func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -15,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-const MaxOptions = 8
+const MaxOptions = contracts.DispatchAskOptionsMax
 
 // Owner is the issue or the document that a route opens an ask on, or lists the asks of.
 type Owner struct {
@@ -33,25 +35,28 @@ type Owner struct {
 
 // CreateAskInput is a new ask, and what its writer says of the comparison before it.
 type CreateAskInput struct {
-	Question   string             `json:"question" required:"true" description:"The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
-	Kind       string             `json:"kind"`
-	Options    []model.AskOption  `json:"options"`
-	Multiple   *bool              `json:"multiple"`
-	Urgency    string             `json:"urgency" closedset:"urgency"`
-	Anchor     *model.AnchorInput `json:"anchor"`
-	AskedOf    *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
-	Under      *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a requirement or a check of the issue, a rejected requirement or check included."`
-	After      *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it."`
-	RespondsTo *string            `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it."`
-	Actor      *model.Actor       `json:"actor"`
-	Comparison string             `json:"comparison" description:"The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask."`
-	Force      bool               `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
-	Unread     bool               `json:"unread" description:"The writer heard no result of comparison, so the ask counts as not compared."`
+	Question         string             `json:"question" required:"true" description:"Authored text, at most 1,000 UTF-16 code units. When authored_question is supplied, question carries the rendered text for older servers."`
+	AuthoredQuestion *string            `json:"authored_question,omitempty" description:"Authored text, at most 1,000 UTF-16 code units, when question carries the rendered text for older servers. Dispatch adds the supplied reference and pictures to this text."`
+	Ref              string             `json:"ref,omitempty" description:"A Dispatch reference to attach to the question."`
+	Pictures         []AskPictureInput  `json:"pictures,omitempty" description:"Images uploaded before the ask, each named by its artifact version reference."`
+	Kind             string             `json:"kind"`
+	Options          []model.AskOption  `json:"options"`
+	Multiple         *bool              `json:"multiple"`
+	Urgency          string             `json:"urgency" closedset:"urgency"`
+	Anchor           *model.AnchorInput `json:"anchor"`
+	AskedOf          *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
+	Under            *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a requirement or a check of the issue, a rejected requirement or check included."`
+	After            *string            `json:"after" description:"With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it."`
+	RespondsTo       *string            `json:"responds_to" description:"The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/<id> or dispatch://KEY/comment/<id>: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it."`
+	Actor            *model.Actor       `json:"actor"`
+	Comparison       string             `json:"comparison" description:"The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask."`
+	Force            bool               `json:"force" description:"Open the ask past the refusal that comparison names, or past none. It is recorded and counted."`
+	Unread           bool               `json:"unread" description:"The writer heard no result of comparison, so the ask counts as not compared."`
 }
 
-// CreateAskQuery says whether a create on /api/v2 only compares its ask.
+// CreateAskQuery says whether a create on /api/v2 only checks and compares its ask.
 type CreateAskQuery struct {
-	DryRun bool `query:"dry_run" description:"Compare the question with those that a person already answered, answer what came of it, and open nothing."`
+	DryRun bool `query:"dry_run" description:"Check the ask and the image uploads it plans as the create and the uploads would, then compare the question with those that a person already answered, answer what came of it, and open nothing."`
 }
 
 // CreatedAsk is the answer to a create on /api/v1. Comparison is how the create left the comparison
@@ -65,6 +70,64 @@ type CreatedAsk struct {
 type CreatedAskV2 struct {
 	displaymodel.AskCreatedV2
 	Comparison *compare.Tied `json:"comparison,omitempty"`
+}
+
+// AskPictureInput names an uploaded image and its caption.
+type AskPictureInput struct {
+	Name string `json:"name" required:"true"`
+	Ref  string `json:"ref" required:"true"`
+}
+
+// CreateAskV2Input is the body of the /api/v2 ask creates: a new ask, and for a dry run the images
+// that will be uploaded before it.
+type CreateAskV2Input struct {
+	CreateAskInput
+	Uploads []AskPictureUpload `json:"uploads,omitempty" description:"Images to upload before the ask, for a dry run (the query dry_run=true): each one more picture after pictures, in order. Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses an upload where the upload itself would be refused, with the code of its case (400 INVALID_INPUT, or 400 CAP_EXCEEDED for a name past its bound), and checks the question with every picture's line. A write that names any upload here is 400 INVALID_ASK."`
+}
+
+// AskWriteQuery is the query of the /api/v2 ask edit. dry_run checks the edit, with the image
+// uploads its body plans, as the edit and the uploads would check them now, and stores nothing.
+type AskWriteQuery struct {
+	DryRun bool `query:"dry_run"`
+}
+
+// AskPictureUpload describes a planned image upload.
+type AskPictureUpload struct {
+	Name   string `json:"name" required:"true" description:"The file name that the upload will send, which is also the picture's caption."`
+	Size   int    `json:"size" required:"true" description:"File size in bytes."`
+	MIME   string `json:"mime" required:"true" description:"Media type to declare when uploading the file."`
+	Header string `json:"header" required:"true" format:"byte" description:"Base64-encoded leading bytes used to detect the image type."`
+}
+
+// refuseUploadsToWrite refuses planned uploads in a write that is no dry run: an upload is its own
+// request, made before the write names its picture.
+func refuseUploadsToWrite(uploads []AskPictureUpload) error {
+	if len(uploads) > 0 {
+		return apicode.Refuse(apicode.InvalidAsk, "uploads plans images for a dry run (the query dry_run=true); a write names its uploaded images in pictures")
+	}
+	return nil
+}
+
+// plannedOpening is the new ask that a dry run checks: the request's, with one more picture for
+// each image upload it plans, at the address Dispatch would give the upload. It checks what the
+// request itself shows before it plans the uploads.
+func (h *Routes) plannedOpening(r *http.Request, owner Owner, input CreateAskV2Input) (CreateAskInput, error) {
+	if _, _, err := h.Kit.Writer(r, input.Actor); err != nil {
+		return CreateAskInput{}, err
+	}
+	opening := input.CreateAskInput
+	if len(input.Uploads) == 0 {
+		return opening, nil
+	}
+	if _, err := NewAskOf(opening, true); err != nil {
+		return CreateAskInput{}, err
+	}
+	uploaded, err := h.Kit.PlanPictures(r.Context(), owner.Owner, input.Uploads)
+	if err != nil {
+		return CreateAskInput{}, err
+	}
+	opening.Pictures = append(slices.Clip(opening.Pictures), uploaded...)
+	return opening, nil
 }
 
 // Create opens an ask on /api/v1.
@@ -109,14 +172,20 @@ func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened as
 	}, opened.Advice, suggestions))
 }
 
-// CreateV2 opens an ask on /api/v2, or with dry_run only compares it with the answered ones.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, query CreateAskQuery, keep asking.KeepOpened) {
+// CreateV2 opens an ask on /api/v2. With the query dry_run=true it checks the ask and the image
+// uploads it plans as the write and the uploads would, then compares the question with the answered
+// ones, and opens nothing.
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskV2Input, query CreateAskQuery, keep asking.KeepOpened) {
 	if query.DryRun {
 		h.compare(w, r, owner, input)
 		return
 	}
+	if err := refuseUploadsToWrite(input.Uploads); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input, written.ReadBack, keep)
+	opened, suggestions, ok := h.open(w, r, owner, input.CreateAskInput, written.ReadBack, keep)
 	if !ok {
 		return
 	}
@@ -173,11 +242,6 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
-	if owner.Missing != nil {
-		if err := owner.Missing(r.Context()); err != nil {
-			return refused(err)
-		}
-	}
 	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
 	if err != nil {
 		return refused(h.unreadRefused(r.Context(), input.AskedOf, err))
@@ -195,9 +259,15 @@ func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (ask
 	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
 	}
-	ask, err := NewAskOf(input, true)
+	ask, err := h.askOf(r, owner, input)
+	return ask, actor, err
+}
+
+// askOf is the ask that a request opens on owner, or why it is refused before the write begins.
+func (h *Routes) askOf(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, error) {
+	ask, err := NewAskOf(input, false)
 	if err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
+		return asking.NewAsk{}, err
 	}
 	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
 	if input.AskedOf != nil {
@@ -205,17 +275,24 @@ func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (ask
 			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
 		})
 		if err != nil {
-			return asking.NewAsk{}, model.Actor{}, err
+			return asking.NewAsk{}, err
 		}
 		ask.AskedOf = &login
 	}
 	if ask.Under, err = UnderOf(owner.Owner, input); err != nil {
-		return asking.NewAsk{}, model.Actor{}, err
+		return asking.NewAsk{}, err
 	}
 	if ask.Under != nil {
-		ask.Under.Reader, err = h.Kit.UnderReader(r)
+		if ask.Under.Reader, err = h.Kit.UnderReader(r); err != nil {
+			return asking.NewAsk{}, err
+		}
 	}
-	return ask, actor, err
+	if owner.Missing != nil {
+		if err := owner.Missing(r.Context()); err != nil {
+			return asking.NewAsk{}, err
+		}
+	}
+	return ask, nil
 }
 
 // UnderOf is the place in its issue's conversation tree that a request names for its ask, without the
@@ -252,20 +329,42 @@ func refuseUnderBeside(owner asking.Owner, input CreateAskInput) error {
 	return nil
 }
 
-// NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a
-// check of a request that is still to say its question: an empty one is not refused then.
-func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
+// NewAskOf is the ask that a request opens, or why its form is refused. When a check still lacks
+// the uploaded pictures, it checks the wording it knows.
+func NewAskOf(input CreateAskInput, picturesPending bool) (asking.NewAsk, error) {
+	question := input.Question
+	if input.AuthoredQuestion != nil {
+		question = *input.AuthoredQuestion
+	}
 	ask := asking.NewAsk{
-		Question: lineending.ToLF(input.Question), Options: linedOptions(input.Options), Multiple: input.Multiple != nil && *input.Multiple,
+		Question: lineending.ToLF(question),
+		Options:  linedOptions(input.Options),
+		Multiple: input.Multiple != nil && *input.Multiple,
 	}
 	var err error
 	if ask.Kind, err = askKind(input.Kind); err != nil {
 		return asking.NewAsk{}, err
 	}
-	if err := asking.RefuseOverlong(input.Question, "question"); err != nil {
+	if err := asking.RefuseOverlong(question, "question"); err != nil {
 		return asking.NewAsk{}, err
 	}
-	if questionSent {
+	if err := refuseAskRef(input.Ref); err != nil {
+		return asking.NewAsk{}, err
+	}
+	var pictures []string
+	if len(input.Pictures) > 0 && !picturesPending {
+		if pictures, err = askPictureLines(input.Pictures); err != nil {
+			return asking.NewAsk{}, err
+		}
+	}
+	// A request that sends its authored wording, a reference or pictures apart from its question
+	// comes from a client that knows the record of attachments, and its ask has one. Without any of
+	// them, the question is one that an older client rendered, and an edit infers what the ask
+	// attached (asking.Edit).
+	if input.AuthoredQuestion != nil || input.Ref != "" || len(input.Pictures) > 0 {
+		ask.Question, ask.Attachments = asking.RenderQuestion(ask.Question, input.Ref, pictures)
+	}
+	if !picturesPending {
 		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {
 			return asking.NewAsk{}, err
 		}
@@ -280,6 +379,43 @@ func NewAskOf(input CreateAskInput, questionSent bool) (asking.NewAsk, error) {
 		return asking.NewAsk{}, err
 	}
 	return ask, nil
+}
+
+func parseAskRef(value string) (text.Ref, bool) {
+	if !strings.HasPrefix(value, "dispatch://") || text.ReferenceAt(value, 0) != value {
+		return text.Ref{}, false
+	}
+	ref, ok := text.ParseRef(value, text.Origins{})
+	return ref, ok && text.InBound(ref)
+}
+
+func refuseAskRef(value string) error {
+	if value == "" {
+		return nil
+	}
+	if ref, ok := parseAskRef(value); !ok || ref.IsParty() || ref.Session != "" {
+		return apicode.RefuseInput("ref", apicode.InvalidAsk, "ref must be a dispatch:// reference to a Dispatch record")
+	}
+	return nil
+}
+
+var (
+	pictureCaptionEscape = strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`, "`", "\\`")
+	pictureCaptionSpace  = regexp.MustCompile(`[\t\n\v\f\r\pZ\x{FEFF}]+`)
+)
+
+func askPictureLines(pictures []AskPictureInput) ([]string, error) {
+	lines := make([]string, len(pictures))
+	for index, picture := range pictures {
+		ref, valid := parseAskRef(picture.Ref)
+		version, pinned := text.DocumentReferenceVersion(picture.Ref)
+		if !valid || ref.Kind != "artifact" || ref.Session != "" || !pinned || version == 0 {
+			return nil, apicode.RefuseInput("pictures", apicode.InvalidAsk, "picture reference must name a version of a Dispatch artifact")
+		}
+		caption := pictureCaptionSpace.ReplaceAllString(pictureCaptionEscape.Replace(picture.Name), " ")
+		lines[index] = "![" + caption + "](" + picture.Ref + ")"
+	}
+	return lines, nil
 }
 
 func linedOptions(options []model.AskOption) []model.AskOption {

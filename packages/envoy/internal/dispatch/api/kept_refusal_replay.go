@@ -11,15 +11,16 @@ import (
 func (s *server) mountBrokerReplays(routes []core.ApiRoute) map[string]bool {
 	declared := map[string][]apicode.Code{}
 	brokerRoutes := make(map[string]bool)
-	for route := range core.AnsweringRoutes(routes) {
+	for _, route := range routes {
 		if route.Version == core.ApiV2 && slices.Contains(route.Refusals, apiaccess.BrokerUnconfiguredRefusal) {
 			row := route.RowAddress()
 			declared[row.Method+" "+row.Pattern] =
-				routeOwnRefusalCodes(mountedPolicy(*route), routeFactsOf(*route))
+				routeOwnRefusalCodes(mountedPolicy(route), routeFactsOf(route))
 			brokerRoutes[route.Method+" "+route.Pattern] = true
 		}
 	}
-	for route := range core.AnsweringRoutes(routes) {
+	for index := range routes {
+		route := &routes[index]
 		successorCodes, successorRelays := declared[route.Successor.Method+" "+route.Successor.Pattern]
 		if !brokerRoutes[route.Method+" "+route.Pattern] && !(route.Version == core.ApiV1 && successorRelays) {
 			continue
