@@ -80,8 +80,25 @@ func CompareAdmission(a, b Admission) Order {
 	return CompareRanked(a.Ranked, b.Ranked)
 }
 
+// SortKey is a's place in the order of CompareAdmission as one text: of two issues, the one whose text
+// comes first in byte order comes first there too. Its parts are separated by a space, which stands before
+// each character of a board rank and of an issue key.
+func (a Admission) SortKey() string {
+	turn := "1"
+	if a.Ranked.Effective.Board != "" && a.Standing.takesTurn() {
+		turn = "0"
+	}
+	return a.Ranked.Effective.Board + " " + turn + " " + a.Ranked.Effective.ageAndKey() + " " + a.Ranked.Own.Board + " " + a.Ranked.Own.ageAndKey()
+}
+
+func (b Base) ageAndKey() string {
+	return b.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000Z") + " " + b.Issue
+}
+
+func (s Standing) takesTurn() bool { return s.Active && s.Eligible }
+
 func compareStanding(a, b Standing) Order {
-	first, second := a.Active && a.Eligible, b.Active && b.Eligible
+	first, second := a.takesTurn(), b.takesTurn()
 	switch {
 	case first && !second:
 		return Higher

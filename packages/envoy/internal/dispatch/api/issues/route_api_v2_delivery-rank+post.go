@@ -76,12 +76,7 @@ func (s *Server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var readAt time.Time
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&readAt); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	loaded, err := deliveryrank.LoadAcross(ctx, tx, request.Issues, readable)
+	loaded, readAt, err := ReadDeliveryRank(ctx, tx, request.Issues, readable)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -92,10 +87,10 @@ func (s *Server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := deliveryrank.BuildAcross(request.Issues, loaded)
 	if answer.Unread != nil {
-		routing.WriteJSON(w, http.StatusOK, deliveryRankOrderUnread{Unread: *answer.Unread, ReadAt: readAt.UTC()})
+		routing.WriteJSON(w, http.StatusOK, deliveryRankOrderUnread{Unread: *answer.Unread, ReadAt: readAt})
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, deliveryRankOrder{Order: answer.Order, StackLending: answer.StackLending, ReadAt: readAt.UTC()})
+	routing.WriteJSON(w, http.StatusOK, deliveryRankOrder{Order: answer.Order, StackLending: answer.StackLending, ReadAt: readAt})
 }
 
 func (request deliveryRankOrderRequest) validate() error {

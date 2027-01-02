@@ -2706,6 +2706,7 @@ func TestTheV2IssueListAtACutServesNoFormOfThePresentAlone(t *testing.T) {
 		{"changed_after", "changed_after=0", "changed_after"},
 		{"changed_after+key", "changed_after=0&key=" + corpus.Root, "changed_after"},
 		{"changed_after+ancestor", "ancestor=" + corpus.Root + "&changed_after=0", "changed_after"},
+		{"delivery_rank", "sort=delivery_rank", "sort=delivery_rank"},
 	}
 
 	for _, route := range routes {
