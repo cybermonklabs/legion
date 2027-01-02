@@ -46,16 +46,14 @@ func ReadFinishedTaskWindow(ctx context.Context, q store.Queryer, viewer model.V
 func finishedTaskWindowArgs(ctx context.Context, viewer model.Viewer, project string, asOf time.Time) []any {
 	reader, _, _ := AdmittedCallerIn(ctx)
 	return []any{project, asOf, access.SeesEveryRow(viewer), viewer.Sees, finishedTaskWindowSize,
-		workflowstore.StepKindRetro, finishedTaskSearchSize, refs.VisibilityArg(reader)}
+		finishedTaskSearchSize, refs.VisibilityArg(reader)}
 }
 
 var finishedTaskNativeSight = `
 	a.started_at <= $2
 	and ($3 or a.team_project in ('', $1) or a.team_project = any($4::text[]))
 	and ` + workflowstore.AttemptStarted("a.issue_key", "a.id") + `
-	and not (a.task->>'role' is not distinct from $6 and exists (
-		select from workflow_run_launches l where (l.issue_key, l.run_id) = (a.issue_key, a.id) and l.kind = $6
-	))
+	and not ` + workflowstore.GeneratedRetroSQL("a.task_key") + `
 	and not exists (select from workflow_nodes n where n.kind = 'step' and n.id = a.id::text)`
 
 const finishedTaskPositionalSight = `
@@ -71,8 +69,8 @@ var finishedTaskWindowSQL = `
 			select i.key, i.closed_at
 			from issues i
 			where i.project_key = $1 and i.status = 'done' and i.closed_at <= $2
-				and ` + refs.VisibleKind("issue", "i.key", "$8") + `
-			order by i.closed_at desc, i.key limit $7
+				and ` + refs.VisibleKind("issue", "i.key", "$7") + `
+			order by i.closed_at desc, i.key limit $6
 		) i
 		cross join lateral (
 			select task, max(finished_at) as finished_at

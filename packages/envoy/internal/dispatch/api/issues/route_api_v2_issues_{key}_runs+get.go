@@ -14,7 +14,7 @@ const incompleteRunText = "A run is in runs from the moment it is made, and what
 	"A run taken before its issue had a plan, or whose plan Dispatch no longer gives, has plan_document null, and generation null unless it is a merge, " +
 	"a retro or a production check, whose task keeps its generation. A run with several launches gives the members of the one it reported from, else of the newest that " +
 	"has a session, else of the newest: session, agent, type, model, start_commit, repo and pull_request. Its ended_at and the result stopped are " +
-	"those of the launch it reported from, else of the newest launch, so a run whose next launch has no session yet has neither. " +
+	"those of the launch it reported from, else of the newest launch, so a run whose newest launch still runs has neither, also if that launch has no session yet. " +
 	"A stored run that names no task or no role fails the request, and the server's log names the run. " +
 	"A taken run is one that POST /api/v2/issues/{key}/tasks/{task}/take made, one that Dispatch made when a task had to run again after a " +
 	"failed report or check or after its issue's repository was corrected, or either of these brought by an import. Its step is 1, or 0 for " +

@@ -232,6 +232,11 @@ func GeneratedRetro(key string) bool {
 	return generated && task.role == generatedRetro
 }
 
+// GeneratedRetroSQL is GeneratedRetro as a condition in SQL on the column that holds the key of a task.
+func GeneratedRetroSQL(key string) string {
+	return `(` + key + ` like '` + generatedTaskPrefix + generatedRetro + `/%')`
+}
+
 // RevokedByFold reports whether the fold ended this attempt's authority.
 func (w *TaskWorkflow) RevokedByFold(a *TaskAttempt) bool {
 	return a != nil && w.byAttempt[a.ID].revokedByFold

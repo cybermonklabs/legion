@@ -224,15 +224,16 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 }
 
 // IssueNewestStepReads answers the limit visible historical runs of issue that started last, in the
-// order they happened, each with the attempt that every visible run of the issue gives it. The
-// statement numbers the attempts over every run, so that no more than limit runs leave the
-// database. A nil visibleProjects sees every writer.
+// order they happened, each with the attempt that every visible run of the issue gives it. A run
+// whose record has no start started when its visible attempt did. The statement numbers the attempts
+// over every run, so that no more than limit runs leave the database. A nil visibleProjects sees every
+// writer.
 func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, limit int, visibleProjects []string) ([]StepRead, error) {
 	rows, err := q.Query(ctx, `
 		with visible as (
 			select o.task, o.generation, o.started, o.id
 			from workflow_step_order o join issues i on i.key = o.issue
-			where o.issue = $1 and ($3::text[] is null or `+listedStepWriterVisible("$3")+`)
+			where o.issue = $1 and ($2::text[] is null or `+listedStepWriterVisible("$2")+`)
 		), numbered as materialized (
 			select v.id, v.started,
 				row_number() over (partition by v.task, n.attributes->>'kind', n.attributes->>'step'
@@ -243,10 +244,19 @@ func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, li
 			) n
 		)
 		select r.id, n.attributes, n.made_by, n.made_at, r.attempt
-		from (select * from numbered order by started desc, id desc limit $2) r
+		from (
+			select v.id, v.attempt from numbered v left join lateral (
+				select to_char(k.started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SSUS000') as started
+				from workflow_task_attempts k join issues i on i.key = k.issue_key
+				where v.started = '' and k.issue_key = $1 and k.id = `+store.CastableUUID("v.id")+`
+					and `+listedNativeStepVisible+` and `+listedNativeStepRan+`
+				limit 1
+			) k on true
+			order by coalesce(k.started, v.started) desc, v.id desc limit $3
+		) r
 		cross join lateral (
 			select attributes, made_by, made_at from workflow_nodes where kind = '`+KindStep+`' and id = r.id collate "default" limit 1
-		) n`, issue, limit, visibleProjects)
+		) n`, issue, visibleProjects, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
 	}

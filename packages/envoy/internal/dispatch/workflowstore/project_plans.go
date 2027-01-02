@@ -63,7 +63,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			) or exists (
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
-				where a.issue_key = f.key and a.task_key like '`+generatedTaskPrefix+generatedRetro+`/%' and r.rating is not null
+				where a.issue_key = f.key and `+GeneratedRetroSQL("a.task_key")+` and r.rating is not null
 					and `+native+` and `+AttemptStarted("a.issue_key", "a.id")+`
 			)
 		), listed as (

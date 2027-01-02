@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,10 +24,10 @@ import (
 )
 
 type windowAttempt struct {
-	id, slot, task, team, role, kind string
-	bound, restarted                 bool
-	started                          time.Time
-	ended                            *time.Time
+	id, slot, task, team, role string
+	bound, restarted           bool
+	started                    time.Time
+	ended                      *time.Time
 }
 
 type windowSlot struct {
@@ -76,7 +77,7 @@ func (w *windowFixture) uuid() string {
 
 func (w *windowFixture) nativeAttempt(slot windowSlot, team string, started time.Time) windowAttempt {
 	return windowAttempt{
-		id: w.uuid(), slot: slot.key, task: slot.task, team: team, role: "implementer", kind: "step",
+		id: w.uuid(), slot: slot.key, task: slot.task, team: team, role: "implementer",
 		bound: true, started: started, ended: new(started.Add(time.Hour)),
 	}
 }
@@ -128,7 +129,8 @@ func (w *windowFixture) nativeEligibility(issue *windowIssue) {
 		case "restarted":
 			a.restarted = true
 		case "retro":
-			a.kind, a.role = "retro", "retro"
+			slot.key = "generated/retro/1/native"
+			a.slot, a.role = slot.key, "retro"
 		case "future-start":
 			a.started, a.ended = future, new(future.Add(time.Hour))
 		case "future-close":
@@ -244,10 +246,10 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 				session = ""
 			}
 			batch.Queue(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
-				values ($1, $2::uuid, 1, $3, $4, 1, $5, $6, gen_random_uuid(), $7)`, is.key, a.id, a.task, a.kind, n+1, session, a.ended)
+				values ($1, $2::uuid, 1, $2::uuid::text, 'task', 0, $3, $4, gen_random_uuid(), $5)`, is.key, a.id, n+1, session, a.ended)
 			if a.restarted {
 				batch.Queue(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-					values ($1, $2::uuid, 2, $3, $4, 1, $5, '', gen_random_uuid())`, is.key, a.id, a.task, a.kind, len(is.attempts)+n+1)
+					values ($1, $2::uuid, 2, $2::uuid::text, 'task', 0, $3, '', gen_random_uuid())`, is.key, a.id, len(is.attempts)+n+1)
 			}
 		}
 		for _, st := range is.steps {
@@ -291,7 +293,7 @@ func (w *windowFixture) expect(seesTeam func(string) bool) []core.FinishedTask {
 			slots[slot.key] = slot
 		}
 		for _, a := range issue.attempts {
-			if !a.bound || (a.kind == "retro" && a.role == "retro") || !seesTeam(a.team) || a.started.After(w.asOf) {
+			if !a.bound || strings.HasPrefix(a.slot, "generated/retro/") || !seesTeam(a.team) || a.started.After(w.asOf) {
 				continue
 			}
 			slot := slots[a.slot]
@@ -388,7 +390,7 @@ func TestFinishedTaskWindowRespectsIssueAuthorSight(t *testing.T) {
 			issue.slots = []windowSlot{{key: taskKey, task: taskKey, closed: &finishedAt}}
 			issue.attempts = []windowAttempt{{
 				id: fmt.Sprintf("00000000-0000-4000-8000-%012x", issue.number), slot: taskKey, task: taskKey, team: "WIN",
-				kind: "step", role: "implementer", bound: true, started: start, ended: &finishedAt,
+				role: "implementer", bound: true, started: start, ended: &finishedAt,
 			}}
 		} else {
 			issue.steps = []windowStep{{task: taskKey, role: "implementer", team: "WIN", place: 1, start: start, end: finishedAt}}
