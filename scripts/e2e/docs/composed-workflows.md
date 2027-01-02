@@ -36,7 +36,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `pod-plan-to-close` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `nested-acceptance`, `nested-fresh-copies`, `pod-plan-to-close` and `upgrade`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -63,6 +63,8 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
 A second child works on beside it, and the case fails if an architect of the tree is sent a notice that asks nothing of it.
 It writes the count of the messages to each architect, by kind, to `nested-join-architect-messages.json` in the evidence directory.
+`nested-acceptance` gives the child's join its own pull request and an acceptance task for the child's architect: the join's merge task starts only after that architect's pass, Dispatch holds the pass and the pull request as evidence, and the parent runs no acceptance of its own.
+`nested-fresh-copies` keeps the parent's delegated task and its dependent waiting after the child's two protected merges while the child's last check is open, and after the parent's architect cancels another child.
 `pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
 A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
 Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.

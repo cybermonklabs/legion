@@ -111,10 +111,6 @@ func (n *nestedChild) runInputs() {
 // counts as done, while the child is still open.
 func (n *nestedChild) requireWaiting(label string) {
 	n.f.assertChildWaiting(label, n.parent.Key, "h", n.child.Key)
-	delegated := nestedDelegated(n.f, label+"-delegated", n.parent.Key, n.child.Key)
-	if delegated.ChildClosedSeq != nil && n.f.readClose(label+"-open", n.child.Key).State != "closed" {
-		n.f.t.Fatalf("%s: %s counts its task f done while its child %s is open: %+v", label, n.parent.Key, n.child.Key, delegated)
-	}
 }
 
 // merge runs the generated merge task of task id of the child and lands pull through it.
@@ -148,11 +144,11 @@ func composedNestedAcceptance(t *testing.T) {
 	joined := f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: pull.head, PullRequest: pull.result(), Body: `{}`})
 	checkStart, checked := f.passDeliveryCheck(pull, "j-check")
 	n.starts, n.receipts = append(n.starts, checkStart), append(n.receipts, joined, checked)
-	mergeTask := nestedServedBy(f, n.child.Key, "j", "merger")
-	if testwait.Holds(time.Second, testwait.Poll, func() bool {
-		return nestedServedBy(f, n.child.Key, "j", "merger").Attempt != ""
+	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+		merger, found := nestedGenerated(f, n.child.Key, "j", "merger")
+		return found && (merger.Ready || merger.Attempt != "")
 	}) {
-		t.Fatalf("the merge task %s of the child's join started before the child's architect accepted it", mergeTask.Key)
+		t.Fatal("the merge task of the child's join was ready or started before the child's architect accepted the join")
 	}
 
 	frame := f.observeOwnerAcceptance("child-acceptance", pull, checked, prompts)
@@ -190,8 +186,9 @@ func composedNestedAcceptance(t *testing.T) {
 		}
 	}
 
-	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the merge task of the child's join to start after the child architect's acceptance", func() bool {
-		return nestedServedBy(f, n.child.Key, "j", "merger").Attempt != ""
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the merge task of the child's join to be ready after the child architect's acceptance", func() bool {
+		merger, found := nestedGenerated(f, n.child.Key, "j", "merger")
+		return found && (merger.Ready || merger.Attempt != "")
 	})
 	n.requireWaiting("h-before-accepted-merge")
 	n.merge("accepted-protected", "j", pull)
@@ -221,10 +218,13 @@ func composedNestedFreshCopies(t *testing.T) {
 	right := f.openDeliveryPullAt(listener, twice.child.Key, "two-merge-right", "main",
 		f.gitHome.Commit(t, "two-merge-right", map[string]string{"right.txt": "right\n"}, "Produce the right change"))
 	tasks := []map[string]any{}
-	for id, pull := range map[string]composedPull{"left": left, "right": right} {
-		work := composedOutsideTask(id)
-		work["merges"], work["repository"], work["pull_request"] = true, composedSourceRepo, pull.number
-		tasks = append(tasks, work, nestedCheck(id+"-check", "tester", id))
+	for _, change := range []struct {
+		id   string
+		pull composedPull
+	}{{"left", left}, {"right", right}} {
+		work := composedOutsideTask(change.id)
+		work["merges"], work["repository"], work["pull_request"] = true, composedSourceRepo, change.pull.number
+		tasks = append(tasks, work, nestedCheck(change.id+"-check", "tester", change.id))
 	}
 	tasks = append(tasks, composedTaskAs("verify", "tester", "left", "right"))
 	f.ownerPlan("two-merge-child-plan", twice.child.Key, f.document(twice.child.Key, nestedIDs(tasks)...), 1, tasks...)
@@ -233,18 +233,17 @@ func composedNestedFreshCopies(t *testing.T) {
 
 	f.home.boot()
 	twice.admit()
-	for _, pull := range []composedPull{left, right} {
-		w := f.worker(f.home, twice.child.Key, claim.RoleImplementer, nestedClaims(twice.starts)...)
-		id := "left"
-		if w.start.Task == f.workflow("two-merge-which", twice.child.Key).slot(t, "right").Key {
-			id, pull = "right", right
-		} else {
-			pull = left
-		}
+	for _, change := range []struct {
+		id   string
+		pull composedPull
+	}{{"left", left}, {"right", right}} {
+		id, pull := change.id, change.pull
+		w := f.workerFor(f.home, twice.child.Key, claim.RoleImplementer, f.workflow("two-merge-"+id+"-ready", twice.child.Key).slot(t, id).Key)
 		twice.starts = append(twice.starts, w.start)
 		twice.receipts = append(twice.receipts, f.report(w, report.Facts{Summary: "The " + id + " change is ready", Commit: pull.head, PullRequest: pull.result(), Body: `{}`}))
 		checkStart, checked := f.passDeliveryCheck(pull, id+"-check")
 		twice.starts, twice.receipts = append(twice.starts, checkStart), append(twice.receipts, checked)
+		twice.requireWaiting("two-merge-before-" + id)
 		twice.merge("two-merge-"+id, id, pull)
 		twice.requireWaiting("two-merge-after-" + id)
 	}
@@ -277,19 +276,10 @@ func composedNestedFreshCopies(t *testing.T) {
 		t.Fatalf("the parent's architect did not cancel the child: %s, %+v", answer, closed)
 	}
 	if testwait.Holds(2*time.Second, testwait.Poll, func() bool {
-		view := f.workflow("cancelled-child-parent", cancelled.parent.Key)
-		h, delegated := view.slot(t, "h"), view.slot(t, "f")
-		return h.Ready || h.Attempt != "" || delegated.Attempt != ""
+		h := f.workflow("cancelled-child-parent", cancelled.parent.Key).slot(t, "h")
+		return h.Ready || h.Attempt != "" || nestedDelegated(f, "cancelled-child-delegated", cancelled.parent.Key, cancelled.child.Key).ChildClosedSeq != nil
 	}) {
 		t.Fatal("the cancelled child completed the delegated task f or started h")
 	}
 	f.finish(append(twice.starts, cancelled.starts...), twice.receipts)
-}
-
-func nestedClaims(starts []composedWorkerStart) []claim.Token {
-	claims := make([]claim.Token, 0, len(starts))
-	for _, start := range starts {
-		claims = append(claims, start.Claim)
-	}
-	return claims
 }

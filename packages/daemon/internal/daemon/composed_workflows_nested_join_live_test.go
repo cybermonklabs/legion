@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -90,10 +91,9 @@ func composedNestedJoin(t *testing.T) {
 		if !refusal.observed {
 			t.Fatal("UNKNOWN: the story ended before Dispatch refused the close of the child whose join lacks an input")
 		}
-		for source, text := range map[string]string{"Dispatch's refusal of the child architect's verified close": refusal.closing} {
-			if !strings.Contains(text, refusal.input) {
-				t.Errorf("%s does not name the input %s that the join's result lacks: %q", source, refusal.input, text)
-			}
+		if named := regexp.MustCompile(`\b` + regexp.QuoteMeta(refusal.input) + `\b`); !named.MatchString(refusal.closing) {
+			t.Errorf("Dispatch's CLOSE_DELIVERY_MISSING answer to the child's architect does not name the input %s that the join's result lacks: %q",
+				refusal.input, refusal.closing)
 		}
 	})
 }
@@ -526,6 +526,17 @@ func nestedSnapshotSlot(f *composedOutside, issue, id string) dispatch.WorkflowT
 // nestedServedBy answers the generated task of role on issue that serves its task id.
 func nestedServedBy(f *composedOutside, issue, id, role string) dispatch.WorkflowTaskSlot {
 	f.t.Helper()
+	slot, found := nestedGenerated(f, issue, id, role)
+	if !found {
+		f.t.Fatalf("UNKNOWN: %s shows no %s task that serves %s", issue, role, id)
+	}
+	return slot
+}
+
+// nestedGenerated answers the generated task of role on issue that serves its task id, and false
+// while Dispatch shows none: it shows a generated task once it is ready or held.
+func nestedGenerated(f *composedOutside, issue, id, role string) (dispatch.WorkflowTaskSlot, bool) {
+	f.t.Helper()
 	snapshot := nestedSnapshot(f, issue+"-"+role+"-of-"+id, issue)
 	served := ""
 	for _, slot := range snapshot.Tasks {
@@ -535,11 +546,10 @@ func nestedServedBy(f *composedOutside, issue, id, role string) dispatch.Workflo
 	}
 	for _, slot := range snapshot.Tasks {
 		if served != "" && slot.Role == role && slot.Serves != nil && *slot.Serves == served && !slot.Cancelled {
-			return slot
+			return slot, true
 		}
 	}
-	f.t.Fatalf("UNKNOWN: %s has no %s task that serves %s (%s): %+v", issue, role, id, served, snapshot.Tasks)
-	return dispatch.WorkflowTaskSlot{}
+	return dispatch.WorkflowTaskSlot{}, false
 }
 
 // nestedDelegated answers the task of issue that is bound to child, as Dispatch's workflow shows it.
@@ -565,6 +575,9 @@ func (s *nestedScenario) startConsumer(head string, landed composedFinalization,
 	f.assertStart(consumer, s.parent.Key, resumed.slot(t, "h"))
 	s.starts = append(s.starts, consumer.start)
 	assertComposedChildInput(t, resumed, consumer, s.child.Key, evidence)
+	if delegated := nestedDelegated(f, "f-done-at-h-start", s.parent.Key, s.child.Key); delegated.ChildClosedSeq == nil {
+		t.Fatalf("h started while %s does not count its task %s done on the child's verified close: %+v", s.parent.Key, delegated.ID, delegated)
+	}
 	placement := composedLaunchPlacement(t, resumed, consumer)
 	if placement.Workspace != "worktree" || placement.Repository != composedSourceRepo || placement.Revision != landed.Merge ||
 		consumer.start.Checkout != landed.Merge || consumer.checkout == "" {
@@ -662,13 +675,21 @@ func nestedLaunchOf(t *testing.T, f *composedOutside, issue string, w composedWo
 	return runtime.SpawnSpec{}
 }
 
-// assertChildWaiting fails if task of issue has left its wait while child is still open. It reads
-// the task first and the child after, so a child that closes in between fails nothing.
+// assertChildWaiting fails if task of issue has left its wait, or the task of issue bound to child
+// counts as done, while child is still open. It reads the parent first and the child after, so a
+// child that closes in between fails nothing.
 func (f *composedOutside) assertChildWaiting(label, issue, task, child string) {
 	f.t.Helper()
 	slot := f.workflow(label, issue).slot(f.t, task)
-	if (slot.Ready || slot.Attempt != "") && f.readClose(label+"-child", child).State != "closed" {
+	delegated := nestedDelegated(f, label+"-delegated", issue, child)
+	if f.readClose(label+"-child", child).State == "closed" {
+		return
+	}
+	if slot.Ready || slot.Attempt != "" {
 		f.t.Fatalf("%s: %s/%s left its wait before the child's verified close: %+v", label, issue, task, slot)
+	}
+	if delegated.ChildClosedSeq != nil {
+		f.t.Fatalf("%s: %s counts its task %s bound to %s as done before the child's verified close: %+v", label, issue, delegated.ID, child, delegated)
 	}
 }
 

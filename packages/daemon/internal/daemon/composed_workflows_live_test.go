@@ -59,6 +59,8 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
 		"cancel-last-task":              TestComposedCancelLastTaskLive,
 		"nested-join":                   composedNestedJoin,
+		"nested-acceptance":             composedNestedAcceptance,
+		"nested-fresh-copies":           composedNestedFreshCopies,
 		"pod-plan-to-close":             composedPodPlanToClose,
 	}
 	seen := map[string]bool{}
