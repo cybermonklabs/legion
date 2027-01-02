@@ -56,6 +56,13 @@ func (t overloadTry) refusedAtStart() bool { return t.code == codeOverloaded }
 
 func (t overloadTry) refusedAfterStart() bool { return t.code == codeDatabaseBusy }
 
+// refusedInLine reports whether a refusal that says DATABASE_BUSY came to a request that had no
+// connection of its own yet: its line has the wait for a first connection and no later one, before
+// or after a commit.
+func (t overloadTry) refusedInLine() bool {
+	return t.refusedAfterStart() && t.serverMs >= 0 && t.firstWaitMs > 0 && t.laterWaitMs == 0 && t.afterCommit == 0
+}
+
 // startRefusalMs is the time to the refusal of a request that had not started, also where its client
 // had left before the refusal went out: such a try has the server's own time.
 func (t overloadTry) startRefusalMs() (float64, bool) {
@@ -791,20 +798,26 @@ func (d *overloadData) refusesQuickly(s overloadStep) (overloadLine, bool) {
 }
 
 func (d *overloadData) lateRefusals(s overloadStep) overloadLine {
-	answers, late := 0, 0
+	answers, late, inLine := 0, 0, 0
 	out := overloadLine{Line: "g", Step: s.Name}
 	for _, t := range d.tries {
 		if t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() || t.status == 0 {
 			continue
 		}
 		answers++
-		if t.refusedAfterStart() {
+		switch {
+		case t.refusedInLine():
+			inLine++
+		case t.refusedAfterStart():
 			late++
-			out.Named = append(out.Named, fmt.Sprintf("%s at %s after %.0f ms, %d ms of them waiting for a connection", d.entries[t.entry].name(), time.Unix(0, t.sent).UTC().Format(time.TimeOnly), t.ms, t.waitMs))
+			out.Named = append(out.Named, fmt.Sprintf("%s at %s after %.0f ms, %d ms of them waiting for a connection, the longest later wait %d ms", d.entries[t.entry].name(), time.Unix(0, t.sent).UTC().Format(time.TimeOnly), t.ms, t.waitMs, t.laterWaitMs))
 		}
 	}
 	out.Pass = answers > 0 && float64(late) <= overloadLateShare*float64(answers)
 	out.Says = fmt.Sprintf("%d of %d answers refused a request that had started", late, answers)
+	if inLine > 0 {
+		out.Says += fmt.Sprintf(" (%d more say %s to one that had not)", inLine, codeDatabaseBusy)
+	}
 	if late > 0 {
 		out.Says += ": " + strings.Join(out.Named[:min(late, overloadListedAnswers)], "; ")
 	}

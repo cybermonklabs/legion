@@ -495,6 +495,15 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 		}
 		return overloadTraffic{perSecond: 180, ms: 40}
 	}
+	busy := func(first, later, afterCommit int32) func(*overloadData) {
+		return func(d *overloadData) {
+			for i := range d.tries {
+				if d.tries[i].code == codeDatabaseBusy {
+					d.tries[i].firstWaitMs, d.tries[i].laterWaitMs, d.tries[i].afterCommit = first, later, afterCommit
+				}
+			}
+		}
+	}
 	in := func(step string, change func(*overloadTraffic)) func(int, string) overloadTraffic {
 		return func(second int, at string) overloadTraffic {
 			w := right(second, at)
@@ -560,6 +569,10 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 		{"answers fall away in the overload", in(stepOverload, func(w *overloadTraffic) { w.perSecond = 150 }), nil, []string{"c"}},
 		{"slow refusals", in(stepOverload, func(w *overloadTraffic) { w.refusedMs = 2100 }), nil, []string{"d"}},
 		{"refusals after the start", in(stepOverload, func(w *overloadTraffic) { w.latePerSecond = 1 }), nil, []string{"g"}},
+		{"late refusals of requests that had no connection yet", in(stepOverload, func(w *overloadTraffic) { w.latePerSecond = 1 }), busy(500, 0, 0), nil},
+		{"late refusals of requests that waited for a first connection and for a later one", in(stepOverload, func(w *overloadTraffic) { w.latePerSecond = 1 }), busy(400, 2000, 0), []string{"g"}},
+		{"late refusals of requests that waited for a first connection and after their commit", in(stepOverload, func(w *overloadTraffic) { w.latePerSecond = 1 }), busy(400, 0, 2000), []string{"g"}},
+		{"late refusals whose line names no wait", in(stepOverload, func(w *overloadTraffic) { w.latePerSecond = 1 }), busy(0, 0, 0), []string{"g"}},
 		{"it does not recover", in("after", func(w *overloadTraffic) { w.ms = 1500 }), nil, []string{"e"}},
 		{"it recovers within the minute", func(second int, step string) overloadTraffic {
 			w := right(second, step)

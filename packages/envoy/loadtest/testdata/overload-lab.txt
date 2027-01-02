@@ -27,3 +27,4 @@ state_set '.load = 9.922' && o series head
 curl -fsS -m 10 "http://127.0.0.1:$(server_port 0)/metrics" | grep -iE "request_(place|share)|places" | grep -v "^#" || note "lab: the server names no limit" # after the series
 sed -i '/^DISPATCH_CONNECTION_REQUEST_SHARE=/d' "$OV"/server-[012].env; o series base 9.922
 o report
+d="$RUNS/series-head"; "$LOADGEN" overload-judge -run "$d" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" -pools "$OV/pools.jsonl" -logs "$OV/servers-head/server-0.log,$OV/servers-head/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" >"$d/judge-again.log" 2>&1 || true; note "lab: series-head judged again:"; sed 's/^/  | /' "$d/overload-judge.md" >&2
