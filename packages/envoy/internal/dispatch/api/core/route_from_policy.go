@@ -28,7 +28,7 @@ func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope, ResultsScope: p.ResultsScope,
 		TargetsPathIssue: p.TargetsPathIssue, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
-		ProjectScopedCallers: p.ProjectScopedCallers,
+		ProjectScopedCallers: p.ProjectScopedCallers, Going: p.Going,
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
 	version := ApiV1

@@ -2,6 +2,7 @@ package routing
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
@@ -160,6 +161,7 @@ type Policy struct {
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []absent.Field
+	Going                   goingapi.Declared
 	TestHook                bool
 }
 
