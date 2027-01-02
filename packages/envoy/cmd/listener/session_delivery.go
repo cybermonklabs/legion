@@ -113,6 +113,7 @@ type sessionDelivery struct {
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
 	looks                  *consumerLooks
+	newPath                newPathLooks
 	heldStream             atomic.Pointer[heldStreamFront]
 	registrationsUnderWay  *relayRegistrations
 	marks                  atomic.Uint64

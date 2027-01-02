@@ -3175,6 +3175,7 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
+	asked.told.There = d.consumers.lookAtNewPath(ctx, body.SessionID, asked.told)
 	tookStay, err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked)
 	if err != nil {
 		return registeredSession{}, nil, err
