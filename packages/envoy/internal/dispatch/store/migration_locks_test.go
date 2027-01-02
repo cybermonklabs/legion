@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,6 +27,9 @@ import (
 // saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	phase := func(name string) { t.Logf("CASE_PHASE %s %s", name, time.Since(started)) }
+	defer phase("body_complete")
 	ctx := context.Background()
 
 	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
@@ -104,11 +108,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	db := openEmptyTestStore(t)
+	phase("database_open")
 	if _, err := db.applyPending(ctx, allMigrations, func(version int) bool { return !pendingVersions[version] }); err != nil {
 		t.Fatalf("migrate through the baseline alone: %v", err)
 	}
 
 	existingRelations := map[string]bool{}
+	phase("baseline_applied")
 	relRows, err := db.Pool.Query(ctx, `
 		select relname from pg_class
 		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p', 'v')
@@ -292,6 +298,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+		phase("starting_" + stem)
 		standing = readStandingRelations(t, ctx, db)
 
 		if !m.NonTransactional {
