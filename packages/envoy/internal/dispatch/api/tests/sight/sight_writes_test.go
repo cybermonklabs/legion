@@ -312,7 +312,7 @@ func (w *sightWalk) walkCheckIn() {
 	w.sound(http.MethodGet + " " + sightIssueV2 + "/step-tasks")
 	apitest.RequireTaken(w.t, "read HIDDEN's tasks for the report", steps, http.StatusOK)
 	fields := testserver.TourCheckInReport("On time: the reminder was recorded.")
-	fields["doing"] = "The walk sends this report."
+	fields["doing"] = []any{"The walk sends this report."}
 	lines := []any{}
 	for _, task := range apitest.DecodeBody[struct {
 		Items []struct {
