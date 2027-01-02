@@ -68,3 +68,27 @@ func TestPrepareReadsTheFunctionsOfTheMeaningVectorsFill(t *testing.T) {
 		}
 	}
 }
+
+// TestAStepAtItsLimitNamesTheRowsOfItsFill runs the statement by which cluster.sh's prepare reads what a step
+// at its limit does, on the tables of a fill. It asks for a table by its name, so a name that no fill creates
+// is no error and reads as no rows.
+func TestAStepAtItsLimitNamesTheRowsOfItsFill(t *testing.T) {
+	t.Parallel()
+	statement, err := exec.Command("bash", "-c", `source cluster/cluster.sh && printf %s "$PREPARE_LIMIT_SQL"`).Output()
+	if err != nil || len(statement) == 0 {
+		t.Fatalf("read PREPARE_LIMIT_SQL of cluster.sh: %q, %v", statement, err)
+	}
+	pool := storetest.Open(t).Pool
+	for _, sql := range []string{copySearchFillDDL, `insert into loadtest_fills.search_items_kinds (kind, place, total, rows) values ('issue', 0, 9, 4), ('comment', 1, 9, 3)`} {
+		if _, err := pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var filled string
+	if err := pool.QueryRow(t.Context(), `select coalesce(reading ->> 'filled_rows', 'none') from (`+string(statement)+`) s (reading)`).Scan(&filled); err != nil {
+		t.Fatal(err)
+	}
+	if filled != "7" {
+		t.Errorf("the statement reads the filled rows %s, want 7", filled)
+	}
+}
