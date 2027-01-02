@@ -306,6 +306,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issues_project_status_list_order",
 		"issues_created_order",
 		"issues_project_created_order",
+		"artifacts_project_created_order",
+		"artifacts_issue_created_order",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
