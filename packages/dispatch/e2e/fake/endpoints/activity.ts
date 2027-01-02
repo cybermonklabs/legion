@@ -75,7 +75,7 @@ const stuckRows: Endpoint = {
   },
   method: "GET",
   path: "/api/v2/activity",
-  queries: [...READ_QUERIES, "by", "limit", "offset", "root", "session", "state", "view"],
+  queries: ["by", "from", "limit", "offset", "project", "root", "state", "to", "view"],
 };
 
 const issuePulls: Endpoint = getEndpoint(

@@ -1,9 +1,10 @@
 import type { IssueDetails } from "@legion/contracts";
-import type { StuckPull } from "@legion/contracts/dispatch-api-v2";
+import type { IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import type { DesignTone } from "../activity-strip/design-tone";
+import { roleName } from "../activity-strip/design-words";
 import { type EventWho, eventWho } from "./event-who";
-import { type AgentFacts, AT_WORK_MS, atWork } from "./issue-facts";
+import { type AgentFacts, AT_WORK_MS, atWork, SUBAGENTS_AT_WORK_MS } from "./issue-facts";
 
 type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
 
@@ -17,6 +18,13 @@ export interface FailedCheck {
   readonly label: string;
   readonly number: number;
   readonly since: number | null;
+}
+
+export interface Handoff {
+  readonly at: number;
+  readonly facts: AgentFacts | null;
+  readonly how: "claimed" | "handed";
+  readonly label: string;
 }
 
 export type WaitsRule =
@@ -38,7 +46,7 @@ export type WaitsRule =
     }
   | { readonly kind: "review"; readonly since: number | null; readonly status: string }
   | {
-      readonly handed: { readonly at: number; readonly facts: AgentFacts } | null;
+      readonly handed: Handoff | null;
       readonly kind: "stepless";
       readonly lastStep: number;
       readonly wrote: { readonly at: number; readonly who: EventWho } | null;
@@ -53,33 +61,54 @@ export interface WaitsInput {
   readonly issue: IssueDetails;
   readonly names: ReadonlyMap<string, string>;
   readonly now: number;
-  readonly subagentsLast: number | null;
+  readonly subagentsSeen: number | null;
   readonly visible: (event: DispatchEvent) => boolean;
 }
 
 const REVIEW_STATUSES = new Set(["testing", "needs_review"]);
 
-const SUBAGENTS_AT_WORK_MS = 90 * 60_000;
+function ownEvent(event: DispatchEvent, key: string): boolean {
+  return event.issue_key === null || event.issue_key === key;
+}
 
-function statusSince(events: readonly DispatchEvent[], status: string): number | null {
+function statusSince(events: readonly DispatchEvent[], key: string, status: string): number | null {
   const moved = events.find(
     (event) =>
       event.type === "issue.updated" &&
+      ownEvent(event, key) &&
       event.payload.changed?.includes("status") === true &&
       event.payload.status === status
   );
   return moved === undefined ? null : Date.parse(moved.created_at);
 }
 
-function newestClaim(facts: readonly AgentFacts[]) {
-  let held: { readonly at: number; readonly facts: AgentFacts } | null = null;
+function newestHandoff(input: WaitsInput): Handoff | null {
+  const { events, facts, issue, names } = input;
+  for (const event of events) {
+    if (event.type !== "issue.role_holders_changed" || event.payload.key !== issue.key) continue;
+    const before = new Set(
+      event.payload.previous_holders.map((holder) => `${holder.role}/${holder.session}`)
+    );
+    const added = event.payload.holders.find(
+      (holder) => !before.has(`${holder.role}/${holder.session}`)
+    );
+    if (added === undefined) continue;
+    const agent = facts.find((one) => one.agent.session_id === added.session) ?? null;
+    return {
+      at: Date.parse(event.created_at),
+      facts: agent,
+      how: "handed",
+      label: agent?.name ?? names.get(added.session) ?? roleName(added.role),
+    };
+  }
+  let claimed: Handoff | null = null;
   for (const one of facts) {
-    const claimed = one.agent.claimed_at === null ? Number.NaN : Date.parse(one.agent.claimed_at);
-    if (!Number.isNaN(claimed) && (held === null || claimed > held.at)) {
-      held = { at: claimed, facts: one };
+    const at = one.agent.claimed_at === null ? Number.NaN : Date.parse(one.agent.claimed_at);
+    if (!Number.isNaN(at) && (claimed === null || at > claimed.at)) {
+      claimed = { at, facts: one, how: "claimed", label: one.name };
     }
   }
-  return held;
+  return claimed;
 }
 
 function agentWriter(event: DispatchEvent, names: ReadonlyMap<string, string>): EventWho | null {
@@ -95,9 +124,9 @@ export function waitsRule(input: WaitsInput): WaitsRule {
       kind: "done",
     };
   }
-  const asks = [...(issue.open_asks ?? [])].sort(
-    (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)
-  );
+  const asks = (issue.open_asks ?? [])
+    .filter((ask) => ask.waiting_on !== "agent")
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   if (asks.length > 0) return { asks, kind: "ask" };
   const blockers = input.blockers.filter((blocker) => blocker.status !== "done");
   if (blockers.length > 0) return { blockers, kind: "blocker" };
@@ -105,7 +134,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
   const newest = shown[0];
   const working = facts.filter((one) => atWork(one, now));
   const subagents =
-    input.subagentsLast !== null && now - input.subagentsLast < SUBAGENTS_AT_WORK_MS;
+    input.subagentsSeen !== null && now - input.subagentsSeen < SUBAGENTS_AT_WORK_MS;
   if (newest !== undefined && newest.type === "comment.created" && newest.actor.kind === "user") {
     return {
       at: Date.parse(newest.created_at),
@@ -119,17 +148,21 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     const lasts = working.map((one) => one.last ?? 0);
     return {
       kind: "working",
-      last: lasts.length > 0 ? Math.max(...lasts) : (input.subagentsLast ?? now),
+      last: lasts.length > 0 ? Math.max(...lasts) : (input.subagentsSeen ?? now),
       subagents,
       working,
     };
   }
   if (REVIEW_STATUSES.has(issue.status)) {
-    return { kind: "review", since: statusSince(events, issue.status), status: issue.status };
+    return {
+      kind: "review",
+      since: statusSince(events, issue.key, issue.status),
+      status: issue.status,
+    };
   }
   const steps = [
     ...facts.map((one) => one.last).filter((last): last is number => last !== null),
-    ...(input.subagentsLast === null ? [] : [input.subagentsLast]),
+    ...(input.subagentsSeen === null ? [] : [input.subagentsSeen]),
   ];
   if (steps.length > 0) {
     const lastStep = Math.max(...steps);
@@ -138,7 +171,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     );
     const who = wroteEvent === undefined ? null : agentWriter(wroteEvent, names);
     return {
-      handed: newestClaim(facts),
+      handed: newestHandoff(input),
       kind: "stepless",
       lastStep,
       wrote:
@@ -179,8 +212,18 @@ export function waitsTone(rule: WaitsRule): DesignTone {
   }
 }
 
-export function failedChecks(pulls: readonly StuckPull[]): FailedCheck[] {
-  return pulls
+export function issuePulls(items: readonly IssueRow[], issueKey: string): Map<string, StuckPull> {
+  const pulls = new Map<string, StuckPull>();
+  for (const item of items) {
+    for (const pull of item.stuck?.pulls ?? []) {
+      if (pull.issues.includes(issueKey)) pulls.set(`${pull.repo}#${pull.number}`, pull);
+    }
+  }
+  return pulls;
+}
+
+export function failedChecks(pulls: Iterable<StuckPull>): FailedCheck[] {
+  return [...pulls]
     .filter((pull) => pull.line.waits_on.kind === "check")
     .map((pull) => ({
       label: pull.line.waits_on.label,

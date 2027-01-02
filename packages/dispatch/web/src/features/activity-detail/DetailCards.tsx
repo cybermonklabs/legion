@@ -55,27 +55,28 @@ export interface TimeRowData {
 function RowLabel({ label }: { readonly label: ChartLabel }): ReactNode {
   return (
     <>
-      {label.to === undefined ? (
-        <span
-          className={`min-w-0 truncate ${label.strong === true ? "font-semibold" : ""}`}
-          title={label.title ?? label.text}
-        >
-          {label.text}
-        </span>
-      ) : (
-        <Link
-          className={`min-w-0 truncate ${WORK_LINK}`}
-          title={label.title ?? label.text}
-          to={label.to}
-        >
-          {label.text}
-        </Link>
-      )}
+      <TruncatedText
+        className={`block min-w-0 ${label.strong === true ? "font-semibold" : ""}`}
+        title={label.title ?? label.text}
+      >
+        {label.to === undefined ? (
+          label.text
+        ) : (
+          <Link className={WORK_LINK} to={label.to}>
+            {label.text}
+          </Link>
+        )}
+      </TruncatedText>
       {label.count === undefined ? null : (
         <span className="text-xs text-ink-muted">{label.count}</span>
       )}
     </>
   );
+}
+
+function CostWords({ usd }: { readonly usd: number | null }): ReactNode {
+  const words = usd === null ? null : dollarWords(usd);
+  return words === null ? null : `at least ${words}`;
 }
 
 function hasSplit(time: SpanTime | null): boolean {
@@ -99,7 +100,7 @@ function toolsLine(tools: Readonly<Record<string, ToolTime>>): string | null {
 }
 
 const ROW =
-  "grid min-h-[30px] items-center gap-x-3 border-t border-surface-muted px-3 py-1 grid-cols-[minmax(0,1fr)_60px] [grid-template-areas:'l_c''b_b''t_t'] sm:grid-cols-[150px_minmax(0,1fr)_minmax(0,470px)_80px] sm:[grid-template-areas:'l_b_t_c'] sm:py-0";
+  "grid min-h-[30px] items-center gap-x-3 border-t border-surface-muted px-3 py-1 grid-cols-[minmax(0,1fr)_60px] [grid-template-areas:'l_c''b_b''t_t'] min-[720px]:grid-cols-[150px_minmax(0,1fr)_minmax(0,470px)_80px] min-[720px]:[grid-template-areas:'l_b_t_c'] min-[720px]:py-0";
 
 function SplitBar({ max, time }: { readonly max: number; readonly time: SpanTime }): ReactNode {
   const split = workSplit(time);
@@ -164,16 +165,16 @@ export function TimeRows({
           ) : (
             <div className="[grid-area:b]" />
           )}
-          <div className="min-w-0 text-xs text-ink-secondary tabular-nums [grid-area:t] sm:truncate">
+          <div className="min-w-0 text-xs text-ink-secondary tabular-nums [grid-area:t] min-[720px]:truncate">
             <SplitWords time={row.time} />
           </div>
           <div className="whitespace-nowrap text-right text-xs text-ink-secondary [grid-area:c]">
-            {row.cost !== null && row.cost > 0 ? `at least ${dollarWords(row.cost)}` : ""}
+            <CostWords usd={row.cost} />
           </div>
         </div>
         {tools === null || !hasSplit(row.time) ? null : (
-          <div className="grid gap-x-3 px-3 pb-2 sm:grid-cols-[150px_minmax(0,1fr)]">
-            <span className="max-sm:hidden" />
+          <div className="grid gap-x-3 px-3 pb-2 min-[720px]:grid-cols-[150px_minmax(0,1fr)]">
+            <span className="max-[719px]:hidden" />
             <p className="m-0 text-xs text-ink-muted">{tools}</p>
           </div>
         )}
@@ -275,26 +276,26 @@ export function LongestCalls({ calls }: { readonly calls: readonly LongCall[] })
     <DetailCard title="Longest tool calls">
       {shown.map(({ call, who }) => (
         <div
-          className="grid items-center gap-x-3 border-t border-surface-muted px-3 py-1 text-sm grid-cols-[minmax(0,1fr)_auto] [grid-template-areas:'tl_d''l_w'] sm:grid-cols-[150px_90px_130px_minmax(0,1fr)_60px] sm:[grid-template-areas:'l_tl_w_b_d']"
+          className="grid items-center gap-x-3 border-t border-surface-muted px-3 py-1 text-sm grid-cols-[minmax(0,1fr)_auto] [grid-template-areas:'tl_d''l_w'] min-[720px]:grid-cols-[150px_90px_130px_minmax(0,1fr)_60px] min-[720px]:[grid-template-areas:'l_tl_w_b_d']"
           data-call={call.call_id}
           key={call.call_id}
         >
-          <span className="min-w-0 text-xs text-ink-secondary [grid-area:l] sm:text-sm sm:text-ink-primary">
+          <span className="min-w-0 text-xs text-ink-secondary [grid-area:l] min-[720px]:text-sm min-[720px]:text-ink-primary">
             <TruncatedText className="block" title={who}>
               {who}
             </TruncatedText>
           </span>
           <span
-            className={`min-w-0 font-semibold [grid-area:tl] sm:font-normal ${call.is_error ? "text-danger" : ""}`}
+            className={`min-w-0 font-semibold [grid-area:tl] min-[720px]:font-normal ${call.is_error ? "text-danger" : ""}`}
           >
             <TruncatedText className="block" title={call.tool}>
               {call.tool}
             </TruncatedText>
           </span>
-          <span className="text-right text-xs text-ink-muted [grid-area:w] sm:text-left">
+          <span className="text-right text-xs text-ink-muted [grid-area:w] min-[720px]:text-left">
             {utcDayClock(call.started_at)}
           </span>
-          <span aria-hidden="true" className="hidden [grid-area:b] sm:block">
+          <span aria-hidden="true" className="hidden [grid-area:b] min-[720px]:block">
             <span
               className="block h-2.5 min-w-px rounded-xs bg-link"
               style={{ width: `${(call.duration_ms / top) * 100}%` }}

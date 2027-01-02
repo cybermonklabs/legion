@@ -4,9 +4,11 @@ import { type ReactNode, useEffect, useMemo } from "react";
 import { useParams } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
 import type { DispatchEvent } from "../../api/types";
+import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { safeExternalHref } from "../../lib/external-href";
 import { ActivityChart } from "../activity-strip/ActivityChart";
 import { type DesignTone, TONE_TEXT } from "../activity-strip/design-tone";
@@ -35,7 +37,14 @@ import { eventWho } from "./event-who";
 import { dispatchEventWords } from "./event-words";
 import { IssueHead, useIssueView } from "./IssueHead";
 import { issueChartRows } from "./issue-chart";
-import { type AgentFacts, chartSpan, subagentSums, sumTimes } from "./issue-facts";
+import {
+  type AgentFacts,
+  chartSpan,
+  knownSums,
+  shownMs,
+  subagentSums,
+  sumTimes,
+} from "./issue-facts";
 import { waitsTone } from "./issue-waits";
 
 const CHART_LABEL = "Agents on this issue over time, now on the left";
@@ -47,13 +56,13 @@ function IssueChart({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { facts, names, now, ordered, rule, sessions } = useIssueView(issueKey, scope);
+  const { bounded, facts, names, now, rule, sessions } = useIssueView(issueKey, scope);
   const rows = useMemo(() => {
     if (sessions.data === undefined) return null;
     const span = chartSpan(facts, subagentSums(sessions.data), sessions.data, now);
     return {
       rows: issueChartRows({
-        events: ordered,
+        events: bounded,
         facts,
         first: span.first,
         issueKey,
@@ -65,7 +74,7 @@ function IssueChart({
       }),
       span,
     };
-  }, [facts, issueKey, names, now, ordered, scope, sessions.data]);
+  }, [bounded, facts, issueKey, names, now, scope, sessions.data]);
   if (sessions.isPending) return <LoadingLine>Loading the agents…</LoadingLine>;
   if (sessions.isError || rows === null) {
     return (
@@ -116,9 +125,10 @@ function issueTimeRows(
 ): TimeRowData[] {
   const groups = [...roleGroups(facts)].map(([role, members]) => {
     const time = sumTimes(members.map((one) => one.agent.time_by_part));
-    const subagents = members.map((one) => one.agent.subagents).filter((sum) => sum.count > 0);
-    const weight = time === null ? 0 : time.active_ms + time.waiting_ms;
-    return { members, role, subagents, time, weight };
+    const subagents = knownSums(members.map((one) => one.agent.subagents)).filter(
+      (sum) => sum.count > 0
+    );
+    return { members, role, subagents, time, weight: shownMs(time) };
   });
   groups.sort((a, b) => b.weight - a.weight);
   const rows: TimeRowData[] = [];
@@ -246,7 +256,7 @@ function PullRow({ pull }: { readonly pull: PullView }): ReactNode {
   const known = KNOWN_STATES.has(pull.state);
   return (
     <div
-      className="grid items-baseline gap-x-3 border-t border-surface-muted px-3 py-1 text-sm grid-cols-[60px_minmax(0,1fr)] [grid-template-areas:'s_ti''h_h'] sm:grid-cols-[70px_minmax(0,1fr)_260px] sm:[grid-template-areas:'s_ti_h']"
+      className="grid items-baseline gap-x-3 border-t border-surface-muted px-3 py-1 text-sm grid-cols-[60px_minmax(0,1fr)] [grid-template-areas:'s_ti''h_h'] min-[720px]:grid-cols-[70px_minmax(0,1fr)_260px] min-[720px]:[grid-template-areas:'s_ti_h']"
       data-pull={pull.id}
     >
       <span
@@ -288,15 +298,44 @@ function PullCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { now, pulls, stuck } = useIssueView(issueKey, scope);
-  const pages = pulls.data?.pages ?? [];
-  const changed = pages.some((page) => page.revision !== pages[0]?.revision);
-  const { refetch } = pulls;
+  const { now, ownPulls, pulls, pullsMixed, pullsWhole } = useIssueView(issueKey, scope);
+  const {
+    fetchNextPage,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    refetch,
+  } = pulls;
   useEffect(() => {
-    if (changed) void refetch();
-  }, [changed, refetch]);
+    if (isFetching) return;
+    if (pullsMixed) void refetch();
+    else if (hasNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, pullsMixed, refetch]);
+  const views: PullView[] = (pullsMixed ? [] : (pulls.data?.pages ?? []))
+    .flatMap((page) => page.items ?? [])
+    .map((pull) => {
+      const id = `${pull.repo}#${pull.number}`;
+      const held = ownPulls.get(id);
+      return {
+        hold: LIVE.has(pull.state) ? pullHold(held, now) : null,
+        id,
+        number: pull.number,
+        repo: pull.repo,
+        state: pull.state,
+        title: held?.title ?? pull.repo,
+        url: held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`,
+      };
+    })
+    .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || b.number - a.number);
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: hasNextPage,
+    last: views.at(-1)?.id,
+    rowAttribute: "data-pull",
+    stopIn: (row) => focusableIn(row).at(-1),
+  });
   if (pulls.isPending) return null;
-  if (pulls.isError && pulls.data === undefined) {
+  if (pulls.isError && (pulls.data === undefined || pulls.isRefetchError)) {
     return (
       <DetailCard title="Pull requests">
         <div className="px-3 pb-2">
@@ -310,32 +349,23 @@ function PullCard({
       </DetailCard>
     );
   }
-  const stuckPulls = new Map<string, StuckPull>();
-  for (const item of stuck.data?.items ?? []) {
-    for (const pull of item.stuck?.pulls ?? []) stuckPulls.set(`${pull.repo}#${pull.number}`, pull);
+  const partial = !pullsWhole && isFetchNextPageError && !pullsMixed;
+  if (!pullsWhole && !partial) {
+    return (
+      <DetailCard title="Pull requests">
+        <div className="px-3 pb-2">
+          <LoadingLine>Loading the pull requests…</LoadingLine>
+        </div>
+      </DetailCard>
+    );
   }
-  const views: PullView[] = pages
-    .flatMap((page) => page.items ?? [])
-    .map((pull) => {
-      const id = `${pull.repo}#${pull.number}`;
-      const held = stuckPulls.get(id);
-      return {
-        hold: LIVE.has(pull.state) ? pullHold(held, now) : null,
-        id,
-        number: pull.number,
-        repo: pull.repo,
-        state: pull.state,
-        title: held?.title ?? pull.repo,
-        url: held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`,
-      };
-    })
-    .sort((a, b) => Number(LIVE.has(b.state)) - Number(LIVE.has(a.state)) || b.number - a.number);
-  const total = pages.at(-1)?.total ?? views.length;
+  const total = pulls.data?.pages.at(-1)?.total ?? views.length;
   if (total === 0 && views.length === 0) return null;
   const count = (state: string) => views.filter((view) => view.state === state).length;
   const live = views.filter((view) => LIVE.has(view.state)).length;
   const noRecord = views.filter((view) => !KNOWN_STATES.has(view.state)).length;
   const sub = [
+    partial ? `${figureWords(views.length)} of ${figureWords(total)} read` : null,
     count("merged") > 0 ? `${figureWords(count("merged"))} merged` : null,
     count("closed") > 0 ? `${figureWords(count("closed"))} closed` : null,
     live > 0 ? `${figureWords(live)} open` : null,
@@ -345,42 +375,47 @@ function PullCard({
     .join(" · ");
   const shown = Math.max(live + 5, 10);
   const rest = views.slice(shown);
-  const unloaded = Math.max(0, total - views.length);
   return (
     <DetailCard sub={sub} title="Pull requests">
-      {views.slice(0, shown).map((pull) => (
-        <PullRow key={pull.id} pull={pull} />
-      ))}
-      {rest.length === 0 && unloaded === 0 ? null : (
-        <details className="group border-t border-line">
-          <summary className="cursor-pointer list-none px-3 py-2 text-sm text-ink-secondary">
-            <b className="font-semibold text-ink-primary">
-              {figureWords(rest.length + unloaded)} older pull requests
-            </b>
-          </summary>
-          {rest.map((pull) => (
-            <PullRow key={pull.id} pull={pull} />
-          ))}
-          {pulls.hasNextPage ? (
-            <p className="m-0 px-3 py-2 text-sm">
-              {pulls.isFetchNextPageError && !pulls.isFetchingNextPage ? (
-                <span className={TONE_TEXT.bad}>Could not load them. </span>
-              ) : null}
-              <Button
-                onClick={() => void pulls.fetchNextPage()}
-                pending={pulls.isFetchingNextPage}
-                variant="link"
-              >
-                {pulls.isFetchingNextPage
-                  ? "Loading…"
-                  : pulls.isFetchNextPageError
-                    ? "Try again"
-                    : `Show ${figureWords(unloaded)} more`}
-              </Button>
-            </p>
-          ) : null}
-        </details>
-      )}
+      <div
+        ref={(node) => {
+          section.current = node;
+        }}
+      >
+        {views.slice(0, shown).map((pull) => (
+          <PullRow key={pull.id} pull={pull} />
+        ))}
+        {rest.length === 0 ? null : (
+          <details className="group border-t border-line">
+            <summary className="cursor-pointer list-none px-3 py-2 text-sm text-ink-secondary">
+              <b className="font-semibold text-ink-primary">
+                {figureWords(rest.length)} older pull requests
+              </b>
+            </summary>
+            {rest.map((pull) => (
+              <PullRow key={pull.id} pull={pull} />
+            ))}
+          </details>
+        )}
+        {partial ? (
+          <p className="m-0 border-t border-line px-3 py-2 text-sm">
+            {isFetchingNextPage ? null : (
+              <span className={TONE_TEXT.bad}>Could not load the rest. </span>
+            )}
+            <Button
+              onClick={(event) => {
+                onPagePress(event.currentTarget);
+                void fetchNextPage();
+              }}
+              pending={isFetchingNextPage}
+              ref={pageControlRef}
+              variant="link"
+            >
+              {isFetchingNextPage ? "Loading…" : "Try again"}
+            </Button>
+          </p>
+        ) : null}
+      </div>
     </DetailCard>
   );
 }
@@ -468,18 +503,43 @@ function IssueEventsCard({
   );
 }
 
+function IssueBody({
+  issueKey,
+  scope,
+}: {
+  readonly issueKey: string;
+  readonly scope: DetailScope;
+}): ReactNode {
+  const { refused } = useIssueView(issueKey, scope);
+  if (refused !== null) {
+    return (
+      <QueryError
+        error={refused.error}
+        message="Could not load the issue."
+        onRetry={() => refused.refetch()}
+        retrying={refused.fetchStatus !== "idle"}
+      />
+    );
+  }
+  return (
+    <>
+      <IssueHead issueKey={issueKey} scope={scope} />
+      <IssueChart issueKey={issueKey} scope={scope} />
+      <IssueTimeCard issueKey={issueKey} scope={scope} />
+      <IssueLongestCalls issueKey={issueKey} scope={scope} />
+      <PullCard issueKey={issueKey} scope={scope} />
+      <IssueEventsCard issueKey={issueKey} scope={scope} />
+    </>
+  );
+}
+
 export function ActivityIssuePage(): ReactNode {
   const { key = "" } = useParams();
   const scope = useDetailScope(projectOfKey(key));
   useDocumentTitle(`${key} · Activity · Dispatch`);
   return (
     <article aria-label="Issue activity" className="min-w-0 pb-8" data-testid="activity-issue">
-      <IssueHead issueKey={key} scope={scope} />
-      <IssueChart issueKey={key} scope={scope} />
-      <IssueTimeCard issueKey={key} scope={scope} />
-      <IssueLongestCalls issueKey={key} scope={scope} />
-      <PullCard issueKey={key} scope={scope} />
-      <IssueEventsCard issueKey={key} scope={scope} />
+      <IssueBody issueKey={key} scope={scope} />
     </article>
   );
 }

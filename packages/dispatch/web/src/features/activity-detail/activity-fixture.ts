@@ -301,15 +301,16 @@ function bucketsOf(
     if (inside === 0 && compactions === 0) continue;
     const busy = inside * (0.35 + 0.15 * ((bucket * 7 + agent.id.length) % 5));
     const toolMs = Math.round(busy * 0.4);
+    const modelMs = Math.round(busy - toolMs);
+    const waitingMs = Math.round(toolMs * 0.2);
     rows.push({
       at: new Date(from).toISOString(),
       bucket,
       compactions,
-      model_calls: Math.round((busy - toolMs) / (40 * 1000)),
-      model_ms: Math.round(busy - toolMs),
+      model_ms: modelMs,
       tool_ms: toolMs,
-      tool_starts: Math.round(toolMs / (25 * 1000)),
-      waiting_ms: Math.round(toolMs * 0.2),
+      waiting_ms: waitingMs,
+      work_ms: modelMs + toolMs - waitingMs,
     });
   }
   return rows;
@@ -346,6 +347,7 @@ function timeOf(
     span_ms: active.length === 0 ? 0 : Math.min(end, lastRun) - Math.max(start, firstRun),
     tool_ms: toolMs,
     waiting_ms: sum((bucket) => bucket.waiting_ms),
+    work_ms: sum((bucket) => bucket.work_ms),
   };
 }
 
@@ -437,6 +439,7 @@ function addTime(into: { -readonly [K in keyof SpanTime]: SpanTime[K] }, time: S
   into.span_ms += time.span_ms;
   into.tool_ms += time.tool_ms;
   into.waiting_ms += time.waiting_ms;
+  into.work_ms += time.work_ms;
 }
 
 function subagentSum(window: ActivityWindow, now: number, parent: string | null): SubagentSum {
@@ -445,7 +448,15 @@ function subagentSum(window: ActivityWindow, now: number, parent: string | null)
     (agent) => agent.parent === parent && inWindow(agent, window, now)
   );
   const byBucket = new Map<number, SubagentBucket>();
-  const time = { active_ms: 0, by_tool: {}, model_ms: 0, span_ms: 0, tool_ms: 0, waiting_ms: 0 };
+  const time = {
+    active_ms: 0,
+    by_tool: {},
+    model_ms: 0,
+    span_ms: 0,
+    tool_ms: 0,
+    waiting_ms: 0,
+    work_ms: 0,
+  };
   const byName: Record<string, number> = {};
   let compactions = 0;
   for (const agent of shown) {

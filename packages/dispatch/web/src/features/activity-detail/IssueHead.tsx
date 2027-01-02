@@ -26,20 +26,22 @@ import {
   type DetailScope,
   projectOfKey,
 } from "./detail-address";
-import { issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
+import { accessRefusal, issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
 import { dispatchEventWords } from "./event-words";
 import {
   type AgentFacts,
   agentFacts,
   agentNames,
   countBuckets,
+  eventsUntil,
   subagentSums,
-  subagentsLastAt,
+  subagentsSeenAt,
 } from "./issue-facts";
 import {
   type Blocker,
   type FailedCheck,
   failedChecks,
+  issuePulls,
   type WaitsRule,
   waitsRule,
   waitsTone,
@@ -219,8 +221,13 @@ function RuleWords({
             : ` · ${rule.wrote.who.label} wrote ${whenWords(rule.wrote.at, now)}`}
           {rule.handed === null ? null : (
             <>
-              {" · "}last handed to{" "}
-              <AgentLinks issueKey={issueKey} scope={scope} working={[rule.handed.facts]} />{" "}
+              {" · "}
+              {rule.handed.how === "handed" ? "last handed to" : "last claimed by"}{" "}
+              {rule.handed.facts === null ? (
+                rule.handed.label
+              ) : (
+                <AgentLinks issueKey={issueKey} scope={scope} working={[rule.handed.facts]} />
+              )}{" "}
               {utcDayClock(rule.handed.at)}
             </>
           )}
@@ -255,18 +262,31 @@ function countsWords({
   readonly sessions: IssueSessions | undefined;
 }): ReactNode[] {
   const parts: ReactNode[] = [];
-  if (sessions === undefined || sessions.spans_unknown !== null || facts.length === 0) {
+  const sums = sessions === undefined ? [] : subagentSums(sessions);
+  const subagents = sums.reduce((total, sum) => total + sum.count, 0);
+  if (
+    sessions === undefined ||
+    sessions.spans_unknown !== null ||
+    (facts.length === 0 && subagents === 0)
+  ) {
     parts.push("no agent data");
   } else {
-    const open = facts.filter((one) => one.open).length;
-    parts.push(
-      <>
-        <b>{figureWords(facts.length)}</b> {facts.length === 1 ? "agent" : "agents"}
-        {open === 0 ? (facts.length === 1 ? ", stopped" : ", all stopped") : `, ${open} open`}
-      </>
-    );
-    const sums = subagentSums(sessions);
-    const subagents = sums.reduce((total, sum) => total + sum.count, 0);
+    if (facts.length > 0) {
+      const open = facts.filter((one) => one.open).length;
+      const stopped = facts.filter((one) => !one.open && !one.unknown).length;
+      parts.push(
+        <>
+          <b>{figureWords(facts.length)}</b> {facts.length === 1 ? "agent" : "agents"}
+          {open > 0
+            ? `, ${open} open`
+            : stopped === facts.length
+              ? facts.length === 1
+                ? ", stopped"
+                : ", all stopped"
+              : ""}
+        </>
+      );
+    }
     if (subagents > 0) {
       parts.push(
         <>
@@ -278,11 +298,13 @@ function countsWords({
       facts.reduce((total, one) => total + one.agent.compactions.length, 0) +
       sums.reduce((total, sum) => total + sum.compactions, 0);
     if (compactions > 0) parts.push(pluralWords(compactions, "compaction"));
-    const usd = facts.reduce((total, one) => total + (one.agent.cost?.usd_recorded ?? 0), 0);
-    if (usd > 0) {
+    const usd = dollarWords(
+      facts.reduce((total, one) => total + (one.agent.cost?.usd_recorded ?? 0), 0)
+    );
+    if (usd !== null) {
       parts.push(
         <>
-          at least <b>{dollarWords(usd)}</b>
+          at least <b>{usd}</b>
         </>
       );
     }
@@ -307,7 +329,7 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const parentKey = issue.data?.parent ?? null;
   const parent = useQuery({ ...issueQuery(parentKey ?? undefined), enabled: parentKey !== null });
   const blockerReads = useQueries({
-    queries: (issue.data?.blocked_by ?? []).slice(0, 5).map((key) => issueQuery(key)),
+    queries: (issue.data?.blocked_by ?? []).map((key) => issueQuery(key)),
   });
   const events = useInfiniteQuery(issueEventsQuery(issueKey));
   const sessions = useQuery(issueSessionsQuery(issueKey, scope));
@@ -315,9 +337,10 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   const pulls = useInfiniteQuery(issuePullsQuery(issueKey));
   const now = Date.parse(sessions.data?.observed_at ?? stuck.data?.stuck?.as_of ?? scope.to);
   const ordered = useMemo(() => newestFirst(events.data?.pages.flat() ?? []), [events.data]);
+  const bounded = useMemo(() => eventsUntil(ordered, now), [now, ordered]);
   const facts = useMemo(
-    () => agentFacts(sessions.data?.items ?? [], ordered),
-    [ordered, sessions.data]
+    () => agentFacts(sessions.data?.items ?? [], bounded, now),
+    [bounded, now, sessions.data]
   );
   const names = useMemo(() => agentNames(sessions.data?.items ?? []), [sessions.data]);
   const blockers: Blocker[] = blockerReads
@@ -325,24 +348,46 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     .filter((held): held is IssueDetails => held !== undefined)
     .map((held) => ({ key: held.key, status: held.status, title: held.title }));
   const sums = sessions.data === undefined ? [] : subagentSums(sessions.data);
-  const subagentsLast = sums.reduce<number | null>((held, sum) => {
-    const last = subagentsLastAt(countBuckets(sum.activity, sessions.data?.bucket_ms ?? 1), now);
-    return last === null ? held : Math.max(held ?? last, last);
+  const subagentsSeen = sums.reduce<number | null>((held, sum) => {
+    const seen = subagentsSeenAt(countBuckets(sum.activity, sessions.data?.bucket_ms ?? 1));
+    return seen === null ? held : Math.max(held ?? seen, seen);
   }, null);
   const rule =
-    issue.data === undefined
+    issue.data === undefined || blockerReads.some((read) => read.isPending)
       ? null
       : waitsRule({
           blockers,
-          events: ordered,
+          events: bounded,
           facts,
           issue: issue.data,
           names,
           now,
-          subagentsLast,
+          subagentsSeen,
           visible: (event) => dispatchEventWords(event, issueKey) !== null,
         });
-  return { events, facts, issue, names, now, ordered, parent, pulls, rule, sessions, stuck };
+  const pullPages = pulls.data?.pages ?? [];
+  const pullsMixed = pullPages.some((page) => page.revision !== pullPages[0]?.revision);
+  const pullsWhole = pulls.data !== undefined && !pulls.hasNextPage && !pullsMixed;
+  const ownPulls = issuePulls(stuck.data?.items ?? [], issueKey);
+  const refused = [issue, events, stuck, sessions].find((read) => accessRefusal(read.error));
+  return {
+    bounded,
+    events,
+    facts,
+    issue,
+    names,
+    now,
+    ordered,
+    ownPulls,
+    parent,
+    pulls,
+    pullsMixed,
+    pullsWhole,
+    refused: refused ?? null,
+    rule,
+    sessions,
+    stuck,
+  };
 }
 
 export function IssueHead({
@@ -352,7 +397,10 @@ export function IssueHead({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { facts, issue, now, parent, pulls, rule, sessions, stuck } = useIssueView(issueKey, scope);
+  const { facts, issue, now, ownPulls, parent, pulls, pullsWhole, rule, sessions } = useIssueView(
+    issueKey,
+    scope
+  );
   const parentKey = issue.data?.parent ?? null;
   if (issue.isError && (issue.data === undefined || isReadRefusal(issue.error))) {
     return (
@@ -367,19 +415,14 @@ export function IssueHead({
   const details = issue.data;
   if (details === undefined || rule === null) return <header className="min-h-16" />;
   const tone = waitsTone(rule);
-  const checks =
-    rule.kind === "done"
-      ? []
-      : failedChecks((stuck.data?.items ?? []).flatMap((item) => item.stuck?.pulls ?? []));
-  const pages = pulls.data?.pages ?? [];
-  const pullItems = pages.flatMap((page) => page.items ?? []);
-  const pullCounts =
-    pages.length === 0
-      ? null
-      : {
-          open: pullItems.filter((pull) => pull.state === "open" || pull.state === "draft").length,
-          total: pages.at(-1)?.total ?? pullItems.length,
-        };
+  const checks = failedChecks(ownPulls.values());
+  const pullItems = (pulls.data?.pages ?? []).flatMap((page) => page.items ?? []);
+  const pullCounts = pullsWhole
+    ? {
+        open: pullItems.filter((pull) => pull.state === "open" || pull.state === "draft").length,
+        total: pullItems.length,
+      }
+    : null;
   const counts = countsWords({ facts, issue: details, pulls: pullCounts, sessions: sessions.data });
   const parentTitle = parent.data?.title;
   return (
@@ -399,7 +442,7 @@ export function IssueHead({
             {details.status === "done" ? "done" : statusText(details.status).toLowerCase()}
           </span>
         </h1>
-        <span className="ml-auto whitespace-nowrap text-xs text-ink-muted max-sm:ml-0 max-sm:basis-full">
+        <span className="ml-auto whitespace-nowrap text-xs text-ink-muted max-[719px]:ml-0 max-[719px]:basis-full">
           Data to {utcDayClock(now)} UTC
         </span>
       </div>

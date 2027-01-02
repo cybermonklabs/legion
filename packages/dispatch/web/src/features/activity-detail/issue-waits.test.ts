@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import type { IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent, IssueDetails } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import type { IssueAgent } from "./activity-contract";
 import { fixtureIssueSessions } from "./activity-fixture";
 import { eventWho } from "./event-who";
 import { agentFacts, agentNames } from "./issue-facts";
-import { type WaitsInput, waitsRule, waitsTone } from "./issue-waits";
+import { failedChecks, issuePulls, type WaitsInput, waitsRule, waitsTone } from "./issue-waits";
 
 const TO = "2027-01-02T07:00:00.000Z";
 const NOW = Date.parse(TO);
@@ -34,18 +35,18 @@ function input(
     readonly agents?: readonly IssueAgent[];
     readonly events?: readonly DispatchEvent[];
     readonly issue?: Partial<IssueDetails>;
-  } & Partial<Pick<WaitsInput, "blockers" | "subagentsLast">>
+  } & Partial<Pick<WaitsInput, "blockers" | "subagentsSeen">>
 ): WaitsInput {
   const agents = given.agents ?? fixtureIssueSessions(WINDOW, NOW).items;
   const events = given.events ?? [];
   return {
     blockers: given.blockers ?? [],
     events,
-    facts: agentFacts(agents, events),
+    facts: agentFacts(agents, events, NOW),
     issue: { ...issueDetails(), status: "in_progress", ...given.issue } as IssueDetails,
     names: agentNames(agents),
     now: NOW,
-    subagentsLast: given.subagentsLast ?? null,
+    subagentsSeen: given.subagentsSeen ?? null,
     visible: () => true,
   };
 }
@@ -76,6 +77,13 @@ test("an open question outranks a blocker, and the oldest question leads", () =>
   expect(rule.kind).toBe("ask");
   expect(rule.kind === "ask" ? rule.asks.map((ask) => ask.id) : []).toEqual(["1", "2"]);
   expect(waitsTone(rule)).toBe("bad");
+});
+
+test("a question on the agent's own turn does not wait for a person", () => {
+  const asks = [
+    { asked_of: "ana", created_at: at(90), id: "1", question: "Note?", waiting_on: "agent" },
+  ] as IssueDetails["open_asks"];
+  expect(waitsRule(input({ issue: { open_asks: asks } })).kind).toBe("working");
 });
 
 test("a done blocker does not hold the issue", () => {
@@ -115,6 +123,76 @@ test("with no recent step, the issue waits for an agent and says when the last s
   const rule = waitsRule(input({ agents: quietAgents() }));
   expect(rule.kind).toBe("stepless");
   expect(rule.kind === "stepless" ? rule.lastStep : 0).toBe(NOW - 300 * MINUTE);
+});
+
+test("subagents are at work only when their newest active bucket began under 90 minutes ago", () => {
+  expect(waitsRule(input({ agents: quietAgents(), subagentsSeen: NOW - 80 * MINUTE })).kind).toBe(
+    "working"
+  );
+  expect(waitsRule(input({ agents: quietAgents(), subagentsSeen: NOW - 100 * MINUTE })).kind).toBe(
+    "stepless"
+  );
+});
+
+test("the last hand-off is the newest role given to a session, else the newest claim", () => {
+  const agents = quietAgents();
+  const reviewer = agents.find((agent) => agent.role === "reviewer");
+  const handed = {
+    actor: { id: "legion", kind: "session", service: "legion" },
+    created_at: at(200),
+    id: 9,
+    issue_key: "INFRA-9412",
+    notify: false,
+    payload: {
+      holders: [
+        { recorded_at: at(200), role: "architect", session: "s-old" },
+        { recorded_at: at(200), role: "reviewer", session: reviewer?.session_id ?? "" },
+      ],
+      key: "INFRA-9412",
+      previous_holders: [{ recorded_at: at(400), role: "architect", session: "s-old" }],
+    },
+    seq: 9,
+    type: "issue.role_holders_changed",
+  } as DispatchEvent;
+  const rule = waitsRule(input({ agents, events: [handed], issue: { key: "INFRA-9412" } }));
+  expect(rule.kind === "stepless" ? rule.handed : null).toMatchObject({
+    at: NOW - 200 * MINUTE,
+    how: "handed",
+    label: "reviewer",
+  });
+  const claimed = waitsRule(input({ agents }));
+  expect(claimed.kind === "stepless" ? claimed.handed?.how : null).toBe("claimed");
+});
+
+test("failed checks come from the stuck holds of pulls credited to the issue, newest first", () => {
+  const pull = (number: number, issues: string[], kind: string, minutesAgo: number) =>
+    ({
+      issues,
+      line: {
+        next_actor: { label: null },
+        waits_on: { kind, label: "ci", since: at(minutesAgo) },
+      },
+      number,
+      repo: "acme/app",
+      title: null,
+      url: `https://github.com/acme/app/pull/${number}`,
+    }) as unknown as StuckPull;
+  const rows = [
+    { key: "INFRA-9412", stuck: { pulls: [pull(1, ["INFRA-9412"], "check", 300)] } },
+    {
+      key: "INFRA-9413",
+      stuck: {
+        pulls: [
+          pull(2, ["INFRA-9413"], "check", 10),
+          pull(3, ["INFRA-9412", "INFRA-9413"], "check", 60),
+          pull(4, ["INFRA-9412"], "review", 5),
+        ],
+      },
+    },
+  ] as unknown as IssueRow[];
+  const own = issuePulls(rows, "INFRA-9412");
+  expect([...own.keys()]).toEqual(["acme/app#1", "acme/app#3", "acme/app#4"]);
+  expect(failedChecks(own.values()).map((check) => check.number)).toEqual([3, 1]);
 });
 
 test("with no agent data, agents that wrote in the last 30 minutes write on it; else none in these days", () => {

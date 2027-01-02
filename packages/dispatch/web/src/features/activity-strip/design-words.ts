@@ -63,8 +63,10 @@ export function pluralWords(count: number, word: string): string {
   return `${figureWords(count)} ${word}${count === 1 ? "" : "s"}`;
 }
 
-export function dollarWords(usd: number): string {
-  return `$${Math.round(usd).toLocaleString("en")}`;
+export function dollarWords(usd: number): string | null {
+  if (usd >= 1) return `$${Math.floor(usd).toLocaleString("en")}`;
+  const cents = Math.floor(usd * 100);
+  return cents > 0 ? `$0.${String(cents).padStart(2, "0")}` : null;
 }
 
 export function roleName(role: string | null | undefined): string {

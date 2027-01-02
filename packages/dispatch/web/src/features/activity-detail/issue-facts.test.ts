@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test";
 import type { DispatchEvent } from "../../api/types";
-import type { IssueAgent, SpanTime } from "./activity-contract";
+import { dollarWords } from "../activity-strip/design-words";
+import type { IssueAgent, IssueSessions, SpanTime } from "./activity-contract";
 import { FIXTURE_AGENTS, fixtureIssueSessions } from "./activity-fixture";
 import {
   agentFacts,
   agentNames,
   agentState,
   chartSpan,
+  checkResults,
+  subagentCounts,
   subagentState,
   subagentSums,
   sumTimes,
+  workBuckets,
   workSplit,
 } from "./issue-facts";
 
@@ -17,23 +21,66 @@ const TO = "2027-01-02T07:00:00.000Z";
 const NOW = Date.parse(TO);
 const WINDOW = { from: "2027-01-01T07:00:00.000Z", to: TO };
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const [, , TESTER] = FIXTURE_AGENTS;
+const TESTER_ID = TESTER?.id ?? "";
 
 function agents(): IssueAgent[] {
   return [...fixtureIssueSessions(WINDOW, NOW).items];
 }
 
-function result(seq: number, minutesAgo: number, verdict: "fail" | "pass"): DispatchEvent {
+function result(
+  seq: number,
+  minutesAgo: number,
+  verdict: "fail" | "pass",
+  check = "grading-suite"
+): DispatchEvent {
   return {
-    actor: { id: TESTER?.id ?? "", kind: "session" },
+    actor: { id: TESTER_ID, kind: "session" },
     created_at: new Date(NOW - minutesAgo * MINUTE).toISOString(),
     id: seq,
     issue_key: "INFRA-9412",
     notify: false,
-    payload: { role: "tester", verdict },
+    payload: {
+      check_block_id: check,
+      check_issue: "INFRA-9412",
+      result_id: `r-${seq}`,
+      role: "tester",
+      verdict,
+    },
     seq,
     type: "result.recorded",
   } as DispatchEvent;
+}
+
+function retracted(seq: number, minutesAgo: number, resultId: string): DispatchEvent {
+  return {
+    actor: { id: "sami@example.com", kind: "user" },
+    created_at: new Date(NOW - minutesAgo * MINUTE).toISOString(),
+    id: seq,
+    issue_key: "INFRA-9412",
+    notify: false,
+    payload: { check_block_id: "grading-suite", check_issue: "INFRA-9412", result_id: resultId },
+    seq,
+    type: "result.retracted",
+  } as DispatchEvent;
+}
+
+function tester(events: readonly DispatchEvent[], until = NOW) {
+  return agentFacts(agents(), events, until).find((one) => one.agent.session_id === TESTER_ID);
+}
+
+function time(parts: Partial<SpanTime>): SpanTime {
+  return {
+    active_ms: 0,
+    by_tool: {},
+    model_ms: 0,
+    span_ms: 0,
+    tool_ms: 0,
+    waiting_ms: 0,
+    work_ms: 0,
+    ...parts,
+  };
 }
 
 test("agents take their role in lower case, numbered by start only when a role repeats", () => {
@@ -53,7 +100,7 @@ test("agents take their role in lower case, numbered by start only when a role r
 });
 
 test("open agents come first, newest step first, and stopped ones follow", () => {
-  const facts = agentFacts(agents(), []);
+  const facts = agentFacts(agents(), [], NOW);
   expect(facts.map((one) => one.name)).toEqual([
     "reviewer",
     "architect",
@@ -64,21 +111,28 @@ test("open agents come first, newest step first, and stopped ones follow", () =>
   expect(facts.map((one) => one.open)).toEqual([true, true, true, false, false]);
 });
 
-test("an agent failed when any result of its newest 15-minute round failed", () => {
-  const failedLast = agentFacts(agents(), [result(2, 100, "fail"), result(1, 300, "pass")]);
-  const tester = failedLast.find((one) => one.agent.session_id === TESTER?.id);
-  expect(tester?.failed).toBe(true);
-  expect(tester?.results.map((dot) => dot.passed)).toEqual([false, true]);
+test("an agent failed when the newest result of a check in its newest 15-minute round failed", () => {
+  const failedLast = tester([result(2, 100, "fail"), result(1, 300, "pass")]);
+  expect(failedLast?.failed).toBe(true);
+  expect(failedLast?.results.map((dot) => dot.passed)).toEqual([false, true]);
 
-  const passedLast = agentFacts(agents(), [result(2, 100, "pass"), result(1, 300, "fail")]);
-  expect(passedLast.find((one) => one.agent.session_id === TESTER?.id)?.failed).toBe(false);
+  expect(tester([result(2, 100, "pass"), result(1, 300, "fail")])?.failed).toBe(false);
+  expect(tester([result(2, 100, "pass"), result(1, 110, "fail")])?.failed).toBe(false);
+  expect(tester([result(2, 100, "pass"), result(1, 110, "fail", "notify")])?.failed).toBe(true);
+});
 
-  const sameRound = agentFacts(agents(), [result(2, 100, "pass"), result(1, 110, "fail")]);
-  expect(sameRound.find((one) => one.agent.session_id === TESTER?.id)?.failed).toBe(true);
+test("a withdrawn result and a result after the page's time count for nothing", () => {
+  const events = [retracted(3, 90, "r-2"), result(2, 100, "fail"), result(1, 300, "pass")];
+  const withdrawn = tester(events);
+  expect(withdrawn?.failed).toBe(false);
+  expect(withdrawn?.results).toHaveLength(1);
+
+  const later = checkResults([result(1, 10, "fail")], TESTER_ID, NOW - 20 * MINUTE);
+  expect(later).toEqual({ failed: [], results: [] });
 });
 
 test("the state reads blue while the last step is under 30 minutes old, amber when open and quiet, red when it failed", () => {
-  const facts = agentFacts(agents(), [result(1, 390, "fail")]);
+  const facts = agentFacts(agents(), [result(1, 390, "fail")], NOW);
   const byName = new Map(facts.map((one) => [one.name, agentState(one, NOW)]));
   expect(byName.get("reviewer")).toMatchObject({ text: "last step 1 min ago", tone: "work" });
   expect(byName.get("implementer")).toMatchObject({
@@ -90,31 +144,47 @@ test("the state reads blue while the last step is under 30 minutes old, amber wh
   expect(byName.get("planner")).toMatchObject({ tone: "plain" });
 });
 
-test("work is model time outside tools plus tool time outside waits; open time not working is idle", () => {
-  const time: SpanTime = {
-    active_ms: 100,
-    by_tool: {},
-    model_ms: 70,
-    span_ms: 180,
-    tool_ms: 60,
-    waiting_ms: 25,
-  };
-  expect(workSplit(time)).toEqual({ idle: 80, model: 40, tools: 35, waiting: 25, work: 75 });
+test("an agent with no record of its hold stays neither open nor stopped, and a stop with no recorded end has no time", () => {
+  const [first] = agents();
+  if (first === undefined) throw new Error("the fixture has agents");
+  const lastStep = first.last_step;
+  if (lastStep === null) throw new Error("the fixture agent has a step");
+  const quiet = { ...lastStep, at: new Date(NOW - 3 * HOUR).toISOString() };
+  const [unknown] = agentFacts([{ ...first, alive: null, ended: null, last_step: quiet }], [], NOW);
+  if (unknown === undefined) throw new Error("one agent");
+  expect(unknown.open).toBe(false);
+  expect(agentState(unknown, NOW)).toMatchObject({
+    text: "last step 3 h ago · no record of its end",
+    tone: "plain",
+  });
+  const [stopped] = agentFacts(
+    [{ ...first, alive: false, ended: null, last_step: quiet }],
+    [],
+    NOW
+  );
+  if (stopped === undefined) throw new Error("one agent");
+  expect(agentState(stopped, NOW).text).toMatch(/^stopped · last step /u);
+});
+
+test("work is Go's work time; model is part of it, tools the rest; waiting is active time without work", () => {
+  expect(
+    workSplit(
+      time({ active_ms: 100, model_ms: 70, span_ms: 180, tool_ms: 60, waiting_ms: 45, work_ms: 80 })
+    )
+  ).toEqual({ idle: 80, model: 70, tools: 10, waiting: 20, work: 80 });
 });
 
 test("time sums add each part and merge the tools by name; no known time sums to none", () => {
-  const one: SpanTime = {
+  const one = time({
     active_ms: 10,
     by_tool: { bash: { calls: 2, ms: 6 } },
     model_ms: 4,
     span_ms: 20,
     tool_ms: 6,
     waiting_ms: 1,
-  };
-  const two: SpanTime = {
-    ...one,
-    by_tool: { bash: { calls: 1, ms: 3 }, read: { calls: 4, ms: 1 } },
-  };
+    work_ms: 9,
+  });
+  const two = { ...one, by_tool: { bash: { calls: 1, ms: 3 }, read: { calls: 4, ms: 1 } } };
   expect(sumTimes([one, null, two])).toEqual({
     active_ms: 20,
     by_tool: { bash: { calls: 3, ms: 9 }, read: { calls: 4, ms: 1 } },
@@ -122,31 +192,74 @@ test("time sums add each part and merge the tools by name; no known time sums to
     span_ms: 40,
     tool_ms: 12,
     waiting_ms: 2,
+    work_ms: 18,
   });
   expect(sumTimes([null])).toBeNull();
 });
 
-test("subagents read 'at work this hour' only while their newest hour is recent", () => {
-  const hour = 60 * MINUTE;
-  expect(subagentState([{ count: 3, ms: hour, start: NOW - 30 * MINUTE }], NOW)).toMatchObject({
-    text: "3 at work this hour · peak 3",
+test("a bucket draws its work and at most the waiting that the rest of the bucket can hold", () => {
+  const bucket = {
+    at: new Date(NOW - HOUR).toISOString(),
+    bucket: 23,
+    compactions: 0,
+    model_ms: 40 * MINUTE,
+    tool_ms: 30 * MINUTE,
+    waiting_ms: 30 * MINUTE,
+    work_ms: 50 * MINUTE,
+  };
+  expect(workBuckets([bucket], HOUR)).toEqual([
+    { ms: HOUR, start: NOW - HOUR, waitMs: 10 * MINUTE, workMs: 50 * MINUTE },
+  ]);
+  const compactionOnly = { ...bucket, model_ms: 0, tool_ms: 0, waiting_ms: 0, work_ms: 0 };
+  expect(subagentCounts([{ activity: [bucket] }, { activity: [compactionOnly] }], HOUR)).toEqual([
+    { count: 1, ms: HOUR, start: NOW - HOUR },
+  ]);
+});
+
+test("subagents read 'at work this hour' only while their newest hour holds now, with a peak per hour", () => {
+  expect(subagentState([{ count: 3, ms: HOUR, start: NOW - 30 * MINUTE }], NOW)).toMatchObject({
+    text: "3 at work this hour · peak 3 per hour",
   });
+  expect(subagentState([{ count: 2, ms: 5 * MINUTE, start: NOW - 2 * MINUTE }], NOW).text).toBe(
+    "2 at work this 5 min · peak 2 per 5 min"
+  );
   expect(
     subagentState(
       [
-        { count: 5, ms: hour, start: NOW - 10 * hour },
-        { count: 2, ms: hour, start: NOW - 6 * hour },
+        { count: 5, ms: HOUR, start: NOW - 10 * HOUR },
+        { count: 2, ms: HOUR, start: NOW - 6 * HOUR },
       ],
       NOW
     ).text
-  ).toMatch(/^peak 5 at once · last /u);
+  ).toMatch(/^peak 5 per hour · last /u);
   expect(subagentState([], NOW)).toMatchObject({ text: "no agent data" });
 });
 
-test("the chart spans from the first start inside the window to the newest step", () => {
+test("subagent sums skip an agent whose spans could not be read", () => {
   const sessions = fixtureIssueSessions(WINDOW, NOW);
-  const facts = agentFacts(sessions.items, []);
-  const span = chartSpan(facts, subagentSums(sessions), sessions, NOW);
+  const [first, ...rest] = sessions.items;
+  if (first === undefined) throw new Error("the fixture has agents");
+  const unread: IssueSessions = {
+    ...sessions,
+    items: [{ ...first, subagents: null }, ...rest],
+    subagents_parent_unknown: null,
+  };
+  expect(subagentSums(unread)).toHaveLength(rest.length);
+});
+
+test("the chart ends at the newest step of an open agent, so the quiet time folds", () => {
+  const sessions = fixtureIssueSessions(WINDOW, NOW);
+  const facts = agentFacts(sessions.items, [], NOW);
+  const span = chartSpan(facts, [], sessions, NOW);
   expect(span.first).toBe(Date.parse(WINDOW.from));
-  expect(span.last).toBe(NOW);
+  const newest = Math.max(...facts.map((one) => one.last ?? 0));
+  expect(span.last).toBe(newest);
+  expect(span.last).toBeLessThan(NOW);
+});
+
+test("a cost 'at least' is rounded down, to the cent under one dollar", () => {
+  expect(dollarWords(271.99)).toBe("$271");
+  expect(dollarWords(1234.5)).toBe("$1,234");
+  expect(dollarWords(0.409)).toBe("$0.40");
+  expect(dollarWords(0.004)).toBeNull();
 });

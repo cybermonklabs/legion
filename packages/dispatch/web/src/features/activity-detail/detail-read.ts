@@ -1,7 +1,7 @@
 import type { PageOfIssuePullRequestV2 } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { ISSUE_SESSIONS_ROUTE, SESSION_ACTIVITY_ROUTE } from "./activity-contract";
 import type { DetailScope } from "./detail-address";
 
@@ -34,6 +34,19 @@ export function issueSessionsQuery(key: string, scope: DetailScope) {
   });
 }
 
+export function accessRefusal(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    (error.status === 403 || (error.status === 404 && !isNoRoute(error) && !isNotOfferedYet(error)))
+  );
+}
+
+export function stuckWindow(scope: DetailScope) {
+  const cut = Date.parse(scope.cut);
+  const inside = cut > Date.parse(scope.from) && cut < Date.parse(scope.to);
+  return { from: scope.from, project: scope.project, to: inside ? scope.cut : scope.to };
+}
+
 export function issueStuckQuery(key: string, scope: DetailScope) {
   return queryOptions({
     enabled: scope.project !== "",
@@ -41,7 +54,7 @@ export function issueStuckQuery(key: string, scope: DetailScope) {
       api.get(
         "/api/v2/activity",
         {},
-        { ...readQuery(scope), by: "issue", limit: 200, root: key, state: "stuck" },
+        { ...stuckWindow(scope), by: "issue", limit: 200, root: key, state: "stuck" },
         { signal }
       ),
     queryKey: ["activity", "issue-stuck", key, ...scopeKey(scope)] as const,

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { DispatchEvent, IssueDetails } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { ActivityIssuePage } from "./ActivityIssuePage";
@@ -454,6 +454,188 @@ test("an agent whose spans could not be read says no agent data, never a zero", 
     expect(within(page).getByText("no agent data: the store refused the read")).toBeInTheDocument();
     expect(within(page).queryByRole("region", { name: /^Where the time went/u })).toBeNull();
     expect(within(page).queryByRole("region", { name: "Longest tool calls" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a tied agent whose spans could not be read leaves the issue page whole and says no agent data", async () => {
+  const get = stubReads();
+  const sessions = fixtureIssueSessions(WINDOW, NOW);
+  get.mockImplementation((async (path: string, params: { id?: string }) => {
+    switch (path) {
+      case ISSUE_SESSIONS_ROUTE:
+        return {
+          ...sessions,
+          items: sessions.items.map((agent) => ({
+            ...agent,
+            activity: [],
+            subagents: null,
+            time_by_part: null,
+          })),
+          spans_unknown: { detail: "the read holds too many spans", reason: "too_many_spans" },
+          subagents_parent_unknown: null,
+        };
+      case SESSION_ACTIVITY_ROUTE:
+        return fixtureSessionDetail(params.id ?? "", WINDOW, NOW);
+      case "/api/v2/activity":
+        return fixtureStuckPage(WINDOW, NOW);
+      default:
+        return fixturePulls();
+    }
+  }) as unknown as typeof api.get);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    const counts = await within(page).findByTestId("activity-issue-counts");
+    await waitFor(() => expect(counts).toHaveTextContent(/^no agent data/u));
+    expect(
+      await within(page).findByText("no agent data: the read holds too many spans")
+    ).toBeInTheDocument();
+    expect(chartRows(page).some((id) => id.endsWith("-subagents"))).toBe(false);
+    expect(within(page).queryByRole("region", { name: /^Where the time went/u })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a read refused for access shows only the refusal, not the issue's title or events", async () => {
+  const get = stubReads();
+  get.mockImplementation((async (path: string) => {
+    if (path === "/api/v2/activity") {
+      throw new ApiError(404, { code: "PROJECT_NOT_FOUND", error: "project not found" });
+    }
+    if (path === ISSUE_SESSIONS_ROUTE) return fixtureIssueSessions(WINDOW, NOW);
+    return fixturePulls();
+  }) as unknown as typeof api.get);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    expect(await within(page).findByText("Could not load the issue.")).toBeInTheDocument();
+    expect(within(page).queryByText(FIXTURE_TITLE)).toBeNull();
+    expect(within(page).queryByRole("region", { name: /^What happened/u })).toBeNull();
+    expect(page.querySelector("[data-event-id]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a pinned page reads the stuck list up to its cut through the window's end, never with a cut key", async () => {
+  const get = stubReads();
+  const cut = new Date(NOW - 3 * 60 * 60_000).toISOString();
+  const view = renderAt(
+    `/activity/issues/${FIXTURE_ISSUE}?${SCOPE}&cut=${encodeURIComponent(cut)}`
+  );
+  try {
+    await screen.findByTestId("activity-issue-wait");
+    const stuckReads = get.mock.calls.filter(([path]) => path === "/api/v2/activity");
+    expect(stuckReads.length).toBeGreaterThan(0);
+    for (const [, , query] of stuckReads) {
+      expect(query).toMatchObject({ from: FROM, to: cut });
+      expect(query).not.toHaveProperty("cut");
+    }
+    expect(get).toHaveBeenCalledWith(
+      ISSUE_SESSIONS_ROUTE,
+      { key: FIXTURE_ISSUE },
+      expect.objectContaining({ cut }),
+      expect.anything()
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the pull list reads every page before it sorts, so an open pull on a later page leads", async () => {
+  const get = stubReads();
+  const page = (offset: number, revision: string) => ({
+    items:
+      offset === 0
+        ? [{ number: 90, repo: FIXTURE_PULL.repo, state: "merged" }]
+        : [{ number: 12, repo: FIXTURE_PULL.repo, state: "open" }],
+    limit: 200,
+    offset,
+    revision,
+    total: 2,
+  });
+  let firstReads = 0;
+  get.mockImplementation((async (path: string, _params: unknown, query: { offset?: number }) => {
+    switch (path) {
+      case ISSUE_SESSIONS_ROUTE:
+        return fixtureIssueSessions(WINDOW, NOW);
+      case "/api/v2/activity":
+        return fixtureStuckPage(WINDOW, NOW);
+      case "/api/v2/issues/{key}/pull-requests":
+        if ((query.offset ?? 0) === 0) {
+          firstReads += 1;
+          return page(0, firstReads === 1 ? "r1" : "r2");
+        }
+        return page(1, "r2");
+      default:
+        throw new Error(`unexpected read of ${path}`);
+    }
+  }) as unknown as typeof api.get);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const pulls = await screen.findByRole("region", { name: /^Pull requests/u });
+    await waitFor(() => expect(pulls.querySelectorAll("[data-pull]")).toHaveLength(2));
+    expect(firstReads).toBeGreaterThan(1);
+    expect(pulls).toHaveTextContent("1 merged · 1 open");
+    const [first, second] = [...pulls.querySelectorAll("[data-pull]")];
+    expect(first).toHaveTextContent("open#12");
+    expect(second).toHaveTextContent("merged#90");
+    expect(screen.getByTestId("activity-issue-counts")).toHaveTextContent(
+      "2 pull requests, 1 open"
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the agent page keeps a missing name, a truncated mark's whole text and a hold it has no record of", async () => {
+  const get = stubReads();
+  const detail = fixtureSessionDetail(ARCHITECT?.id ?? "", WINDOW, NOW);
+  if (detail === undefined) throw new Error("the fixture has the architect");
+  const quiet = new Date(NOW - 3 * 60 * 60_000).toISOString();
+  get.mockImplementation((async (path: string) => {
+    if (path === SESSION_ACTIVITY_ROUTE) {
+      return {
+        ...detail,
+        agent_name: null,
+        alive: null,
+        ended: null,
+        events: [
+          {
+            at: new Date(NOW - 30 * 60_000).toISOString(),
+            author: "devon",
+            author_kind: "person",
+            bucket: 23,
+            href: null,
+            id: "dispatch-3",
+            kind: "comment.created",
+            label: "Keep the old queue",
+            truncated: true,
+          },
+        ],
+        last_step: detail.last_step === null ? null : { ...detail.last_step, at: quiet },
+        role: null,
+      };
+    }
+    if (path === ISSUE_SESSIONS_ROUTE) throw new Error("no issue read");
+    return fixturePulls();
+  }) as unknown as typeof api.get);
+  const view = renderAt(
+    `/activity/sessions/${ARCHITECT?.id}?project=INFRA&issue=${FIXTURE_ISSUE}&${SCOPE}`
+  );
+  try {
+    const page = await screen.findByTestId("activity-session");
+    expect(await within(page).findByRole("heading", { level: 1 })).toHaveTextContent(/^agenton /u);
+    expect(within(page).getByTestId("activity-session-end")).toHaveTextContent(
+      /^Quiet · last step 2 Jan 04:00 \(3 h ago\) · no record of its end$/u
+    );
+    const log = within(page).getByRole("region", { name: /^What it did/u });
+    await waitFor(() =>
+      expect(log).toHaveTextContent("Keep the old queue for one day. We may need to go back.")
+    );
   } finally {
     view.unmount();
   }

@@ -6,7 +6,7 @@ import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { ActivityChart } from "../activity-strip/ActivityChart";
-import type { ChartMark, ChartRow, ChartState, StageDot } from "../activity-strip/chart-model";
+import type { ChartMark, ChartRow, ChartState } from "../activity-strip/chart-model";
 import { type DesignTone, TONE_TEXT } from "../activity-strip/design-tone";
 import {
   agoWords,
@@ -31,55 +31,34 @@ import {
   useDetailIssue,
   useDetailScope,
 } from "./detail-address";
-import { sessionActivityQuery } from "./detail-read";
+import { issueSessionsQuery, sessionActivityQuery } from "./detail-read";
 import { EventLog } from "./EventLog";
-import type { LogEntry } from "./event-log-model";
-import { markWords } from "./event-words";
+import type { LogEntry, LogWords } from "./event-log-model";
+import { dispatchEventWords, markWords } from "./event-words";
 import {
   AT_WORK_MS,
+  agentNames,
+  type CheckResult,
+  checkResults,
   compactionTimes,
   endedOf,
+  eventsUntil,
   noStepWords,
+  resultDots,
   subagentCounts,
   subagentState,
   sumTimes,
+  timeOf,
   workBuckets,
   workSplit,
 } from "./issue-facts";
 
-const RESULT_ROUND_MS = 15 * 60_000;
+const MARK_EVENT = /^dispatch-(\d+)$/;
 
 function sessionName(detail: SessionDetail): string {
-  return detail.role === null && detail.agent_name !== ""
+  return detail.role === null && detail.agent_name !== null && detail.agent_name !== ""
     ? detail.agent_name
     : roleName(detail.role);
-}
-
-function timeOf(at: string | null | undefined): number | null {
-  if (at === null || at === undefined) return null;
-  const parsed = Date.parse(at);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
-interface Result {
-  readonly at: number;
-  readonly check: string;
-  readonly passed: boolean;
-}
-
-function results(events: readonly DispatchEvent[], session: string): Result[] {
-  return events
-    .flatMap((event): Result[] => {
-      if (event.type !== "result.recorded") return [];
-      if (event.actor.kind !== "session" || event.actor.id !== session) return [];
-      const verdict = event.payload.verdict;
-      if (verdict === undefined) return [];
-      const check = (event.payload.check_block_id ?? "").replace(/^b-/, "");
-      return [
-        { at: Date.parse(event.created_at), check: check || "check", passed: verdict === "pass" },
-      ];
-    })
-    .sort((a, b) => b.at - a.at);
 }
 
 interface SessionFacts {
@@ -90,31 +69,37 @@ interface SessionFacts {
   readonly last: number | null;
   readonly name: string;
   readonly open: boolean;
-  readonly results: readonly Result[];
+  readonly results: readonly CheckResult[];
   readonly start: number | null;
+  readonly stop: number | null;
+  readonly unknown: boolean;
 }
 
-function sessionFacts(detail: SessionDetail, events: readonly DispatchEvent[]): SessionFacts {
+function sessionFacts(
+  detail: SessionDetail,
+  events: readonly DispatchEvent[],
+  name: string
+): SessionFacts {
   const now = Date.parse(detail.observed_at);
   const last = timeOf(detail.last_step?.at);
   const ended = endedOf(detail);
-  const atWork = last !== null && now - last < AT_WORK_MS;
-  const open = ended === null && (detail.alive === true || (detail.alive === null && atWork));
-  const found = results(events, detail.session_id);
-  const newest = found[0];
-  const round =
-    newest === undefined ? [] : found.filter((one) => newest.at - one.at < RESULT_ROUND_MS);
-  const failedChecks = [...new Set(round.filter((one) => !one.passed).map((one) => one.check))];
+  const open = detail.alive === true;
+  const unknown = detail.alive === null;
+  const atWork = (open || unknown) && last !== null && now - last < AT_WORK_MS;
+  const checks = checkResults(events, detail.session_id, now);
+  const stop = ended === null ? null : timeOf(ended.at);
   return {
-    atWork: open && atWork,
-    end: ended === null ? (open ? null : last) : timeOf(ended.at),
-    failed: failedChecks.length > 0,
-    failedChecks,
+    atWork,
+    end: stop ?? (open || atWork ? null : last),
+    failed: checks.failed.length > 0,
+    failedChecks: checks.failed,
     last,
-    name: sessionName(detail),
+    name,
     open,
-    results: found,
+    results: checks.results,
     start: timeOf(detail.started_at) ?? timeOf(detail.claimed_at),
+    stop,
+    unknown,
   };
 }
 
@@ -126,31 +111,35 @@ function EndLine({
   readonly facts: SessionFacts;
 }): ReactNode {
   const now = Date.parse(detail.observed_at);
-  const ended = endedOf(detail);
   let tone: DesignTone = "plain";
   let lead = "Stopped";
   const rest: string[] = [];
-  if (detail.spans_unknown !== null) {
-    rest.push("agent data not recorded");
-  }
-  if (facts.open) {
-    tone = facts.atWork ? "work" : "still";
-    lead = facts.atWork ? "At work" : "Open, quiet";
-    if (facts.last === null) rest.push(noStepWords(detail));
-    else if (facts.atWork)
+  if (detail.spans_unknown !== null) rest.push("no agent data");
+  if (facts.atWork) {
+    tone = "work";
+    lead = "At work";
+    if (facts.last !== null) {
       rest.push(`last step ${agoWords(Math.max(60_000, now - facts.last))} ago`);
-    else rest.push(`last step ${utcDayClock(facts.last)} (${agoWords(now - facts.last)} ago)`);
+    }
+  } else if (facts.open || facts.unknown) {
+    tone = facts.open ? "still" : "plain";
+    lead = facts.open ? "Open, quiet" : "Quiet";
+    rest.push(
+      facts.last === null
+        ? noStepWords(detail)
+        : `last step ${utcDayClock(facts.last)} (${agoWords(now - facts.last)} ago)`
+    );
+    if (facts.unknown) rest.push("no record of its end");
   } else {
     tone = facts.failed ? "bad" : "plain";
     lead = facts.failed ? "Failed" : "Stopped";
     rest.push(
       facts.last === null ? noStepWords(detail) : `last step ${whenWords(facts.last, now)}`
     );
-    if (ended !== null) {
-      const at = Date.parse(ended.at);
-      const sameDay = facts.last !== null && utcDay(at) === utcDay(facts.last);
+    if (facts.stop !== null) {
+      const sameDay = facts.last !== null && utcDay(facts.stop) === utcDay(facts.last);
       rest.push(
-        `session ended ${sameDay ? utcClock(at) : whenWords(at, now)} (${agoWords(now - at)} ago)`
+        `session ended ${sameDay ? utcClock(facts.stop) : whenWords(facts.stop, now)} (${agoWords(now - facts.stop)} ago)`
       );
     }
     if (facts.failed) rest.push(`checks failed: ${facts.failedChecks.join(", ")}`);
@@ -167,7 +156,7 @@ function EndLine({
       }
     >
       <b className={`font-semibold ${TONE_TEXT[tone]}`}>{lead}</b>
-      {rest.map((part) => (
+      {[...new Set(rest)].map((part) => (
         <Fragment key={part}> · {part}</Fragment>
       ))}
     </p>
@@ -202,13 +191,15 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
       </>
     );
   }
-  parts.push(
-    detail.compactions.length === 0 ? (
-      "no compaction"
-    ) : (
-      <b>{pluralWords(detail.compactions.length, "compaction")}</b>
-    )
-  );
+  if (detail.spans_unknown === null) {
+    parts.push(
+      detail.compactions.length === 0 ? (
+        "no compaction"
+      ) : (
+        <b>{pluralWords(detail.compactions.length, "compaction")}</b>
+      )
+    );
+  }
   if (detail.subagents.length > 0) {
     const compactions = detail.subagents.reduce((total, one) => total + one.compactions.length, 0);
     parts.push(
@@ -219,11 +210,11 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
       </>
     );
   }
-  const usd = detail.cost?.usd_recorded ?? 0;
-  if (usd > 0) {
+  const usd = dollarWords(detail.cost?.usd_recorded ?? 0);
+  if (usd !== null) {
     parts.push(
       <>
-        at least <b>{dollarWords(usd)}</b>
+        at least <b>{usd}</b>
       </>
     );
   }
@@ -239,36 +230,56 @@ function countParts(detail: SessionDetail, facts: SessionFacts): ReactNode[] {
 }
 
 function sessionState(facts: SessionFacts, now: number, noStep: string): ChartState {
-  if (facts.open) {
-    if (facts.last === null) return { text: `open · ${noStep}`, tone: "still" };
-    return facts.atWork
-      ? { text: `last step ${agoWords(now - facts.last)} ago`, tone: "work" }
-      : { text: `open · last step ${agoWords(now - facts.last)} ago`, tone: "still" };
+  if (facts.open || facts.unknown) {
+    if (facts.last === null) {
+      return facts.open
+        ? { text: `open · ${noStep}`, tone: "still" }
+        : { text: noStep, tone: "muted" };
+    }
+    if (facts.atWork) return { text: `last step ${agoWords(now - facts.last)} ago`, tone: "work" };
+    return facts.open
+      ? { text: `open · last step ${agoWords(now - facts.last)} ago`, tone: "still" }
+      : {
+          text: `last step ${agoWords(now - facts.last)} ago · no record of its end`,
+          tone: "plain",
+        };
   }
-  const stopped = facts.end ?? facts.last;
   const text = [
-    stopped === null ? "stopped" : `stopped ${agoWords(now - stopped)} ago`,
+    facts.stop === null ? "stopped" : `stopped ${agoWords(now - facts.stop)} ago`,
     facts.last === null ? noStep : `last step ${whenWords(facts.last, now)}`,
   ].join(" · ");
   return facts.failed ? { lead: "failed", text, tone: "bad" } : { text, tone: "plain" };
 }
 
-function eventMark(mark: TimelineMark, text: string): ChartMark {
-  return {
-    at: Date.parse(mark.at),
-    kind: "event",
-    title: `${utcDayClock(mark.at)} ${text.slice(0, 120)}`,
-  };
+function issueEventOf(
+  mark: TimelineMark,
+  byId: ReadonlyMap<number, DispatchEvent>
+): DispatchEvent | undefined {
+  const id = MARK_EVENT.exec(mark.id)?.[1];
+  return id === undefined ? undefined : byId.get(Number(id));
 }
 
-function sessionRows(detail: SessionDetail, facts: SessionFacts): ChartRow[] {
+function markText(
+  mark: TimelineMark,
+  byId: ReadonlyMap<number, DispatchEvent>,
+  issueKey: string
+): LogWords | null {
+  const event = mark.truncated ? issueEventOf(mark, byId) : undefined;
+  if (event !== undefined) {
+    const full = dispatchEventWords(event, issueKey);
+    if (full !== null) return full;
+  }
+  const words = markWords(mark);
+  if (words === null || !mark.truncated) return words;
+  return { ...words, text: `${words.text}…` };
+}
+
+function sessionRows(
+  detail: SessionDetail,
+  facts: SessionFacts,
+  wordsOf: (mark: TimelineMark) => LogWords | null
+): ChartRow[] {
   const now = Date.parse(detail.observed_at);
-  const ended = endedOf(detail);
-  const stages: StageDot[] = facts.results.map((one) => ({
-    at: one.at,
-    passed: one.passed,
-    title: `${one.check} ${one.passed ? "passed" : "failed"} ${utcDayClock(one.at)}`,
-  }));
   const rows: ChartRow[] = [
     {
       compactions: compactionTimes(detail.compactions),
@@ -278,9 +289,9 @@ function sessionRows(detail: SessionDetail, facts: SessionFacts): ChartRow[] {
       label: { compactions: detail.compactions.length, strong: true, text: facts.name },
       open: facts.start === null ? null : { from: facts.start, to: facts.open ? null : facts.end },
       size: "big",
-      stages,
+      stages: resultDots(facts.results),
       state: sessionState(facts, now, noStepWords(detail)),
-      stop: ended === null ? null : { at: Date.parse(ended.at), failed: facts.failed },
+      stop: facts.stop === null ? null : { at: facts.stop, failed: facts.failed },
       work: workBuckets(detail.activity, detail.bucket_ms),
     },
   ];
@@ -302,9 +313,17 @@ function sessionRows(detail: SessionDetail, facts: SessionFacts): ChartRow[] {
     });
   }
   const marks: ChartMark[] = [
-    ...detail.events.flatMap((mark) => {
-      const words = markWords(mark);
-      return words === null ? [] : [eventMark(mark, words.text)];
+    ...detail.events.flatMap((mark): ChartMark[] => {
+      const words = wordsOf(mark);
+      return words === null
+        ? []
+        : [
+            {
+              at: Date.parse(mark.at),
+              kind: "event",
+              title: `${utcDayClock(mark.at)} ${words.text.slice(0, 120)}`,
+            },
+          ];
     }),
     ...facts.results
       .filter((one) => !one.passed)
@@ -385,7 +404,7 @@ function SessionTime({
   );
 }
 
-function resultEntries(found: readonly Result[], name: string): LogEntry[] {
+function resultEntries(found: readonly CheckResult[], name: string): LogEntry[] {
   return found.map((one) => ({
     at: new Date(one.at).toISOString(),
     author: name,
@@ -400,10 +419,15 @@ function resultEntries(found: readonly Result[], name: string): LogEntry[] {
   }));
 }
 
-function sessionEntries(detail: SessionDetail, name: string, found: readonly Result[]): LogEntry[] {
+function sessionEntries(
+  detail: SessionDetail,
+  name: string,
+  found: readonly CheckResult[],
+  wordsOf: (mark: TimelineMark) => LogWords | null
+): LogEntry[] {
   const from = Date.parse(detail.window.from);
   const marks = detail.events.flatMap((mark): LogEntry[] => {
-    const words = markWords(mark);
+    const words = wordsOf(mark);
     return words === null
       ? []
       : [
@@ -441,11 +465,25 @@ function SessionBody({
     ...issueEventsQuery(resultKey),
     enabled: resultKey !== "",
   });
-  const events = useMemo(() => issueEvents.data?.pages.flat() ?? [], [issueEvents.data]);
-  const facts = useMemo(() => sessionFacts(detail, events), [detail, events]);
+  const issueAgents = useQuery({
+    ...issueSessionsQuery(resultKey, scope),
+    enabled: resultKey !== "" && scope.project !== "",
+  });
   const now = Date.parse(detail.observed_at);
+  const events = useMemo(
+    () => eventsUntil(issueEvents.data?.pages.flat() ?? [], now),
+    [issueEvents.data, now]
+  );
+  const byId = useMemo(() => new Map(events.map((event) => [event.id, event])), [events]);
+  const name =
+    agentNames(issueAgents.data?.items ?? []).get(detail.session_id) ?? sessionName(detail);
+  const facts = useMemo(() => sessionFacts(detail, events, name), [detail, events, name]);
+  const wordsOf = useMemo(
+    () => (mark: TimelineMark) => markText(mark, byId, resultKey),
+    [byId, resultKey]
+  );
   const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
-  const rows = useMemo(() => sessionRows(detail, facts), [detail, facts]);
+  const rows = useMemo(() => sessionRows(detail, facts, wordsOf), [detail, facts, wordsOf]);
   const windowStart = Date.parse(detail.window.from);
   const counts = countParts(detail, facts);
   return (
@@ -481,9 +519,9 @@ function SessionBody({
         label="This session over time, now on the left"
         rows={rows}
         window={{
-          amber: facts.open,
+          amber: facts.open && !facts.atWork,
           first: Math.max(windowStart, facts.start ?? windowStart),
-          last: facts.end ?? now,
+          last: facts.end ?? facts.last ?? now,
           now,
         }}
       >
@@ -496,7 +534,7 @@ function SessionBody({
       <DetailCard sub="its events, newest first" title="What it did">
         <EventLog
           empty="No events in these days."
-          entries={sessionEntries(detail, facts.name, facts.results)}
+          entries={sessionEntries(detail, facts.name, facts.results, wordsOf)}
         />
       </DetailCard>
     </>

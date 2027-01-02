@@ -133,12 +133,51 @@ test("a run of one kind by one author on one day is one row, and comments never 
     ["p3", "approved 3 documents"],
     ["q1", "approved a document: q1.md"],
     ["k2", "claimed the issue ×2"],
-    ["r2", "result: tester successor fail"],
+    ["r2", "result: tester successor fail ×2"],
     ["c3", "Still working on it"],
     ["c2", "Still working on it"],
     ["c1", "Still working on it"],
     ["p0", "approved a document: p0.md"],
   ]);
+});
+
+test("an open group shows each folded event with its time, and role changes of one minute keep their words", async () => {
+  const user = userEvent.setup();
+  const approval = (id: string, at: string) =>
+    entry(id, at, {
+      author: "sami",
+      kind: "artifact.approved",
+      person: true,
+      who: { label: "sami" },
+      words: { text: `approved a document: ${id}.md`, tone: "done" },
+    });
+  const holders = (id: string, at: string, roles: string) =>
+    entry(id, at, {
+      author: "Legion",
+      kind: "issue.role_holders_changed",
+      who: { label: "Legion" },
+      words: { text: `now held by ${roles}`, tone: "plain" },
+    });
+  const { container } = render(
+    <EventLog
+      empty={EMPTY}
+      entries={[
+        approval("spec", "2026-12-30T05:30:00Z"),
+        approval("plan", "2026-12-30T05:20:00Z"),
+        holders("h2", "2026-12-30T04:00:40Z", "reviewer"),
+        holders("h1", "2026-12-30T04:00:10Z", "tester"),
+      ]}
+    />
+  );
+  const rows = shownRows(container);
+  expect(rows.map((row) => row.getAttribute("data-event-id"))).toEqual(["spec", "h2"]);
+  expect(within(rows[1] as HTMLElement).getByRole("button").textContent).toBe(
+    "now held by reviewer; now held by tester"
+  );
+  await user.click(within(rows[0] as HTMLElement).getByRole("button"));
+  expect(within(rows[0] as HTMLElement).getByRole("button").textContent).toBe(
+    "05:30 approved a document: spec.md05:20 approved a document: plan.md"
+  );
 });
 
 test("31 rows show the newest 30 and fold the oldest into one line with its time", () => {

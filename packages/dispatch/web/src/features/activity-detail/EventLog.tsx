@@ -1,8 +1,10 @@
 import { Button, TextButton } from "@legion/design/ui";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, type RefCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { focusableIn } from "../../components/focus-place";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { TONE_TEXT, WORK_LINK } from "../activity-strip/design-tone";
 import {
@@ -27,52 +29,69 @@ const WORDS_TONE: Readonly<Record<LogTone, string>> = {
 };
 
 interface LogRow {
-  readonly count: number;
   readonly entry: LogEntry;
-  readonly oldest: string;
+  readonly members: readonly LogEntry[];
 }
 
 function dayOf(at: string): string {
   return new Date(Date.parse(at)).toISOString().slice(0, 10);
 }
 
+function sameMinute(a: string, b: string): boolean {
+  return Math.floor(Date.parse(a) / MINUTE) === Math.floor(Date.parse(b) / MINUTE);
+}
+
 function foldsInto(row: LogRow, entry: LogEntry): boolean {
   const newest = row.entry;
-  return (
-    entry.kind !== "comment.created" &&
-    entry.kind === newest.kind &&
-    entry.author === newest.author &&
-    dayOf(entry.at) === dayOf(newest.at) &&
-    (entry.kind === "artifact.approved" || entry.words.text === newest.words.text)
-  );
+  if (entry.kind === "comment.created" || entry.kind !== newest.kind) return false;
+  if (entry.author !== newest.author || dayOf(entry.at) !== dayOf(newest.at)) return false;
+  if (entry.kind === "artifact.approved") return true;
+  if (entry.kind === "issue.role_holders_changed") return sameMinute(entry.at, newest.at);
+  return entry.words.text === newest.words.text;
 }
 
 function logRows(entries: readonly LogEntry[]): LogRow[] {
   const rows: LogRow[] = [];
   for (const entry of entries) {
     const last = rows.at(-1);
-    const sameHolders =
-      last !== undefined &&
-      entry.kind === "issue.role_holders_changed" &&
-      last.entry.kind === entry.kind &&
-      Math.floor(Date.parse(last.entry.at) / MINUTE) === Math.floor(Date.parse(entry.at) / MINUTE);
-    if (last !== undefined && (sameHolders || foldsInto(last, entry))) {
-      rows[rows.length - 1] = {
-        count: last.count + (sameHolders ? 0 : 1),
-        entry: last.entry,
-        oldest: entry.at,
-      };
+    if (last !== undefined && foldsInto(last, entry)) {
+      rows[rows.length - 1] = { entry: last.entry, members: [...last.members, entry] };
     } else {
-      rows.push({ count: 1, entry, oldest: entry.at });
+      rows.push({ entry, members: [entry] });
     }
   }
   return rows;
 }
 
-function rowText({ count, entry }: LogRow): string {
-  if (count === 1 || entry.kind === "result.recorded") return entry.words.text;
+function oldestOf(row: LogRow): string {
+  return (row.members.at(-1) ?? row.entry).at;
+}
+
+function rowText({ entry, members }: LogRow): string {
+  const count = members.length;
+  if (count === 1) return entry.words.text;
   if (entry.kind === "artifact.approved") return `approved ${figureWords(count)} documents`;
-  return `${entry.words.text} ×${figureWords(count)}`;
+  const texts = [...new Set(members.map((member) => member.words.text))];
+  return texts.length === 1 ? `${entry.words.text} ×${figureWords(count)}` : texts.join("; ");
+}
+
+function OpenText({ row }: { readonly row: LogRow }): ReactNode {
+  if (row.members.length === 1) {
+    return (
+      <span className={`block whitespace-normal ${WORDS_TONE[row.entry.words.tone]}`}>
+        {row.entry.words.text}
+      </span>
+    );
+  }
+  return (
+    <span className="block whitespace-normal">
+      {row.members.map((member) => (
+        <span className={`block ${WORDS_TONE[member.words.tone]}`} key={member.id}>
+          {utcClock(member.at)} {member.words.text}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 function LogLine({
@@ -110,9 +129,7 @@ function LogLine({
       <span className="min-w-0 max-[719px]:col-span-2">
         <TextButton aria-expanded={open} onClick={() => toggle(entry.id)} tone="inherit" wrap>
           {open ? (
-            <span className={`block whitespace-normal ${WORDS_TONE[entry.words.tone]}`}>
-              {text}
-            </span>
+            <OpenText row={row} />
           ) : (
             <TruncatedText
               className={`block max-[719px]:line-clamp-2 max-[719px]:whitespace-normal ${WORDS_TONE[entry.words.tone]}`}
@@ -157,13 +174,29 @@ function LogDays({
   ));
 }
 
-function LoadOlder({ more }: { readonly more: LogMore }): ReactNode {
+function LoadOlder({
+  controlRef,
+  more,
+  onPress,
+}: {
+  readonly controlRef: RefCallback<HTMLElement>;
+  readonly more: LogMore;
+  readonly onPress: (control: HTMLButtonElement) => void;
+}): ReactNode {
   return (
     <p className="m-0 px-3 py-2 text-sm">
       {more.failed && !more.busy ? (
         <span className={TONE_TEXT.bad}>Could not load them. </span>
       ) : null}
-      <Button onClick={more.onMore} pending={more.busy} variant="link">
+      <Button
+        onClick={(event) => {
+          onPress(event.currentTarget);
+          more.onMore();
+        }}
+        pending={more.busy}
+        ref={controlRef}
+        variant="link"
+      >
         {more.busy ? "Loading…" : more.failed ? "Try again" : "Show older events"}
       </Button>
     </p>
@@ -188,10 +221,22 @@ export function EventLog({
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  const load = more === undefined ? null : <LoadOlder more={more} />;
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: more !== undefined,
+    last: rows.at(-1)?.entry.id,
+    rowAttribute: "data-event-id",
+    stopIn: (row) => focusableIn(row).at(-1),
+  });
+  const holder = (node: HTMLDivElement | null) => {
+    section.current = node;
+  };
+  const load =
+    more === undefined ? null : (
+      <LoadOlder controlRef={pageControlRef} more={more} onPress={onPagePress} />
+    );
   if (rows.length === 0) {
     return (
-      <div className="min-w-0">
+      <div className="min-w-0" ref={holder}>
         <p className={`m-0 px-3 pb-3 text-sm ${textMutedOnCanvas}`}>{empty}</p>
         {load}
       </div>
@@ -199,10 +244,11 @@ export function EventLog({
   }
   const limit = phone ? SHOWN_ROWS_ON_PHONE : SHOWN_ROWS;
   const older = rows.slice(limit);
-  const oldest = older.at(-1)?.oldest;
+  const last = older.at(-1);
+  const oldest = last === undefined ? undefined : oldestOf(last);
   const count = pluralWords(older.length, "older event");
   return (
-    <div className="min-w-0 pb-2">
+    <div className="min-w-0 pb-2" ref={holder}>
       <LogDays open={open} rows={rows.slice(0, limit)} toggle={toggle} />
       {oldest === undefined ? (
         load

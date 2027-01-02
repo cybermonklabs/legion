@@ -68,7 +68,7 @@ type LegendKind =
 
 const LEGEND: readonly (readonly [LegendKind, string])[] = [
   ["work", "at work, taller = more of the hour"],
-  ["count", "subagents, taller = more at once"],
+  ["count", "subagents, taller = more at work"],
   ["wait", "waiting"],
   ["open", "open, not working"],
   ["comp", "compaction"],

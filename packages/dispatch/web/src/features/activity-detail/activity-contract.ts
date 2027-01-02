@@ -50,17 +50,17 @@ export interface SpanTime {
   readonly span_ms: number;
   readonly tool_ms: number;
   readonly waiting_ms: number;
+  readonly work_ms: number;
 }
 
 export interface SpanBucket {
   readonly at: string;
   readonly bucket: number;
   readonly compactions: number;
-  readonly model_calls: number;
   readonly model_ms: number;
   readonly tool_ms: number;
-  readonly tool_starts: number;
   readonly waiting_ms: number;
+  readonly work_ms: number;
 }
 
 export interface SessionCompaction {
@@ -118,7 +118,7 @@ export interface SessionSubagent {
 }
 
 export interface SessionDetail extends SessionFigures {
-  readonly agent_name: string;
+  readonly agent_name: string | null;
   readonly bucket_ms: number;
   readonly buckets: number;
   readonly events: readonly TimelineMark[];
@@ -148,7 +148,7 @@ export interface SubagentSum {
 
 export interface IssueAgent extends SessionFigures {
   readonly longest_tool_calls: readonly SessionToolCall[];
-  readonly subagents: SubagentSum;
+  readonly subagents: SubagentSum | null;
 }
 
 export interface IssueSessions {

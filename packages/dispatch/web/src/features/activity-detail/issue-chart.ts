@@ -67,8 +67,8 @@ function workHours(time: AgentFacts["agent"]["time_by_part"]): string | null {
   return split.work > 0 ? hoursFigure(split.work) : null;
 }
 
-function sumCounts(sums: readonly SubagentSum[], bucketMs: number): CountBucket[][] {
-  return sums.map((sum) => countBuckets(sum.activity, bucketMs));
+function sumCounts(sums: readonly (SubagentSum | null)[], bucketMs: number): CountBucket[][] {
+  return sums.map((sum) => (sum === null ? [] : countBuckets(sum.activity, bucketMs)));
 }
 
 function subagentRow(
@@ -204,7 +204,7 @@ export function issueChartRows(input: IssueChartInput): ChartRow[] {
       work: workBuckets(agent.activity, sessions.bucket_ms),
     });
     const sum = agent.subagents;
-    if (sum.count > 0) {
+    if (sum !== null && sum.count > 0) {
       rows.push(
         subagentRow(`${agent.session_id}-subagents`, sum, counts[index] ?? [], cap, now, false)
       );

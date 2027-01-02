@@ -72,7 +72,7 @@ function subagents(id: string, count: number, size: SubagentRow["size"]): Subage
     kind: "subagents",
     label: { compactions: 891, text: `${count} subagents` },
     size,
-    state: { text: `peak ${count} at once · last 02:00`, tone: "muted" },
+    state: { text: `peak ${count} per hour · last 02:00`, tone: "muted" },
   };
 }
 
@@ -227,7 +227,7 @@ test("a mark row draws a tick per mark inside the window, merges tall, and the l
   );
   expect(legendWords()).toEqual([
     "at work, taller = more of the hour",
-    "subagents, taller = more at once",
+    "subagents, taller = more at work",
     "waiting",
     "open, not working",
     "▼ compaction",

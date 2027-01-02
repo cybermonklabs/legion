@@ -25,6 +25,10 @@ const HOUR = 60 * MINUTE;
 
 export const AT_WORK_MS = 30 * MINUTE;
 
+export const SUBAGENTS_AT_WORK_MS = 90 * MINUTE;
+
+const RESULT_ROUND_MS = 15 * MINUTE;
+
 export function endedOf(figures: {
   readonly alive: boolean | null;
   readonly ended: SessionEnd | null;
@@ -32,14 +36,75 @@ export function endedOf(figures: {
   return figures.alive === false ? figures.ended : null;
 }
 
-const SUBAGENTS_AT_WORK_MS = 90 * MINUTE;
-
-const RESULT_ROUND_MS = 15 * MINUTE;
-
-function timeOf(at: string | null | undefined): number | null {
+export function timeOf(at: string | null | undefined): number | null {
   if (at === null || at === undefined) return null;
   const parsed = Date.parse(at);
   return Number.isNaN(parsed) ? null : parsed;
+}
+
+export function eventsUntil(events: readonly DispatchEvent[], until: number): DispatchEvent[] {
+  return events.filter((event) => Date.parse(event.created_at) <= until);
+}
+
+export interface CheckResult {
+  readonly at: number;
+  readonly check: string;
+  readonly passed: boolean;
+}
+
+export interface CheckResults {
+  readonly failed: readonly string[];
+  readonly results: readonly CheckResult[];
+}
+
+function checkLabel(blockId: string): string {
+  return blockId.replace(/^b-/, "") || "check";
+}
+
+export function checkResults(
+  events: readonly DispatchEvent[],
+  session: string,
+  until: number
+): CheckResults {
+  const retracted = new Set<string>();
+  for (const event of events) {
+    if (event.type === "result.retracted" && Date.parse(event.created_at) <= until) {
+      retracted.add(event.payload.result_id);
+    }
+  }
+  const found: (CheckResult & { readonly key: string })[] = [];
+  for (const event of events) {
+    if (event.type !== "result.recorded") continue;
+    if (event.actor.kind !== "session" || event.actor.id !== session) continue;
+    const { check_block_id, check_issue, result_id, verdict } = event.payload;
+    const at = Date.parse(event.created_at);
+    if (verdict === undefined || at > until || retracted.has(result_id)) continue;
+    found.push({
+      at,
+      check: checkLabel(check_block_id),
+      key: `${check_issue}/${check_block_id}`,
+      passed: verdict === "pass",
+    });
+  }
+  found.sort((a, b) => b.at - a.at);
+  const newest = found[0];
+  const seen = new Set<string>();
+  const failed: string[] = [];
+  for (const one of found) {
+    if (newest === undefined || newest.at - one.at >= RESULT_ROUND_MS) break;
+    if (seen.has(one.key)) continue;
+    seen.add(one.key);
+    if (!one.passed && !failed.includes(one.check)) failed.push(one.check);
+  }
+  return { failed, results: found.map(({ at, check, passed }) => ({ at, check, passed })) };
+}
+
+export function resultDots(results: readonly CheckResult[]): StageDot[] {
+  return results.map((one) => ({
+    at: one.at,
+    passed: one.passed,
+    title: `${one.check} ${one.passed ? "passed" : "failed"} ${utcDayClock(one.at)}`,
+  }));
 }
 
 export interface AgentFacts {
@@ -51,6 +116,7 @@ export interface AgentFacts {
   readonly results: readonly StageDot[];
   readonly start: number | null;
   readonly stop: number | null;
+  readonly unknown: boolean;
 }
 
 interface Named {
@@ -82,58 +148,41 @@ export function agentNames(agents: readonly Named[]): ReadonlyMap<string, string
   return names;
 }
 
-function resultDots(events: readonly DispatchEvent[], session: string): StageDot[] {
-  const dots: StageDot[] = [];
-  for (const event of events) {
-    if (event.type !== "result.recorded") continue;
-    if (event.actor.kind !== "session" || event.actor.id !== session) continue;
-    const verdict = event.payload.verdict;
-    if (verdict === undefined) continue;
-    const at = Date.parse(event.created_at);
-    dots.push({
-      at,
-      passed: verdict === "pass",
-      title: `${event.payload.role ?? "result"} ${verdict === "pass" ? "passed" : "failed"} ${utcDayClock(at)}`,
-    });
-  }
-  return dots.sort((a, b) => b.at - a.at);
-}
-
-function newestRoundFailed(dots: readonly StageDot[]): boolean {
-  const newest = dots[0];
-  if (newest === undefined) return false;
-  return dots.some((dot) => newest.at - dot.at < RESULT_ROUND_MS && !dot.passed);
+function running(facts: AgentFacts): boolean {
+  return facts.open || facts.unknown;
 }
 
 export function agentFacts(
   agents: readonly IssueAgent[],
-  events: readonly DispatchEvent[]
+  events: readonly DispatchEvent[],
+  until: number
 ): AgentFacts[] {
   const names = agentNames(agents);
   return agents
     .map((agent): AgentFacts => {
       const ended = endedOf(agent);
-      const results = resultDots(events, agent.session_id);
+      const checks = checkResults(events, agent.session_id, until);
       return {
         agent,
-        failed: newestRoundFailed(results),
+        failed: checks.failed.length > 0,
         last: timeOf(agent.last_step?.at),
         name: names.get(agent.session_id) ?? roleName(agent.role),
-        open: ended === null && agent.alive !== false,
-        results,
+        open: agent.alive === true,
+        results: resultDots(checks.results),
         start: timeOf(agent.started_at) ?? timeOf(agent.claimed_at),
         stop: ended === null ? null : timeOf(ended.at),
+        unknown: agent.alive === null,
       };
     })
     .sort(
       (a, b) =>
-        Number(b.open) - Number(a.open) ||
+        Number(running(b)) - Number(running(a)) ||
         (b.last ?? Number.NEGATIVE_INFINITY) - (a.last ?? Number.NEGATIVE_INFINITY)
     );
 }
 
 export function atWork(facts: AgentFacts, now: number): boolean {
-  return facts.open && facts.last !== null && now - facts.last < AT_WORK_MS;
+  return running(facts) && facts.last !== null && now - facts.last < AT_WORK_MS;
 }
 
 export function noStepWords(figures: { readonly time_by_part: SpanTime | null }): string {
@@ -142,32 +191,38 @@ export function noStepWords(figures: { readonly time_by_part: SpanTime | null })
 
 export function agentState(facts: AgentFacts, now: number): ChartState {
   const title = facts.last === null ? undefined : `last step ${utcDayClock(facts.last)}`;
-  if (facts.open) {
+  if (running(facts)) {
     if (facts.last === null) {
-      return { text: `open · ${noStepWords(facts.agent)}`, tone: "still" };
+      return facts.open
+        ? { text: `open · ${noStepWords(facts.agent)}`, tone: "still" }
+        : { text: noStepWords(facts.agent), tone: "muted" };
     }
     const quiet = now - facts.last;
-    return quiet < AT_WORK_MS
-      ? { text: `last step ${agoWords(quiet)} ago`, title, tone: "work" }
-      : { text: `open · last step ${agoWords(quiet)} ago`, title, tone: "still" };
+    if (quiet < AT_WORK_MS)
+      return { text: `last step ${agoWords(quiet)} ago`, title, tone: "work" };
+    return facts.open
+      ? { text: `open · last step ${agoWords(quiet)} ago`, title, tone: "still" }
+      : { text: `last step ${agoWords(quiet)} ago · no record of its end`, title, tone: "plain" };
   }
-  const stopped = facts.stop ?? facts.last;
   const words = [
-    stopped === null ? "stopped" : `stopped ${agoWords(now - stopped)} ago`,
+    facts.stop === null ? "stopped" : `stopped ${agoWords(now - facts.stop)} ago`,
     facts.last === null ? noStepWords(facts.agent) : `last step ${whenWords(facts.last, now)}`,
-  ].filter((part): part is string => part !== null);
+  ];
   return facts.failed
     ? { lead: "failed", text: words.join(" · "), title, tone: "bad" }
     : { text: words.join(" · "), title, tone: "plain" };
 }
 
 export function workBuckets(activity: readonly SpanBucket[], bucketMs: number): WorkBucket[] {
-  return activity.map((bucket) => ({
-    ms: bucketMs,
-    start: Date.parse(bucket.at),
-    waitMs: Math.min(bucketMs, bucket.waiting_ms),
-    workMs: Math.min(bucketMs, Math.max(0, bucket.model_ms + bucket.tool_ms - bucket.waiting_ms)),
-  }));
+  return activity.map((bucket) => {
+    const workMs = Math.max(0, Math.min(bucketMs, bucket.work_ms));
+    return {
+      ms: bucketMs,
+      start: Date.parse(bucket.at),
+      waitMs: Math.max(0, Math.min(bucket.waiting_ms, bucketMs - workMs)),
+      workMs,
+    };
+  });
 }
 
 export function countBuckets(activity: readonly SubagentBucket[], bucketMs: number): CountBucket[] {
@@ -183,8 +238,7 @@ export function subagentCounts(
   const counts = new Map<string, number>();
   for (const subagent of subagents) {
     for (const bucket of subagent.activity) {
-      if (bucket.model_ms + bucket.tool_ms + bucket.model_calls + bucket.tool_starts === 0)
-        continue;
+      if (bucket.work_ms + bucket.waiting_ms <= 0) continue;
       counts.set(bucket.at, (counts.get(bucket.at) ?? 0) + 1);
     }
   }
@@ -193,20 +247,32 @@ export function subagentCounts(
     .sort((a, b) => a.start - b.start);
 }
 
+function bucketWords(ms: number): string {
+  return ms >= HOUR ? "hour" : `${Math.round(ms / MINUTE)} min`;
+}
+
 export function subagentState(counts: readonly CountBucket[], now: number): ChartState {
-  const peak = Math.max(0, ...counts.map((bucket) => bucket.count));
   const newest = counts.at(-1);
   if (newest === undefined) return { text: "no agent data", tone: "muted" };
+  const peak = Math.max(0, ...counts.map((bucket) => bucket.count));
+  const unit = bucketWords(newest.ms);
   const end = Math.min(now, newest.start + newest.ms);
-  if (now - end < SUBAGENTS_AT_WORK_MS && newest.start + newest.ms >= now - HOUR) {
-    return { text: `${newest.count} at work this hour · peak ${peak}`, tone: "muted" };
+  if (newest.start <= now && now < newest.start + newest.ms) {
+    return {
+      text: `${newest.count} at work this ${unit} · peak ${peak} per ${unit}`,
+      tone: "muted",
+    };
   }
-  return { text: `peak ${peak} at once · last ${whenWords(end, now)}`, tone: "muted" };
+  return { text: `peak ${peak} per ${unit} · last ${whenWords(end, now)}`, tone: "muted" };
 }
 
 export function subagentsLastAt(counts: readonly CountBucket[], now: number): number | null {
   const newest = counts.at(-1);
   return newest === undefined ? null : Math.min(now, newest.start + newest.ms);
+}
+
+export function subagentsSeenAt(counts: readonly CountBucket[]): number | null {
+  return counts.at(-1)?.start ?? null;
 }
 
 export interface WorkSplit {
@@ -218,14 +284,14 @@ export interface WorkSplit {
 }
 
 export function workSplit(time: SpanTime): WorkSplit {
-  const model = Math.max(0, time.active_ms - time.tool_ms);
-  const tools = Math.max(0, time.tool_ms - time.waiting_ms);
+  const work = Math.max(0, time.work_ms);
+  const model = Math.min(Math.max(0, time.model_ms), work);
   return {
     idle: Math.max(0, time.span_ms - time.active_ms),
     model,
-    tools,
-    waiting: time.waiting_ms,
-    work: model + tools,
+    tools: work - model,
+    waiting: Math.max(0, time.active_ms - work),
+    work,
   };
 }
 
@@ -248,17 +314,29 @@ export function sumTimes(times: readonly (SpanTime | null)[]): SpanTime | null {
     span_ms: add((time) => time.span_ms),
     tool_ms: add((time) => time.tool_ms),
     waiting_ms: add((time) => time.waiting_ms),
+    work_ms: add((time) => time.work_ms),
   };
+}
+
+export function shownMs(time: SpanTime | null): number {
+  if (time === null) return 0;
+  const split = workSplit(time);
+  return split.work + split.waiting;
 }
 
 export function compactionTimes(compactions: readonly SessionCompaction[]): number[] {
   return compactions.map((compaction) => Date.parse(compaction.at));
 }
 
+export function knownSums(sums: readonly (SubagentSum | null)[]): SubagentSum[] {
+  return sums.filter((sum): sum is SubagentSum => sum !== null);
+}
+
 export function subagentSums(sessions: IssueSessions): readonly SubagentSum[] {
-  const sums = sessions.items.map((agent) => agent.subagents);
-  const other = sessions.subagents_parent_unknown;
-  return other === null ? sums : [...sums, other];
+  return knownSums([
+    ...sessions.items.map((agent) => agent.subagents),
+    sessions.subagents_parent_unknown,
+  ]);
 }
 
 export function chartSpan(
@@ -272,7 +350,7 @@ export function chartSpan(
   const ends: number[] = [];
   for (const one of facts) {
     if (one.start !== null) starts.push(one.start);
-    const end = one.open ? now : (one.stop ?? one.last);
+    const end = running(one) ? (one.last ?? one.start) : (one.stop ?? one.last);
     if (end !== null) ends.push(end);
   }
   for (const sum of sums) {
