@@ -9,7 +9,7 @@ feat(dispatch): one address lists the events of the log, of an issue and of a do
 - The address is one operation in the new form (`dispatchops/events`), with every filter as an optional field. Its handler is `api/usecases/events.go`. The old entry of the address goes.
 - `issue` and `artifact` each choose one list. Without them the answer is the whole log, as before. `artifact` also takes the first 8 or more characters of the id, as the old address does.
 - Each page names the page that follows in `next`: an address to send as it stands, and `null` on the last page. It goes on by `after`, `before` or `after_seq`, whichever the request reads by. So a reader that waits for later events keeps its own position, and there is no `page_token`.
-- `as_of` answers each list as it was at a past time, and `next` keeps that time. A read-only token that is bound to a past time now gets `200` here, with the list as of that time. Before, this address refused such a token with `403 AS_OF_TOKEN_NOT_SERVED`, and the key `as_of` with `400 QUERY_KEY_UNKNOWN`.
+- `as_of` answers the list of an issue or a document here as it was at a past time, as the whole log and the two old lists already do. `next` keeps that time.
 - `ids=<id>,<id>` keeps up to 50 named events, in each list. The whole log stops before an event whose write is still open, so that no reader misses it. A request with `ids` does not stop there: it gives each named event whose own write has ended.
 - With `issue` or `artifact` alone: `after_seq` reads by the event's number in its issue or document, and `types` and `exclude_types` choose by type.
 - `limit` is 1 to 1000 for the whole log, as before, and 1 to 200 for an issue or a document.
@@ -31,7 +31,7 @@ feat(dispatch): one address lists the events of the log, of an issue and of a do
 |An unknown type|`400 INVALID_INPUT`|
 |More than 50 items in `ids`, `types` or `exclude_types`|`400 CAP_EXCEEDED`|
 |A position that is no whole number of 0 or more, one above 9223372036854775807, or an `after` above the newest event of the whole log|`400 POSITION_INVALID`, as before|
-|With `as_of`, an `after` above the newest event of that time|No refusal: an empty page. A refusal would say how far the log reaches now|
+|With `as_of`, an `after` above the newest event of that time|No refusal: an empty page, as before|
 |An `after_seq` above 2147483647, the largest that the store holds|`400 POSITION_INVALID`, with that range in words. A script that sends an event's `id` there sees an error once the ids are past it|
 |The whole log, asked for by a limited member|`403 RESTRICTED_MEMBER`, as before|
 |An issue or a document that is not there, or that the caller may not see|`404`, the same for both|
@@ -93,9 +93,7 @@ The readers of the two old lists keep their addresses and their answers: the pag
 |A program that follows the log all day|It asks for `sort=-id&limit=1`, and then for `after=<its last id>&limit=1000`|None|
 |The expert-path report (`packages/dispatch/scripts/expert-path`)|It reads down with `before`, and stops at a page shorter than its limit|None|
 
-- A read-only token that is bound to a past time got `403 AS_OF_TOKEN_NOT_SERVED` from `GET /api/v2/events?after=0`. It now gets `200`, with `Dispatch-As-Of` and the events of that time.
-- `?as_of=yesterday` got `400 QUERY_KEY_UNKNOWN`. It now gets `400 INVALID_AS_OF`.
-- The refusal of an unknown key (`?zz=1`, `400 QUERY_KEY_UNKNOWN`) lists the keys that the address takes in `declared`. The list now also holds `after_seq`, `artifact`, `as_of`, `exclude_types`, `ids`, `issue` and `types`.
+- The refusal of an unknown key (`?zz=1`, `400 QUERY_KEY_UNKNOWN`) lists the keys that the address takes in `declared`. The list now also holds `after_seq`, `artifact`, `exclude_types`, `ids`, `issue` and `types`.
 - Of two faults, another one may be named: a limited member who sends a faulty query for the whole log (`?limit=0`) now gets the `400` of that fault. Before, they got the `403` first. A query without a fault gets the `403`.
 - The one caller that moves is the staging check. It acts on status 200 alone, and on no code.
 - `getIssueEvents` of the `dispatch` command and of the page still reads the old address of an issue. No command of `dispatch` is bound to this address yet.

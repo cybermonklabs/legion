@@ -2,7 +2,7 @@
 # stand.sh <clean head> <its base>: a stand-in of the group's tree (or of the ref in ON, such as main) with #23250 (its join on a group, or the ref in ASOF), and the conflicted tree of the clean head on it.
 # Writes STAND (a commit) and JOINED (a commit whose files hold the conflict marks), and conflicts.stand.
 cd /legion/scratch/tmp/i10462/clone1; O=../f/events; U=https://github.com/cybermonklabs/legion
-git fetch -q --no-tags $U ${ASOF:-INFRA-10462/scratch-asof-on-group}:refs/scratch/pr23250 ${ON:-refs/train/check/g0102-5b}:refs/scratch/main || exit 1
+git fetch -q --no-tags $U +${ASOF:-INFRA-10462/scratch-asof-on-group}:refs/scratch/pr23250 +${ON:-refs/train/check/g0102-5b}:refs/scratch/main || { echo "the fetch failed"; exit 1; }
 c() { git -c user.name=x -c user.email=x@x commit-tree "$@"; }
 S=$(git rev-parse refs/scratch/main)
 for p in pr23250; do

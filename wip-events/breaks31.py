@@ -31,5 +31,8 @@ def passes_for_whole(): edit(H,'	if sent.begun {\n		panic(http.ErrAbortHandler)\
 def line_says_nothing(): edit(H,'!sent.begun || !accesslog.NoteCutBody(w.(http.ResponseWriter))','!sent.begun || false && !accesslog.NoteCutBody(w.(http.ResponseWriter))')
 def in_place(): edit(R,'		member = statedInPlace(member, field.Type)\n','')
 def seq_range(): edit(U,'position.field == core.SeqPosition.Field {','position.field == "" {')
-sets={'h':[seq_range],'a':[next_down,pairs,empties,owner_limit,prefix,refusal,kept],'b':[above,ids_horizon,hidden,cap,unknown],'c':[tag,seen,sorted_seq],'g':[ids_cut],'d':[whole_first,in_place],'e':[passes_for_whole],'f':[line_says_nothing]}
+def past_snapshot(): edit(U,'asof.InSnapshot(ctx, s.Deps.Store.Pool, func(tx pgx.Tx) error {','s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {')
+def past_above(): edit(U,'	if !past && !ofOwner && query.After != nil {','	if !ofOwner && query.After != nil {')
+def past_fill(): edit(U,'page, last, err = s.EventPageIn(ctx, tx, rows, query.Limit)','page, last, err = s.EventPageOf(ctx, rows, query.Limit)',2)
+sets={'i':[past_snapshot],'j':[past_above],'k':[past_fill],'h':[seq_range],'a':[next_down,pairs,empties,owner_limit,prefix,refusal,kept],'b':[above,ids_horizon,hidden,cap,unknown],'c':[tag,seen,sorted_seq],'g':[ids_cut],'d':[whole_first,in_place],'e':[passes_for_whole],'f':[line_says_nothing]}
 for f in sets[which]: f(); print('broke',f.__name__)
