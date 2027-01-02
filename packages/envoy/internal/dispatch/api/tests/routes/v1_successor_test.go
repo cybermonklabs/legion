@@ -13,10 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func unfilledLinkOf(route string) string {
@@ -73,6 +75,23 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	}
 	if got := v2.Header().Values("Deprecation"); len(got) != 0 {
 		t.Errorf("GET /api/v2/issues/%s has Deprecation %q, want none", key, got)
+	}
+}
+
+// TestEachV1RouteNamesAServedSuccessor holds each route that the Link of an /api/v1 answer can name to
+// the routes that a deployment of this build serves.
+func TestEachV1RouteNamesAServedSuccessor(t *testing.T) {
+	t.Parallel()
+	mounted, served := api.ComposedRoutesForTest(composed(t, apptest.WithoutTestHooks()), nil), map[string]bool{}
+	for _, route := range mounted {
+		served[route.Method+" "+route.Pattern] = true
+	}
+	for _, route := range mounted {
+		for _, pattern := range []string{route.Successor.Pattern, route.Successor.None, route.Successor.Threads} {
+			if name := route.Successor.Method + " /api/v2" + pattern; pattern != "" && !served[name] {
+				t.Errorf("the Successor of %s %s is %s, which this build does not serve: name the route that took its place", route.Method, route.Pattern, name)
+			}
+		}
 	}
 }
 
