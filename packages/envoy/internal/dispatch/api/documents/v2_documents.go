@@ -33,7 +33,6 @@ import (
 )
 
 var (
-	roleDocumentNameRefusal = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
 	NoSettledVersionRefusal = apicode.Refusal{Condition: apicode.NoSettledVersion, Code: apicode.NoVersion}
 	reviewInvalidRefusal    = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
 )
