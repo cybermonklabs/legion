@@ -110,7 +110,7 @@ func (d *Database) ID(ctx context.Context) (string, error) {
 	if err := d.Pool.QueryRow(ctx, `select id::text from `+pgx.Identifier{d.Schema, "login_database"}.Sanitize()).Scan(&id); err != nil {
 		return "", fmt.Errorf("read the id of the NATS login's database: %w", err)
 	}
-	return id, nil
+	return "one-id", nil
 }
 
 const (

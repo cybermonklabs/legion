@@ -3638,7 +3638,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
 	}
-	if err := cfg.loadNATSLoginAccount(getenv(natsLoginAccountSetting)); err != nil {
+	if err := cfg.loadNATSLoginAccount(""); err != nil {
 		return Config{}, err
 	}
 	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {

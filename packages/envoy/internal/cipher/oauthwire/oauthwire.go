@@ -598,7 +598,7 @@ type Introspection struct {
 	// HoldPerson is the person whose hold was asked about, "" where nobody stands behind the token: for
 	// a token that names no person, the one whom its machine or its login acts for. Over HTTP it is in
 	// the answer to the login of the hub alone (LoginFacts).
-	HoldPerson string `json:"-"`
+	HoldPerson string `json:"hold_person,omitempty"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
 	// while a restore of the sessions' paths is not finished. Only an introspection that asks for

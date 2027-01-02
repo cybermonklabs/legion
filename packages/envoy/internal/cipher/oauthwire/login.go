@@ -43,9 +43,7 @@ type LoginFacts struct {
 // ForLogin is the login's answer for answer, from a broker whose login's database has the id database, "" while
 // that is not read.
 func ForLogin(answer Introspection, database string) LoginIntrospection {
-	return LoginIntrospection{Introspection: answer, Login: LoginFacts{
-		Path: answer.Path, Records: answer.Records, HoldPerson: answer.HoldPerson, Database: database,
-	}}
+	return LoginIntrospection{Introspection: answer, Login: LoginFacts{Database: database}}
 }
 
 // Answer is the introspection as the broker's own process reads it, with the fields that no other answer has.

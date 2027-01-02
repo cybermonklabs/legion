@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -627,7 +628,8 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		if ctx.Err() != nil {
 			return Decision{}, budgetRefusal("the token's introspection")
 		}
-		if errors.Is(err, oauthwire.ErrHoldUncheckable) {
+		var uncheckable *oauth.HoldUncheckableError
+		if errors.As(err, &uncheckable) {
 			return Decision{}, refuse(labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read").because(err)
 		}
 		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)

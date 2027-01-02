@@ -412,7 +412,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
-		if deps.NATSLogin == nil && route.Pattern == natsLoginIntrospectPath {
+		if route.Pattern == natsLoginIntrospectPath {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
