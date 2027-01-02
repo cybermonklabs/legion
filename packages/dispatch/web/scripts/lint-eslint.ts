@@ -95,9 +95,11 @@ function main(args: readonly string[]): number {
   const status = lint(files);
   console.log(`ESLint read ${files.length} files.`);
   const listed: object = JSON.parse(readFileSync(join(ROOT, SUPPRESSIONS), "utf8"));
-  const gone = Object.keys(listed).filter((path) => !all.includes(path));
+  const gone = Object.keys(listed).filter((path) => index === 0 && !all.includes(path));
   for (const path of gone) console.error(`${SUPPRESSIONS}: ${path} does not exist`);
-  return status === 0 && gone.length > 0 ? 1 : status;
+  if (status === 0 && gone.length === 0) return 0;
+  console.error("After a repair, a move or a deletion: bun run lint:eslint --write <file>...");
+  return status || 1;
 }
 
 if (import.meta.main) process.exit(main(process.argv.slice(2)));
