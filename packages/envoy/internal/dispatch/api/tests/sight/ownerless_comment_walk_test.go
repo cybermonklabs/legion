@@ -589,7 +589,7 @@ func (walk *ownerlessWalk) holdScopedState(t *testing.T) {
 }
 
 func (walk *ownerlessWalk) requireDocumented(t *testing.T) {
-	_, v2Document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, v2Document := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	for _, step := range walk.steps {
 		if step.route.Version != core.ApiV2ForTest {
 			continue

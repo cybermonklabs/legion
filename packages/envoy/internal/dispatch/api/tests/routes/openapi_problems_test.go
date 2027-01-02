@@ -26,7 +26,7 @@ import (
 // ARTIFACT_DELETED holds that refusal's members.
 func TestEachV2OperationOffersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, api.RenderOpenAPI, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
 	bound, deleted := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest))
 	if bound == 0 || deleted == 0 {
