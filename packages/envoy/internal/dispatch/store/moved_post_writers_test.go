@@ -560,9 +560,14 @@ const (
 )
 
 // writeOlderDirectPosts writes a broadcast, its copy to an agent of a private project, and rows that name the two, through
-// the stamps of the schema before the direct posts.
+// the stamps of the schema before the direct posts. Where the key fill of that release has ended, it ends the steps of the
+// tables that left the key fill since, too.
 func writeOlderDirectPosts(t *testing.T, database *Store) {
 	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into key_fills (table_name, started_at, done_at) select step, now(), now() from unnest($1::text[]) step
+		where exists (select from key_fills where done_at is not null) on conflict (table_name) do nothing`, stepsThatLeft()); err != nil {
+		t.Fatalf("end the steps of the tables that left the key fill: %v", err)
+	}
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1::uuid, $2, 'DIRPUB', 'words', now() + interval '1 hour')`, olderRequest, carolWrites)
 	for _, row := range []struct {
 		insert string
@@ -631,7 +636,7 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
-					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step on conflict (table_name) do nothing`, stepsOfTheReleaseBefore())
+					changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select case step when 'agreements' then 'answer_agreements' else step end, now(), now() from unnest($1::text[]) step where step not like 'direct\_posts%' on conflict (table_name) do nothing`, keyFillSteps())
 				}
 				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)

@@ -112,6 +112,11 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 
 func stepsOfTheReleaseBefore() []string {
 	steps := slices.DeleteFunc(keyFillSteps(), func(step string) bool { return strings.HasPrefix(step, "direct_posts") })
+	return append(steps, stepsThatLeft()...)
+}
+
+func stepsThatLeft() []string {
+	var steps []string
 	for name, table := range withLeftTables(RowSecurityClasses) {
 		if table.Leaving != "" {
 			steps = append(steps, name)
