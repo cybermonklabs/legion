@@ -320,8 +320,10 @@ func checkTheEarlyStopIsSaid(t *testing.T, conn *pgx.Conn) {
 	}
 	var page strings.Builder
 	renderSearchMarkdown(&page, newSearchLedger(quotedSearchInput(t)).record(pools))
-	if want := "after 1 of 10 samples"; !strings.Contains(page.String(), want) {
-		t.Errorf("the report of a weighing past its limit lacks %q", want)
+	for _, want := range []string{"after 1 of 10 samples", "**Largest size: ONLY 1 OF 10 SAMPLES"} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("the report of a weighing past its limit lacks %q", want)
+		}
 	}
 }
 
