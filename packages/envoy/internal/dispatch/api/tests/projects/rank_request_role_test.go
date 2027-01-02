@@ -243,6 +243,7 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			before := readHidden()
 
 			handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}")
+			storetest.OpenTaskTables(t, rig.Database)
 			request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 				Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + uuid.NewString(),
 			}}), testserver.TourRequest{As: rig.Daemon, Body: map[string]any{

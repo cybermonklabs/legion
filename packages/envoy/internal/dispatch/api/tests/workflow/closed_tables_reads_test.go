@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -27,6 +28,7 @@ const closedTablesPull = 73
 func closedTablesRig(t *testing.T) testserver.TaskWorkflowRig {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
+	storetest.OpenTaskTables(t, rig.Database)
 	rig.ServeRepositoryRead(apitest.ProtectedDeliveryRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOf(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
 	now := time.Now().UTC()

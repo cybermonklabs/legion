@@ -42,6 +42,17 @@ func OpenToRequests(t testing.TB, database *store.Store, tables ...string) {
 	}
 }
 
+// OpenTaskTables is OpenToRequests for the closed tables that the routes of an issue's tasks and of its close use.
+func OpenTaskTables(t testing.TB, database *store.Store) {
+	t.Helper()
+	OpenToRequests(t, database, "issue_close_requests", "issue_continuation_keys", "issue_continuations", "project_repository_ids", "repository_default_branches")
+	for table, class := range store.RowSecurityClasses {
+		if class.Closed != "" && strings.HasPrefix(table, "workflow_") {
+			OpenToRequests(t, database, table)
+		}
+	}
+}
+
 // AskAsStepTwo has the requests of a build of step 1 ask database for their role as a build of step 2, which works as
 // store.OpenRole while row security is off and nobody is limited, and not as the tables' owner. The function that the
 // migrations made goes on under the name dispatch_role_for_step. Where applications are named, only their connections ask so.

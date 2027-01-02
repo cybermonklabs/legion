@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestIssueTimelineShowsRestoredDocument(t *testing.T) {
@@ -246,6 +247,7 @@ func TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest(t *testing.T) {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TIME", "Timeline review facts", "# Spec\n").Key
 	requests := testserver.RoutesOnRequests(t, database, served, "GET /api/v2/issues/{key}")
+	storetest.OpenTaskTables(t, database)
 	tour := &testserver.RouteTour{Handler: requests, Database: database}
 	const reviewed, waiting, recorded = 61, 62, 63
 	first := apitest.DatabaseClock(t, database).Truncate(time.Second).Add(-time.Hour)
