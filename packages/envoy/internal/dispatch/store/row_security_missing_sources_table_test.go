@@ -219,7 +219,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("artifact_versions", "the agent of its conversation", columnValues{"artifact_id": unstoredRowID(62), "number": 1}, "agent_sessions").before = []tableRow{unknownFile}
 	add("artifact_reviews", "its writer", columnValues{"artifact_id": unstoredRowID(61), "actor": agentOf(unstoredAgent)}, "agent_sessions").before = []tableRow{knownFile}
 	for table, values := range map[string]columnValues{
-		"artifact_versions": {"number": 1}, "artifact_reviews": {}, "decision_keeps": {"kept_by": unstoredLogin}, "agreements": {"login": unstoredLogin},
+		"artifact_versions": {"number": 1}, "artifact_reviews": {}, "agreements": {"login": unstoredLogin},
 		"user_document_reads": {"login": unstoredLogin}, "definitions": {"person": unstoredLogin},
 	} {
 		excused(add(table, "a document", with(values, columnValues{"artifact_id": unstoredID}), "artifacts"), heldByKey)

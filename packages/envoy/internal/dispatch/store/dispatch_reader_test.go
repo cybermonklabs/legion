@@ -563,7 +563,6 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
 		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
 		"select * from public.agreements limit 1",
-		"select * from public.answer_agreements limit 1",
 		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 		"select status from public.request_keys limit 1",
 		"explain select ctid, kind, id from public.search_items limit 1",

@@ -3,6 +3,8 @@ package agreements
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"reflect"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -274,6 +277,63 @@ func TestTwoWritesOfOneAgreementEndOneAfterTheOther(t *testing.T) {
 				t.Errorf("%d agreements are without the key of the document's project", unkeyed)
 			}
 		})
+	}
+}
+
+func TestManyPeopleAgreeAndTakeBackAtOnce(t *testing.T) {
+	t.Parallel()
+	const people, actsOfAPerson = 8, 60
+	type act struct {
+		thing Decision
+		maker Maker
+		back  bool
+	}
+	seed := uint64(time.Now().UnixNano())
+	random := rand.New(rand.NewPCG(seed, 0))
+	acts := make([][]act, people)
+	for person := range acts {
+		for range actsOfAPerson {
+			thing := decision([]string{"A", "B", "C"}[random.IntN(3)])
+			thing.BlockID = []string{"d1", "d2"}[random.IntN(2)]
+			acts[person] = append(acts[person], act{thing, []Maker{own, token, session}[random.IntN(3)], random.IntN(3) == 0})
+		}
+	}
+	together, alone := openThings(t), openThings(t)
+	actAs := func(ctx context.Context, database *store.Store, person int) error {
+		login := fmt.Sprintf("p%d", person)
+		for _, next := range acts[person] {
+			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) (err error) {
+				if next.back {
+					_, _, err = TakeBack(ctx, tx, login, next.thing, next.maker)
+				} else {
+					_, _, err = Agree(ctx, tx, login, next.thing, next.maker)
+				}
+				return err
+			}); err != nil {
+				return fmt.Errorf("%s, take-back %t of %s: %w", login, next.back, next.thing.BlockID, err)
+			}
+		}
+		return nil
+	}
+	ctx := testwait.Context(t)
+	group, groupContext := errgroup.WithContext(ctx)
+	for person := range people {
+		group.Go(func() error { return actAs(groupContext, together, person) })
+	}
+	if err := group.Wait(); err != nil {
+		t.Fatalf("the acts of the seed %d at once: %v", seed, err)
+	}
+	for person := range people {
+		if err := actAs(ctx, alone, person); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, want := stored(t, together), stored(t, alone)
+	if len(want) < people {
+		t.Errorf("the acts of the seed %d leave %q, too few to show anything", seed, want)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the acts of the seed %d at once leave %q, and one person after the other %q", seed, got, want)
 	}
 }
 
