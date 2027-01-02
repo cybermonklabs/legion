@@ -1,0 +1,18 @@
+Fault: readTotals keeps an empty count list for every failed authenticated read in place of an unavailable count, so a refused read becomes zero calls.
+Expect: after the refusal = .*, want its launch with an unknown count
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..62c8b2f07690 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -431,9 +431,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 				}
+ 				reason := totalsFailure(launch.err)
+ 				w.logNoTotals(launch.token, generation, reason, launch.at.Sub(started))
+-				if launch.authenticated && errors.Is(launch.err, stream.ErrNoModelTotals) {
++				if launch.authenticated {
+ 					key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
+-					unavailable := record.LaunchRead{Totals: shimwire.Totals{Unavailable: true}, At: launch.at}
++					unavailable := record.LaunchRead{Totals: shimwire.Totals{Counts: []shimwire.ModelCount{}}, At: launch.at}
+ 					w.keepObservedTotals(ctx, key, unavailable, sup.dispatchProject, nil, true)
+ 				}
+ 				if finalsFollow(launch.err) {

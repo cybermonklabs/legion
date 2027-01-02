@@ -1,0 +1,24 @@
+Fault: collectFactTotals waits for the model totals read to finish before it returns, so each Dispatch event waits on the held statistics response (synchronous wait restored).
+Expect: did not commit [0-9]+ and title "Title that requests the first model count" while the daemon.s statistics read was pending
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..4d8dd089a234 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -143,7 +143,9 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
+ 		deferred[key] = true
+ 		return true
+ 	}
++	done := make(chan struct{})
+ 	go func() {
++		defer close(done)
+ 		defer func() {
+ 			mu.Lock()
+ 			defer mu.Unlock()
+@@ -167,6 +169,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
+ 		}
+ 		w.readTotals(ctx, agents, initial)
+ 	}()
++	<-done
+ 	return &workflow.FactTotals{
+ 		Boundary: boundary,
+ 		Snapshot: func() (workflow.FactReads, workflow.FactPendingFinals) {

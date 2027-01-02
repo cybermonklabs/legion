@@ -1,0 +1,85 @@
+Fault: ApplyFact drops the first Dispatch issue event of each issue that arrives while a model totals read is pending (one event omitted).
+Expect: did not commit [0-9]+ and title "Move the issue to icebox while the reply is held" while the daemon.s statistics read was pending
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..1367eb8c3c2b 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -6,11 +6,13 @@ import (
+ 	"maps"
+ 	"strconv"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/sjawhar/envoy/steprecord"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/redact"
+@@ -290,6 +292,27 @@ type factTotalsObserver struct {
+ 	only        record.LaunchKey
+ }
+ 
++var pendingTotalsReads atomic.Int64
++
++var omittedIssueEvents sync.Map
++
++func init() {
++	intake.OmitWhileRead = func(fact intake.Fact) bool {
++		issue, ok := fact.(intake.DispatchIssue)
++		if !ok {
++			return false
++		}
++		if seq, seen := omittedIssueEvents.Load(issue.Key); seen {
++			return seq.(int64) == issue.Seq
++		}
++		if pendingTotalsReads.Load() == 0 {
++			return false
++		}
++		seq, _ := omittedIssueEvents.LoadOrStore(issue.Key, issue.Seq)
++		return seq.(int64) == issue.Seq
++	}
++}
++
+ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock supervise.Clock, token claim.Token, conn runtime.Conn, boundary time.Time) (modelTotalsObservation, bool) {
+ 	stream := modelTotalsStream{claim: token, sequence: conn.Sequence()}
+ 	for {
+@@ -300,7 +323,9 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
+ 		flight := current.(*modelTotalsFlight)
+ 		if !joined {
+ 			flight.requestedAt = clock.Now()
++			pendingTotalsReads.Add(1)
+ 			totals, err := conn.ModelTotals(ctx)
++			pendingTotalsReads.Add(-1)
+ 			flight.modelTotalsObservation = modelTotalsObservation{totals: totals, err: err, at: clock.Now()}
+ 			flight.canceled = err != nil && (errors.Is(err, context.Cause(ctx)) || errors.Is(err, ctx.Err()))
+ 			w.modelTotalsStreams.Delete(stream)
+diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
+index 11038ac052d9..9a46b4e734d3 100644
+--- a/packages/daemon/internal/intake/facts.go
++++ b/packages/daemon/internal/intake/facts.go
+@@ -1598,6 +1598,9 @@ func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID strin
+ 			return Result{}, err
+ 		}
+ 	}
++	if omit := OmitWhileRead; omit != nil && omit(fact) {
++		return Result{}, nil
++	}
+ 	joins := pg.CommitScoped(ctx)
+ 	if !joins && !readAlready(ctx) {
+ 		ctx = readFact(ctx, pool, fact, handlers)
+diff --git a/packages/daemon/internal/intake/reads.go b/packages/daemon/internal/intake/reads.go
+index 5e9f14f366cb..b016820c850d 100644
+--- a/packages/daemon/internal/intake/reads.go
++++ b/packages/daemon/internal/intake/reads.go
+@@ -10,6 +10,8 @@ import (
+ 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+ )
+ 
++var OmitWhileRead func(Fact) bool
++
+ type Reader interface {
+ 	ReadFact(ctx context.Context, pool store.TxPool, fact Fact) context.Context
+ }

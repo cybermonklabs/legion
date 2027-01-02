@@ -1,0 +1,14 @@
+Fault: keepObservedTotals keeps a delayed reply at the claim's current generation, so the original launch's count goes to the replacement launch.
+Expect: after the original reply = .*, want its launch with an unknown count
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..6e4bf7e36af0 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -251,6 +251,7 @@ func (w *workflowRuntime) keepObservedTotals(ctx context.Context, key record.Lau
+ 		profile := ""
+ 		if r := w.outboxWake.Load(); r != nil && r.supervisor != nil {
+ 			if machine, ok := r.supervisor.supervisedMachine(key.Claim); ok {
++				key.Generation = machine.View().Generation
+ 				profile = machine.LaunchProfileAt(key.Generation)
+ 			}
+ 		}

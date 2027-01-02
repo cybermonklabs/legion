@@ -1,0 +1,66 @@
+Fault: A model totals read that task reconcile starts during recovery has a real 250 ms bound, so the recovery's request times out before its effects.
+Expect: before committing "Stop delivered while the recovered issue withholds totals" .*: the daemon.s model totals request ended: the read of an agent.s calls ran out its bound
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..858ac5026d40 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -2075,6 +2075,8 @@ const (
+ )
+ 
+ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan, start missedStopFrom) error {
++	recoveringIssues.Store(snapshot.Issue, true)
++	defer recoveringIssues.Delete(snapshot.Issue)
+ 	if q.work.records == nil {
+ 		return nil
+ 	}
+@@ -2741,6 +2743,8 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
+ // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
+ // the issue and its open descendants as the delivered event would have (recoverTaskStop).
+ func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
++	recoveringIssues.Store(snapshot.Issue, true)
++	defer recoveringIssues.Delete(snapshot.Issue)
+ 	local, err := q.recordedForStop(ctx, snapshot.Issue)
+ 	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
+ 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..eb92fe6dc5f0 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -87,6 +87,8 @@ func (w *workflowRuntime) finalWriteCovers(key record.LaunchKey, boundary time.T
+ const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
+ const skippedReadLine = "workflow: a fact sent no read to a starting agent"
+ 
++var recoveringIssues sync.Map
++
+ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.FactAgents) *workflow.FactTotals {
+ 	r := w.outboxWake.Load()
+ 	if r == nil || r.supervisor == nil {
+@@ -123,7 +125,8 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
+ 			}
+ 		}
+ 	}
+-	observed := factTotalsObserver{issue: issue, boundary: boundary, started: func(key record.LaunchKey) {
++	_, recovering := recoveringIssues.Load(issue)
++	observed := factTotalsObserver{issue: issue, boundary: boundary, recovering: recovering, started: func(key record.LaunchKey) {
+ 		mu.Lock()
+ 		reading[key.Claim] = key.Generation
+ 		mu.Unlock()
+@@ -288,6 +291,7 @@ type factTotalsObserver struct {
+ 	observe     func(record.LaunchKey, *record.LaunchRead) func()
+ 	skipBooting func(record.LaunchKey) bool
+ 	only        record.LaunchKey
++	recovering  bool
+ }
+ 
+ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock supervise.Clock, token claim.Token, conn runtime.Conn, boundary time.Time) (modelTotalsObservation, bool) {
+@@ -380,6 +384,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 		defer cancel(nil)
+ 		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+ 		defer bound.Stop()
++		if observed.recovering {
++			early := time.AfterFunc(250*time.Millisecond, func() { cancel(errTotalsBound) })
++			defer early.Stop()
++		}
+ 		var read sync.WaitGroup
+ 		for _, launch := range launches {
+ 			read.Go(func() {

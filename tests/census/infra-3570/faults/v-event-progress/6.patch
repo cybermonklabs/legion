@@ -1,0 +1,15 @@
+Fault: readTotals bounds each model totals read with a real 250 ms timer in place of the stream drain bound, so the request times out while the worker still holds its response.
+Expect: the daemon.s model totals request ended: the read of an agent.s calls ran out its bound
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..74608a131f3b 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -378,7 +378,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
+ 		bounded, cancel := context.WithCancelCause(ctx)
+ 		defer cancel(nil)
+-		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
++		bound := time.AfterFunc(250*time.Millisecond, func() { cancel(errTotalsBound) })
+ 		defer bound.Stop()
+ 		var read sync.WaitGroup
+ 		for _, launch := range launches {
