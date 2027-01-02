@@ -253,6 +253,21 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
             daemon_test_env,
             daemon_test_data,
         )
+    for name, row in [
+        ("live_holder", "live-holder"),
+        ("silent_holder", "silent-holder"),
+        ("race_launch_first", "independent-launch-queued-first"),
+        ("race_first_taker_first", "first-taker-queued-first"),
+        ("race_second_taker_first", "second-taker-queued-first"),
+        ("race_at_once", "all-three-at-once"),
+    ]:
+        _composed_workflow_test_part(
+            "takeover_" + name,
+            "unplanned-takeover-live",
+            anchored(["TestComposedUnplannedTakeoverLive"]) + "/^" + row + "$$",
+            daemon_test_env,
+            daemon_test_data,
+        )
 
 def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
     go_test_part(
