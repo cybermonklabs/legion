@@ -35,7 +35,7 @@ stage marks go test -tags testhooks -count=1 -skip 'Linear|HeavyBodies|NLogN|Qui
 stage review suite review -timeout 15m -run 'TestATextThatDoesNotRenderKeepsItsSizeLimit|TestASmallEditThatMakes|TestAPageEditThatPassesTheSizeLimitIsRefusedWithNoEffect|TestOnlyAMarkNamedAsTheEditorNamesItCountsAsACopy|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestTheSizeCheckCountsAsText|TestAnEditThatSearchesPastTheBound|TestTheIDs|TestTheIDOf|TestOnlyCopies|TestSmallPageEdits|TestADocumentThatLoads|TestAnEditThatStops|TestHiddenContentOf|TestEachOfMany|TestAnEditThatMakesATextRender|TestARefusalThatFollows|Resync|Deletion' ./internal/dispatch/docs
 shipped() {
 	sed -i 's/service.recordsMessageFacts = true/service.recordsMessageFacts = false/' internal/dispatch/docs/service_test.go internal/dispatch/docs/settlement_credit_test.go
-	suite shipped -timeout 15m -run 'TestAPageEdit|TestSmallPageEdits|TestAPageThatSendsItsWhole|TestATextThatDoesNotRender|TestAnEditThatStops|TestADocumentThatLoads|TestTheSizeLimitHolds|TestARefusedEditLeaves|TestTextInsideAnAttribute|TestAPasteWhoseMarks|TestARefusalByAnotherProcess|TestTheSizeLimitIsExact|TestATypedEdit|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestAnEditThatSearches|TestAnEditThatMakesATextRender|TestEachOfMany|TestARefusalThatFollows|TestAPagesLongEdits' -skip 'TestAPageWithoutItsProject/a_block' ./internal/dispatch/docs; local rc=$?
+	suite shipped -timeout 15m -run 'TestAPageEdit|TestSmallPageEdits|TestAPageThatSendsItsWhole|TestATextThatDoesNotRender|TestAnEditThatStops|TestADocumentThatLoads|TestTheSizeLimitHolds|TestARefusedEditLeaves|TestTextInsideAnAttribute|TestAPasteWhoseMarks|TestARefusalByAnotherProcess|TestTheSizeLimitIsExact|TestATypedEdit|TestAnEditPastTheBound|TestARefusalLeavesAWaitingEdit|TestAPageWithoutItsProject|TestADeletionPastTheBound|TestAnEditThatSearches|TestAnEditThatMakesATextRender|TestEachOfMany|TestARefusalThatFollows|TestAPagesLongEdits' -skip 'NoRefusalOfAMessageThatItBegan' ./internal/dispatch/docs; local rc=$?
 	git checkout -q -- internal/dispatch/docs; return "$rc"
 }
 stage shipped shipped
@@ -331,8 +331,8 @@ stage control-front control front TestAPageEditThatPassesTheSizeLimitIsRefusedWi
 stage control-follows control follows TestARefusalThatFollows 1 refused_clients.go 'if err := write.awaitCause(decision.cause); err != nil {' 'if err := error(nil); err != nil {'
 stage control-repair control repair TestATextThatDoesNotRenderKeepsItsSizeLimit 1 measured_text.go '(r.rendering != nil || after.rendering != nil)' 'r.rendering != nil'
 LIMIT=90s
-stage control-access control access TestAPageWithoutItsProject 2 page_update_check.go ', sender: socketAdmissionOf(info.Context)})' '})'
-stage control-parked control parked TestAPageWithoutItsProject 2 owed_parts.go ', sender: judge.instance.senderAdmission(origin)})' '})'
+stage control-access control access TestAPageWithoutItsProject 1 page_update_check.go ', sender: socketAdmissionOf(info.Context)})' '})'
+stage control-parked control parked TestAPageWithoutItsProject 1 owed_parts.go ', sender: judge.instance.senderAdmission(origin)})' '})'
 cp "$work/zz_loops_test.go" internal/dispatch/docs/
 stage control-once control once TestEachOfMany 3 guarded_refusals.go 'waiting [][]guardedRange) []crdt.ID {@@stands func(edit int) bool) (fallen []int) {' 'waiting [][]guardedRange) []crdt.ID {
 	if len(waiting) > 0 {

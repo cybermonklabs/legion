@@ -1,0 +1,109 @@
+set -uo pipefail
+[[ -n ${DISPATCH_TEST_DATABASE_URL:-} ]] || { echo 'no database'; exit 1; }
+export BROKER_TEST_DATABASE_URL=$DISPATCH_TEST_DATABASE_URL GOFLAGS=-p=3
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+summary=() status=0
+stage() {
+	local name=$1 rc; shift
+	printf '\n===== %s\n' "$name"
+	"$@"; rc=$?
+	summary+=("STAGE $name EXIT $rc")
+	((rc == 0)) || status=1
+	return "$rc"
+}
+finish() { printf '\n===== summary\n'; printf '%s\n' "${summary[@]}"; echo "MERGED CHECK STATUS $status"; exit "$status"; }
+[[ $(git rev-parse HEAD) == @HEAD@ ]] || { echo "HEAD is $(git rev-parse HEAD)"; exit 1; }
+cd "$root/packages/envoy" || exit 1
+work=$(mktemp -d "${TMPDIR:-/tmp}/merged.XXXXXX") || exit 1
+export GOWORK=off GOTOOLCHAIN=go1.27.5
+formatted() { local names; names=$(gofmt -l internal/dispatch/docs internal/dispatch/pmdoc internal/dispatch/store cmd/dispatch internal/contracts) || return 1; [[ -z $names ]] || { echo "$names"; return 1; }; }
+stage gofmt formatted
+suite() {
+	local name=$1 rc log="$work/$1.txt"; shift
+	go test -tags testhooks -count=1 -v "$@" >"$log" 2>&1; rc=$?
+	grep -a -E '^ *--- (FAIL|SKIP)|^(ok|FAIL|panic|fatal error)' "$log"; echo "passed: $(grep -a -cE '^ *--- PASS' "$log")"
+	((rc == 0)) && return 0
+	awk '/^ *--- FAIL: / && NR == FNR { f[$3] = 1 } NR == FNR { next } /^ *(===|---) / { t = $3; next } (t in f) && /_test\.go:[0-9]+: / && !/storetest: / && n[t]++ < 25 { print t " | " $0 }' "$log" "$log" | cut -c1-700
+	grep -a -nE -m1 -A60 '^(panic|fatal error): ' "$log" | cut -c1-300
+	return "$rc"
+}
+stage build go build -gcflags=-e ./internal/dispatch/docs ./cmd/dispatch || finish
+stage vet go vet -tags testhooks ./internal/dispatch/docs || finish
+stage vet-plain go vet ./internal/dispatch/docs
+control() {
+	local name=$1 tests=$2 file=$3 from=$4 to=$5 log="$work/control-$1.txt" got
+	python3 -I - "internal/dispatch/docs/$file" "$from" "$to" <<'PY' || return 1
+import sys
+p,a,b=sys.argv[1:]; t=open(p).read()
+for x,y in zip(a.split('@@'),b.split('@@')):
+    assert t.count(x)==1,(x,t.count(x)); t=t.replace(x,y)
+open(p,'w').write(t)
+PY
+	go test -tags testhooks -count=1 -v -timeout 4m -run "$tests" ./internal/dispatch/docs >"$log" 2>&1
+	git checkout -q -- internal/dispatch/docs
+	grep -a -E '^ *--- FAIL|^(ok|panic)|\.go:[0-9]+:[0-9]+:' "$log" | cut -c1-200
+	got=$(grep -a -cE '^ *--- FAIL' "$log")
+	echo "control $name: $got failed, want at least 1"
+	((got > 0))
+}
+rule='TestTextThatAnEdit|TestAWaitingEditIsHeld|TestADeletionThatMakes|TestALetterAtTheStart'
+stage control-rule control rule "$rule" page_update_check.go 'uncovered.note(view, parent, item)' '_ = uncovered.note'
+stage control-finish control finish "$rule" page_update_check.go 'uncovered.finish(view)' '_ = uncovered.finish'
+stage control-later control later "$rule" uncovered_text.go 'if marks && (!showsText(format.Key) || !u.waitsDeleted(view, item.ID)) {' 'if marks {'
+stage control-deletion control deletion "$rule" owed_parts.go 'if ids.IsEmpty() && r.messages.uncovered.none() {' 'if ids.IsEmpty() {'
+stage control-deletes control deletes 'TestARefusalLeaves' guarded_refusals.go 'return ranges && deletes' 'return ranges && (deletes || !deletes)'
+stage control-stored control stored 'TestARefusalThatFollowsFromOne' page_update_check.go 'return !stored || clock > pair[1]' 'return stored && clock > pair[1]'
+stage control-awaits control awaits 'TestAWaitingEditIsNotRefused' page_update_check.go ', follows: judge.seq})' '})'
+stage control-charge control charge 'TestACatchUpCharges' room_catch_up.go 'if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
+		s.reviseRoomCharge(ctx, room)
+	}' ''
+many() {
+	cat > internal/dispatch/docs/zz_many_test.go <<'GO'
+//go:build testhooks
+
+package docs
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func TestZZMany(t *testing.T) {
+	state := stateOfText(t, textOfBytes(strings.Repeat("a", 1_000_000)+"\n\n", pmdoc.MaxDocumentBytes-50))
+	first := copyPageDocument(t, state, 1130)
+	predecessor := docspeer.Transact(first, typeParagraph(first, "First."))
+	origin := lastTextID(xmlTextWithPrefix(t, first.GetXmlFragment(fragmentName), "First."))
+	for _, n := range []int{1000, 4000, 16000} {
+		live, judge := liveSizeJudge(t, state)
+		live.SetGuardedParking(true)
+		live.SetGuardedRefusalNote(func(_ *crdt.ApplyView, items []crdt.ID, _ error) {
+			judge.refusedBy(items, nil)
+			judge.dropRefused(items)
+		})
+		began := time.Now()
+		for at := range n {
+			arriveWaiting(t, live, judge, craftedItemAfter(uint64(2000+at), 0, origin, 4, func(e *encoding.Encoder) {
+				e.WriteVarString(strings.Repeat("p", maxTypedInsertBytes+1))
+			}))
+		}
+		arrived := time.Since(began)
+		began = time.Now()
+		if err := crdt.ApplyUpdateV1(live, predecessor, "server"); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("measured: %d messages arrive in %v and are refused in %v", n, arrived, time.Since(began))
+	}
+}
+GO
+	go test -tags testhooks -count=1 -v -timeout 10m -run TestZZMany ./internal/dispatch/docs 2>&1 | grep -a -E 'measured:|^ *--- |_test.go:|^(ok|FAIL|panic)' | cut -c1-400
+	local rc=${PIPESTATUS[0]}; rm internal/dispatch/docs/zz_many_test.go; return "$rc"
+}
+stage many many
+finish
