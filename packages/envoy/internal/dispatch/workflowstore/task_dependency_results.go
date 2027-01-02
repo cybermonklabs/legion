@@ -812,7 +812,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if attempt == nil || attempt.Report == nil {
 		return nil, nil
 	}
-	result := &TaskDependencyResult{Issue: issue, TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
+	result := &TaskDependencyResult{TaskKey: task.TaskKey(), Attempt: attempt.ID, Revision: attempt.Report.Commit}
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
