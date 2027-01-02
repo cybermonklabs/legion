@@ -10,9 +10,15 @@ import (
 var (
 	countedLink = regexp.MustCompile("(?is)" + GitHubItemLinkPattern)
 
-	gitHubPagePath = gitHubItemPath("", "pull", `(?:\.diff|\.patch)?`)
-	gitHubAPIPath  = gitHubItemPath("/repos", "pulls", "")
-	gitSuffix      = regexp.MustCompile(`(?i)\.git$`)
+	gitHubPagePath  = gitHubItemPath("", "pull", `(?:\.diff|\.patch)?`)
+	gitHubItemPaths = map[string]*regexp.Regexp{
+		"github.com": gitHubPagePath, "www.github.com": gitHubPagePath, "redirect.github.com": gitHubPagePath, "github.dev": gitHubPagePath,
+		"api.github.com":                   gitHubItemPath("/repos", "pulls", ""),
+		"patch-diff.githubusercontent.com": gitHubItemPath("(?:/raw)?", "pull", `(?:\.diff|\.patch)?`),
+		"vscode.dev":                       gitHubItemPath("/github", "pull", ""),
+	}
+	encodedDot = strings.NewReplacer("%2e", ".", "%2E", ".")
+	gitSuffix  = regexp.MustCompile(`(?i)\.git$`)
 )
 
 func gitHubItemPath(prefix, pull, suffix string) *regexp.Regexp {
@@ -21,8 +27,8 @@ func gitHubItemPath(prefix, pull, suffix string) *regexp.Regexp {
 
 // StoredLink is the address that Dispatch stores for typed, a link of an issue: typed itself, unless it
 // names a pull request or an issue of GitHub's in another form than the one that the search for that item
-// reads (GitHubItemLinkPattern), such as .../pull/12.diff, an address of
-// GitHub's API or an encoded number. Such a link is stored as the usual address with typed, encoded, as its
+// reads (GitHubItemLinkPattern), such as .../pull/12.diff, the address that GitHub sends it on to, an address
+// of GitHub's API or an encoded number. Such a link is stored as the usual address with typed, encoded, as its
 // fragment. So the one search finds it, two issues can hold two forms of one address, and what reads the
 // usual address alone, such as a project's list of repositories, passes it over. A stored link stays as it is.
 func StoredLink(typed string) string {
@@ -30,16 +36,12 @@ func StoredLink(typed string) string {
 	if err != nil || address.Scheme != "https" && address.Scheme != "http" {
 		return typed
 	}
-	var itemPath *regexp.Regexp
-	switch strings.ToLower(strings.TrimRight(address.Hostname(), ".")) {
-	case "github.com", "www.github.com", "redirect.github.com":
-		itemPath = gitHubPagePath
-	case "api.github.com":
-		itemPath = gitHubAPIPath
-	default:
+	itemPath := gitHubItemPaths[strings.ToLower(strings.TrimRight(address.Hostname(), "."))]
+	opened, err := url.PathUnescape(path.Clean("/" + encodedDot.Replace(address.EscapedPath())))
+	if itemPath == nil || err != nil {
 		return typed
 	}
-	named := itemPath.FindStringSubmatch(path.Clean("/" + address.Path))
+	named := itemPath.FindStringSubmatch(opened)
 	if named == nil {
 		return typed
 	}
@@ -56,3 +58,7 @@ func StoredLink(typed string) string {
 	}
 	return "https://github.com/" + strings.Join([]string{owner, name, kind, number}, "/") + "#" + (&url.URL{Fragment: typed}).EscapedFragment()
 }
+
+// StoredLinkBeside is the address of a link that StoredLink stores as stored, where another issue has that
+// address already: the same one with a slash behind the number.
+func StoredLinkBeside(stored string) string { return strings.Replace(stored, "#", "/#", 1) }
