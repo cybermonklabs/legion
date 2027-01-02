@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
@@ -75,7 +75,7 @@ type storedColumnPart struct {
 	Rows   uint64 `json:"rows"`
 }
 
-func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []telemetrytest.PartCount, buildStart int64) error {
+func checkStoredClocks(ctx context.Context, admin *eventstoreaccess.Client, expected []telemetrytest.PartCount, buildStart int64) error {
 	text, err := admin.Query(ctx, `SELECT table, name, column, type, rows FROM system.parts_columns
 		WHERE database = 'events' AND active AND rows > 0 ORDER BY table, column, type, name FORMAT JSONEachRow`)
 	if err != nil {
@@ -105,7 +105,7 @@ func checkStoredClocks(ctx context.Context, admin *telemetry.Client, expected []
 	return nil
 }
 
-func checkTableClocks(ctx context.Context, admin *telemetry.Client, table telemetrytest.PartCount, columns []storedColumnPart, fence string) error {
+func checkTableClocks(ctx context.Context, admin *eventstoreaccess.Client, table telemetrytest.PartCount, columns []storedColumnPart, fence string) error {
 	parts := make(map[string]uint64)
 	for _, column := range columns {
 		if column.Part == "" || column.Column == "" || column.Type == "" || column.Rows == 0 {
@@ -269,9 +269,9 @@ func identifier(name string) string {
 	return "`" + quoteIdentifier.Replace(name) + "`"
 }
 
-func prepareBackup(ctx context.Context, admin *telemetry.Client) (telemetrytest.FixtureStartup, error) {
+func prepareBackup(ctx context.Context, admin *eventstoreaccess.Client) (telemetrytest.FixtureStartup, error) {
 	var boot telemetrytest.FixtureStartup
-	roles := []string{telemetry.RoleReader, telemetry.RoleDispatchReader, telemetry.RoleBusWriter}
+	roles := []string{eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter}
 	for _, role := range roles {
 		definition, err := queryLines(ctx, admin, "SHOW CREATE ROLE "+role)
 		if err != nil {
@@ -319,7 +319,7 @@ func prepareBackup(ctx context.Context, admin *telemetry.Client) (telemetrytest.
 	return boot, nil
 }
 
-func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot telemetrytest.FixtureStartup, buildStart int64) error {
+func writeBackup(ctx context.Context, admin *eventstoreaccess.Client, out string, boot telemetrytest.FixtureStartup, buildStart int64) error {
 	identity, err := admin.Query(ctx, `SELECT d.engine, toString(d.uuid), r.zookeeper_path
 		FROM system.databases AS d LEFT JOIN system.database_replicas AS r ON d.name = r.database
 		WHERE d.name = 'events' FORMAT TabSeparated`)
@@ -381,7 +381,7 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 	return os.WriteFile(filepath.Join(out, "startup.json"), encoded, 0o644)
 }
 
-func queryLines(ctx context.Context, admin *telemetry.Client, statement string) ([]string, error) {
+func queryLines(ctx context.Context, admin *eventstoreaccess.Client, statement string) ([]string, error) {
 	text, err := admin.Query(ctx, statement+" FORMAT JSONCompactEachRow")
 	if err != nil {
 		return nil, err
