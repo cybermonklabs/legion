@@ -218,6 +218,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	apitest.NameLegionDaemon(t, rig.Handler, own.Key, "https://legion.example")
 	apitest.SeedLegionObservation(t, rig.Database, own.Key, own.Issue, legion.FieldPhase, `"awaiting_person"`, time.Now())
 	apitest.SeedLegionObservation(t, rig.Database, own.Key, own.Issue, legion.FieldWaitingOn, `{"kind":"ask","ask":"`+own.Ask+`"}`, time.Now())
+	apitest.SeedLegionObservation(t, rig.Database, own.Key, legion.AdmissionKey, legion.FieldAdmission, `{"held":[{"issue":"`+own.Issue+`","reason":"design_gate"}]}`, time.Now())
 
 	asPerson := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
@@ -336,6 +337,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of what an issue waits on", Gate: "sightkit.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+own.Issue+"?include=legion", nil)},
 		{What: "a person's read of the Legion board", Gate: "sightkit.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/board", nil)},
 		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
+			url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))+"&to="+url.QueryEscape(time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil)},
+		{What: "whether that read tells why an issue is held", Gate: "core.issuesOfUnseenGates", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
 			url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))+"&to="+url.QueryEscape(time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil)},
 		{What: "a person's read of every project's admission block", Gate: "sightkit.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/legion/admission-blocks", nil)},
 		{What: "a person's read of an ask", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask, nil)},

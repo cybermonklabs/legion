@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In the `admission` values of `GET /api/v2/projects/{key}/legion/observations`, each hold names in `heldBy` the issues that it rests on and that the caller sees. Its `reason` is empty, and it has no `heldBy`, where the caller does not see what it rests on. `GET /api/v2/issues/{key}` leaves out `start_hold_reason` for such a hold.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10468

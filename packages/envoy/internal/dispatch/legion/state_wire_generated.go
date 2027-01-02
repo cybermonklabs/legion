@@ -79,6 +79,9 @@ type Daemon struct {
 }
 
 type HeldIssue struct {
+	// HeldBy corresponds to the JSON schema field "heldBy".
+	HeldBy []string `json:"heldBy,omitzero"`
+
 	// Issue corresponds to the JSON schema field "issue".
 	Issue string `json:"issue"`
 

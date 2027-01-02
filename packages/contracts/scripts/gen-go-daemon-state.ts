@@ -170,6 +170,7 @@ const models: Record<string, Model> = {
   HeldIssue: {
     places: [...inState("/admission/held/[]"), ...inMessage("/events/[]/admission/held/[]")],
     fields: {
+      heldBy: { path: "/heldBy", kind: "array", go: "[]string" },
       issue: string("/issue", true),
       reason: string("/reason", true),
     },
