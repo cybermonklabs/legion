@@ -128,8 +128,8 @@ func TestSessionAnswersListsTheAnswerTheAsksNodeHolds(t *testing.T) {
 	answered := f.Answer(t, askID, []string{"Postgres"}, "Postgres, for the pool.", nil)
 	f.PublishOutbox(t)
 	if tag, err := f.Database.Pool.Exec(context.Background(), `
-		update asks set answer = jsonb_set(jsonb_set(answer, '{text}', to_jsonb('SQLite, as the row alone says.'::text)), '{selected}', '["SQLite"]')
-		where id = $1
+		update asks set answer = jsonb_set(jsonb_set(given.answer, '{text}', to_jsonb('SQLite, as the row alone says.'::text)), '{selected}', '["SQLite"]')
+		from ask_answers given where given.ask_id = asks.id and asks.id = $1
 	`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("rewrite the row's answer of ask %s alone, as the release before writes it: %v", askID, err)
 	}
@@ -724,7 +724,7 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 		at := now.Add(-age)
 		stamp := at.Format(time.RFC3339Nano)
 		if _, err := f.Database.Pool.Exec(context.Background(), `
-			update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::text)) where id = $1
+			update asks set answer = jsonb_set(given.answer, '{at}', to_jsonb($2::text)) from ask_answers given where given.ask_id = asks.id and asks.id = $1
 		`, askID, stamp); err != nil {
 			t.Fatalf("age ask %s: %v", askID, err)
 		}

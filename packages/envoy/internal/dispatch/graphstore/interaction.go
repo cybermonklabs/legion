@@ -17,11 +17,12 @@ import (
 
 // A run of the command bar (api/going/going.go) is an interaction node of this store
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid, and `going_requests` and `going_events` are its projections: the row of the
-// first projects the node and its made_by, and each row of the second one frame value of it.
+// run's own uuid. Its `going_requests` row repeats only the author and the project of the node, which
+// the row's protection needs. Each frame of its stream is a frame value of the node, and has no row.
+// The server of the release before also writes the other columns, and a `going_events` row per frame.
 // These are the facts of one run in the one shape every writer of a run states them in: the
 // going POST's record, and the writer of one run an earlier build recorded with no node
-// (WriteRun), which the frame path and the backfill share.
+// (WriteRun), which the backfill calls.
 
 // The attributes of an interaction beside its words (AttributeWords), as the tuple that states
 // each value spells it and as migrations 20261123174710 and 20261122230406 declare them on the
@@ -193,8 +194,8 @@ func FrameValueSQL(sequence, name, data string) string {
 }
 
 // FrameTuple is one frame of the run whose id is run, stated as a value tuple of its interaction
-// node: value is the frame's text (FrameValueSQL), and at the moment its going_events row is
-// written, which that row's created_at holds. It is stated by FrameWriter and caused by no event.
+// node: value is the frame's text (FrameValueSQL), and at the moment the frame is written. It is
+// stated by FrameWriter and caused by no event.
 func FrameTuple(run, value string, at time.Time) Tuple {
 	return Tuple{
 		FromKind: KindInteraction, FromID: run, Attribute: AttributeFrame, ToKind: KindValue, ToID: value,
@@ -204,8 +205,8 @@ func FrameTuple(run, value string, at time.Time) Tuple {
 
 // QueueFrameTuple queues on batch the append Write makes of tuple, one frame value of a run
 // (FrameTuple): one insert of a value tuple under its repeat key (queueAppend). It is Write for
-// that one tuple, for the frame path, which sends it in one round trip beside a statement of its
-// own (api's appendGoingEvent): a frame value is no base attribute a value is refused for, no
+// that one tuple, for the frame path (api's appendGoingEvent), which sends nothing beside it: a
+// frame value is no base attribute a value is refused for, no
 // pointer a type rule holds and no change of its node (Tuple.Changes), so Write reads nothing and
 // appends nothing else for it, whatever run its write phase is made for. Any other tuple is
 // refused and nothing is queued: it goes through Write, which holds it to whatever applies.
@@ -318,8 +319,7 @@ type RunWritten struct {
 // WriteRun is the one writer of a run's node from its row: it states in the store, in the caller's
 // transaction, the run a going_requests row holds where the store holds no interaction node of it,
 // which a pod of the release before writes during a roll, recording a run with no node and
-// appending its frames with no frame value. The frame path calls it for the first frame this build
-// writes of such a run (api's lockGoingRun), and the backfill for each such run it finds
+// appending its frames with no frame value. The backfill calls it for each such run it finds
 // (graphcensus' backfillRuns, backfillRunFrames). It writes, from the row and the run's going_events rows, exactly what the
 // going POST and the frame path write of a run (InteractionFacts, FrameTuple): the interaction
 // node, its words, its ends_at and its source, its authored_by tuple with its author's own node
@@ -335,19 +335,9 @@ type RunWritten struct {
 // are its read phase, and that one Write, after all of them, its write phase.
 //
 // It takes the run's going_requests row `for no key update` before it reads whether the node is
-// there, so two writers of one run - two frames this build writes of a run an older pod recorded,
-// or the backfill beside one - queue at that row, and the second, reading in a statement of its
+// there, so two writers of one run queue at that row, and the second, reading in a statement of its
 // own once the first has committed, finds the node there and writes nothing. The lock conflicts
 // with no insert of a frame: a going_events row's foreign key takes the run's row `for key share`.
-// It is the step the frame path (api's lockGoingRun) takes for a run with no node, before it
-// takes the node's row. The node this writes is its transaction's own, which no other transaction
-// can see until it commits, let alone hold; a node another write committed first, which this
-// writes nothing of, may be held by then - by a frame of the run, by the backfill's pass over its
-// frames, or by the sweep, which holds the node and then deletes the run's row an hour after it was
-// asked (api's goRunGone) - so the frame takes that node's row without waiting and, where another
-// holds it, lets its transaction go and begins again, taking the node's row first. The sweep waits
-// on the run's row the frame holds, so a frame that waited on the node while it held the row would
-// wait on the sweep as the sweep waits on it; letting its transaction go keeps that from happening.
 func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var run Interaction
 	var author []byte

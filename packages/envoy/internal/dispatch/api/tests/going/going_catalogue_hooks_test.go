@@ -68,7 +68,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 		}
 	}
 	var kind string
-	if err := tour.Database.Pool.QueryRow(t.Context(), `select resolution->>'kind' from asks where id = $1`, ask).Scan(&kind); err != nil {
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select resolution->>'kind' from ask_answers where ask_id = $1`, ask).Scan(&kind); err != nil {
 		t.Fatalf("read the ask: %v", err)
 	}
 	if kind != "retracted" {

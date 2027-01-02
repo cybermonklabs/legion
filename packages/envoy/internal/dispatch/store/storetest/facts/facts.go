@@ -90,10 +90,10 @@ func RowWithoutFacts(t testing.TB, database Database, into any, statement string
 
 const followTheRows = `
 create temporary view command_bar_rows as
-select r.id::text as id, r.author as made_by, r.created_at as made_at, nullif(r.project, '') as project_key,
-  jsonb_build_object('source', 'going_requests', 'words', r.words,
-    'ends_at', to_char(r.ends_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) as attributes
-from going_requests r
+select r.id::text as id, r.author as made_by, coalesce(r.created_at, node.made_at, now()) as made_at, nullif(r.project, '') as project_key,
+  jsonb_strip_nulls(jsonb_build_object('source', 'going_requests', 'words', r.words,
+    'ends_at', to_char(r.ends_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))) as attributes
+from going_requests r left join graph_nodes node on node.kind = 'interaction' and node.id = r.id::text
 union all
 select r.id::text, jsonb_build_object('kind', 'user', 'id', r.author_login), r.created_at, nullif(r.context ->> 'project', ''),
   jsonb_build_object('source', 'going_runs', 'conversation', coalesce(r.conversation_id, r.id)::text)
@@ -110,7 +110,8 @@ from command_bar_rows r
 where node.kind = 'interaction' and node.id = r.id
   and (case when r.attributes ->> 'source' = 'going_runs' then node.made_by - 'proven' else node.made_by end,
       node.made_at, node.project_key, node.attributes ->> 'words', (node.attributes ->> 'ends_at')::timestamptz, node.attributes ->> 'conversation')
-    is distinct from (r.made_by, r.made_at, r.project_key, r.attributes ->> 'words', (r.attributes ->> 'ends_at')::timestamptz, r.attributes ->> 'conversation');
+    is distinct from (r.made_by, r.made_at, r.project_key, (node.attributes || r.attributes) ->> 'words',
+      ((node.attributes || r.attributes) ->> 'ends_at')::timestamptz, (node.attributes || r.attributes) ->> 'conversation');
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 select 'interaction', r.id, 'conversation', 'value', r.attributes ->> 'conversation', r.made_at, r.made_by, 0

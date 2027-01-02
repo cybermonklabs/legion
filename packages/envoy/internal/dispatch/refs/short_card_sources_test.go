@@ -22,8 +22,8 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 		t.Fatal(err)
 	}
 	var run string
-	if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
-		values ($1, '', 'Where is it?', now() + interval '1 hour') returning id::text`, encoded).Scan(&run); err != nil {
+	if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, created_at, ends_at)
+		values ($1, '', 'Where is it?', now(), now() + interval '1 hour') returning id::text`, encoded).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
 	frames := []model.GraphFrame{
@@ -88,8 +88,8 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 			}
 			defer tx.Rollback(ctx)
 			var run string
-			if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
-				values ('{"kind":"user","id":"alice"}', '', 'Where is it?', now() + interval '1 hour')
+			if err := tx.QueryRow(ctx, `insert into going_requests (author, project, words, created_at, ends_at)
+				values ('{"kind":"user","id":"alice"}', '', 'Where is it?', now(), now() + interval '1 hour')
 				returning id::text`).Scan(&run); err != nil {
 				t.Fatalf("record a run: %v", err)
 			}

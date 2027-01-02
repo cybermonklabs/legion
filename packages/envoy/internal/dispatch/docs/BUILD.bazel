@@ -469,6 +469,7 @@ _ROOM_BUS = [case for cases in _ROOM_BUS_GROUPS.values() for case in cases]
 
 # keep
 _ONE_SOURCE = [
+    "TestABlockThatComesBackWithOtherWordsIsOpenAndReworded",
     "TestApproverAnswerFromTheGraph",
 ]
 
@@ -875,6 +876,7 @@ go_test(
         "resident_render_overtaken_test.go",
         "resident_render_test.go",
         "resident_splice_extensions_test.go",
+        "restored_ask_test.go",
         "retire_lock_steps_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",

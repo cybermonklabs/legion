@@ -1311,7 +1311,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The view `ask_follows` lists who follows each question, from the graph alone: the newest `followed_by` fact of a question and a session counts, unless it ends the follow.
   Each list reads the followers from it, except the references, which `graph_edges` answers.
-  The server writes the table `ask_followers` only for a server of the release before, which reads the followers there.
+  The server writes no row of the table `ask_followers`, and a row there puts no session in a list.
   The view is read from both sides, by question and by session, and two parts of its SQL keep each read to its own rows.
   It looks the newest fact up by the question and never by the session, because PostgreSQL expects one row for a session and would read all its follows again for each question.
   The expression `newest.to_id || ''` does that, because no index holds it.
@@ -2399,7 +2399,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
   `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
   So the server writes the node before the row and names no value for such a column, and no other SQL works one out.
-  A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`; their other columns and `going_events` are written for a server of the release before.
+  A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`.
+  Their other columns are null and `going_events` gets no row, except from a server of the release before.
   Only three parts of the server read those: the graph's backfill, its census, and the write of a part where a server of the release before left the answer without a node (`graphstore.WriteRun`).
   An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
   A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
@@ -2411,7 +2412,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A question in a block that quotes nothing has the block's document in the graph as its quoted document too, and there alone the two are not compared.
   The answer or the resolution of a question is read from the graph alone, through the view `ask_answers` or from the same facts.
   A read at a past time takes both from the question's events, because the view's stand-in there is made of them.
-  The server writes `asks.answer` and `asks.resolution` only for a server of the release before.
+  The server writes `asks.answer`, `asks.resolution` and `asks.state` in no row: it writes the facts, and the database fills the state from them.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.

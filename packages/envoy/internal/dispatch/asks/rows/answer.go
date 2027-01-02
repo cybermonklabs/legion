@@ -64,6 +64,8 @@ func NodeAnswerColumn(ask string) string {
 	return NodeAnswerColumnIn(`graph_tuples`, ask)
 }
 
+// NodeAnswerColumnIn is null in a read at a past time: the asks of that time name no node, and the
+// facts of the present are not those of that time.
 func NodeAnswerColumnIn(table, ask string) string {
 	return `case when ` + ask + `.node_kind is not null then (
 		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
@@ -83,6 +85,8 @@ func nodeRelationOf(ask, kind string) string {
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 
+// NodeStateOf takes the state of the row in a read at a past time, where the asks name no node and
+// graph_tuples has no row: the row's stand-in holds the state of that time.
 func NodeStateOf(ask string) string {
 	return `case when ` + ask + `.node_kind is null then ` + ask + `.state else coalesce(` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + `, '` + StateOpen + `') end`

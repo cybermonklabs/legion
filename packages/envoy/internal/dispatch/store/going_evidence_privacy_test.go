@@ -43,13 +43,13 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'document', $2)`, run, file)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
 		values ($1, 1, 'item', jsonb_build_object('kind', 'document', 'id', $2::text, 'title', 'old source words'))`, run, file)
-	assert := func(project string, want []string) {
+	assert := func(project string, want []string, tables ...string) {
 		t.Helper()
 		var current string
 		if err := database.Pool.QueryRow(ctx, `select subject_project from artifacts where id=$1`, file).Scan(&current); err != nil || current != project {
 			t.Fatalf("source project=%q (%v), want %s", current, err, project)
 		}
-		for _, table := range []string{"going_request_sources", "going_events"} {
+		for _, table := range tables {
 			var targets, copied []string
 			if err := database.Pool.QueryRow(ctx, `select target_project_keys, copied_project_keys from `+table+` where request_id=$1`, run).Scan(&targets, &copied); err != nil {
 				t.Fatal(err)
@@ -59,11 +59,12 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 			}
 		}
 	}
-	assert("SOURCE", []string{"SOURCE"})
+	assert("SOURCE", []string{"SOURCE"}, "going_request_sources", "going_events")
 	writeAs(Viewer{Person: "carol", Sees: []string{"HOME", "SOURCE", "MOVED", "OTHER"}, Open: true}, newVersion, file, 2)
-	assert("MOVED", []string{"MOVED", "SOURCE"})
+	assert("MOVED", []string{"MOVED", "SOURCE"}, "going_request_sources")
+	assert("MOVED", []string{"SOURCE"}, "going_events")
 	changeRow(t, database, `update going_events set data = data || '{"writer_update":true}' where request_id=$1`, run)
-	assert("MOVED", []string{"MOVED", "SOURCE"})
+	assert("MOVED", []string{"MOVED", "SOURCE"}, "going_request_sources", "going_events")
 	changeRow(t, database, `update going_request_sources set kind='issue', item_id='OTHER-1' where request_id=$1`, run)
 	changeRow(t, database, `update going_events set data='{"kind":"issue","id":"OTHER-1","title":"replacement words"}' where request_id=$1`, run)
 	for table, want := range map[string][]string{"going_request_sources": {"OTHER"}, "going_events": {"MOVED", "OTHER", "SOURCE"}} {

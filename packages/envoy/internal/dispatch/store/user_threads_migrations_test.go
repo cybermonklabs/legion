@@ -139,11 +139,9 @@ func TestUserThreadsTriggersKeepEachRow(t *testing.T) {
 	if row, _ := readUserThread(t, store, "alice", ask); !row.unread {
 		t.Fatalf("answered ask after a session reply: %+v, want unread", row)
 	}
-	if _, err := store.Pool.Exec(ctx, `
+	facts.ExecItems(t, store.Pool, `
 		update asks set answer = jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', $2::timestamptz) where id = $1
-	`, ask, databaseNow(t, store.Pool)); err != nil {
-		t.Fatalf("change the answer: %v", err)
-	}
+	`, ask, databaseNow(t, store.Pool))
 	if row, _ := readUserThread(t, store, "alice", ask); row.unread {
 		t.Fatalf("after alice changes her answer: %+v, want read", row)
 	}
@@ -177,12 +175,10 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 		t.Fatalf("alice's row of the answered ask: %+v, want it to name the answer (the ask)", row)
 	}
 
-	if _, err := store.Pool.Exec(ctx, `
+	facts.ExecItems(t, store.Pool, `
 		update asks set answer = jsonb_build_object('user', 'bob', 'selected', '["us-east-1"]'::jsonb, 'at', clock_timestamp())
 		where id = $1
-	`, ask); err != nil {
-		t.Fatalf("change the answer: %v", err)
-	}
+	`, ask)
 	if row, _ := readUserThread(t, store, "alice", ask); !row.unread || row.lastReplyID == nil || *row.lastReplyID != ask {
 		t.Fatalf("alice's row after bob's new answer: %+v, want unread naming the ask", row)
 	}

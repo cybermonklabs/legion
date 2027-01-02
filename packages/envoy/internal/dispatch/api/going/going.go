@@ -72,10 +72,7 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
-		values ($1::uuid, null, null, $2::text, $3, $4, $5, $6)
-	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.TokenMark(author)); err != nil {
+	if _, err := tx.Exec(ctx, `insert into going_requests (id, asked_by) values ($1::uuid, $2)`, run.ID, access.TokenMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -138,12 +135,6 @@ var goingNextFrame = `
 	where r.id = $1::uuid
 	for key share of r`
 
-const goingFrameRow = `
-	insert into going_events (request_id, sequence, name, data)
-	values ($1::uuid, $2, $3::text, $4::jsonb)
-	on conflict do nothing
-	returning sequence`
-
 type goingFrameStore interface {
 	Begin(context.Context) (pgx.Tx, error)
 	QueryRow(context.Context, string, ...any) pgx.Row
@@ -155,9 +146,6 @@ func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID strin
 		return 0, err
 	}
 	tx, err := beginGoingFrame(ctx, pool, requestID)
-	if errors.Is(err, errGoingRunNodeHeld) {
-		tx, err = beginGoingFrame(ctx, pool, requestID)
-	}
 	if err != nil {
 		return 0, err
 	}
@@ -180,18 +168,8 @@ func appendGoingEvent(ctx context.Context, pool goingFrameStore, requestID strin
 	if err := graphstore.QueueFrameTuple(batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
 	}
-	batch.Queue(goingFrameRow, requestID, sequence, event.Name, data)
-	results := tx.SendBatch(ctx, batch)
-	if _, err := results.Exec(); err != nil {
-		_ = results.Close()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
-	}
-	rowErr := results.QueryRow().Scan(&sequence)
-	if err := results.Close(); rowErr == nil {
-		rowErr = err
-	}
-	if rowErr != nil {
-		return 0, rowErr
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -211,30 +189,12 @@ func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string
 	return tx, nil
 }
 
-var errGoingRunNodeHeld = errors.New("the run's interaction node is held by another transaction")
-
-const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
-
 func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	locked, err := graphstore.LockInteraction(ctx, tx, requestID)
-	if err != nil || locked {
-		return err
-	}
-	written, err := graphstore.WriteRun(ctx, tx, requestID)
-	if err != nil {
-		return err
-	}
-	if !written.Held {
+	if err == nil && !locked {
 		return errGoingRunGone
 	}
-	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)
-	if err != nil {
-		return fmt.Errorf("lock the interaction node of run %s: %w", requestID, err)
-	}
-	if taken.RowsAffected() == 0 {
-		return errGoingRunNodeHeld
-	}
-	return nil
+	return err
 }
 
 func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (core.GoingEvent, error) {
@@ -460,7 +420,7 @@ func goRunGone(ctx context.Context, pool *store.Pool, id string) (goingRunGone, 
 	}
 	defer tx.Rollback(ctx)
 	err = lockGoingRun(ctx, tx, id)
-	if errors.Is(err, errGoingRunGone) || errors.Is(err, errGoingRunNodeHeld) {
+	if errors.Is(err, errGoingRunGone) {
 		return goingRunGone{}, nil
 	}
 	if err != nil {
