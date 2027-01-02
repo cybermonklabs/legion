@@ -294,11 +294,13 @@ func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
 	return taskgraph.WorkerStarting
 }
 
-// needsNewProcess says that only the start of a process checks out the commit that the task works on.
+// needsNewProcess says that only the start of a process gives the agent the commits that the task works on.
+// A review task always needs one: the start fetches the head and base that Dispatch recorded for this round
+// and sets the LEGION_REVIEW_* variables that review-read reads.
 func (s *taskStart) needsNewProcess() bool {
 	d := s.attempt.Definition
 	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType, d.Type), nil)
-	return s.binding.PullRequest > 0 && (taskUsesReviewRange(d) || s.renamePossible) || s.binding.Revision != "" && producer
+	return taskUsesReviewRange(d) || s.binding.PullRequest > 0 && s.renamePossible || s.binding.Revision != "" && producer
 }
 
 func (s *taskStart) readPlace(ctx context.Context) error {
@@ -316,7 +318,7 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		}
 		switch {
 		case s.expected.Workspace != "worktree":
-			matches = live == ""
+			matches = s.issuePlaceMatches(live)
 		case s.sandboxWorktree != nil:
 			matches = live == *s.sandboxWorktree
 		default:
@@ -338,6 +340,12 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		s.facts.Place = taskgraph.PlaceMatches
 	}
 	return nil
+}
+
+func (s *taskStart) issuePlaceMatches(live string) bool {
+	agent := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: s.expected,
+		Outside: s.issue != s.snapshot.Issue, Worker: s.c.Token}
+	return live == "" || agent.mergeCopyAgent() && live == agent.mergeCopy(s.issue)
 }
 
 func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {
@@ -904,7 +912,7 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 		return spec, err
 	}
 	spec.ConfirmedReviewBase, spec.ReviewComparison = &s.confirmed.ReviewBase, s.confirmed.ReviewComparison
-	spec.SandboxWorktree = s.sandboxWorktree
+	spec.SandboxWorktree, spec.Worker = s.sandboxWorktree, s.c.Token
 	if (s.tmux != nil || s.podWorktrees) && spec.usesTaskWorktree() && spec.Placement.Revision == "" && spec.ImportedWorktree == "" {
 		return spec, fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", s.slot.Key)
 	}

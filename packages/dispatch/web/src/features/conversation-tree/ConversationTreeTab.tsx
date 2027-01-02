@@ -395,10 +395,8 @@ function ReadersTree({
       const from = document.activeElement;
       requestAnimationFrame(() => {
         const now = document.activeElement;
-        const taken = now !== null && now !== from && now !== document.body;
-        const out =
-          document.getElementById(rowDomId(id))?.closest('[role="tree"]')?.contains(now) === false;
-        if (taken && (out || takesText(now) || now.closest('[role="menu"]') !== null)) return;
+        const taken = now !== null && now !== from;
+        if (taken && (takesText(now) || now.closest('[role="menu"]') !== null)) return;
         focusRow(id, scroll);
       });
     },
@@ -1198,6 +1196,7 @@ function ReadersTree({
     menuRow,
     moveNow,
     options: options.edits,
+    select,
     setMenuRow,
     setSelected,
     shown,
