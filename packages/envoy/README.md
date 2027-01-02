@@ -24,6 +24,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
 | `envoy-catchup` | `cmd/catchup` | the Envoy image |
 | `envoy-fanout` | `cmd/fanout` ([its guide](cmd/fanout/README.md)) | the Envoy image |
+| `envoy-login` | `cmd/envoy-login` ([its guide](cmd/envoy-login/README.md)) | the Envoy image |
 | `envoy-merge-bot-fault-proxy` | `cmd/merge-bot-fault-proxy` (the fault proxy of the merge bot's rehearsal; its package comment has its flags, switches and log) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
