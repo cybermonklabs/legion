@@ -28,7 +28,7 @@ go_library(
         "mount_testhooks.go",
         "operation.go",
         "operation_diff.go",
-        "optional_testhooks.go",
+        "optional.go",
         "page_testhooks.go",
         "parameters.go",
         "path_form.go",

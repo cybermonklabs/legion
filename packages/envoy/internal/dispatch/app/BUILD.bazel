@@ -8,6 +8,7 @@ go_library(
         "all_routes.go",
         "bridge_testhooks.go",
         "compose.go",
+        "credential_requests.go",
         "declared.go",
         "huma.go",
         "modules.go",
@@ -24,6 +25,7 @@ go_library(
     deps = [
         "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
