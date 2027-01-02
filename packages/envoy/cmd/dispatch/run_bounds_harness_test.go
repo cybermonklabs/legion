@@ -753,18 +753,33 @@ func (s *runServer) edit(target createdIssue) error {
 }
 
 func (s *runServer) vars() (docs.RoomFigures, error) {
+	var rooms docs.RoomFigures
+	err := s.profilerVar("dispatch_rooms", &rooms)
+	return rooms, err
+}
+
+func (s *runServer) profilerVar(name string, into any) error {
 	answer, err := http.Get("http://" + s.profiler + "/debug/vars")
 	if err != nil {
-		return docs.RoomFigures{}, err
+		return err
 	}
 	defer func() { _ = answer.Body.Close() }()
-	var vars struct {
-		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
+	var vars map[string]json.RawMessage
+	if err := json.NewDecoder(answer.Body).Decode(&vars); err != nil || vars[name] == nil {
+		return fmt.Errorf("GET /debug/vars on the profiler = %d (%v), want %s", answer.StatusCode, err, name)
 	}
-	if err := json.NewDecoder(answer.Body).Decode(&vars); err != nil || vars.Rooms == nil {
-		return docs.RoomFigures{}, fmt.Errorf("GET /debug/vars on the profiler = %d (%v), want dispatch_rooms", answer.StatusCode, err)
-	}
-	return *vars.Rooms, nil
+	return json.Unmarshal(vars[name], into)
+}
+
+func (s *runServer) untilQueuesRan(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the server to run the finalizers and cleanups its collection queued", func() (runtimeQueues, bool) {
+		var queues runtimeQueues
+		if err := s.profilerVar(runBoundsQueuesVar, &queues); err != nil {
+			t.Fatal(err)
+		}
+		return queues, queues.ran()
+	})
 }
 
 var runBoundsRooms = regexp.MustCompile(`github\.com/reearth/ygo|internal/dispatch/docs\.[^ ]*[Rr]oom`)
@@ -899,7 +914,10 @@ func (s *runServer) rest(t *testing.T) runRest {
 	s.settle(t)
 	http.DefaultClient.CloseIdleConnections()
 	least := runRest{outside: math.MaxInt64}
-	for range 3 {
+	for collection := range 3 {
+		if collection > 0 {
+			s.untilQueuesRan(t)
+		}
 		collected, _, _, err := s.tryCollect()
 		if err != nil {
 			t.Fatal(err)
@@ -911,7 +929,6 @@ func (s *runServer) rest(t *testing.T) runRest {
 		if outside := collected.live - heap.rooms; outside < least.outside {
 			least = runRest{outside: outside, live: collected.live, rooms: heap.rooms}
 		}
-		testwait.Pause(200 * time.Millisecond)
 	}
 	return least
 }

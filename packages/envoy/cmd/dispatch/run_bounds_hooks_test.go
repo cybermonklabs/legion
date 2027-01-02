@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"expvar"
 	"fmt"
 	"net/http"
 	"os"
@@ -72,6 +73,7 @@ func init() {
 	}
 	if os.Getenv(runBoundsRoomsEnv) == "1" {
 		closeRoomsOnAsk()
+		expvar.Publish(runBoundsQueuesVar, expvar.Func(func() any { return readRuntimeQueues() }))
 	}
 	if os.Getenv(runBoundsLeaksEnv) == "1" {
 		reportLeaksOnSignal(runBoundsServer)
@@ -132,6 +134,29 @@ func closeRoomsOnAsk() {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	})
+}
+
+const runBoundsQueuesVar = "run_bounds_test_queues"
+
+type runtimeQueues struct {
+	FinalizersQueued   uint64 `json:"finalizers_queued"`
+	FinalizersExecuted uint64 `json:"finalizers_executed"`
+	CleanupsQueued     uint64 `json:"cleanups_queued"`
+	CleanupsExecuted   uint64 `json:"cleanups_executed"`
+}
+
+func readRuntimeQueues() runtimeQueues {
+	samples := []metrics.Sample{
+		{Name: "/gc/finalizers/queued:finalizers"}, {Name: "/gc/finalizers/executed:finalizers"},
+		{Name: "/gc/cleanups/queued:cleanups"}, {Name: "/gc/cleanups/executed:cleanups"},
+	}
+	metrics.Read(samples)
+	return runtimeQueues{FinalizersQueued: samples[0].Value.Uint64(), FinalizersExecuted: samples[1].Value.Uint64(),
+		CleanupsQueued: samples[2].Value.Uint64(), CleanupsExecuted: samples[3].Value.Uint64()}
+}
+
+func (q runtimeQueues) ran() bool {
+	return q.FinalizersExecuted >= q.FinalizersQueued && q.CleanupsExecuted >= q.CleanupsQueued
 }
 
 type claimHooks struct {
