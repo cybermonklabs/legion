@@ -40,7 +40,6 @@ func seedAccessAsReleased(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
-		delete from session_projects_filled;
 		insert into people (email, member_kind) values
 			('alice@example.com', 'full'), ('bob@other.example', 'restricted'), ('carol@example.com', 'full'),
 			('dave@example.com', 'full'), ('olga@example.com', 'full');
