@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -84,6 +85,7 @@ func (w *searchAtCutWorld) Cut(t *testing.T) asof.Cut {
 func (w *searchAtCutWorld) Fill(t *testing.T, cut asof.Cut) {
 	t.Helper()
 	w.Settle(t)
+	textversionstest.DropStoredWords(t, w.database)
 	apitest.FillTextVersionsPast(t, w.database, cut)
 }
 

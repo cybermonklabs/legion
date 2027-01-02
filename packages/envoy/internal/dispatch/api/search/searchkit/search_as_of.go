@@ -72,7 +72,7 @@ func searchAsOfProjectedStatusComments(cut string) string {
   select 'comment'::text as kind, c.id::text as id, c.issue_key, v.project_key,
          ` + searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("v.body", searchViewer)) + ` as search
     from public.comments c
-   cross join ` + searchAsOfVersionAt("comment", "c.id::text", "n.body, n.project_key", cut) + `
+   cross join ` + searchAsOfVersionAt("comment", "c.id::text", store.TextVersionWordsOf("comment", "n")+" as body, n.project_key", cut) + `
    where ` + refs.ViewerHidesProjectsSQL(searchViewer) + `
      and c.deleted_at is null and ` + refs.StatusCommentAuthorSQL("c.author") + `
 ),
@@ -645,8 +645,8 @@ func searchAsOfPostFilters(posts, post, cut string) string {
                            else false end)`
 }
 
-func searchAsOfVersionThen(kind, post, cut string) string {
-	return searchAsOfVersionAt(kind, post+".id::text", "n.body, n.project_key", cut)
+func searchAsOfVersionThen(kind, post, columns, cut string) string {
+	return searchAsOfVersionAt(kind, post+".id::text", columns, cut)
 }
 
 func searchAsOfVersionAt(kind, id, columns, cut string) string {

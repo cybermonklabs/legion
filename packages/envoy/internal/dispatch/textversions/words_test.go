@@ -1,0 +1,125 @@
+package textversions
+
+import (
+	"fmt"
+	"io"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+)
+
+func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	broker := events.NewBroker()
+	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+	toHorizon := func() {
+		t.Helper()
+		if err := fill.toHorizon(t.Context()); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+	}
+	plan := func(n int) string { return fmt.Sprintf("Plan %d.\n\n%s", n, longCommentBody()) }
+	const short = "The plan is in the spec."
+
+	textversionstest.WriteIssue(t, database, broker, 2)
+	for _, kind := range []string{kindComment, kindMessage} {
+		writePost(t, database, broker, kind, plan(1))
+		replaced := writePost(t, database, broker, kind, plan(2))
+		correctPost(t, database, broker, kind, replaced.id, plan(3), false)
+		correctPost(t, database, broker, kind, replaced.id, short, false)
+		later, deleted := writePost(t, database, broker, kind, plan(4)), writePost(t, database, broker, kind, plan(5))
+		toHorizon()
+		correctPost(t, database, broker, kind, later.id, plan(6), false)
+		correctPost(t, database, broker, kind, later.id, plan(6), false)
+		toHorizon()
+		correctPost(t, database, broker, kind, later.id, plan(7), false)
+		correctPost(t, database, broker, kind, deleted.id, "", true)
+	}
+	unkept := writeComment(t, database, broker, plan(8), true)
+	reviseComment(t, database, broker, unkept.id, short)
+	editComment(t, database, broker, unkept.id, plan(9))
+	correctPost(t, database, broker, kindComment, unkept.id, short, false)
+	toHorizon()
+
+	rows, err := database.Pool.Query(t.Context(), `
+		select v.kind || ' ' || v.id || ' at ' || v.event_seq, v.body_from, v.body = `+store.TextVersionWords("v")+` is true
+		  from search_text_versions v`)
+	if err != nil {
+		t.Fatalf("read the words of every version: %v", err)
+	}
+	var sources []string
+	var row, source string
+	var same bool
+	if _, err := pgx.ForEachRow(rows, []any{&row, &source, &same}, func() error {
+		sources = append(sources, source)
+		if !same {
+			t.Errorf("the version of %s, whose words came from %q, finds other words in their one place", row, source)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the words of every version: %v", err)
+	}
+	slices.Sort(sources)
+	if got, want := slices.Compact(sources), []string{bodyFromBlocks, bodyFromCut, bodyFromEvent, bodyFromHistory, bodyFromRow}; !slices.Equal(got, want) {
+		t.Errorf("the versions took their words from %q, want from each of %q", got, want)
+	}
+}
+
+func TestTheFillNeedsNoStoredWords(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	textversionstest.DropStoredWords(t, database)
+	broker := events.NewBroker()
+	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
+	fillRows := func() (rows int) {
+		t.Helper()
+		if err := fill.toHorizon(t.Context()); err != nil {
+			t.Fatalf("fill the keyword table: %v", err)
+		}
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions`).Scan(&rows); err != nil {
+			t.Fatalf("count the keyword table's rows: %v", err)
+		}
+		return rows
+	}
+
+	const title = "Audit the verifiers"
+	long := longCommentBody()
+	var issue textversionstest.WrittenIssue
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		issue = textversionstest.InsertIssue(t, tx, 2, title, "# Audit\n\nList each verifier.")
+		textversionstest.AppendEvents(t, tx, broker, issue.Event("issue.created", title))
+	})
+	short, cut := writePost(t, database, broker, kindComment, "Rotate the staging key first."), writePost(t, database, broker, kindComment, long)
+	before := fillRows()
+
+	textversionstest.CommitEvents(t, database, broker, issue.Event("issue.updated", title))
+	correctPost(t, database, broker, kindComment, short.id, "Rotate the staging key first.", false)
+	correctPost(t, database, broker, kindComment, cut.id, long, false)
+	if after := fillRows(); after != before {
+		t.Errorf("a title and two comments saved with the words that they had start %d versions, want none", after-before)
+	}
+
+	const markdown = "# Audit\n\nList each verifier and its key."
+	textversionstest.Commit(t, database, func(tx pgx.Tx) {
+		textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, 2, markdown))
+	})
+	fillRows()
+	var whole bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select v.search = issue_search_vector(v.id, $2, $3) from search_text_versions v
+		 where v.kind = 'issue' and v.id = $1 and v.spec_version = 2`, issue.Key, title, markdown).Scan(&whole); err != nil {
+		t.Fatalf("read the issue's version with its second spec: %v", err)
+	}
+	if !whole {
+		t.Error("the version that a saved spec starts is not found by the issue's title and the spec's words")
+	}
+}

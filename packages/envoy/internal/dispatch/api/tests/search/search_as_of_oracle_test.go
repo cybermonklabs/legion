@@ -114,7 +114,7 @@ func cutMainMeaningBody(cut, wordsLists string, scope searchkit.MeaningProjectSc
                    'anchor', k.anchor, 'block_id', `+searchkit.AskBlockNodeSQLForTest+`, 'issue_title', i.title, 'issue_status', i.status,
                    'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, k.created_at))`, `
                 from public.asks present_ask`+askThen+`
-                join `+searchkit.SearchAsOfVersionThenForTest("ask", "k", cut)+` on true
+                join `+searchkit.SearchAsOfVersionThenForTest("ask", "k", "n.body, n.project_key", cut)+` on true
                 left join public.issues present_issue on present_issue.key = k.issue_key`+issueThen(true)+`
                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 left join projects p on p.key = a.project_key, q
@@ -132,7 +132,7 @@ func cutMainMeaningBody(cut, wordsLists string, scope searchkit.MeaningProjectSc
     from ` + cutMainWindows("message_block", cut, searchkit.WindowItemUUIDForTest, scope,
 		`jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)`, `
                 from public.messages present_message`+messageThen+`
-                join `+searchkit.SearchAsOfVersionThenForTest("message", "m", cut)+` on true
+                join `+searchkit.SearchAsOfVersionThenForTest("message", "m", "n.body, n.project_key", cut)+` on true
                 join public.issues present_issue on present_issue.key = m.issue_key`+issueThen(false)+`, q
                where present_message.id = `+searchkit.WindowItemUUIDForTest+`
                  and present_message.deleted_at is null and v.body = present_message.body
@@ -967,10 +967,17 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
 		with changed as (
-		  update public.search_text_versions set body = body || ' (then)'
+		  update public.search_text_versions set body = body || ' (then)',
+		    ended_at = case when kind = 'ask' then clock_timestamp() + interval '1 hour' else ended_at end
 		  where hashtext(id) % $1 = 0 and body not like '% (then)'
 		    and not (kind = 'message' and id = $2)
-		  returning kind, id)
+		  returning kind, id, event_id),
+		said as (
+		  update public.events e set payload = jsonb_set(e.payload, array[case changed.kind when 'issue' then 'title' when 'ask' then 'question' else 'body' end],
+		           to_jsonb(e.payload->>case changed.kind when 'issue' then 'title' when 'ask' then 'question' else 'body' end || ' (then)'))
+		  from (select distinct kind, id, case when kind <> 'issue' then event_id end as event_id from changed) changed
+		  where case when changed.kind = 'issue' then e.issue_key = changed.id and e.type in ('issue.created', 'issue.updated', 'issue.closed')
+		             else e.id = changed.event_id end)
 		update public.messages m set edited_at = clock_timestamp() + interval '1 hour'
 		  from changed where changed.kind = 'message' and m.id = changed.id::uuid`, every, keepMessage); err != nil {
 		t.Fatal(err)

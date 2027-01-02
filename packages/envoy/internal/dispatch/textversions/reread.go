@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type ruleSet struct {
@@ -230,7 +232,7 @@ func decideReread(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ru
 }
 
 const redoRowsQuery = `
-	select r.kind, r.id, r.event_seq, r.body, r.body_from,
+	select r.kind, r.id, r.event_seq,
 	       e.id, e.type, e.issue_key, e.artifact_id::text, e.seq, e.created_at, coalesce(e.payload->>'body', '')
 	  from unnest($1::text[], $2::text[], $3::integer[]) as p (kind, id, seq)
 	  join public.search_text_versions r on r.kind = p.kind and r.id = p.id and r.event_seq < p.seq
@@ -247,9 +249,8 @@ func (d *decider) redo(ctx context.Context, items []item, last map[item]int32) (
 		kinds[index], ids[index], seqs[index] = key.kind, key.id, last[key]
 	}
 	type stale struct {
-		row        version
-		e          event
-		body, from string
+		row version
+		e   event
 	}
 	rows, err := d.tx.Query(ctx, redoRowsQuery, kinds, ids, seqs)
 	if err != nil {
@@ -258,7 +259,7 @@ func (d *decider) redo(ctx context.Context, items []item, last map[item]int32) (
 	var stales []stale
 	for rows.Next() {
 		var s stale
-		if err := rows.Scan(&s.row.Kind, &s.row.ID, &s.row.EventSeq, &s.body, &s.from,
+		if err := rows.Scan(&s.row.Kind, &s.row.ID, &s.row.EventSeq,
 			&s.e.ID, &s.e.Type, &s.e.IssueKey, &s.e.ArtifactID, &s.e.Seq, &s.e.CreatedAt, &s.row.Body); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("read the rows to decide again of %d posts: %w", len(items), err)
@@ -269,18 +270,63 @@ func (d *decider) redo(ctx context.Context, items []item, last map[item]int32) (
 		return nil, fmt.Errorf("read the rows to decide again of %d posts: %w", len(items), err)
 	}
 	redone := map[item][]version{}
+	read := make([]version, 0, len(stales))
 	for _, s := range stales {
 		v := s.row
 		v.BodyTruncated = true
 		if err := d.wholeBody(ctx, s.e, &v); err != nil {
 			return nil, err
 		}
-		if v.Body != s.body || v.BodyFrom != s.from {
-			key := item{v.Kind, v.ID}
-			redone[key] = append(redone[key], v)
-		}
+		read = append(read, v)
+	}
+	changed, err := changedVersions(ctx, d.tx, read)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range changed {
+		key := item{v.Kind, v.ID}
+		redone[key] = append(redone[key], v)
 	}
 	return redone, nil
+}
+
+const changedVersionsQuery = `
+	select r.place
+	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) with ordinality as r (kind, id, event_seq, body, body_from, place)
+	  join public.search_text_versions t on t.kind = r.kind and t.id = r.id and t.event_seq = r.event_seq
+	 where t.body_from <> r.body_from or t.search <> ` + ItemVectorSQL + `
+	 order by r.place`
+
+// changedVersions is those of rows, read again, that the keyword table holds with other words or from another source.
+// The table tells its words by their vector alone.
+func changedVersions(ctx context.Context, tx pgx.Tx, rows []version) ([]version, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	places, err := tx.Query(ctx, changedVersionsQuery, versionTexts(rows)...)
+	if err != nil {
+		return nil, fmt.Errorf("compare %d rows decided again: %w", len(rows), err)
+	}
+	changed, err := pgx.CollectRows(places, func(row pgx.CollectableRow) (version, error) {
+		var place int
+		if err := row.Scan(&place); err != nil {
+			return version{}, err
+		}
+		return rows[place-1], nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("compare %d rows decided again: %w", len(rows), err)
+	}
+	return changed, nil
+}
+
+func versionTexts(rows []version) []any {
+	n := len(rows)
+	kinds, ids, bodies, froms, seqs := make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]int32, n)
+	for index, v := range rows {
+		kinds[index], ids[index], seqs[index], bodies[index], froms[index] = v.Kind, v.ID, v.EventSeq, v.Body, v.BodyFrom
+	}
+	return []any{kinds, ids, seqs, bodies, froms}
 }
 
 type priorKey struct {
@@ -289,11 +335,11 @@ type priorKey struct {
 	seq   int32
 }
 
-const priorVersionsQuery = `
-	select k.event_id, l.kind, l.id, l.event_seq, l.body, l.body_from
+var priorVersionsQuery = `
+	select k.event_id, l.kind, l.id, l.event_seq, coalesce(` + store.TextVersionWords("l") + `, ''), l.body_from
 	  from unnest($1::bigint[], $2::text[], $3::text[], $4::integer[]) as k (event_id, kind, id, seq)
 	  cross join lateral (
-	        select v.kind, v.id, v.event_seq, v.body, v.body_from
+	        select v.kind, v.id, v.event_id, v.event_seq, v.body_from
 	          from public.search_text_versions v
 	         where v.kind = k.kind and v.id = k.id and v.event_seq < k.seq
 	         order by v.event_seq desc
@@ -328,22 +374,15 @@ func priorVersions(ctx context.Context, tx pgx.Tx, keys []priorKey) (map[int64]*
 }
 
 const redoQuery = `
-	update public.search_text_versions t
-	   set body = r.body, body_from = r.body_from, search = ` + ItemVectorSQL + `
-	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) as r (kind, id, event_seq, body, body_from)
-	 where t.kind = r.kind and t.id = r.id and t.event_seq = r.event_seq`
+	select count(*) filter (where public.search_text_version_rewrite(r.kind, r.id, r.event_seq, r.body, r.body_from, ` + ItemVectorSQL + `))
+	  from unnest($1::text[], $2::text[], $3::integer[], $4::text[], $5::text[]) as r (kind, id, event_seq, body, body_from)`
 
 func writeRedone(ctx context.Context, tx pgx.Tx, rows []version) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	n := len(rows)
-	kinds, ids, bodies, froms, seqs := make([]string, n), make([]string, n), make([]string, n), make([]string, n), make([]int32, n)
-	for index, v := range rows {
-		kinds[index], ids[index], seqs[index], bodies[index], froms[index] = v.Kind, v.ID, v.EventSeq, v.Body, v.BodyFrom
-	}
-	if _, err := tx.Exec(ctx, redoQuery, kinds, ids, seqs, bodies, froms); err != nil {
-		return fmt.Errorf("write %d rows decided again: %w", n, err)
+	if _, err := tx.Exec(ctx, redoQuery, versionTexts(rows)...); err != nil {
+		return fmt.Errorf("write %d rows decided again: %w", len(rows), err)
 	}
 	return nil
 }

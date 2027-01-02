@@ -548,7 +548,10 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 }
 
 // insertVersionsQuery is the statement that writes the rows of decided versions, given as
-// parallel arrays, on a database of form. Each row's body is its version's Body, and its vector is
+// parallel arrays, on a database of form, and counts those that it wrote. It calls
+// search_text_version_add for each, which alone knows whether the table keeps the words (r.body), so
+// that the column can go without a change here. The function passes over a version that the table holds
+// where $12 is true, and fails on it otherwise. A row's vector is
 // made with the functions the items' own search triggers call, so the vector of a version of an
 // unchanged item equals the item's search column: an issue's from its key, its title and the text
 // of the version of its primary document the row names (issue_search_vector, 20261105145242;
@@ -558,40 +561,31 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 // (AskBodySQL).
 func insertVersionsQuery(form versions.Form) string {
 	return `
-	insert into public.search_text_versions
-	       (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
-	        spec_artifact_id, spec_version, search)
-	select r.kind, r.id, r.issue_key, r.project_key, r.event_id, r.event_seq, r.started_at, r.body,
+	select count(*) filter (where public.search_text_version_add(
+	       r.kind, r.id, r.issue_key, r.project_key, r.event_id, r.event_seq, r.started_at, r.body,
 	       r.body_from, r.spec_artifact_id::uuid, r.spec_version,
 	       case r.kind
 	         when 'issue' then issue_search_vector(r.id, r.body,
 	           (select ` + form.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
 	         else ` + ItemVectorSQL + `
-	       end
+	       end, $12))
 	  from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::integer[],
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])
 	       as r (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
 	             spec_artifact_id, spec_version)`
 }
 
-// insertAgainSQL ends insertVersionsQuery for a re-read batch, whose versions the table can hold
-// already: those an earlier re-read wrote, of a pass a later rules version 1 batch made run again.
-const insertAgainSQL = `
-	    on conflict (kind, id, event_seq) do nothing`
-
 type versionReads struct {
-	issueRows, specVersions, specEntries, insert, insertAgain string
+	issueRows, specVersions, specEntries, insert string
 }
 
 func newVersionReads(form versions.Form) versionReads {
-	insert := insertVersionsQuery(form)
 	return versionReads{
 		issueRows:    issueRowsQuery(form),
 		specVersions: specMeasureQuery(form, specStoredEntriesOf(form)),
 		specEntries:  specMeasureQuery(form, specEntriesOf(form)),
-		insert:       insert,
-		insertAgain:  insert + insertAgainSQL,
+		insert:       insertVersionsQuery(form),
 	}
 }
 
@@ -611,7 +605,7 @@ func versionReadsOf(form versions.Form) *versionReads {
 }
 
 // insertVersions writes versions as rows of the keyword table in tx, in one statement of reads
-// (insertVersionsQuery), and writes nothing for none. Each row's body is its version's Body. A
+// (insertVersionsQuery), and writes nothing for none. A
 // batch's row is never written twice: a version whose (kind, id, event_seq) the table holds fails
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
 func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
@@ -630,17 +624,13 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 		bodies[row], bodyFroms[row] = v.Body, v.BodyFrom
 		specArtifacts[row], specVersions[row] = v.SpecArtifactID, v.SpecVersion
 	}
-	query := reads.insert
-	if again {
-		query = reads.insertAgain
-	}
-	tag, err := tx.Exec(ctx, query, kinds, ids, issueKeys, projects, eventIDs, seqs, startedAts, bodies,
-		bodyFroms, specArtifacts, specVersions)
-	if err != nil {
+	var written int
+	if err := tx.QueryRow(ctx, reads.insert, kinds, ids, issueKeys, projects, eventIDs, seqs, startedAts, bodies,
+		bodyFroms, specArtifacts, specVersions, again).Scan(&written); err != nil {
 		return fmt.Errorf("write %d keyword versions: %w", n, err)
 	}
-	if !again && tag.RowsAffected() != int64(n) {
-		return fmt.Errorf("write %d keyword versions: the insert wrote %d", n, tag.RowsAffected())
+	if !again && written != n {
+		return fmt.Errorf("write %d keyword versions: the insert wrote %d", n, written)
 	}
 	return nil
 }

@@ -201,9 +201,9 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			       coalesce((select edited_at > $2 from comments where id::text = $3), false)
 			        or coalesce((select edited_at > $2 from messages where id::text = $3), false)
 			        or coalesce((select edited_at > $2 from asks where id::text = $3), false),
-			       coalesce((select n.body = present.body from search_text_versions n, present
+			       coalesce((select `+store.TextVersionWords("n")+` = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 order by n.event_seq desc limit 1), false),
-			       coalesce((select n.body = present.body from search_text_versions n, present
+			       coalesce((select `+store.TextVersionWords("n")+` = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 and n.started_at <= $2 order by n.event_seq desc limit 1), true)
 			  from embeddings e where e.kind = $4 and split_part(e.id, '#', 1) = $1`,
 			item.owner(), cut.Time(), item.id, item.windowKind(), item.kind).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
@@ -342,8 +342,8 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	w.Fill(t, before)
 	after := before.Time().Add(time.Hour)
 	moved, err := w.database.Pool.Exec(t.Context(), `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select kind, id, $1, 'JOINED', event_id, event_seq + 1, $2, body, body_from, search
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+		select kind, id, $1, 'JOINED', event_id, event_seq + 1, $2, body_from, search
 		from search_text_versions where kind || ' ' || id = any($3)`, joined.Key, after, texts)
 	if err != nil || moved.RowsAffected() != int64(len(texts)) {
 		t.Fatalf("move the texts to JOINED: %v, %v", moved, err)

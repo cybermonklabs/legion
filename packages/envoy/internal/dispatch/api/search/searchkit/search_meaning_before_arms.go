@@ -261,7 +261,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                   )
                   select * from issue_row
                 ) i
-                join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
+                join `+searchAsOfVersionAt("issue", "i.key", "n.spec_artifact_id, n.spec_version", cut)+` on i.title = i.present_title
                 left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
                where v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "$7") + `
@@ -271,7 +271,8 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 	if scope == meaningOneProject {
 		askProject = searchAsOfAsksOfProject
 	}
-	ask := searchAsOfWalkedIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
+	ask := `ask_versions as materialized (select ` + store.AskVersionsCaughtUp + ` as caught_up),
+` + searchAsOfWalkedIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, scope,
@@ -279,8 +280,10 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
 				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k
-                join `+searchAsOfVersionThen("ask", "k", cut)+`
-                  on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
+                join `+searchAsOfVersionThen("ask", "k", "n.event_id, n.ended_at, n.project_key", cut)+`
+                  on case when v.ended_at = 'infinity' and (select caught_up from ask_versions) then true
+                          else (select `+store.AskEventWords+` = k.question || ' ' || ask_search_suffix(k.options, k.row_answer)
+                                  from public.events e where e.id = v.event_id) end, q
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
 			searchAsOfAskWindowProject(cut, scope))) + `,
 ` + searchMeaningAskProjection
@@ -293,8 +296,8 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                  and (case when coalesce(m.edited_at, m.created_at) <= `+cut+`
                             and (select max(n.started_at) from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text) <= `+cut+`
                            then true
-                           else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", cut)+`) end)
-                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
+                           else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", store.TextVersionWordsOf("message", "n")+" as body", cut)+`) end)
+                 `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", "n.project_key", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
 			searchAsOfEntryIssueAtCut(cut))) + `,
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})

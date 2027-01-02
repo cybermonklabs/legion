@@ -121,11 +121,10 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 const lockFillTableQuery = `lock table public.search_text_versions_fill in exclusive mode`
 
 const rewriteAskOpenedVersionQuery = `
-	update public.search_text_versions v
-	   set body = r.body, search = ` + textversions.ItemVectorSQL + `
+	select public.search_text_version_rewrite(v.kind, v.id, v.event_seq, r.body, v.body_from, ` + textversions.ItemVectorSQL + `)
 	  from (select e.id, ` + textversions.AskBodySQL + ` as body
 	          from public.events e
-	         where e.type = 'ask.opened' and e.payload->>'id' = $1::text) r
+	         where e.type = 'ask.opened' and e.payload->>'id' = $1::text) r, public.search_text_versions v
 	 where v.kind = 'ask' and v.id = $1::text and v.event_id = r.id`
 
 // rewriteAskOpenedVersion keeps the keyword version of ask askID's ask.opened event to the event's
