@@ -68,8 +68,20 @@ func builds(ctxt *build.Context, file string) (bool, error) {
 		return false, nil
 	}
 	ok, err := ctxt.MatchFile(filepath.Dir(file), name)
-	if err != nil || !ok || ctxt.CgoEnabled {
-		return ok, err
+	if err != nil {
+		return false, err
+	}
+	withCgo := *ctxt
+	withCgo.CgoEnabled = true
+	compiled, err := withCgo.MatchFile(filepath.Dir(file), name)
+	if err != nil {
+		return false, err
+	}
+	if compiled != ok {
+		return false, fmt.Errorf("%s: its build constraint depends on cgo, which Bazel compiles the package with and this check reads it without", file)
+	}
+	if !ok {
+		return false, nil
 	}
 	header, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
 	if err != nil {

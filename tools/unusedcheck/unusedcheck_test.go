@@ -100,6 +100,19 @@ func TestAFileThatDoesNotTypeCheckFails(t *testing.T) {
 	}
 }
 
+func TestAFileWhoseBuildDependsOnCgoFails(t *testing.T) {
+	for _, constraint := range []string{"cgo", "!cgo"} {
+		root := t.TempDir()
+		srcs := write(t, root, map[string]string{
+			"p/a.go": "package p\n",
+			"p/b.go": "//go:build " + constraint + "\n\npackage p\n",
+		})
+		if _, err := analyze(t, root, srcs); err == nil || !strings.Contains(err.Error(), "b.go: its build constraint depends on cgo") {
+			t.Errorf("%s: error %v, want one that names b.go", constraint, err)
+		}
+	}
+}
+
 func TestJoinFailsWhereNoAnalyzedPackageHoldsAFileGoBuilds(t *testing.T) {
 	root := t.TempDir()
 	unclaimed := write(t, root, map[string]string{
