@@ -658,6 +658,12 @@ func (l *lease) releasedWithStaleBinding() bool {
 	return l.releasedRev != 0 && l.released.StaleBinding
 }
 
+func (l *lease) drainedBesideABinding() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releasedRev != 0 && l.released.StaleBinding && l.drained && !l.drainedUnbound
+}
+
 func (l *lease) clearDrained(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
 	defer cancel()

@@ -246,6 +246,17 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		}
 		carries(t, want.lines[0], want.path)
 	}
+	const ended = "/api/v2/merge-bot/tree-checks"
+	if _, held := EndedV2Routes["GET "+ended]; !held {
+		t.Fatalf("GET %s is no ended route", ended)
+	}
+	before := len(routeLines(logged, unmatchedRoute))
+	send(http.MethodGet, ended, "", false)
+	if lines := routeLines(logged, unmatchedRoute)[before:]; len(lines) != 1 {
+		t.Errorf("an address that ended wrote %d lines, want 1", len(lines))
+	} else {
+		carries(t, lines[0], "path="+ended)
+	}
 	if !strings.Contains(logged.String(), "page=/issues/ACME-1/artifact/{name}") {
 		t.Error("the CSP report of the page wrote no line with the page's form")
 	}

@@ -265,9 +265,19 @@ func (r *durableReceiver) Stop(ctx context.Context) {
 	if err := l.Release(ctx); err != nil {
 		r.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 	}
+	unbound := false
+	if l.drainedBesideABinding() {
+		readCtx, cancel := context.WithTimeout(ctx, r.timing.handBackRead)
+		unbound = r.awaitsUnbound(readCtx)
+		cancel()
+	}
 	clearCtx, cancel := context.WithTimeout(ctx, handBackClearWait)
 	defer cancel()
-	if err := l.clearDrained(clearCtx); err != nil {
+	clear := l.clearDrained
+	if unbound {
+		clear = func(ctx context.Context) error { return l.Drained(ctx, true) }
+	}
+	if err := clear(clearCtx); err != nil {
 		r.logger.Warn("listener lease subscription evidence not cleared after drain", slog.String("error", err.Error()))
 	}
 }

@@ -162,7 +162,12 @@ func (r *durableReceiver) handBack(t *receiveTerm, relayWrites time.Duration) {
 	drained := r.drainComplete(t)
 	if drained {
 		readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
-		unbound := r.readsUnbound(readCtx, l.releasedWithStaleBinding())
+		unbound := false
+		if l.releasedWithStaleBinding() {
+			unbound = r.awaitsUnbound(readCtx)
+		} else {
+			unbound = r.readsUnbound(readCtx)
+		}
 		cancel()
 		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
 		if err := l.Drained(clearCtx, unbound); err != nil {
@@ -256,19 +261,18 @@ func (r *durableReceiver) linger(deadline time.Time) (time.Duration, lingerEnd) 
 	}
 }
 
-func (r *durableReceiver) readsUnbound(ctx context.Context, again bool) bool {
-	for {
-		info, err := listenerDurable(ctx, r.client, r.consumer)
-		if err != nil {
-			return false
-		}
-		if info == nil || !info.PushBound {
-			return true
-		}
-		if !again || clock.Real().Sleep(ctx, handBackReadEvery) != nil {
+func (r *durableReceiver) readsUnbound(ctx context.Context) bool {
+	info, err := listenerDurable(ctx, r.client, r.consumer)
+	return err == nil && (info == nil || !info.PushBound)
+}
+
+func (r *durableReceiver) awaitsUnbound(ctx context.Context) bool {
+	for !r.readsUnbound(ctx) {
+		if clock.Real().Sleep(ctx, handBackReadEvery) != nil {
 			return false
 		}
 	}
+	return true
 }
 
 type handBackCancel struct {

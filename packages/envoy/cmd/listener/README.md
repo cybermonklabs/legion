@@ -295,7 +295,7 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   The first graceful release keeps the flags and stays before the drain, so the successor may subscribe beside the draining holder without a delivery gap.
   After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
   The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
-  Elsewhere the answer clears nothing, and the stop reads once.
+  Where the first release failed, the stop reads once after the drain, and again in the same way once its second release has written a record that carries `stale_binding`.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
