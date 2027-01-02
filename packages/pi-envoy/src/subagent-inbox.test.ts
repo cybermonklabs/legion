@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { encode } from "@toon-format/toon";
 import { onPassClock, settle } from "../test/extension-harness";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
 import { SubagentInbox } from "./subagent-inbox";
@@ -221,3 +223,54 @@ for (const [host, sends] of [
     await child.inbox.close();
   });
 }
+
+function storedLine(fields: Record<string, unknown>, reads: Map<string, number>, name: string) {
+  const entry = { type: "custom_message", customType: "envoy-message" };
+  for (const [field, value] of Object.entries(fields)) {
+    Object.defineProperty(entry, field, {
+      enumerable: true,
+      get: () => {
+        reads.set(`${name}.${field}`, (reads.get(`${name}.${field}`) ?? 0) + 1);
+        return value;
+      },
+    });
+  }
+  return entry;
+}
+
+test("a subagent reads each stored line once per process, however many mails it takes", async () => {
+  const older = encode({ envoy: { id: "mail-old", from: "ses_peer", message: "are you there?" } });
+  const again = identityFromCard(
+    { sessionId: identity.sessionId, journalId: identity.sessionId },
+    older
+  );
+  if (again === undefined) throw new Error("the older release's card names no message");
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined);
+  host.entries.push(
+    storedLine({ content: older, details: { subagentDelivery: "stream:1" } }, reads, "older"),
+    storedLine(
+      {
+        content: "envoy:\n  message: later",
+        details: {
+          subagentDelivery: "stream:2",
+          subagentIdentity: { ...identity, eventId: "mail-later", wordsDigest: "words-later" },
+        },
+      },
+      reads,
+      "later"
+    )
+  );
+
+  await host.inbox.deliver(again, "are you there?");
+  const first = new Map(reads);
+  for (const eventId of ["mail-b", "mail-c"]) {
+    const next = { ...identity, eventId, publicationDigest: eventId, wordsDigest: eventId };
+    await host.inbox.deliver(next, eventId);
+  }
+
+  expect(host.sent).toEqual([`are you there?\n${MAY_BE_A_REPEAT}`, "mail-b", "mail-c"]);
+  expect(first.get("later.details")).toBe(1);
+  expect(reads).toEqual(first);
+  await host.inbox.close();
+});

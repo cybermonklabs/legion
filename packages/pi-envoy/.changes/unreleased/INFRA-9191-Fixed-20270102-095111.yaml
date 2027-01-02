@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message to a `task` subagent no longer holds the session's loop for seconds. Each delivery and each save read every line of the subagent's conversation again: the stored details of each line, which Oh My Pi parses on each read, and the whole TOON card of each line an older release wrote without its identity. A conversation of 2,000 such lines took about a second for each message and each subagent; a session with nine subagents stopped for up to 64 seconds and lost its store claim. Each line's identity is now read once per process, the first delivery reads the lines it has not read in slices that yield the loop, and a save looks for its line from the newest back. On the same conversation, a delivery now stops the loop for at most about 50 ms the first time and for a few milliseconds after that.
+time: 2027-01-02T09:51:11Z
+custom:
+    Issue: INFRA-9191

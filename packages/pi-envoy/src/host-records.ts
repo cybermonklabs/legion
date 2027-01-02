@@ -138,17 +138,33 @@ function entryTime(entry: unknown): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
+function readCardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
   if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
   const { details } = storedFacts(card);
-  const content: unknown = "content" in card ? card.content : undefined;
   const kept = HandledIdentitySchema.safeParse(details?.envoyIdentity);
-  if (kept.success) return { ...kept.data, sessionId };
+  if (kept.success) return kept.data;
   if (details?.localNotice !== undefined) return undefined;
+  const content: unknown = "content" in card ? card.content : undefined;
   const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
   if (printed === undefined) return undefined;
   const dedupeKey = stringField(details, "dedupe_key");
   return legacyCardIdentity(printed, dedupeKey);
+}
+
+const knownCardIdentities = new WeakMap<object, HandledIdentity | null>();
+
+/**
+ * A stored card's identity, read from its entry once per process (pi-shared's read-once rule):
+ * each walk of a long session asks again, and a card without a kept identity is a whole TOON
+ * document to decode. The session only names the identity's `sessionId`, which each answer sets.
+ */
+export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
+  let identity = knownCardIdentities.get(card);
+  if (identity === undefined) {
+    identity = readCardIdentity(sessionId, card) ?? null;
+    knownCardIdentities.set(card, identity);
+  }
+  return identity === null ? undefined : { ...identity, sessionId };
 }
 
 function endedSubagentMessages(identity: unknown): readonly HandledIdentity[] {
