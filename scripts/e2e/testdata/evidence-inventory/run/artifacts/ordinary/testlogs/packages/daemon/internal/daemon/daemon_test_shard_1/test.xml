@@ -15,9 +15,6 @@
     <testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/a_retained_event,_applied_from_the_record" time="0.120"></testcase>
     <testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/a_retained_event,_prepared_by_the_daemon" time="0.120"></testcase>
   </testsuite>
-  <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest" timestamp="2027-01-02T12:00:00.000Z">
-    <testcase classname="daemon" name="TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest" time="0.410"></testcase>
-  </testsuite>
   <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestPauseHoldsAcrossRestart" timestamp="2027-01-02T12:00:00.000Z">
     <testcase classname="daemon" name="TestPauseHoldsAcrossRestart" time="0.410"></testcase>
   </testsuite>
