@@ -140,6 +140,7 @@ const SCOPED_BODY = [
         "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
         "references to other records",
       ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -782,6 +783,21 @@ const SCOPED_BODY = [
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);
 const SCOPED_QUERY = [
+  {
+    match: routes([["POST", "/api/v2/artifacts"]]),
+    fields: exclusions(
+      ["agent issue project", "the key or the session of the owner"],
+      ["free_name", "the upload's name flag (true or false)"]
+    ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/agents/{session_id}/artifacts"],
+      ["POST", "/api/v2/issues/{key}/artifacts"],
+      ["POST", "/api/v2/projects/{key}/artifacts"],
+    ]),
+    fields: exclusions(["free_name", "the upload's name flag (true or false)"]),
+  },
   {
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],

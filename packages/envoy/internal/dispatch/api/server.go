@@ -415,10 +415,11 @@ func (s *server) background() Background {
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
-		Mux:     s.mux,
-		Server:  s.Server,
-		Chain:   s.operationChain,
-		Request: s.requestValue,
+		DeclaredRoutes: s.declared,
+		Mux:            s.mux,
+		Server:         s.Server,
+		Chain:          s.operationChain,
+		Request:        s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -435,6 +436,8 @@ func (s *server) background() Background {
 // of the table. Chain is the layers that each row of the table has, around the handler that Huma's
 // policy layer gives, for the operation of facts at the version served, which the composition that
 // the server registered with holds. Request is what the handler of an operation reads of r.
+// DeclaredRoutes is the address of each route of the server, those operations among them, and of each
+// route that Dispatch mounts beside them.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
 // which joins the work in flight, and closes the pools last.
@@ -524,6 +527,7 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	DeclaredRoutes   []MountedRoute
 	Mux              RouteMux
 	// Server is the server itself, for the operations whose handlers are still in a package under api.
 	Server  *core.Server
@@ -704,6 +708,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
+	s.declared = mountedRoutes(routes)
 	s.operations = operationsByName(routes)
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
@@ -745,7 +750,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
@@ -865,7 +870,23 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
+	if route.DryRunKey != "" {
+		return s.writeOrDryRun(route)
+	}
 	return s.routeLayers(route)
+}
+
+func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
+	trial := route.ForDryRuns()
+	write := s.routeLayers(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if route.AsksDryRun(r) {
+			dryRun(w, r)
+			return
+		}
+		write(w, r)
+	}
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
@@ -968,6 +989,11 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return (&conversations.Server{Server: s.Server}).JudgeDeliveryAnswer(arg0, arg1, arg2, arg3, arg4)
 		}},
+		{applies: func(route core.ApiRoute) bool { return route.HumaReads && route.Body.Kind == routing.BodyUpload }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return usecases.Of(s.Server).GateUploadActor(route, next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
+		}},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).RefuseUploadToAClosedIssue(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
@@ -998,6 +1024,11 @@ func routeLayerTable() []routeLayer {
 			return requestkit.Of(s.Server).GateCredentialCreationStates(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCredentialCreationStates(arg0, arg1, caller, step, arg4)
+		}},
+		{applies: usecases.StatesOwner, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return usecases.Of(s.Server).GateOwner(route, next)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeOwner(ctx, q, caller, step, body)
 		}},
 		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).ReadV2Body(usecases.MustV2Decoder(route), next)
@@ -1397,17 +1428,16 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if undecodable != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(undecodableAsOf, undecodable))
+			s.refuseAsOf(w, r, undecodableAsOf, undecodable)
 			return
 		}
 		if len(values) > 1 {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of is in the request %d times: send one as_of", len(values)))
+			s.refuseAsOf(w, r, "as_of is in the request %d times: send one as_of", len(values))
 			return
 		}
 		cut, err := asof.ParseCut(values[0])
 		if err != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, err.Error())
+			s.refuseAsOf(w, r, "%v", err)
 			return
 		}
 		// The database's present time, read once a request. The context carries no cut yet, so
@@ -1418,9 +1448,8 @@ func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, 
 			return
 		}
 		if cut.Time().After(now) {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
-				cut, core.CutText(now)))
+			s.refuseAsOf(w, r, "as_of %s is later than the database's present time, %s: a read at a past time answers only a time that is past",
+				cut, core.CutText(now))
 			return
 		}
 		if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {

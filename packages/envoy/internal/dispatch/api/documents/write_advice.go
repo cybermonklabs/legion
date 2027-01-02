@@ -207,9 +207,4 @@ func movedApprovalArtifacts(
 	return byID, nil
 }
 
-type DocumentWriteAdvice struct {
-	*displaymodel.DocumentBlocks
-	*displaymodel.EditBlocks
-	SupersededApproval   *displaymodel.SupersededApproval   `json:"superseded_approval,omitempty"`
-	MovedApprovalRequest *displaymodel.MovedApprovalRequest `json:"moved_approval_request,omitempty"`
-}
+type DocumentWriteAdvice = displaymodel.DocumentWriteAdvice

@@ -42,7 +42,6 @@ type (
 	HeldCaller                  = sightkit.HeldCaller
 	HeldCallerKey               = sightkit.HeldCallerKey
 	HeldMessages                = sightkit.HeldMessages
-	InternalAddress             = sightkit.InternalAddress
 	KeyRecordKey                = sightkit.KeyRecordKey
 	KeyedAnswer                 = sightkit.KeyedAnswer
 	LazyViewer                  = sightkit.LazyViewer
@@ -50,7 +49,6 @@ type (
 	OwnerRead                   = sightkit.OwnerRead
 	PodReader                   = sightkit.PodReader
 	PrivacyStores               = sightkit.PrivacyStores
-	Program                     = sightkit.Program
 	ProjectPath                 = sightkit.ProjectPath
 	ProjectResolver             = sightkit.ProjectResolver
 	ProjectTie                  = sightkit.ProjectTie
@@ -90,7 +88,6 @@ type (
 const (
 	AgentFromRecordText                 = sightkit.AgentFromRecordText
 	AgentRosterScope                    = sightkit.AgentRosterScope
-	AnyProgram                          = sightkit.AnyProgram
 	CommitAnswerBound                   = sightkit.CommitAnswerBound
 	CredentialBrokerToken               = sightkit.CredentialBrokerToken
 	CredentialPersonalToken             = sightkit.CredentialPersonalToken
@@ -100,11 +97,7 @@ const (
 	InternalPrefix                      = sightkit.InternalPrefix
 	IssueHeldQuery                      = sightkit.IssueHeldQuery
 	KnownSessionIDMax                   = sightkit.KnownSessionIDMax
-	LegionDaemon                        = sightkit.LegionDaemon
 	LegionDaemonSessionPrefix           = sightkit.LegionDaemonSessionPrefix
-	LegionTool                          = sightkit.LegionTool
-	LegionWorker                        = sightkit.LegionWorker
-	PrivacyStore                        = sightkit.PrivacyStore
 	ProjectPathArtifact                 = sightkit.ProjectPathArtifact
 	ProjectPathArtifactForAPI           = sightkit.ProjectPathArtifactForAPI
 	ProjectPathIssueForAPI              = sightkit.ProjectPathIssueForAPI
@@ -117,7 +110,6 @@ const (
 	SessionOrderText                    = sightkit.SessionOrderText
 	StoredWriteRecipients               = sightkit.StoredWriteRecipients
 	TokenExpiresHeader                  = sightkit.TokenExpiresHeader
-	WebPage                             = sightkit.WebPage
 	agentTokenUse                       = sightkit.AgentTokenUse
 	credentialNoBearer                  = sightkit.CredentialNoBearer
 	credentialSharedToken               = sightkit.CredentialSharedToken
@@ -248,8 +240,8 @@ func CheckIssueProject(ctx context.Context, q wirekit.Queryer, caller sightkit.P
 	return sightkit.CheckIssueProject(ctx, q, caller, checkIssue)
 }
 
-func CheckNamedAgents(idKey string, ids []string, roles []string, invalid apicode.Code, pastBound apicode.Code) error {
-	return sightkit.CheckNamedAgents(idKey, ids, roles, invalid, pastBound)
+func CheckNamedAgents(idKey string, ids []string, roles []string, pastBound apicode.Code) error {
+	return sightkit.CheckNamedAgents(idKey, ids, roles, pastBound)
 }
 
 func ClaimCommented(tx pgx.Tx, comment model.Comment) error {

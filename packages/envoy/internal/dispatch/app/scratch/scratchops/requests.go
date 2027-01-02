@@ -3,8 +3,10 @@ package scratchops
 import (
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -45,9 +47,6 @@ var ApplyCoat = routing.Declare(Operations, routing.Operation[ApplyCoatInput, Co
 	Huma: huma.Operation{
 		Method: http.MethodPost, Path: "/projects/{key}/scratch-coats", Description: "Apply a coat, wet or dry.",
 		DefaultStatus: http.StatusCreated,
-		RequestBody: &huma.RequestBody{Content: map[string]*huma.MediaType{
-			"application/json": {Schema: coatRequestSchema()},
-		}},
 	},
 	Policy: projectWrite,
 	Body:   routing.BodyForm{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[WetCoat](), "dry": reflect.TypeFor[DryCoat]()}},
@@ -138,6 +137,43 @@ var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, Sw
 	Policy: projectWrite,
 })
 
+// NewDecal is the body of AddDecal. Its type alone describes it, for a form's fields as for JSON.
+type NewDecal struct {
+	Name    string     `json:"name" required:"true" minLength:"1" maxLength:"20"`
+	Content *string    `json:"content"`
+	Finish  Finish     `json:"finish"`
+	MadeAt  *time.Time `json:"made_at"`
+	Batch   *uuid.UUID `json:"batch"`
+	Digest  []byte     `json:"digest,omitempty"`
+}
+
+type Decal struct {
+	Swatch
+	Gloss   bool       `json:"gloss"`
+	MadeAt  *time.Time `json:"made_at"`
+	Batch   *uuid.UUID `json:"batch"`
+	Digest  []byte     `json:"digest" nullable:"false"`
+	Members []string   `json:"members" nullable:"false"`
+}
+
+type AddDecalInput struct {
+	routing.Chain
+	Project string `path:"key"`
+	Body    NewDecal
+	File    routing.UploadFile
+}
+
+type DecalOutput struct{ Body Decal }
+
+// AddDecal is a typed upload at an address that nothing served before, so Huma reads its fields.
+var AddDecal = routing.Declare(Operations, routing.Operation[AddDecalInput, DecalOutput]{
+	Huma: huma.Operation{
+		Method: http.MethodPost, Path: "/projects/{key}/scratch-decals", Description: "Add a decal, as text or as a file.",
+		DefaultStatus: http.StatusCreated,
+	},
+	Policy: newProjectWrite,
+})
+
 // DryingWindow is what the module's own reader reads of the read's query.
 type DryingWindow struct {
 	Hours float64
@@ -170,19 +206,3 @@ var ReadDrying = routing.Declare(Operations, routing.Operation[ReadDryingInput, 
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
 })
-
-func requestSchemaWithFinish(body any) *huma.Schema {
-	registry := routing.NewRegistry(nil)
-	types := []reflect.Type{reflect.TypeOf(body), reflect.TypeFor[Finish]()}
-	schema := registry.Schema(types[0], false, "")
-	routing.FinishSchemas(registry, 2, routing.SchemaSets{Requests: types})
-	schema.Properties["finish"] = registry.Schema(types[1], false, "")
-	return schema
-}
-
-func coatRequestSchema() *huma.Schema {
-	return &huma.Schema{Extensions: map[string]any{"oneOf": routing.KeyedMembers([]routing.UnionArm{
-		{Ref: map[string]any{"$ref": routing.SchemaPrefix + "DryCoat"}, Picks: []string{"dry"}},
-		{Ref: map[string]any{"allOf": []any{requestSchemaWithFinish(WetCoat{})}}, Picks: []string{"wet"}},
-	}, "state")}}
-}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
@@ -56,9 +57,7 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"PATCH /me/marks":                          routing.KeptMarks,
 	"PATCH /me/marks/{kind}/{id}":              routing.KeptMarks,
 	"PUT /members/{email}":                     routing.KeptNoProject,
-	"POST /priorities":                         routing.KeptNoProject,
 	"PATCH /priorities/{id}":                   routing.KeptNoProject,
-	"DELETE /priorities/{id}":                  routing.KeptNoProject,
 	"POST /search-records/{id}/opened-hits":    routing.KeptNoProject,
 	"PUT /settings/delivery":                   routing.KeptNoProject,
 	"DELETE /settings/new-issue":               routing.KeptNoProject,
@@ -88,7 +87,7 @@ var (
 // answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row that doesn't exist
 // does too, and any difference would tell the two apart. So does a kept 404 of a route whose target that gate judges, and
 // of a result: it says only that the row of the path isn't there.
-func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey, state core.KeyState) bool {
 	names, refused := KeptAnswerOf(mounted), held.Status != nil && !held.Succeeded()
 	if names == routing.KeptMarks && !(&apiinbox.Server{Server: s.Server}).SeesMarked(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r) {
 		return false
@@ -101,14 +100,21 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
+	rowHeld := requestkit.SightReadsPathRow(mounted.Sight)
+	if owner := routing.OwnerIn(r.Context()); owner != nil {
+		rowHeld = sightkit.FindsOwnerRow(owner.Of)
+		if !rowHeld && names == routing.KeptUnstated {
+			names = routing.KeptNoProject
+		}
+	}
 	ofResult := names == routing.KeptCheck || names == routing.KeptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
+	case notThere && names != routing.KeptReminder, state == core.KeyAnswered && route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
-	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
+	case rowHeld && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
 	default:
 		err = s.refuseKept(w, r, names, held)
 	}

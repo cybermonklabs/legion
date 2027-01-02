@@ -66,6 +66,7 @@ func PageOf[T any](items []T, query PageQuery) dispatchwire.Page[T] {
 
 type QueryField struct {
 	Key         string
+	Doc         string
 	Index       []int
 	Kind        QueryFieldKind
 	Required    bool
@@ -88,6 +89,15 @@ type QueryKeyUnknownBody struct {
 	Error    string   `json:"error"`
 	Key      string   `json:"key"`
 	Declared []string `json:"declared"`
+}
+
+// InputRefusedBody is the refusal of a value that does not fit (apicode.InvalidInput). Input names it
+// as the request does: a query key, a header, a name in the route's path, or the path of a member of the
+// body. It is absent where the refusal is about no one value, such as a body that is no JSON.
+type InputRefusedBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Input string `json:"input,omitempty"`
 }
 
 // QueryRefusal is a query the query model refuses: the code and the message the decoder answers
@@ -166,7 +176,7 @@ func QueryKeys(typ reflect.Type) QuerySchema {
 	for position := range typ.NumField() {
 		field := typ.Field(position)
 		name, option, _ := strings.Cut(field.Tag.Get("query"), ",")
-		key := QueryField{Key: name, Index: []int{position}, Comma: option == "comma"}
+		key := QueryField{Key: name, Doc: field.Tag.Get("doc"), Index: []int{position}, Comma: option == "comma"}
 		if values := field.Tag.Get("enum"); values != "" {
 			key.Enum = strings.Split(values, ",")
 		}
@@ -196,7 +206,7 @@ func TimeType() reflect.Type { return reflect.TypeFor[time.Time]() }
 func compileQueryField(field reflect.StructField, tag string) (QueryField, error) {
 	key, option, _ := strings.Cut(tag, ",")
 	compiled := QueryField{
-		Key: key, Comma: option == "comma", Required: field.Tag.Get("required") == "true", RefusesEmpty: field.Tag.Get("allowEmptyValue") == "false",
+		Key: key, Doc: field.Tag.Get("doc"), Comma: option == "comma", Required: field.Tag.Get("required") == "true", RefusesEmpty: field.Tag.Get("allowEmptyValue") == "false",
 	}
 	switch {
 	case key == "" || key == "-":

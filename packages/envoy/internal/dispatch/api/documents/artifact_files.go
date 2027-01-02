@@ -26,28 +26,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input documentkit.ArtifactUploadInput, target core.ArtifactTarget) bool {
+func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input documentkit.ArtifactUploadInput, target core.ArtifactTarget) error {
 	if kind == "doc" || s.Deps.Files == nil {
-		return true
+		return nil
 	}
 	if err := s.RefuseUploadBeforeItsObject(r.Context(), s.Deps.Store.Pool, target, input, kind); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+		return err
 	}
 	if err := s.Deps.Files.Put(r.Context(), sha, input.ContentType, input.Content); err != nil {
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: store an uploaded file", append([]any{"sha256", sha, "size", len(input.Content)}, apirefusal.LogFields(err)...)...)
 		}
-		core.WriteError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
-		return false
+		return core.Errorf(apicode.FileStoreUnavailable, "the file store did not accept the upload")
 	}
-	return true
+	return nil
 }
 
 func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer, target core.ArtifactTarget, input documentkit.ArtifactUploadInput, kind string) error {
 	name := input.Name
 	if target.IssueKey == nil && target.Session == "" {
 		if _, err := s.LoadProject(ctx, q, target.Project); err != nil {
+			return err
+		}
+	}
+	if input.FreeName {
+		var err error
+		if name, err = documentkit.FreeUploadName(ctx, q, target, name, kind); err != nil {
 			return err
 		}
 	}
@@ -66,7 +70,7 @@ func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 		if artifact.Kind != kind {
 			return documentkit.ArtifactKindMismatch(name, artifact, kind)
 		}
-		return standingFileRefusal(ctx, q, kind, artifact.ID, input)
+		return standingFileRefusal(ctx, q, artifact, input)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}

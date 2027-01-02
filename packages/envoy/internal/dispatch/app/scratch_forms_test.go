@@ -13,7 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -129,8 +133,8 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				forms.answers(t, path+listed.query, scratchRead(path+listed.query, "alice"), http.StatusOK, `{"items":[`+listed.first)
 			}
 			forms.answers(t, path+", no matching paint", scratchRead(path+"?name=zinc", "alice"), http.StatusOK, `{"items":[],"total":0,"limit":2,"offset":0}`)
-			forms.answers(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), http.StatusBadRequest, `{"code":"INVALID_LIMIT",`)
-			forms.answers(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), http.StatusBadRequest, `{"code":"INVALID_QUERY",`)
+			forms.answers(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), http.StatusBadRequest, unfit(path, apicode.InvalidLimit))
+			forms.answers(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), http.StatusBadRequest, unfit(path, apicode.InvalidQuery))
 		}
 		const path = "/api/v2/projects/ACME/scratch-paints"
 		tag := forms.same(t, "a tagged list", scratchRead(path, "alice")).Header().Get("ETag")
@@ -176,7 +180,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			}
 			forms.answers(t, prefix+", as JSON", upload(`{"name":"dusk","content":"red"}`), http.StatusCreated,
 				`{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","write_recipients":{`)
-			forms.answers(t, prefix+", with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
+			forms.answers(t, prefix+", with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, unfit(prefix, apicode.InvalidBody))
 			keyed := []string{"Content-Type", parts.FormDataContentType(), "Idempotency-Key", "a-swatch" + strings.ReplaceAll(prefix, "/", "-")}
 			first := forms.answers(t, prefix+", as a file", upload(form.String(), keyed...), http.StatusCreated,
 				`{"name":"dusk","file_name":"dusk.png","content_type":"image/png",`+stored)
@@ -194,6 +198,16 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 		answer, err = apptest.Call(t.Context(), scratchops.AddSwatch, client, address, scratchops.AddSwatchInput{Project: "ACME", Body: scratchops.NewSwatch{Name: "dusk"}, File: file})
 		if want := (scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
 			t.Errorf("the called operation answered the upload of a file with %+v, %v, want %+v", answer.Output, err, want)
+		}
+		sent := scratchops.NewDecal{
+			Name: "dusk", MadeAt: new(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)), Batch: new(uuid.MustParse("5f0c8a52-7d0e-4b55-9f0b-6a3c1d2e4f60")), Digest: []byte("dusk"),
+		}
+		decal, err := apptest.Call(t.Context(), scratchops.AddDecal, client, address, scratchops.AddDecalInput{Project: "ACME", Body: sent, File: file})
+		if want := (scratchops.Decal{
+			Swatch: scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"},
+			MadeAt: sent.MadeAt, Batch: sent.Batch, Digest: sent.Digest, Members: []string{"batch", "digest", "finish", "made_at", "name"},
+		}); err != nil || !reflect.DeepEqual(decal.Output.Body, want) {
+			t.Errorf("the called operation that Huma reads answered the upload of a file with %+v, %v, want %+v", decal.Output, err, want)
 		}
 	})
 

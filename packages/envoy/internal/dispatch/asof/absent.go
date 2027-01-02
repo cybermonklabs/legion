@@ -42,11 +42,11 @@ type AbsentField = absent.Field
 
 const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
-	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
+	ReasonGraph      = absent.ReasonGraph
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
 	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
 	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
-	ReasonNoEvent       = "No event records this field."
+	ReasonNoEvent       = absent.ReasonNoEvent
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
@@ -59,9 +59,6 @@ const (
 	ReasonNoToken         = "Dispatch stored this version with no document token. All such versions are from before 2026-11-03."
 	ReasonCheckRepository = "A migration filled each project's default repository with no event. " +
 		"So the records at a cut do not always give the repository that a check's issue resolved to."
-	reasonUntypedBlockID = "A stored document version records the id of a typed block only. " +
-		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
-		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	// ReasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
 	// A write can defer indexing to reconciliation when the index of a version takes many rows
 	// (docs.indexPart), or when the version's tree does not render as the saved Markdown.
@@ -85,8 +82,6 @@ const (
 	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
 	ReasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	reasonReviewHashFill = "A fill in an earlier release pinned the content hash of this review with no event. " +
-		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
 	// ReasonRewrite applies to the rewrite of an ask.
 	ReasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
 		"So no record gives the rewrite of the ask at the cut."
@@ -94,9 +89,8 @@ const (
 	// ask has not changed since the cut.
 	ReasonParts          = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
 	ReasonProjectDefault = "No event at the cut gives the project default, or a limited member cannot see the historical waiting person today."
-	ReasonMigrationFill  = "A migration filled this value with no event. " +
-		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
-	reasonBody = "The records at the cut do not give the body. " +
+	ReasonMigrationFill  = absent.ReasonMigrationFill
+	reasonBody           = "The records at the cut do not give the body. " +
 		"Its event cut the body at 32,000 UTF-16 units and an edit after the cut replaced it before post_body_history began, " +
 		"or the author deleted the post after the cut."
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
@@ -231,31 +225,6 @@ func RouteReachFields(prefix string) []AbsentField {
 	}
 }
 
-// DocumentFields are the fields of a document at prefix: the documents of the approval request
-// that its approval awaits, and the content hash of its latest review and that hash's source,
-// which a review whose source is backfill took after its insert with no event and no record of
-// the time.
-func DocumentFields(prefix string) []AbsentField {
-	return []AbsentField{
-		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
-		{Pointer: prefix + "/approval/content_sha256", Reason: reasonReviewHashFill},
-		{Pointer: prefix + "/approval/content_sha256_source", Reason: reasonReviewHashFill},
-	}
-}
-
-// BlockFields are the fields of each block at prefix: of the two block routes' blocks, and of the
-// blocks the text route gives.
-func BlockFields(prefix string) []AbsentField {
-	return []AbsentField{
-		{Pointer: prefix + "/token", Reason: ReasonNoEvent},
-		{Pointer: prefix + "/embedding", Reason: ReasonNoEvent},
-		{Pointer: prefix + "/id", Reason: reasonUntypedBlockID},
-		{Pointer: prefix + "/table/rows/*/id", Reason: reasonUntypedBlockID},
-		{Pointer: prefix + "/table/rows/*/cells/*/id", Reason: reasonUntypedBlockID},
-		{Pointer: prefix + "/references", Reason: ReasonGraph},
-	}
-}
-
 // SessionAnswersFields are the fields of an answer that lists what people wrote to a session.
 func SessionAnswersFields() []AbsentField {
 	return []AbsentField{
@@ -287,3 +256,9 @@ func HeaderValue(pointers []string) string {
 	slices.Sort(names)
 	return strings.Join(slices.Compact(names), ",")
 }
+
+// DocumentFields are absent.DocumentFields.
+func DocumentFields(prefix string) []AbsentField { return absent.DocumentFields(prefix) }
+
+// BlockFields are absent.BlockFields.
+func BlockFields(prefix string) []AbsentField { return absent.BlockFields(prefix) }

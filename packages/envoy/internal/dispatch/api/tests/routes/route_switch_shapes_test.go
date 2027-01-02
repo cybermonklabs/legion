@@ -149,11 +149,11 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			old: shapedRequest{target: issue}, final: shapedRequest{target: issue}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/issues/{key}/runs", cases: one("GET /issues/{key}/steps"),
 			old: shapedRequest{target: issue + "/steps"}, final: shapedRequest{target: issue + "/runs"}, status: http.StatusOK},
-		{method: http.MethodPost, address: "/artifacts", by: core.CaseChoice{Sent: []string{"issue", "project"}}, cases: map[string]shapedCase{
+		{method: http.MethodPost, address: "/made-up-artifacts", by: core.CaseChoice{Sent: []string{"issue", "project"}}, cases: map[string]shapedCase{
 			"issue":   {"POST /issues/{key}/artifacts", map[string]string{"key": "issue"}},
 			"project": {"POST /projects/{key}/artifacts", map[string]string{"key": "project"}},
 		}, old: shapedRequest{issue + "/artifacts", `{"name":"one.md","content":"# One\n"}`},
-			final: shapedRequest{"/api/v2/artifacts?issue=" + rig.issue, `{"name":"two.md","content":"# One\n"}`}, status: http.StatusCreated},
+			final: shapedRequest{"/api/v2/made-up-artifacts?issue=" + rig.issue, `{"name":"two.md","content":"# One\n"}`}, status: http.StatusCreated},
 		{method: http.MethodPost, address: "/artifacts/{id}/edits", cases: one("POST /artifacts/{id}/edits"),
 			old: shapedRequest{"/api/v2/artifacts/" + document + "/edits", edit}, final: shapedRequest{"/api/v2/artifacts/" + document + "/edits", edit}},
 		{method: http.MethodPatch, address: "/settings", by: core.CaseChoice{Value: "name"}, cases: map[string]shapedCase{"new-issue": {entry: "PUT /settings/new-issue"}},

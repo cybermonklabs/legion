@@ -33,6 +33,9 @@ type ArtifactUploadInput struct {
 	Blank        bool                    `json:"-" dispatch:"private"`
 	File         bool                    `json:"-" dispatch:"private"`
 	FilePicker   bool                    `json:"-" dispatch:"private"`
+	NeedsToken   bool                    `json:"-" dispatch:"private"`
+	FreeName     bool                    `json:"-" dispatch:"private"`
+	Sender       model.Actor             `json:"-" dispatch:"private"`
 }
 
 type JsonArtifactUpload struct {
@@ -62,7 +65,7 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apicode
 	if raw, isBytes := any(content).([]byte); isBytes && text.StorableBytes(raw) {
 		return nil
 	}
-	return core.UnstorableText(field, string(content))
+	return core.UnstorableText(field, field, string(content))
 }
 
 func (s *Server) jsonArtifactUpload(r *http.Request) (input ArtifactUploadInput, actorRead bool, err error) {

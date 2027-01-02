@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var updateCodeRenderings = flag.Bool("update-code-renderings", false, "rewrite the files of internal/dispatch/api/testdata/code-renderings/")
@@ -90,7 +91,8 @@ func codeRenderingMismatches(t *testing.T, dir string, rendered map[string]map[s
 }
 
 // TestEachCodeKeepsItsRenderedBytes holds each code to the bytes apirefusal writes it in, in each
-// form its versions answer: /api/v1's, the plain /api/v2 form and the /api/v2 RFC 9457 problem.
+// form its versions answer: /api/v1's, the plain /api/v2 form, the /api/v2 RFC 9457 problem and, for a
+// code that has a partner, the problem that a route that follows the cases answers.
 // The form is given to the writer, so no route's declaration decides which form a row holds.
 func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 	t.Parallel()
@@ -101,6 +103,7 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 		if code.StatusFromCall() {
 			callStatus = http.StatusOK
 		}
+		_, paired := code.Partner()
 		for _, row := range []struct {
 			name     string
 			answered bool
@@ -109,6 +112,7 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 			{fmt.Sprintf("v1 %s", code), code.InV1(), apirefusal.V1},
 			{fmt.Sprintf("v2 %s", code), code.InV2(), apirefusal.V2},
 			{fmt.Sprintf("v2 problem %s", code), code.InV2(), apirefusal.V2Problem},
+			{fmt.Sprintf("v2 cases %s", code), paired, refusalform.V2Cases},
 		} {
 			if !row.answered {
 				continue

@@ -12,7 +12,7 @@ import (
 func UnstorableForm(values map[string][]string) *apicode.Refused {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
-			if refusal := core.UnstorableText(name, value); refusal != nil {
+			if refusal := core.UnstorableText(name, name, value); refusal != nil {
 				return refusal
 			}
 		}

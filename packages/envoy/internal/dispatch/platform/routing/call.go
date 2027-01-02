@@ -20,8 +20,8 @@ import (
 	"time"
 )
 
-// Call sends op to the server at base, at its /api/v2 path, with input's parameters and body. It leaves
-// out a parameter and a pointer at its zero value, but sends an Optional that is set, a pointer to a
+// Call sends op to the server at base, at its path of version 2 (Registration), with input's parameters and body.
+// It leaves out a parameter and a pointer at its zero value, but sends an Optional that is set, a pointer to a
 // zero value, and a false whose default is true. It sends a file as a multipart form with the members of
 // Body that are not null, and a Body alone as JSON. It decodes the answer as Decode does, but passes
 // over a member that the output type lacks, at any depth, since a server newer than the client can add
@@ -166,6 +166,7 @@ func uploadForm(stated any, upload UploadFile) (encoded io.Reader, contentType s
 	if err := json.Unmarshal(fields, &members); err != nil {
 		return nil, "", fmt.Errorf("its fields are no JSON object: %w", err)
 	}
+	form := FormFieldsOf(reflect.TypeOf(stated))
 	var written bytes.Buffer
 	parts := multipart.NewWriter(&written)
 	for _, name := range slices.Sorted(maps.Keys(members)) {
@@ -173,7 +174,7 @@ func uploadForm(stated any, upload UploadFile) (encoded io.Reader, contentType s
 		if value == "null" {
 			continue
 		}
-		if value[0] == '"' {
+		if value[0] == '"' && form.TakesText(name) {
 			if err := json.Unmarshal(members[name], &value); err != nil {
 				return nil, "", err
 			}
