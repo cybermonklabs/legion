@@ -230,6 +230,7 @@ const groupable: readonly string[] = COLUMNS.filter(
   (column) => column.filter?.kind === "picks" && column.filter.group !== undefined
 ).map((column) => column.id);
 export const canGroupBy = (id: string) => groupable.includes(id);
+const agentColumns: readonly string[] = ["author", "claim"] satisfies ColumnId[];
 export const COLUMN_MIN: Readonly<Partial<Record<string, number>>> = Object.fromEntries(
   COLUMNS.map((column) => [column.id, column.min])
 );
@@ -246,7 +247,7 @@ export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   hiddenByDefault: { closed: false, updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
-  fits: { key: { phoneOnly: true } },
+  fits: { key: {} },
   pins: {
     wide: { columns: COLUMNS.filter((column) => column.pinned).map(({ id }) => id), share: 0.6 },
     phone: {
@@ -272,6 +273,20 @@ export const defaultView: View = {
   selection: null,
 };
 export const SERVER_ORDER: SortingState = [];
+
+export function usesAgentNames(
+  { filters, grouping, search, sorting }: View,
+  openFilter: string | undefined
+): boolean {
+  return (
+    search.trim() !== "" ||
+    [
+      ...[...filters, ...sorting].map(({ id }) => id),
+      ...grouping,
+      ...(openFilter === undefined ? [] : [openFilter]),
+    ].some((id) => agentColumns.includes(id))
+  );
+}
 
 export const ISSUE_QUERY_COLUMNS = ["status", "key", "title", "priority", "asks"] as const;
 

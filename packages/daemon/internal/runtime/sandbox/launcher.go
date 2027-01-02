@@ -418,7 +418,7 @@ const skillInstaller = "/opt/legion/bin/activate-role"
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
 	order := shimwire.LauncherAgentOrder{
-		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
+		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: string(cmp.Or(l.spec.ServesAs, l.spec.Role)),
 		Directory:  l.workspace,
 		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
@@ -525,6 +525,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		if !l.spec.ResumeByAgent {
 			command.ResumeSession = l.spec.ResumeSession
 		}
+	}
+	if l.spec.PrepareTaskPodStart != nil && (command.ResumeSession != "" || command.ResumeFile != "") {
+		command.ID += "-resume"
 	}
 	if l.runsOMP() {
 		command.AgentExecutable = agent[0]
