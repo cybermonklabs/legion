@@ -62,7 +62,6 @@ func TestWhatAReceiptAndARefusalEnd(t *testing.T) {
 }
 
 // The holder's pages hide a notice of a delivery in another project once its token names that project no more.
-// Only the text of the second one names the project, and not the record of its copy.
 func TestAReceiptAndARefusalEndNoCopyThatThePagesHide(t *testing.T) {
 	events := map[string]string{
 		"role.undelivered": `{"event_id":7,"event_projects":["SECRET"],"role":"reviewer"}`,

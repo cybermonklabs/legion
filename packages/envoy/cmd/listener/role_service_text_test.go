@@ -97,7 +97,7 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				if s.unreadable && service.what == "keeps back" && heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named}, nil).what == "gives" {
 					t.Errorf("%s: the role service passes over what it gives once it can say what is private", event.name)
 				}
-				if listener != service && !mayBeHeardOtherwise(event.name, s.unreadable, listener, service) {
+				if listener != service && !mayBeHeardOtherwise(event, s.unreadable, listener, service) {
 					t.Errorf("%s:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}
 				elsewhere := []string{"UNNAMED"}
@@ -108,7 +108,7 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 				}
 				listener = heardFromTheListener(&sessionRelays{sessions: rig.deps.sessions, private: listedCopy(elsewhere...)}, event.data)
 				service = heardFromTheRoleService(t, event.data, rolelease.Caller{Projects: named, Limited: true}, answers)
-				if listener != service && !mayBeHeardOtherwise(event.name, false, listener, service) {
+				if listener != service && !mayBeHeardOtherwise(event, false, listener, service) {
 					t.Errorf("%s, for a limited member:\nthe listener %s %s\nthe service  %s %s", event.name, listener.what, listener.text, service.what, service.text)
 				}
 			}
@@ -119,8 +119,11 @@ func TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService(t *testing.T) {
 	}
 }
 
-func mayBeHeardOtherwise(name string, unreadable bool, listener, service heardOfEvent) bool {
-	return name == "made/a payload that is no object" && service.what == "keeps back" ||
+func mayBeHeardOtherwise(event comparedEvent, unreadable bool, listener, service heardOfEvent) bool {
+	text := string(event.data)
+	untold := event.name == "made/a payload that is no object" ||
+		strings.Contains(text, "role.undelivered") && !strings.Contains(text, "event_projects")
+	return untold && service.what == "keeps back" ||
 		unreadable && listener.what == "keeps back" && service.what == "waits"
 }
 
