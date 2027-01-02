@@ -1,0 +1,14 @@
+Fault: the troubleshooting guide no longer says that the archive is a remote tag that reaches the archive's commit
+Expect: \+   "docs/site/src/content/docs/legion/troubleshooting\.md: the archive is a remote tag that reaches the archive's commit",
+diff --git a/docs/site/src/content/docs/legion/troubleshooting.md b/docs/site/src/content/docs/legion/troubleshooting.md
+index fd0dd8a828bb..f0f0ec78b2e2 100644
+--- a/docs/site/src/content/docs/legion/troubleshooting.md
++++ b/docs/site/src/content/docs/legion/troubleshooting.md
+@@ -1585,7 +1585,6 @@ Only the architect that owns the issue's plan, or holds the issue's `@plan` task
+ The new version can have no tasks, and the issue still owes its existing verification checks.
+ Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
+ Dispatch requires an archive for cancelled unmerged implementation.
+-The archive is a remote tag that reaches the archive's `commit`.
+ The tag must also reach the head of each undelivered pull request of the task.
+ If the task has an undelivered work report, the archive's `commit` is that report's commit.
+ Otherwise, the archive's `commit` is the head of an undelivered pull request of the task.

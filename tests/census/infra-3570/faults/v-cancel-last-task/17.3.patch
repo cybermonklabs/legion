@@ -1,21 +1,21 @@
 Fault: the troubleshooting guide goes back to the lines that do not say who can register the version, or that the archive is a remote tag that reaches the reported commit and the pull request head
 Expect: \+   "docs/site/src/content/docs/legion/troubleshooting\.md: only the holder can amend the selected task plan",
 diff --git b/docs/site/src/content/docs/legion/troubleshooting.md a/docs/site/src/content/docs/legion/troubleshooting.md
-index e2437f822b22..ba51367933a5 100644
+index fd0dd8a828bb..ba51367933a5 100644
 --- b/docs/site/src/content/docs/legion/troubleshooting.md
 +++ a/docs/site/src/content/docs/legion/troubleshooting.md
-@@ -1581,15 +1581,10 @@ If the entire unfinished child is no longer needed, the current managing archite
+@@ -1581,16 +1581,10 @@ If the entire unfinished child is no longer needed, the current managing archite
  A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
  
  To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
 -Only the architect that owns the issue's plan, or holds the issue's `@plan` task, can register that version.
  The new version can have no tasks, and the issue still owes its existing verification checks.
  Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
--Dispatch requires an archive for cancelled unmerged implementation: a tag on the remote that reaches the reported commit.
--The tag must also reach the head of the task's pull request.
+ Dispatch requires an archive for cancelled unmerged implementation.
+-The archive is a remote tag that reaches the archive's `commit`.
+-The tag must also reach the head of each undelivered pull request of the task.
 -If the task has an undelivered work report, the archive's `commit` is that report's commit.
--Otherwise, the archive's `commit` is the head of the task's pull request.
-+Dispatch requires an archive for cancelled unmerged implementation.
+-Otherwise, the archive's `commit` is the head of an undelivered pull request of the task.
  Use the workflow task key in `archives[].task`.
 -The workflow read, `dispatch api --path /api/v2/issues/<key>/workflow`, gives that key as `tasks[].key`.
  
