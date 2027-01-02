@@ -162,7 +162,7 @@ type outsideText struct {
 
 func outsideTextOf(t *testing.T, handler http.Handler, document string) outsideText {
 	t.Helper()
-	return apitest.OutsideRead[outsideText](t, handler, "/api/v1/artifacts/"+document+"/text")
+	return apitest.OutsideRead[outsideText](t, handler, "/api/v2/artifacts/"+document+"?include=text")
 }
 
 type outsideRelation struct{ Kind, ToKind, To, Event string }

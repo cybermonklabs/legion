@@ -34,14 +34,15 @@ const (
 type SlotPassedReason string
 
 const (
-	PassedCap          SlotPassedReason = "cap"
-	PassedWaits        SlotPassedReason = "waits"
-	PassedDeclaredWait SlotPassedReason = "declared_wait"
-	PassedHeldKey      SlotPassedReason = "held_key"
-	PassedTreeCleanup  SlotPassedReason = "tree_cleanup"
-	PassedOperatorTree SlotPassedReason = "operator_tree"
-	PassedNotResumable SlotPassedReason = "not_resumable"
-	PassedSignal       SlotPassedReason = "signal"
-	PassedTick         SlotPassedReason = "tick"
-	PassedP0Bound      SlotPassedReason = "p0_bound"
+	PassedCap              SlotPassedReason = "cap"
+	PassedWaits            SlotPassedReason = "waits"
+	PassedDeclaredWait     SlotPassedReason = "declared_wait"
+	PassedHeldKey          SlotPassedReason = "held_key"
+	PassedProviderCapacity SlotPassedReason = "provider_capacity"
+	PassedTreeCleanup      SlotPassedReason = "tree_cleanup"
+	PassedOperatorTree     SlotPassedReason = "operator_tree"
+	PassedNotResumable     SlotPassedReason = "not_resumable"
+	PassedSignal           SlotPassedReason = "signal"
+	PassedTick             SlotPassedReason = "tick"
+	PassedP0Bound          SlotPassedReason = "p0_bound"
 )

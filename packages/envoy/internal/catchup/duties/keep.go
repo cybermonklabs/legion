@@ -19,6 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 )
 
+// LoginStands is the shortest time between two logins. Each new one ends the work that a duty does on the one before.
+const LoginStands = 2 * time.Minute
+
 const (
 	lookEvery  = 2 * time.Second
 	standsFor  = 10 * time.Second

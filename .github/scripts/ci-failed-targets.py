@@ -248,13 +248,16 @@ def hosted_xml_source(uri):
     return parsed.scheme == 'file' and not parsed.netloc
 
 
-def legacy_report_directory(target, run, shard, attempt):
-    if (run, shard, attempt) == (1, 1, 1):
-        return target
-    return target / f'run-{run}-shard-{shard}-attempt-{attempt}'
+def attempt_report_directories(target, run, shard, attempt, retried_at):
+    """Return each compatible directory and the earliest event offset that can select it."""
+    explicit = target / f'run-{run}-shard-{shard}-attempt-{attempt}'
+    if (run, shard, attempt) != (1, 1, 1):
+        return ((explicit, 0),)
+    historical = ((target, 0),)
+    return ((explicit, retried_at), *historical) if retried_at is not None else historical
 
 
-def hosted_report_candidates(evidence, namespaced):
+def hosted_report_candidates(evidence, namespaced, retried_at):
     """Find report paths the stopped evidence can suggest."""
     try_alternates = evidence.state != 'complete'
     repeated = Counter((raw_label, *key[2:]) for key, (raw_label, _) in evidence.attempts.items())
@@ -277,11 +280,13 @@ def hosted_report_candidates(evidence, namespaced):
             if directory is not None:
                 paths[key] = tuple((folder / directory / 'test.xml').as_posix() for folder in folders)
                 continue
-        target = legacy_report_directory(target, run, shard, attempt)
+        directories = tuple(directory for directory, _ in attempt_report_directories(
+            target, run, shard, attempt, retried_at.get((raw_label, run, shard))))
         repeated_attempt = key in evidence.failure_markers or repeated[(raw_label, run, shard, attempt)] > 1
-        destinations = () if repeated_attempt else (target,)
+        destinations = () if repeated_attempt else directories
         if repeated_attempt or try_alternates:
-            destinations += (target / sha256(configuration.encode()).hexdigest(),)
+            digest = sha256(configuration.encode()).hexdigest()
+            destinations += tuple(directory / digest for directory in directories)
         paths[key] = tuple((folder / destination / 'test.xml').as_posix()
                            for destination in destinations for folder in folders)
     return paths
@@ -306,7 +311,7 @@ class ReportClaim:
 def collector_report_claims(bep, stopped_at, namespaced):
     # An exited invocation has one collector snapshot. After a stop, the
     # collector may also see events that Bazel wrote while finishing shutdown.
-    failed_at, repeated_at = {}, {}
+    failed_at, repeated_at, retried_at = {}, {}, {}
     seen = set()
     attempts = []
     position = 0
@@ -328,8 +333,12 @@ def collector_report_claims(bep, stopped_at, namespaced):
                 if group in seen:
                     repeated_at.setdefault(group, position)
                 seen.add(group)
+                if not isinstance(label, str) or not all(isinstance(n, int) and n >= 1 for n in coordinate):
+                    continue
+                if coordinate[-1] > 1:
+                    retried_at.setdefault(group[:-1], position)
                 uris = hosted_xml_uris(result)
-                if uris and isinstance(label, str) and all(isinstance(n, int) and n >= 1 for n in coordinate):
+                if uris:
                     configuration = identity.get('configuration', {})
                     if namespaced and not isinstance(configuration, dict):
                         continue
@@ -360,27 +369,26 @@ def collector_report_claims(bep, stopped_at, namespaced):
         configuration = configuration if isinstance(configuration, str) else None
         qualified = (namespaced_report_directory(label, target, configuration or '', run, shard, attempt)
                      if namespaced else None)
-        legacy = legacy_report_directory(target, run, shard, attempt)
+        directories = (((qualified, 0),) if qualified is not None else
+                       attempt_report_directories(target, run, shard, attempt, retried_at.get(group[:-1])))
         failure = position if failed else failed_at.get(label)
         repetition = repeated_at.get(group)
         start = max(position, collection_start)
         boundaries = sorted({start, *(p for p in (failure, repetition) if p is not None and p > start)})
         for boundary, end in zip(boundaries, [*boundaries[1:], float('inf')]):
             folder = 'failed-tests' if failure is not None and failure <= boundary else 'test-reports'
-            if qualified is not None:
-                if configuration is None:
-                    continue
-                directory = qualified
-            elif repetition is not None and repetition <= boundary:
-                if configuration is None:
-                    continue
-                directory = legacy / sha256(configuration.encode()).hexdigest()
-            else:
-                directory = legacy
-            path = (folder / directory / 'test.xml').as_posix()
+            hashed = qualified is None and repetition is not None and repetition <= boundary
+            if (qualified is not None or hashed) and configuration is None:
+                continue
             identity = (label, configuration_key, run, shard, attempt)
-            claims.setdefault(path, []).append(ReportClaim(identity, uris, boundary, end))
-    return claims, collection_start
+            for directory, available_at in directories:
+                claim_start = max(boundary, available_at)
+                if claim_start < end:
+                    if hashed:
+                        directory /= sha256(configuration.encode()).hexdigest()
+                    path = (folder / directory / 'test.xml').as_posix()
+                    claims.setdefault(path, []).append(ReportClaim(identity, uris, claim_start, end))
+    return claims, collection_start, retried_at
 
 
 def intersect_windows(windows, candidates):
@@ -485,12 +493,12 @@ def discard_rejected_local_claims(root, claims, files):
 
 
 def hosted_report_paths(evidence, namespaced, archive_bep, stopped_at, files):
-    paths = hosted_report_candidates(evidence, namespaced)
-    owners = report_path_owners(paths)
     scan = collector_report_claims(archive_bep, stopped_at, namespaced)
     if scan is None:
         return {}
-    claims, collection_start = scan
+    claims, collection_start, retried_at = scan
+    paths = hosted_report_candidates(evidence, namespaced, retried_at)
+    owners = report_path_owners(paths)
     try:
         root = archive_bep.parent.resolve()
     except (OSError, RuntimeError):

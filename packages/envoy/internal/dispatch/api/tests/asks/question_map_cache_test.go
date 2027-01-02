@@ -34,7 +34,7 @@ func TestASourcesQuestionMapIsRevalidatedOnEachUse(t *testing.T) {
 	`, comment, issue.Key, apitest.IdPrefixAuthor)
 	message := apitest.ChosenID("fd000001", 1)
 	apitest.SeedExec(t, database, "a message of the issue", `
-		insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'A note.')
+		insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, 'A note.', true)
 	`, message, issue.Key, apitest.IdPrefixAuthor)
 
 	for _, read := range []struct {
@@ -61,8 +61,8 @@ func TestASourcesQuestionMapIsRevalidatedOnEachUse(t *testing.T) {
 
 	direct := apitest.ChosenID("fe000001", 1)
 	apitest.SeedExec(t, database, "a direct message", `
-		insert into messages (id, issue_key, author, body, target)
-		values ($1::uuid, null, $2::jsonb, 'Where is the dashboard?', 'session:s1')
+		insert into comments (id, direct_session_id, author, body, moved)
+		values ($1::uuid, 's1', $2::jsonb, 'Where is the dashboard?', true)
 	`, direct, apitest.IdPrefixAuthor)
 	refused := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/references/questions?kind=message&id="+direct, nil, "alice")
