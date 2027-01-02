@@ -9,7 +9,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 
-import { codeFenceEnd } from "../doc/document-blocks";
+import { codeFenceEnd } from "../../lib/document-blocks";
 import type { Line, LineKind, LineOption } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
