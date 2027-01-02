@@ -88,6 +88,7 @@ func hubServices() map[string]hubServiceRow {
 				Image: exampleDispatchImage, NatsUrls: pulumi.ToStringArray([]string{hubServiceNATS}), NatsAudience: "fixture-nats-login",
 				ClusterArn: pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"), SubnetIds: pulumi.ToStringArray([]string{"subnet-a", "subnet-b"}),
 				SecurityGroupId: pulumi.String("sg-example"), NamePrefix: "trial-", IamPath: "/envoy/",
+				PermissionsBoundaryArn:  pulumi.String(hubServiceBoundary),
 				GitHubRepositoryRenames: "acme/old=acme/new", SourceCheck: true,
 			},
 			natsURLs: func(environ []string) ([]string, error) {
