@@ -70,6 +70,7 @@ const composedWorkerObservationsFD = 3
 
 type composedWorker struct {
 	start   composedWorkerStart
+	role    *rigRole
 	input   *json.Encoder
 	output  *json.Decoder
 	logPath string
@@ -565,7 +566,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	stream := f.streams[r].address
 	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
-	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
+	worker := composedWorker{role: role, input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,

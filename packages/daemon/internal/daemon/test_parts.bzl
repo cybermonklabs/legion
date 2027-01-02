@@ -196,6 +196,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
         "child-wait-defaults",
         "unplanned-takeover",
+        "public-take",
         "subset",
         "outside-verified-close",
         "outside-backlog",
