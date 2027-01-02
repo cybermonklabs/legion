@@ -476,7 +476,6 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_sync//semaphore",
-        "@org_golang_x_sync//singleflight",
     ],
 )
 

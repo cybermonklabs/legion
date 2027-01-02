@@ -165,7 +165,13 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 	var mark *personMark
 	if claim == nil {
 		defer i.Wake()
-		if mark, claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
+		wanted, done := connwait.WhileWanted(syncCtx)
+		mark, claim, err = i.claimForPerson(wanted, project, repo)
+		if refused := connwait.EndedOnRefusal(wanted); err != nil && refused != nil {
+			err = refused
+		}
+		done()
+		if err != nil {
 			return flight, err
 		}
 	}

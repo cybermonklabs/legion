@@ -213,6 +213,9 @@ func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResul
 		if errors.Is(err, ErrNoSource) {
 			continue
 		}
+		if _, refused := connwait.Refused(err); refused {
+			return nil, err
+		}
 		results = append(results, SyncResult{Source: source, Err: err})
 	}
 	return results, nil
@@ -264,7 +267,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			started = true
 			flight, err := i.flight(ctx, project, repo, nil)
 			flight.err = err
-			if !refusedAtCommit(err) {
+			if _, refused := connwait.Refused(err); !refused && !refusedAtCommit(err) {
 				i.ended.record(key, flight)
 			}
 			return flight, err

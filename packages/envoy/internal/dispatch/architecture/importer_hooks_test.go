@@ -861,3 +861,43 @@ func TestAPersonsSyncIsRefusedWhileTheBackgroundReadItJoinsWaitsForAConnection(t
 		t.Error("the background read stored nothing once a connection was free")
 	}
 }
+
+func TestASyncRefusedBeforeItsFirstWriteStoresNothingOfItsSources(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	first, database := newImporterFixture(t, fake)
+	addSource(t, database, fake, "legion/second", commitOne, validFiles())
+	bounded := storetest.WithConnectionWaits(t, database, connwait.Bounds{First: 500 * time.Millisecond, Later: 500 * time.Millisecond})
+	importer := NewImporter(bounded, first.github, first.events)
+	testcleanup.Add(t, importer.Close)
+	var release func()
+	begun := 0
+	importer.AfterCalledAtForTest(func() {
+		if begun++; begun == 1 {
+			release = storetest.HoldConnections(t, bounded.Pool, 0)
+		}
+	})
+	var err error
+	accesslog.HandlerOn("/sync", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, err = importer.SyncProject(r.Context(), "CORE")
+	}), nil, slog.New(slog.DiscardHandler), nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/sync", nil))
+	if refusal, refused := connwait.Refused(err); !refused || !refusal.Later {
+		t.Errorf("the sync whose import got no connection for its first write ended with %v, want a refused later wait", err)
+	}
+	if begun != 1 {
+		t.Errorf("the refused sync began %d imports, want 1", begun)
+	}
+	release()
+	waitForPushWorkers(t, importer)
+	var written int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from architecture_sources where read_marks > 0 or read_owed_at is not null or last_sync_at is not null
+	`).Scan(&written); err != nil {
+		t.Fatalf("read the sources: %v", err)
+	}
+	if written != 0 {
+		t.Errorf("%d sources were written once a connection was free, after their request was told that nothing is stored", written)
+	}
+}
