@@ -1373,13 +1373,11 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 	t.Run("the default timer", func(t *testing.T) {
 		t.Parallel()
 		giveUp := testwait.Context(t)
-		rig := newRelaySocketRig(t, withStoppedVerifierClock(time.Now()), withCheckEvery(time.Hour), withCloseGrace(testwait.PastTheRun),
+		rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withCloseGrace(testwait.PastTheRun),
 			withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 		token := "access-token-that-expires-in-two-seconds"
-		answer := relaySocketAnswer(session, rig.caller.JKT(), 2*time.Second, relaySocketProject)
-		rig.broker.Says(token, answer)
+		rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), 2*time.Second, relaySocketProject))
 		client := rig.openWith(t, session, token)
-		rig.clock.advance(time.Unix(answer.ExpiresAt, 0).Sub(rig.clock.now()))
 		if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != relaySocketCloseExpired || text != relaySocketReasonExpired {
 			t.Fatalf("the socket closed %d %q at its token's expiry, want %d %q\n%s", code, text, relaySocketCloseExpired, relaySocketReasonExpired, rig.logs.String())
 		}
