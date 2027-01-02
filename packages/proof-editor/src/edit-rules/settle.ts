@@ -1,9 +1,9 @@
 import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
-import { blockIdOf, withBlockIds } from "../editor/schema/block-ids.js";
+import { blockIdOf, isIdentifiedBlock, withBlockIds } from "../editor/schema/block-ids.js";
 import { aligned, writtenChildren } from "../read-back.js";
 import type { Writing } from "../server-text.js";
-import { sameAttributes } from "./copies.js";
+import { sameAttributes, withId } from "./copies.js";
 import type { Written } from "./messages.js";
 import { Lacking, putOf, type Run } from "./run.js";
 import type { PlacedNodes } from "./seats.js";
@@ -70,17 +70,24 @@ function isEmptiedTask(node: ProseMirrorNode): boolean {
   );
 }
 
+function withMissingIds(run: Run, node: ProseMirrorNode): ProseMirrorNode {
+  const lacks = isIdentifiedBlock(node) && blockIdOf(node) === null;
+  const named = lacks ? withId(node, run.freshId()) : node;
+  if (named.isLeaf || named.isTextblock) return named;
+  const children = named.children.map((child) => withMissingIds(run, child));
+  return children.every((child, index) => child === named.child(index))
+    ? named
+    : named.copy(Fragment.fromArray(children));
+}
+
 function withIds(run: Run): ProseMirrorNode {
   const { doc } = run;
-  const nameIn = (blocks: ProseMirrorNode) => withBlockIds(blocks, () => run.freshId());
-  if (!run.request.changes.some((change) => "at" in change)) return nameIn(doc);
+  if (!run.request.changes.some((change) => "at" in change)) {
+    return withBlockIds(doc, () => run.freshId());
+  }
   const stood = new Set(run.start.children);
-  const written = doc.children.filter((block) => !stood.has(block));
-  const named = nameIn(doc.copy(Fragment.fromArray(written))).children;
-  let at = 0;
-  return doc.copy(
-    Fragment.fromArray(doc.children.map((each) => (stood.has(each) ? each : named[at++])))
-  );
+  const named = (block: ProseMirrorNode) => (stood.has(block) ? block : withMissingIds(run, block));
+  return doc.copy(Fragment.fromArray(doc.children.map(named)));
 }
 
 interface HeldBefore {

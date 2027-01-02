@@ -1,6 +1,7 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
+import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { Transform } from "@milkdown/prose/transform";
 import { blockIdOf } from "../editor/schema/block-ids.js";
+import { writtenChildren } from "../read-back.js";
 import { type Broken, brokenBy, type ReadAlone, readAlone } from "./alone.js";
 import { codePipeProblem } from "./cells.js";
 import { notADocument, readFragment, repeatedId } from "./fragment.js";
@@ -123,6 +124,23 @@ function isAPairOfBlocks(run: Run, { first, places, from, to }: Suggested): bool
   return units <= PAIRED_TEXT && from === one.start && to === endOf(other);
 }
 
+function withoutUnwrittenHalves(
+  node: ProseMirrorNode,
+  [first, last]: readonly [number, number] = [0, node.childCount - 1]
+): ProseMirrorNode {
+  if (node.isLeaf || node.isTextblock) return node;
+  const written = new Set(writtenChildren(node));
+  const children = node.children.flatMap((child, index) => {
+    if (index < first || index > last) return [child];
+    const stays = written.has(child) || blockIdOf(child) !== null;
+    return stays ? [withoutUnwrittenHalves(child)] : [];
+  });
+  const isSame =
+    children.length === node.childCount &&
+    children.every((child, index) => child === node.child(index));
+  return isSame ? node : node.copy(Fragment.fromArray(children));
+}
+
 function padded(
   run: Run,
   suggested: Suggested,
@@ -131,15 +149,20 @@ function padded(
 ): Accepted {
   const first = run.doc.resolve(suggested.from).index(0);
   const last = run.doc.resolve(suggested.to).index(0);
-  const grown = Math.max(first, last + next.childCount - run.doc.childCount);
-  const accepted = (doc: ProseMirrorNode) => ({
-    next: doc,
-    before: run.doc.children.slice(first, last + 1),
-    after: doc.children.slice(first, grown + 1),
-  });
+  const lastIn = (doc: ProseMirrorNode) =>
+    Math.max(first, last + doc.childCount - run.doc.childCount);
+  const accepted = (doc: ProseMirrorNode) => {
+    const settled =
+      suggested.words === "" ? doc : withoutUnwrittenHalves(doc, [first, lastIn(doc)]);
+    return {
+      next: settled,
+      before: run.doc.children.slice(first, last + 1),
+      after: settled.children.slice(first, lastIn(settled) + 1),
+    };
+  };
   const joins = ["table", "table_row"].some((type) => joinsTwo(run.doc, suggested, type));
   if (joins || (line === undefined && !isAPairOfBlocks(run, suggested))) return accepted(next);
-  const padding = padTables(run, next, [first, grown], shortened);
+  const padding = padTables(run, next, [first, lastIn(next)], shortened);
   if (padding instanceof Transform) return accepted(padding.doc);
   throw invalidOp(
     FIELD,
