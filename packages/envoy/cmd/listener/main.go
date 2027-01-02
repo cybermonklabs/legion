@@ -1138,6 +1138,9 @@ func main() {
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, nil, webhookRepeats)
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
+	listsCtx, stopLists := context.WithCancel(context.Background())
+	client.AddDrainHook(func(context.Context) { stopLists() })
+	listFollowers := openListFollowers(listsCtx, client, webhookCfg.GitHub != nil, cfg.NoSessionConsumerGrant, logger.Slog())
 
 	registryOptions := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects),
 		store.WithRequestWait(storeRequestWait()),
@@ -1175,9 +1178,8 @@ func main() {
 	eventline.RegisterRolesHeld(registry.RolesHeld)
 	if copiesEnabled {
 		epoch := openCICopyEpoch(starting, client, logger, copyStaleAnswers)
-		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
-			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
-		}, webhookRepeats, webhook.WithCICopies(true, epoch.Load, epoch.Read))
+		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, ciFollowed(registry, listFollowers, renames),
+			webhookRepeats, webhook.WithCICopies(true, epoch.Load, epoch.Read))
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
 
