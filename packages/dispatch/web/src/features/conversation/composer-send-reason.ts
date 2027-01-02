@@ -37,7 +37,7 @@ export function resolveDeletedReply(
   return COMPOSER_WORDS.deletedReply[parentKind] + (standing ? "" : ` ${DELETED_REPLY_WAY}`);
 }
 
-interface SubmitReasonInput {
+export interface SubmitReasonInput {
   readonly awaitingSeed?: boolean;
   readonly refusedKind: boolean;
   readonly deletedReply: string | undefined;
@@ -77,6 +77,14 @@ export function resolveSubmitReason(
     (awaitingSeed ? undefined : draftRefusal(kind, body, replacement, outbound)) ??
     (readPending ? THREAD_UNREAD_REFUSAL : undefined)
   );
+}
+
+export function canSubmitComposer(
+  refusal: string | undefined,
+  isSaving: boolean,
+  pendingUploads: number
+): boolean {
+  return refusal === undefined && !isSaving && pendingUploads === 0;
 }
 
 export function offersDiscard(
