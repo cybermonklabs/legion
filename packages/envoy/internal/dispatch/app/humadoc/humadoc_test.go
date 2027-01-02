@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -233,6 +234,35 @@ func TestAnAnswerWithNoNameIsStatedInItsOperation(t *testing.T) {
 		if routing.IsUnnamed(name) {
 			t.Errorf("the part holds a component of a struct with no name: %s", name)
 		}
+	}
+}
+
+type placeInText struct {
+	Named bool
+	Place string
+}
+
+func (placeInText) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+func (placeInText) InlineJSONSchema() {}
+
+// TestATypeThatStatesItsSchemaInPlaceHasNoComponent: the schema stands at the field as the type states it, its null last, and no
+// component gives the Go fields of the type, which no answer writes.
+func TestATypeThatStatesItsSchemaInPlaceHasNoComponent(t *testing.T) {
+	inputs := testInputs(2)
+	inputs.Operations = inputs.Operations[:1]
+	inputs.Operations[0].Responses = []routing.ResponseEntry{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: struct {
+		Place placeInText `json:"place"`
+	}{}}}}}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stated := string(part.Paths["/api/v2/notes/{id}"]["get"])
+	if _, held := part.Schemas["PlaceInText"]; held || strings.Contains(stated, "PlaceInText") || !strings.Contains(stated, `"place":{"type":["string","null"]}`) {
+		t.Errorf("a component PlaceInText: %t, want none, and the schema at the field of %s", held, stated)
 	}
 }
 

@@ -29,6 +29,8 @@ type CommentListKey struct {
 	Trees    bool         `json:"-" dispatch:"private"`
 	Sight    string       `json:"-" dispatch:"private"`
 	Schema   pmdoc.Schema `json:"-" dispatch:"private"`
+	// Items is whether each row is an item of GET /api/v2/comments (displaymodel.CommentItem).
+	Items bool `json:"-" dispatch:"private"`
 }
 
 type CommentListRow struct {
@@ -40,6 +42,11 @@ type CommentListRow struct {
 	BlockEnd       int             `json:"-" dispatch:"private"`
 	BlockScope     model.TextScope `json:"-" dispatch:"private"`
 	ReaderBound    *string         `json:"-" dispatch:"private"`
+	// DeliveriesAt and DeliveriesEnd are where an item holds its deliveries, the comma before them included.
+	DeliveriesAt  int `json:"-" dispatch:"private"`
+	DeliveriesEnd int `json:"-" dispatch:"private"`
+	// Uncounted is whether no index had counted the words of an item's comment. Its first index marks no list.
+	Uncounted bool `json:"-" dispatch:"private"`
 }
 
 type CommentListPiece struct {
@@ -184,7 +191,33 @@ func (r *CommentListRow) WithBlock(block []byte) *CommentListRow {
 	encoded = append(encoded, r.Encoded[r.BlockEnd:]...)
 	rewritten := *r
 	rewritten.Encoded, rewritten.BlockEnd = encoded, r.BlockAt+len(block)
+	if moved := len(encoded) - len(r.Encoded); r.DeliveriesEnd > 0 {
+		rewritten.DeliveriesAt, rewritten.DeliveriesEnd = r.DeliveriesAt+moved, r.DeliveriesEnd+moved
+	}
 	return &rewritten
+}
+
+// AppendItem appends the row as an item of GET /api/v2/comments, with its deliveries where they are asked for.
+func (r *CommentListRow) AppendItem(to []byte, deliveries bool) []byte {
+	if deliveries {
+		return append(to, r.Encoded...)
+	}
+	return append(append(to, r.Encoded[:r.DeliveriesAt]...), r.Encoded[r.DeliveriesEnd:]...)
+}
+
+// Among are the list's rows of ids, in the order of ids and without those that the list does not hold.
+func (l *CommentList) Among(ids []string) []*CommentListRow {
+	places := make(map[string]int, len(ids))
+	for place, id := range ids {
+		places[id] = place
+	}
+	found := make([]*CommentListRow, len(ids))
+	for _, row := range l.Rows {
+		if place, asked := places[row.Id]; asked {
+			found[place] = row
+		}
+	}
+	return slices.DeleteFunc(found, func(row *CommentListRow) bool { return row == nil })
 }
 
 func WriteCommentListText(w io.Writer, rows []*CommentListRow, first bool) {
