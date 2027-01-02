@@ -19,6 +19,7 @@ import { actorText, deletedMark, withEditedMark } from "./actor-text";
 import { dispatchWordsText } from "./ask-answer";
 import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
+import type { SearchRead } from "./dispatch-http";
 import { dispatchDocumentRef } from "./dispatch-owner";
 
 export function pageSummaryText(offset: number, count: number, total: number | string): string {
@@ -112,7 +113,7 @@ function searchResultLine(
 }
 
 export type SearchAnswerRead =
-  | Omit<SearchResponse, "filters">
+  | SearchRead
   | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
       SearchResultsPageAbsentAs<undefined>);
 

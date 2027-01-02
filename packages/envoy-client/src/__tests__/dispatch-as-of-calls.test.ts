@@ -29,7 +29,7 @@ import {
   messageBody,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-as-of-calls");
@@ -314,25 +314,16 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/events"],
-    kind: "answers",
-    calledAtACutBy: [
-      "read: an issue a session claims and routes",
-      "read: an issue named owner/repo#n",
-      "read: an issue's log, with bodies its events cut",
-      "doc-read: --version",
-    ],
-  },
-  {
     routes: ["GET /api/v2/issues/{key}/events"],
-    kind: "no history",
-    calledAtThePresentBy: [
+    kind: "answers",
+    calledBy: [
       "read: an issue a session claims and routes",
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
     ],
+    calledAtACutBy: ["doc-read: --version"],
   },
-  { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
+  { routes: ["GET /api/v2/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
   {
     routes: ["GET /api/v1/issues/{key}/comments"],
@@ -512,14 +503,9 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["results: an issue named owner/repo#n"],
   },
   {
-    routes: ["GET /api/v1/search/results"],
-    kind: "answers",
-    calledAtACutBy: ["search: a query"],
-  },
-  {
     routes: ["GET /api/v2/search-results"],
-    kind: "no history",
-    calledAtThePresentBy: ["search: a query"],
+    kind: "answers",
+    calledBy: ["search: a query"],
   },
   {
     routes: ["GET /api/v1/agents/{session_id}/answers"],
@@ -776,11 +762,6 @@ function answerFor(
       );
     case "GET /api/v2/issues/{key}":
       return answer(params["key"] === ISSUE ? issueRead(query) : undefined);
-    case "GET /api/v1/issues/{key}/events": {
-      const after = Number(query.get("after") ?? 0);
-      const limit = Number(query.get("limit") ?? 200);
-      return Response.json(EVENTS.filter((event) => event.seq > after).slice(0, limit));
-    }
     case "GET /api/v2/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       const limit = Number(query.get("limit") ?? 200);
@@ -890,8 +871,6 @@ function answerFor(
       return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
-    case "GET /api/v1/search/results":
-      return Response.json(fakeSearchResponse([]));
     case "GET /api/v2/search-results":
       return Response.json(fakeSearchPage([]));
     case "GET /api/v1/agents/{session_id}/answers":

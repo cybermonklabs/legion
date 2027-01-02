@@ -816,6 +816,10 @@ function asOfRefusalWords(
         : `Dispatch cannot search as of ${cut} yet: its table of past text reaches ${filledThrough} only. Search as of that time or earlier, or search again later. ${said}`;
     case DISPATCH_AS_OF_TOKEN_NOT_SERVED:
       return `This token reads Dispatch as of ${cut}, and ${route} gives no answer as of that time: this Dispatch server answers no read at a past time there. ${said}`;
+    case "QUERY_KEY_UNKNOWN":
+      return refusal.queryKey === "as_of"
+        ? `${route} cannot be read as of ${cut} yet: this Dispatch server is older than as_of on that route, and it read nothing. Try again after Dispatch is updated. ${said}`
+        : undefined;
     default:
       return undefined;
   }
@@ -2115,13 +2119,10 @@ export class DispatchClient {
     options: SearchOptions = {},
     read: AsOfRead = {}
   ): Promise<SearchRead> {
-    const request = { q: query, ...options };
-    if (read.asOf !== undefined) {
-      return this.#read(["api", "v1", "search", "results"], request, read);
-    }
+    const { project = "", ...filters } = options;
     const { items, ...answer } = await this.#read<SearchResultsV2>(
       ["api", "v2", "search-results"],
-      request,
+      { q: query, ...(project.trim() === "" ? {} : { project }), ...filters },
       read
     );
     return { ...answer, results: items };
@@ -2319,9 +2320,6 @@ export class DispatchClient {
     query: { readonly after: number; readonly limit: number },
     read: AsOfRead
   ): Promise<DispatchEvent[]> {
-    if (read.asOf !== undefined) {
-      return this.#read(["api", "v1", ...owner, "events"], query, read);
-    }
     const page = await this.#read<{ readonly items: DispatchEvent[] | null }>(
       ["api", "v2", ...owner, "events"],
       query,

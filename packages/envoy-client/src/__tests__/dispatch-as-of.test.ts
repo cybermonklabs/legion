@@ -48,11 +48,6 @@ afterAll(() => {
   standIn.stop();
 });
 
-const READ_AT_A_CUT_FROM: Readonly<Partial<Record<string, string>>> = {
-  "GET /api/v2/issues/{key}/events": "GET /api/v1/issues/{key}/events",
-  "GET /api/v2/search-results": "GET /api/v1/search/results",
-};
-
 function said(run: Run): string {
   return `exit ${run.code}: ${run.stdout}${run.stderr}`;
 }
@@ -68,11 +63,6 @@ async function readBothWays(
   const present = await standIn.run(argv);
   const past = await standIn.run([...argv, "--as-of", CUT]);
   const named = [...new Set([...expected.parts, ...expected.fields])].sort();
-  const noHistory = routesCalled(present, "no history");
-  const answers = [
-    ...routesCalled(present, "answers"),
-    ...noHistory.flatMap((route) => READ_AT_A_CUT_FROM[route] ?? []),
-  ];
   expect({
     present: [
       ...(present.code === 0 ? [] : [said(present)]),
@@ -85,12 +75,12 @@ async function readBothWays(
       ...["undefined", "does not say"].filter((words) => past.stdout.includes(words)),
     ],
     answersAtTheCut: routesCalled(past, "answers").sort(),
-    noHistoryAtThePresent: noHistory.filter((route) => READ_AT_A_CUT_FROM[route] === undefined),
+    noHistoryAtThePresent: routesCalled(present, "no history").sort(),
     leftOut: leftOutParts(past.stdout, CUT),
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: answers.sort(),
+    answersAtTheCut: routesCalled(present, "answers").sort(),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `DispatchClient.getIssueEvents`, `getArtifactEvents` and `search` read the same `/api/v2` addresses with `asOf` as without it.
+  `search` sends no `project` for one of white space only, which `/api/v2` refuses.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10462

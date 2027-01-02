@@ -26,7 +26,6 @@ import {
   DispatchEventSchema,
   DispatchServerStartedPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
-  everyBuildReadsSearch,
   type Handoff,
   HandoffRecordedPayloadSchema,
   type HandoffSummary,
@@ -55,7 +54,6 @@ import {
   ReplyBlockSchema,
   retriesUnderKey,
   retryNoRoute,
-  SEARCH_MEMBERS_EVERY_BUILD_READS,
   type Sleep,
   serviceSubjectLabel,
   signInScopes,
@@ -955,36 +953,4 @@ test("a call with no wait of its own waits on a timer, which an aborted request 
     )
   ).rejects.toBe(reason);
   expect(attempts).toBe(1);
-});
-
-test("a search of the members every build reads stays on GET /api/v1/search", () => {
-  expect(SEARCH_MEMBERS_EVERY_BUILD_READS).toEqual(["q", "project", "limit", "offset", "session"]);
-
-  expect(everyBuildReadsSearch({})).toBe(true);
-  expect(everyBuildReadsSearch({ q: "astrolabe" })).toBe(true);
-  expect(everyBuildReadsSearch({ q: "astrolabe", project: "LEGION", limit: 20, offset: 40 })).toBe(
-    true
-  );
-
-  expect(everyBuildReadsSearch({ q: "astrolabe", session: "session-1" })).toBe(true);
-
-  expect(everyBuildReadsSearch({ q: "astrolabe", status: undefined })).toBe(true);
-  expect(
-    everyBuildReadsSearch({ q: "astrolabe", keywords_only: undefined, number_project: undefined })
-  ).toBe(true);
-});
-
-test("a search carrying anything beyond them goes to GET /api/v1/search/results", () => {
-  const beyond: Record<string, unknown> = {
-    number_project: "INFRA",
-    status: "in_progress",
-    author: "sami@example.com",
-    updated_since: "2026-11-01T00:00:00Z",
-    keywords_only: true,
-  };
-  for (const [member, value] of Object.entries(beyond)) {
-    expect(everyBuildReadsSearch({ q: "astrolabe", [member]: value })).toBe(false);
-  }
-
-  expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
 });

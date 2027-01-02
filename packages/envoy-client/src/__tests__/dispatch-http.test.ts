@@ -44,7 +44,7 @@ import {
   DispatchWriteUnsettledError,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 
 interface RecordedRequest {
   readonly url: string;
@@ -426,7 +426,7 @@ describe("DispatchClient", () => {
   };
   const secondPage = { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 };
 
-  test("a search of the present reads search-results, and its items are the results", async () => {
+  test("a search reads search-results, and its items are the results", async () => {
     const page = {
       ...fakeSearchPage([foundDocument], secondPage),
       total_capped: true,
@@ -461,9 +461,24 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("a search of the past reads the route that answers a past time", async () => {
-    const body = fakeSearchResponse([foundDocument], secondPage);
-    const answered = jsonResponse(body);
+  test("a search with a blank project names no project", async () => {
+    for (const project of ["", "   "]) {
+      const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchPage([]))]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
+      await client.search("astrolabe", { project });
+      expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
+        "/api/v2/search-results?q=astrolabe",
+      ]);
+    }
+  });
+
+  test("a search at a past time asks the same address with the time", async () => {
+    const page = fakeSearchPage([foundDocument], secondPage);
+    const answered = jsonResponse(page);
     answered.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
     const { fetchImpl, requests } = fakeFetch([answered]);
     const client = new DispatchClient(
@@ -478,13 +493,14 @@ describe("DispatchClient", () => {
       { asOf: "2026-11-10T12:00:00Z" }
     );
 
-    expect<unknown>(found).toEqual(body);
+    const { items, ...answer } = page;
+    expect<unknown>(found).toEqual({ ...answer, results: items });
     expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
-      "/api/v1/search/results?q=astrolabe&project=LEGION&as_of=2026-11-10T12%3A00%3A00Z",
+      "/api/v2/search-results?q=astrolabe&project=LEGION&as_of=2026-11-10T12%3A00%3A00Z",
     ]);
   });
 
-  test("the event log of an issue or a document is a page at the present and a list at a past time", async () => {
+  test("the event log of an issue or a document is a page, now and at a past time", async () => {
     const events = [{ id: 7, seq: 5, type: "issue.updated", payload: {} }];
     const reads = [
       [
@@ -498,12 +514,10 @@ describe("DispatchClient", () => {
       ],
     ] as const;
     for (const [path, read] of reads) {
-      const past = jsonResponse(events);
+      const page = { items: events, total: 1, limit: 10, offset: 0 };
+      const past = jsonResponse(page);
       past.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
-      const { fetchImpl, requests } = fakeFetch([
-        jsonResponse({ items: events, total: 1, limit: 10, offset: 0 }),
-        past,
-      ]);
+      const { fetchImpl, requests } = fakeFetch([jsonResponse(page), past]);
       const client = new DispatchClient(
         "http://dispatch.test",
         bearerCredential("secret"),
@@ -514,7 +528,7 @@ describe("DispatchClient", () => {
       expect<unknown>(await read(client, { asOf: "2026-11-10T12:00:00Z" })).toEqual(events);
       expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
         `/api/v2${path}?after=4&limit=10`,
-        `/api/v1${path}?after=4&limit=10&as_of=2026-11-10T12%3A00%3A00Z`,
+        `/api/v2${path}?after=4&limit=10&as_of=2026-11-10T12%3A00%3A00Z`,
       ]);
     }
   });

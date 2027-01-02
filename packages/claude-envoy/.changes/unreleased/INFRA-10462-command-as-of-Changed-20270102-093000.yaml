@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch read`, `dispatch doc-read` and `dispatch search` read events and search results at `/api/v2` at a past time too, with `--as-of` or with a token that carries a past time.
+  They print what they printed before.
+  They need a Dispatch server that takes `as_of` at `GET /api/v2/issues/{key}/events`, `GET /api/v2/artifacts/{id}/events` and `GET /api/v2/search-results`.
+  An older server refuses the read, and the refusal says that the server is older and that it read nothing.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10462

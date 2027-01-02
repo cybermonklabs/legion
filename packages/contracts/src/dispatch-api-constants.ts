@@ -932,33 +932,6 @@ export function searchWordsLeftOutNotice(count: number): string {
   return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
 }
 
-/** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
- *  `session` is among them because every build's search accepts it, so a request carrying it is one
- *  an older build
- *  serves correctly and must not be sent to a path that build refuses. */
-export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
-  "q",
-  "project",
-  "limit",
-  "offset",
-  "session",
-] as const;
-
-/** Whether every member a search request carries is one of `SEARCH_MEMBERS_EVERY_BUILD_READS`,
- *  which is the one rule that picks a search's path: a request carrying anything beyond them
- *  goes to `GET /api/v1/search/results`. A Dispatch released before that route answers the
- *  new path `404 no route`, which is a refusal, where it answers `GET /api/v1/search` `200` with
- *  the member dropped, which is unnarrowed rows under the filters a person chose. A key whose
- *  value is `undefined` is not carried, which is how a client builds a request out of
- *  optional filters, and the keys are read from the request itself, so a member added later
- *  routes itself. */
-export function everyBuildReadsSearch(request: object): boolean {
-  const read: readonly string[] = SEARCH_MEMBERS_EVERY_BUILD_READS;
-  return Object.entries(request).every(
-    ([member, value]) => value === undefined || read.includes(member)
-  );
-}
-
 /** The code of the `401` Dispatch itself answers a request whose sign-in it reads and cannot
  *  resolve to a person - no session cookie, one it cannot read, one whose generation it has
  *  revoked, or a membership the sign-in issuer no longer confirms (`identity.WriteError`). A `401`

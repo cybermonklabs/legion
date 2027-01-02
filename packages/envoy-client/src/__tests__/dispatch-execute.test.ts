@@ -3383,16 +3383,6 @@ describe("executeDispatchTool", () => {
     ...notRun.map(
       ([code, refusal]) =>
         [
-          "dispatch_search",
-          code,
-          "/api/v2/search-results?",
-          { query: "astrolabe", kind: ["issue"] },
-          refusal,
-        ] as const
-    ),
-    ...notRun.map(
-      ([code, refusal]) =>
-        [
           "dispatch_api",
           code,
           "/api/v1/search?",
@@ -14805,7 +14795,7 @@ describe("executeDispatchTool", () => {
         if (pathname === "/api/v1/artifacts/artifact-42/versions/4") {
           return answer({ markdown: "# Spec", number: 4 });
         }
-        if (pathname === "/api/v1/issues/DSP-42/events") return answer(events);
+        if (pathname === "/api/v2/issues/DSP-42/events") return answer(pageOf(events));
         if (pathname === "/api/v2/artifacts/artifact-42/reviews") {
           return answer(
             pageOf(

@@ -1857,20 +1857,14 @@ function planningWorld(present: boolean): Record<string, unknown> {
   const spec = planningDocument("art-21", "DEMO-21", "spec.md", "doc");
   const notes = planningDocument("art-22", "DEMO-21", "notes.txt", "file");
   const design = planningDocument("art-20", "DEMO-20", "design.md", "doc");
-  const events = [
-    {
-      seq: 11,
-      type: "comment.created",
-      issue_key: "DEMO-21",
-      actor: planningActor,
-      created_at: planningStart,
-      payload: {
-        id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
-        body: "The whole",
-        body_truncated: true,
-      },
-    },
+  const logged = (key: string, type: string, payload = {}) => [
+    { ...loggedEvent(key, 12, type, payload, planningStart), actor: planningActor },
   ];
+  const events = logged("DEMO-21", "comment.created", {
+    id: "6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+    body: "The whole",
+    body_truncated: true,
+  });
   const text = (markdown: string) => ({
     markdown,
     token: liveTextToken,
@@ -1888,14 +1882,14 @@ function planningWorld(present: boolean): Record<string, unknown> {
       created_at: planningStart,
     }),
     "/api/v1/issues/DEMO-22": dispatchIssue("DEMO-22", "DEMO-20", { created_at: planningStart }),
-    "/api/v1/issues/DEMO-1/events?after=2&limit=10": [],
-    "/api/v1/issues/DEMO-20/events?after=2&limit=10": [],
+    "/api/v1/issues/DEMO-1/events?after=2&limit=10": logged("DEMO-1", "issue.updated"),
+    "/api/v1/issues/DEMO-20/events?after=2&limit=10": logged("DEMO-20", "issue.updated"),
     "/api/v1/issues/DEMO-21/events?after=2&limit=10": events,
-    "/api/v1/issues/DEMO-22/events?after=2&limit=10": [],
-    "/api/v1/issues/DEMO-1/events": [],
-    "/api/v1/issues/DEMO-20/events": [],
+    "/api/v1/issues/DEMO-22/events?after=2&limit=10": logged("DEMO-22", "issue.updated"),
+    "/api/v1/issues/DEMO-1/events": logged("DEMO-1", "issue.updated"),
+    "/api/v1/issues/DEMO-20/events": logged("DEMO-20", "issue.updated"),
     "/api/v1/issues/DEMO-21/events": events,
-    "/api/v1/issues/DEMO-22/events": [],
+    "/api/v1/issues/DEMO-22/events": logged("DEMO-22", "issue.updated"),
     "/api/v1/issues/DEMO-1/comments": [],
     "/api/v1/issues/DEMO-20/comments": [],
     "/api/v1/issues/DEMO-21/comments": present

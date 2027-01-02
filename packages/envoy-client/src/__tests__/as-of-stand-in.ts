@@ -32,7 +32,7 @@ import {
   issueReadBody,
   issueResultsBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const SESSION = WHOAMI_NO_CUT.session;
@@ -53,8 +53,8 @@ const ANSWERS_ROUTES = [
   "/api/v2/issues/{key}",
   "/api/v1/issues",
   "/api/v2/issues",
-  "/api/v1/issues/{key}/events",
-  "/api/v1/artifacts/{id}/events",
+  "/api/v2/issues/{key}/events",
+  "/api/v2/artifacts/{id}/events",
   "/api/v1/events/log",
   "/api/v1/issues/{key}/comments",
   "/api/v1/artifacts/{id}/comments",
@@ -78,15 +78,13 @@ const ANSWERS_ROUTES = [
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
   "/api/v1/issues/{key}/results",
-  "/api/v1/search/results",
+  "/api/v2/search-results",
   "/api/v1/agents/{session_id}/answers",
   "/api/v1/asks/open",
   "/api/v2/me/inbox",
 ];
 
 const NO_HISTORY_ROUTES = [
-  "/api/v2/issues/{key}/events",
-  "/api/v2/search-results",
   "/api/v2/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
@@ -339,8 +337,8 @@ function issueListing(when: When): Answered {
   };
 }
 
-function searchHit() {
-  return {
+function searchResults(when: When): Answered {
+  const hit = {
     kind: "ask",
     owner: { kind: "issue", key: ISSUE, title: "Native workspace", status: "todo" },
     id: ASK,
@@ -349,12 +347,9 @@ function searchHit() {
     href: `/issues/${ISSUE}/ask/${ASK}`,
     ask: { state: "open" },
   };
-}
-
-function searchResults(when: When): Answered {
   return {
-    body: fakeSearchResponse([presentOnly(searchHit(), when, ["href", "snippet"]) as SearchResult]),
-    absent: ["/results/*/href", "/results/*/snippet"],
+    body: fakeSearchPage([presentOnly(hit, when, ["href", "snippet"]) as SearchResult]),
+    absent: ["/items/*/href", "/items/*/snippet"],
   };
 }
 
@@ -652,10 +647,6 @@ function answerFor(
       return issueListing(when);
     case "GET /api/v2/issues/{key}":
       return params["key"] === ISSUE ? issueRead(when, partsAskedIn(query)) : undefined;
-    case "GET /api/v1/issues/{key}/events": {
-      const after = Number(query.get("after") ?? 0);
-      return { body: EVENTS.filter((event) => event.seq > after) };
-    }
     case "GET /api/v2/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       const items = EVENTS.filter((event) => event.seq > after);
@@ -671,10 +662,8 @@ function answerFor(
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
       return results(when);
-    case "GET /api/v1/search/results":
-      return searchResults(when);
     case "GET /api/v2/search-results":
-      return { body: fakeSearchPage([searchHit() as SearchResult]) };
+      return searchResults(when);
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);
     case "GET /api/v1/asks/open":
