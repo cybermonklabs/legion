@@ -1,0 +1,167 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cost": {
+      "$ref": "#/components/schemas/Cost"
+    },
+    "data_to": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "data_to_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "delivered": {
+      "$ref": "#/components/schemas/Delivered"
+    },
+    "first_seen": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "hours": {
+      "items": {
+        "$ref": "#/components/schemas/HourNumbers"
+      },
+      "type": "array"
+    },
+    "last_seen": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "open_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "open_ms_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parts": {
+      "$ref": "#/components/schemas/Parts"
+    },
+    "parts_unknown": {
+      "items": {
+        "$ref": "#/components/schemas/PartUnknown"
+      },
+      "type": "array"
+    },
+    "read_short": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "roles": {
+      "items": {
+        "$ref": "#/components/schemas/RoleNumbers"
+      },
+      "type": "array"
+    },
+    "sessions": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionCounts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sessions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "states": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/components/schemas/ToolNumbers"
+      },
+      "type": "array"
+    },
+    "tools_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tools_work_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "sessions",
+    "sessions_unknown",
+    "first_seen",
+    "last_seen",
+    "data_to",
+    "data_to_unknown",
+    "read_short",
+    "delivered",
+    "cost",
+    "open_ms",
+    "open_ms_unknown",
+    "states",
+    "parts",
+    "parts_unknown",
+    "roles",
+    "tools",
+    "tools_unknown",
+    "tools_work_unknown",
+    "hours"
+  ],
+  "type": "object"
+}

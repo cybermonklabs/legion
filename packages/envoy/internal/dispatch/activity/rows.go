@@ -3,19 +3,20 @@ package activity
 // Page is the answer of GET /api/v2/activity: the rows of the requested page in the reader's
 // order, Total over every row of the scope before paging, or null beside TotalUnknown when the
 // rows may be incomplete, the request's Limit, Offset and Window, and Telemetry, the state of the
-// store reads the answer made. Items is empty, not null, when no row is selected. Open and Hours
-// hold the facts of the whole page that only their own reader states: a fact that every row would
-// else repeat. Each is nil for every other reader and left out of their answers.
+// store reads the answer made. Items is empty, not null, when no row is selected. Open, Hours and
+// Experiment hold the facts of the whole page that only their own reader states: a fact that every
+// row would else repeat. Each is nil for every other reader and left out of their answers.
 type Page[T any] struct {
-	Items        []T        `json:"items" nullable:"false"`
-	Total        *int       `json:"total"`
-	TotalUnknown *Unknown   `json:"total_unknown"`
-	Limit        int        `json:"limit"`
-	Offset       int        `json:"offset"`
-	Window       Window     `json:"window"`
-	Telemetry    Telemetry  `json:"telemetry"`
-	Open         *OpenPage  `json:"open,omitempty"`
-	Hours        *HoursPage `json:"hours,omitempty"`
+	Items        []T             `json:"items" nullable:"false"`
+	Total        *int            `json:"total"`
+	TotalUnknown *Unknown        `json:"total_unknown"`
+	Limit        int             `json:"limit"`
+	Offset       int             `json:"offset"`
+	Window       Window          `json:"window"`
+	Telemetry    Telemetry       `json:"telemetry"`
+	Open         *OpenPage       `json:"open,omitempty"`
+	Hours        *HoursPage      `json:"hours,omitempty"`
+	Experiment   *ExperimentPage `json:"experiment,omitempty"`
 }
 
 // Telemetry is the state of the store reads an answer made: TelemetryConfigured when the store
@@ -36,14 +37,17 @@ const (
 	TelemetryFailed = "failed"
 )
 
-// IssueRow is one row of GET /api/v2/activity with by=issue: an issue of the scope, with its key,
+// IssueRow is one row of GET /api/v2/activity: with by=issue an issue of the scope, with its key,
 // title, Dispatch state and parent, and the part that the reader of the request adds: Open with
-// state=open, Hours with view=hours. The other part is left out of the row.
+// state=open, Hours with view=hours. With by=experiment it is an experiment of the project: Key is
+// its label, Title its ID, no State and Parent null, and Experiment holds the rest. The other parts
+// are left out of the row.
 type IssueRow struct {
-	Key    string    `json:"key"`
-	Title  string    `json:"title"`
-	State  string    `json:"state" closedset:"issue_status"`
-	Parent *string   `json:"parent"`
-	Open   *OpenRow  `json:"open,omitempty"`
-	Hours  *HoursRow `json:"hours,omitempty"`
+	Key        string         `json:"key"`
+	Title      string         `json:"title"`
+	State      string         `json:"state,omitempty" closedset:"issue_status"`
+	Parent     *string        `json:"parent"`
+	Open       *OpenRow       `json:"open,omitempty"`
+	Hours      *HoursRow      `json:"hours,omitempty"`
+	Experiment *ExperimentRow `json:"experiment,omitempty"`
 }

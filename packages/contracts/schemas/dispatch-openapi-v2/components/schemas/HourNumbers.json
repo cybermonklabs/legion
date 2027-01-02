@@ -1,0 +1,88 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "hour": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "merges": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "merges_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "model_calls": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "open_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "sessions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "states": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "unpriced": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "usd": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "usd_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "hour",
+    "open_ms",
+    "states",
+    "usd",
+    "usd_unknown",
+    "model_calls",
+    "unpriced",
+    "merges",
+    "merges_unknown",
+    "sessions"
+  ],
+  "type": "object"
+}
