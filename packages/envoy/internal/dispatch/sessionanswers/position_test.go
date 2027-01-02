@@ -211,8 +211,49 @@ func TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt(t *testing.T) {
 		if _, err := List(ctx, requests.Pool, reader.viewer, hiddenSession, floor, false); err != nil {
 			t.Errorf("list the session's answers for %s: %v", person, err)
 		}
-		if _, err := PositionAt(ctx, requests.Pool, reader.viewer, newest, floor); err != nil {
+		want, err := PositionAt(ctx, requests.Pool, reader.viewer, newest, floor)
+		if err != nil {
 			t.Errorf("read %s's position: %v", person, err)
+			continue
 		}
+		if want.ID != newest || want.CreatedAt.IsZero() || want.Unsettled.IsZero() != reader.hidden {
+			t.Fatalf("%s: original position %s, want event %d, hidden=%t", person, want.Cursor(), newest, reader.hidden)
+		}
+		if err := requests.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+			var role string
+			if err := tx.QueryRow(ctx, "select current_user").Scan(&role); err != nil {
+				return err
+			}
+			if role != "dispatch_app" {
+				t.Fatalf("read %s's position as %s, want dispatch_app", person, role)
+			}
+			trace := &positionRequestTrace{Tx: tx}
+			got, err := positionInSnapshot(ctx, trace, reader.viewer, newest, floor)
+			if err != nil {
+				return err
+			}
+			if got != want || !reflect.DeepEqual(trace.statements, []string{positionCandidates, positionQueries[1]}) {
+				t.Fatalf("%s: split position %s from %d statements, want %s from candidates and queue visibility", person, got.Cursor(), len(trace.statements), want.Cursor())
+			}
+			t.Logf("position-request-role person=%s role=%s hidden=%t mask=1 candidates=1 visibility=1", person, role, reader.hidden)
+			return nil
+		}); err != nil {
+			t.Fatalf("read %s's split position as a request: %v", person, err)
+		}
+		got, items, err := ListAsOf(ctx, requests.Pool, reader.viewer, hiddenSession, newest, floor, floor, false)
+		if err != nil || got != want || (reader.hidden && len(items) != 0) {
+			t.Fatalf("%s: request ListAsOf returned %s with %d items, want %s, hidden=%t: %v", person, got.Cursor(), len(items), want.Cursor(), reader.hidden, err)
+		}
+		t.Logf("position-request-list person=%s hidden=%t cursor=%s", person, reader.hidden, got.Cursor())
 	}
+}
+
+type positionRequestTrace struct {
+	pgx.Tx
+	statements []string
+}
+
+func (tx *positionRequestTrace) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
+	tx.statements = append(tx.statements, statement)
+	return tx.Tx.QueryRow(ctx, statement, args...)
 }
