@@ -7,6 +7,7 @@ export interface AuthenticatedUser {
   readonly conversation_tree_off?: true;
   readonly former?: true;
   readonly login: string;
+  readonly member_kind?: "full" | "restricted";
   readonly origins?: readonly string[];
   readonly principal_key?: string;
   readonly event_head: string;
