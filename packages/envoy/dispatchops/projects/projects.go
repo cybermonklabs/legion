@@ -160,11 +160,11 @@ type Daemon struct {
 // Source is one repository of a project. It always names both parts.
 type Source struct {
 	Repo         string              `json:"repo" doc:"owner/name"`
-	Architecture *ArchitectureSource `json:"architecture" ornull:"true" doc:"null where the project imports no architecture from the repository."`
-	Spec         *SpecSource         `json:"spec" ornull:"true" doc:"null where the project holds no spec of the repository."`
+	Architecture *SourceArchitecture `json:"architecture" ornull:"true" doc:"null where the project imports no architecture from the repository."`
+	Spec         *SourceSpec         `json:"spec" ornull:"true" doc:"null where the project holds no spec of the repository."`
 }
 
-type ArchitectureSource struct {
+type SourceArchitecture struct {
 	Branch     string      `json:"branch"`
 	Enabled    bool        `json:"enabled"`
 	CreatedBy  model.Actor `json:"created_by"`
@@ -175,7 +175,7 @@ type ArchitectureSource struct {
 	Components int         `json:"components" doc:"How many components the project holds from the repository."`
 }
 
-type SpecSource struct {
+type SourceSpec struct {
 	Branch    string      `json:"branch"`
 	Enabled   bool        `json:"enabled"`
 	CreatedBy model.Actor `json:"created_by"`

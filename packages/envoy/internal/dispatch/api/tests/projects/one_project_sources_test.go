@@ -160,18 +160,18 @@ func TestASourceHoldsBothPartsOfItsRepository(t *testing.T) {
 	apitest.RequireRefused(t, rig.remove(t, "acme/app"), http.StatusNotFound, apicode.SourceNotFound.Name())
 }
 
-func architectureOf(branch string) *projects.ArchitectureSource {
+func architectureOf(branch string) *projects.SourceArchitecture {
 	if branch = strings.TrimSpace(branch); branch == "" {
 		return nil
 	}
-	return &projects.ArchitectureSource{Branch: branch}
+	return &projects.SourceArchitecture{Branch: branch}
 }
 
-func specOf(branch string) *projects.SpecSource {
+func specOf(branch string) *projects.SourceSpec {
 	if branch = strings.TrimSpace(branch); branch == "" {
 		return nil
 	}
-	return &projects.SpecSource{Branch: branch}
+	return &projects.SourceSpec{Branch: branch}
 }
 
 func TestARefusedSourceWritesNeitherPart(t *testing.T) {
@@ -255,7 +255,7 @@ func TestTheRemovalOfASourceNamesItsWriter(t *testing.T) {
 		writer      string
 	}{
 		{"the body's actor", "", named, "ses-in-the-body"},
-		{"the query's session", "?session=ses-in-the-query", nil, "ses-in-the-query"},
+		{"the query's session", "?session=ses-in-the-query", map[string]any{}, "ses-in-the-query"},
 		{"the body's actor before the query's session", "?session=ses-in-the-query", named, "ses-in-the-body"},
 	} {
 		t.Run(removal.name, func(t *testing.T) {
@@ -268,7 +268,7 @@ func TestTheRemovalOfASourceNamesItsWriter(t *testing.T) {
 		})
 	}
 	apitest.RequireTaken(t, "the source", rig.put(t, "acme/app", sourceBody("main", "")), http.StatusOK)
-	apitest.RequireRefused(t, apitest.AgentRequest(t, rig.handler, http.MethodDelete, source, nil, settings), http.StatusBadRequest, apicode.ActorKind.Name())
+	apitest.RequireRefused(t, apitest.AgentRequest(t, rig.handler, http.MethodDelete, source, map[string]any{}, settings), http.StatusBadRequest, apicode.ActorKind.Name())
 	if held := rig.sources(t); len(held) != 1 {
 		t.Errorf("after the refused removal the project reads %q, want its source", held)
 	}

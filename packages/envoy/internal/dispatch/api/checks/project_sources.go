@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -113,7 +112,7 @@ func (s *Server) SetProjectSource(ctx context.Context, actor model.Actor, key, o
 	if err != nil {
 		return ProjectSource{}, err
 	}
-	if err := access.RequireProject(ctx, pool, key); err != nil {
+	if _, err := s.LoadProject(ctx, pool, key); err != nil {
 		return ProjectSource{}, err
 	}
 	repo := owner + "/" + name
@@ -212,6 +211,9 @@ func (s *Server) RemoveProjectSource(ctx context.Context, actor model.Actor, key
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := s.LoadProject(ctx, tx, key); err != nil {
+		return err
+	}
 	var events []model.Event
 	for _, remove := range []func(context.Context, pgx.Tx, model.Actor, string, string) (model.Event, error){
 		s.removeArchitectureSource, s.removeSpecSource,

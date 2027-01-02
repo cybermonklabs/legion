@@ -39,7 +39,7 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 		both := map[string]any{"architecture": map[string]any{"branch": "main"}, "spec": map[string]any{"branch": "main"}, "actor": settingsActor()}
 		return []settingsWrite{
 			{"v2 source", http.MethodPut, source, both, http.StatusOK},
-			{"v2 source removal", http.MethodDelete, source + "?session=" + settingsTokenSession, nil, http.StatusNoContent},
+			{"v2 source removal", http.MethodDelete, source + "?session=" + settingsTokenSession, map[string]any{}, http.StatusNoContent},
 		}
 	},
 })

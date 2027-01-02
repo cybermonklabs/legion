@@ -159,13 +159,13 @@ func sourceRemover(in *projects.RemoveSourceInput) (model.Actor, error) {
 func sourceAnswer(source checks.ProjectSource) projects.Source {
 	answer := projects.Source{Repo: source.Repo}
 	if held := source.Architecture; held != nil {
-		answer.Architecture = &projects.ArchitectureSource{
+		answer.Architecture = &projects.SourceArchitecture{
 			Branch: held.Branch, Enabled: held.Enabled, CreatedBy: held.CreatedBy, CreatedAt: held.CreatedAt,
 			LastSyncAt: held.LastSyncAt, LastCommit: held.LastCommit, LastError: held.LastError, Components: held.Components,
 		}
 	}
 	if held := source.Spec; held != nil {
-		answer.Spec = &projects.SpecSource{
+		answer.Spec = &projects.SourceSpec{
 			Branch: held.Branch, Enabled: held.Enabled, CreatedBy: held.CreatedBy, CreatedAt: held.CreatedAt, UpdatedAt: held.UpdatedAt,
 		}
 	}
