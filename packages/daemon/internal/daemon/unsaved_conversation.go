@@ -394,8 +394,8 @@ func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, e
 	}
 	rows, err := tx.Query(ctx, `select start.event_id, start.processed_at, covered.event_id is not null
 		from processed_events start left join processed_events covered on covered.source = $4 and covered.event_id = start.event_id
-		where start.source = $1 and starts_with(start.event_id, $5) and start.processed_at between $2 and $3 order by start.processed_at, start.event_id`,
-		unsavedBeganSource, since.Add(-unsavedTogether), since.Add(unsavedTogether), unsavedControllerSource, u.ownAgents)
+		where start.source = $1 and start.processed_at between $2 and $3 order by start.processed_at, start.event_id`,
+		unsavedBeganSource, since.Add(-unsavedTogether), since.Add(unsavedTogether), unsavedControllerSource)
 	if err != nil {
 		return nil, false, err
 	}
