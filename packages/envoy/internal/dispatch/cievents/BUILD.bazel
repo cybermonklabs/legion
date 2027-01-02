@@ -83,6 +83,7 @@ go_test(
         "changed_test.go",
         "copy_shape_test.go",
         "copy_token_test.go",
+        "covered_gap_first_receipt_test.go",
         "helpers_test.go",
         "lanestart_test.go",
         "lock_test.go",

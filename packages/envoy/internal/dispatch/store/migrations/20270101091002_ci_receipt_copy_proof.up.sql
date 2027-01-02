@@ -50,6 +50,40 @@ where d.raw_seq > d.answered_through
             and c.repo = d.repo and c.head_sha = d.head_sha and l.op = 'activate'
             and (l.stream_epoch, l.stream_seq) >= (d.stream_epoch, d.raw_seq));
 
+-- A loss range clears the lane gaps it holds (ci_lane_gap_to) only where no status receipt with no
+-- accepted copy (copy_seq 0) can stand for a copy in it. Such a receipt holds no context (above), and
+-- the receipt ledger proves that the intake committed it, yet its copy may be a failing status that
+-- the broker accepted and lost before the intake applied it, where the listener ended before it stored
+-- the receipt of the accepted copy. Main keeps every gap and marks the status the gap holds
+-- (status_before_lane_gap), so such a receipt keeps the range from covering: a receipt of the range's
+-- copy stream epoch, unanswered, of a delivery that no applied copy covers, whose lower bound is at or
+-- below the range's last copy (its copy follows it in the stream), and stored no more than 11 minutes
+-- before the range's earliest copy (cievents.receiptLead: a copy follows its first receipt within the
+-- listener's publish timeouts, so the copy of an earlier receipt is older than the range). Once the
+-- receipt names its accepted copy (copy_seq above 0), the loss repair reads it by its copy, and once a
+-- redelivery's copy applies, the delivery is covered; either way the range covers again.
+create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
+    select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_ledger_covered_at >= l.observed_at
+        and exists (
+            select from ci_lane_controls c, public.schema_migrations m
+            where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
+                and m.version = 20270101091000 and c.published_at > m.applied_at + interval '5 minutes'
+                and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
+                    > c.recorded_at + interval '5 minutes'
+                and not exists (select from ci_event_positions s where s.durable = 'dispatch-ci-receipts' and s.worker = 0
+                    and s.copy_first_at >= c.recorded_at - interval '5 minutes'))
+        and not exists (
+            select from ci_receipt_debts r
+            where r.stream_epoch = l.stream_epoch and r.copy_seq = 0 and r.kind = 'status' and r.raw_seq <= l.last_seq
+                and r.raw_seq > r.answered_through
+                and coalesce(r.received_at >= case when l.first_seq <= 1
+                    then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end - interval '11 minutes', true)
+                and not exists (
+                    select 1 from applied_deliveries a
+                    where a.delivery_id = r.delivery_guid and a.effect = 'ci_' || r.kind
+                        and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))), false)
+$$;
+
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts and
 -- ci_receipt_uncovered (20261224052013, 20270101091000); none holds a credential, a key or a token. A
 -- grant takes no lock that a read or a write of the table waits on.

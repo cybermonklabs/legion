@@ -660,6 +660,8 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 // receiptLead is how long before a range's earliest copy the receipt stream must hold receipts for
 // the range's coverage to clear a lane gap: a receipt is stored before its copy, within the listener's
 // publish timeouts, so a receipt of the range's first lost copy is at most that much older than it.
+// The covered-gap rule (ci_loss_range_covered, migration 20270101091002) takes the same lead for a
+// status receipt that names no accepted copy: one stored earlier cannot stand for a copy of the range.
 const receiptLead = time.Minute + 2*5*time.Minute
 
 func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r receiptCoverage) (bool, error) {

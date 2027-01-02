@@ -355,6 +355,19 @@ begin
 end
 $$;
 
+-- ci_loss_range_covered as 20270101091000_ci_lane_gap_cover made it, before copy_seq goes.
+create or replace function ci_loss_range_covered(l ci_loss_recovery) returns boolean language sql stable as $$
+    select coalesce(l.phase in ('ready', 'finished') and l.receipt_covered_epoch <> 0 and l.receipt_ledger_covered_at >= l.observed_at
+        and exists (
+            select from ci_lane_controls c, public.schema_migrations m
+            where c.generation = (select max(generation) from ci_lane_controls) and c.op = 'activate'
+                and m.version = 20270101091000 and c.published_at > m.applied_at + interval '5 minutes'
+                and case when l.first_seq <= 1 then least(l.earliest_at, to_timestamp(l.stream_epoch / 1000000.0)) else l.earliest_at end
+                    > c.recorded_at + interval '5 minutes'
+                and not exists (select from ci_event_positions s where s.durable = 'dispatch-ci-receipts' and s.worker = 0
+                    and s.copy_first_at >= c.recorded_at - interval '5 minutes')), false)
+$$;
+
 drop function ci_receipt_exact_copy_seq(bigint, bigint);
 
 alter table ci_receipt_debts
