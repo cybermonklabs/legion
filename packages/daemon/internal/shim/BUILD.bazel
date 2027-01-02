@@ -80,6 +80,7 @@ go_test(
     embed = [":shim"],
     services = ["postgres"],  # keep
     tags = [
+        "requires-userns",
         "resources:memory:3300",
         "x86_64",
     ],  # keep

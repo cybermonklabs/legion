@@ -24,6 +24,7 @@ go_test(
     name = "launchreport_test",
     srcs = ["socket_linux_test.go"],
     embed = [":launchreport"],
+    tags = ["requires-userns"],
     deps = select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",

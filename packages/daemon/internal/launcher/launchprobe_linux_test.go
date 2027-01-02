@@ -207,6 +207,8 @@ func reportProbeMain() {
 	}
 	if os.Getenv(probeIgnoreTermEnv) != "" {
 		signal.Ignore(syscall.SIGTERM)
+	} else {
+		takeDefaultTerm()
 	}
 	probe.Group, _ = unix.Getpgid(0)
 	probe.Session, _ = unix.Getsid(0)
@@ -258,6 +260,11 @@ func reportProbeMain() {
 		time.Sleep(time.Hour)
 	}
 }
+
+// takeDefaultTerm gives a stand-in SIGTERM's default back. A stand-in runs in place of a shim or an
+// agent, which SIGTERM ends; under Bazel it is this test binary, whose rules_go main catches SIGTERM
+// whenever TEST_TIMEOUT is set, and the launcher passes TEST_TIMEOUT on to what it starts.
+func takeDefaultTerm() { signal.Reset(syscall.SIGTERM) }
 
 // waitForGate returns at once for "1", and otherwise once the file that gate names exists.
 func waitForGate(gate string) {

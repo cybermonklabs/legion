@@ -212,6 +212,33 @@ func (r *isolationRig) requireIsolated(active *child, probe reportProbe, auxilia
 	}
 }
 
+// pinUserNamespace opens a descriptor of the case's own on the user namespace the launcher holds for
+// active's shim, and keeps it until the case ends. The kernel gives a freed namespace's inode number
+// to the next namespace it makes, so a later generation's namespace can carry the number of an ended
+// one; while this descriptor holds the namespace, a later one that shows the same number is that
+// namespace.
+func (r *isolationRig) pinUserNamespace(active *child, probe reportProbe) {
+	r.t.Helper()
+	r.m.mu.Lock()
+	handle := r.heldSpaceLocked(active)
+	if !r.m.cfg.MicroVM {
+		handle = active.signer
+	}
+	fd, err := -1, errors.New("no namespace is held")
+	if handle != nil {
+		fd, err = unix.FcntlInt(handle.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	}
+	r.m.mu.Unlock()
+	if err != nil {
+		r.t.Fatalf("UNKNOWN: the case cannot hold generation %d's user namespace: %v", active.generation, err)
+	}
+	r.t.Cleanup(func() { _ = unix.Close(fd) })
+	var held unix.Stat_t
+	if err := unix.Fstat(fd, &held); err != nil || held.Ino != probe.UserNS {
+		r.t.Fatalf("the case holds namespace inode %d (%v), want the shim's %d", held.Ino, err, probe.UserNS)
+	}
+}
+
 // watchedProcess observes one process through a process descriptor, so a reused number is never read
 // as the same process.
 type watchedProcess struct {
@@ -470,6 +497,7 @@ func TestControllerReplaceAfterDrainGVisorPIDOneHelper(t *testing.T) {
 		t.Fatalf("the shim's detached descendant: %s", probe.DescendantErr)
 	}
 	descendant, slot := watchProcess(t, probe.Descendant), watchProcess(t, probe.Slot)
+	r.pinUserNamespace(active, probe)
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -608,11 +636,16 @@ func TestControllerLaunchIsolationNative(t *testing.T) {
 		t.Parallel()
 		r := newIsolationRig(t, true, true)
 		foreign := startForeign(t)
-		active, _, probe := r.launch(1, probeExitEnv+"=1", probeDescendantEnv+"=detach")
+		gate := filepath.Join(t.TempDir(), "exit")
+		active, _, probe := r.launch(1, probeExitEnv+"="+gate, probeDescendantEnv+"=detach")
 		if probe.DescendantErr != "" {
 			t.Fatalf("the shim's detached descendant: %s", probe.DescendantErr)
 		}
 		descendant, slot := watchProcess(t, probe.Descendant), watchProcess(t, probe.Slot)
+		r.pinUserNamespace(active, probe)
+		if err := os.WriteFile(gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		testwait.Receive(t, "the end of generation 1 after its shim exits", active.done)
 		requireGone(t, "the shim's detached descendant", descendant)
 		requireGone(t, "the shim's slot", slot)

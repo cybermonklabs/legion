@@ -165,6 +165,7 @@ type identityShimRecord struct {
 // identityShimMain stands in for a reporting worker shim: it takes the launcher's endpoint from its
 // flag, reaps orphans, starts the slot and names it, then releases the slot.
 func identityShimMain() int {
+	takeDefaultTerm()
 	plan := loadIdentityPlan()
 	fdText, _ := (reportProbe{Args: os.Args[1:]}).flag(shimwire.LaunchReportFlag)
 	fd, err := strconv.Atoi(fdText)
@@ -303,6 +304,7 @@ type identitySlotRecord struct {
 }
 
 func identityHelperMain() {
+	takeDefaultTerm()
 	plan := loadIdentityPlan()
 	switch role := os.Getenv(identityRoleEnv); role {
 	case "slot", "second-slot":
