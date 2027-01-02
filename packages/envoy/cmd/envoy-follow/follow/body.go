@@ -24,6 +24,9 @@ type gapBody struct {
 func bodyOf(i *nativeclient.SessionItem) (topic, eventID string, body []byte) {
 	var content any
 	switch {
+	case i.Message != nil && i.Message.CIEvent != nil:
+		topic, eventID = i.Message.Mail.OriginSubject, i.Message.Envelope.EventID
+		content = gapBody{"gap", eventID, i.Message.Mail.FirstAt}
 	case i.Message != nil:
 		envelope := i.Message.Envelope
 		topic, eventID = envelope.Topic, envelope.EventID
@@ -48,7 +51,12 @@ func bodyOf(i *nativeclient.SessionItem) (topic, eventID string, body []byte) {
 
 func gapLine(i *nativeclient.SessionItem) string {
 	what := "earlier messages may be missing"
-	if u := i.Unreadable; u != nil {
+	if m := i.Message; m != nil {
+		if m.CIEvent == nil {
+			return ""
+		}
+		what = "the text of a message of " + m.Mail.OriginSubject + " cannot be had"
+	} else if u := i.Unreadable; u != nil {
 		what = "a message"
 		if topic := u.Mail.OriginSubject; topic != "" {
 			what += " of " + topic

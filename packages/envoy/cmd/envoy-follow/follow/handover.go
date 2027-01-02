@@ -2,7 +2,6 @@ package follow
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,7 +38,6 @@ type handover struct {
 	client  *http.Client
 	clock   clock.Clock
 	say     func(line string)
-	mayGo   func(ctx context.Context, topic string) error
 	news    chan struct{}
 
 	mu      sync.Mutex
@@ -57,7 +55,6 @@ func newHandover(address string, transport http.RoundTripper, c clock.Clock, say
 		}},
 		clock: c,
 		say:   say,
-		mayGo: func(context.Context, string) error { return nil },
 		news:  make(chan struct{}, 1),
 	}
 }
@@ -135,7 +132,7 @@ func (h *handover) behind() int {
 	return max(len(h.queue)-1, 0)
 }
 
-func (h *handover) run(ctx context.Context) error {
+func (h *handover) run(ctx context.Context) {
 	defer h.close()
 	for {
 		try, i := h.begin(ctx)
@@ -144,17 +141,13 @@ func (h *handover) run(ctx context.Context) error {
 			case <-h.news:
 				continue
 			case <-ctx.Done():
-				return nil
+				return
 			}
 		}
-		err := h.handOver(try, i)
-		switch {
-		case err == nil:
+		if h.handOver(try, i) {
 			h.ends(i)
-		case ctx.Err() != nil:
-			return nil
-		case try.Err() == nil:
-			return err
+		} else if ctx.Err() != nil {
+			return
 		}
 	}
 }
@@ -172,18 +165,18 @@ func (h *handover) close() {
 	h.queue = nil
 }
 
-func (h *handover) handOver(ctx context.Context, i *item) error {
+func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 	pause, named := firstPause, time.Time{}
 	for tries := 1; ; tries++ {
-		if err := cmp.Or(h.mayGo(ctx, i.topic), ctx.Err()); err != nil {
-			return err
+		if ctx.Err() != nil {
+			return false
 		}
 		err := h.post(ctx, i)
 		if err == nil {
 			if !named.IsZero() {
 				h.say(fmt.Sprintf("the program has taken %s of %s at try %d", i.eventID, i.topic, tries))
 			}
-			return nil
+			return true
 		}
 		if now := h.clock.Now(); ctx.Err() == nil && tries >= namedAfter && (named.IsZero() || now.Sub(named) >= namedEvery) {
 			named = now
@@ -194,7 +187,7 @@ func (h *handover) handOver(ctx context.Context, i *item) error {
 		case <-timer.C():
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return false
 		}
 		pause = min(2*pause, longestPause)
 	}

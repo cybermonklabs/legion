@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
+const checks = "notifications.github.acme.app.pr.7.check.completed"
+
 func decoded(t *testing.T, body []byte) (fields map[string]any) {
 	t.Helper()
 	if err := json.Unmarshal(body, &fields); err != nil {
@@ -75,6 +77,10 @@ func TestBodyOf_AGapSaysSinceWhenOnlyWhereEnvoyKnowsIt(t *testing.T) {
 			item: nativeclient.SessionItem{Unreadable: &nativeclient.UnreadableSessionMessage{MessageID: "m-2"}},
 			want: map[string]any{"kind": "gap", "event_id": "m-2"},
 		},
+		"a CI event whose text cannot be had": {
+			item: withoutItsText(1798761600000),
+			want: map[string]any{"kind": "gap", "event_id": "c-1", "since": float64(1798761600000)},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +94,13 @@ func TestBodyOf_AGapSaysSinceWhenOnlyWhereEnvoyKnowsIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withoutItsText(at uint64) nativeclient.SessionItem {
+	return nativeclient.SessionItem{Message: &nativeclient.SessionMessage{
+		Mail: native.SessionMailCopy{FirstAt: at, OriginSubject: checks}, Envelope: listenerwire.Envelope{EventID: "c-1", Topic: checks},
+		CIEvent: &nativeclient.CIEvent{Reason: nativeclient.CIEventEnded},
+	}}
 }
 
 func TestGapLine_SaysWhatCanBeMissing(t *testing.T) {
@@ -115,6 +128,11 @@ func TestGapLine_SaysWhatCanBeMissing(t *testing.T) {
 			item: nativeclient.SessionItem{Unreadable: &nativeclient.UnreadableSessionMessage{MessageID: "m-2"}},
 			want: "a message cannot be read: the program gets the gap m-2",
 		},
+		"a CI event without its text": {
+			item: withoutItsText(uint64(at.UnixMilli())),
+			want: "the text of a message of " + checks + " cannot be had: the program gets the gap c-1",
+		},
+		"a message": {item: *messageOf("ACME", "e-1").Mail},
 	} {
 		if got := gapLine(&run.item); got != run.want {
 			t.Errorf("%s: %q, want %q", name, got, run.want)

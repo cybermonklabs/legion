@@ -9,12 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -36,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
+	"github.com/sjawhar/envoy/internal/testnats/ownmail"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -49,7 +47,6 @@ const (
 	privateProject = "OPS"
 )
 
-// envoy is the real Envoy of a program: three message servers, the login, fan-out and the read service.
 type envoy struct {
 	admin       *nats.Conn
 	js          nats.JetStreamContext
@@ -81,32 +78,7 @@ func startEnvoy(t *testing.T) *envoy {
 
 func (e *envoy) makesTheStores(t *testing.T) {
 	t.Helper()
-	all := map[string]nats.StreamConfig{
-		bus.Stream: {
-			Name: bus.Stream, Subjects: slices.Concat(bus.StreamSubjects(), []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">"}),
-			Storage: nats.FileStorage, Discard: nats.DiscardNew, DenyDelete: true, DenyPurge: true,
-		},
-		"KV_" + native.TransfersBucket: topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 1, Storage: nats.FileStorage}}.Config(),
-	}
-	for _, store := range topology.Declared() {
-		switch store.Name() {
-		case native.MailboxStream, "KV_" + native.FanoutBucket, "KV_" + topology.FanoutLivenessBucket, "KV_" + topology.SessionRecordsBucket,
-			"KV_" + topology.PrivateProjectsBucket, "KV_" + topology.PresenceBucket:
-			all[store.Name()] = store.Config()
-		}
-	}
-	if len(all) != 8 {
-		t.Fatalf("the topology declares %q, and fan-out and the read service need 6 stores of it", slices.Sorted(maps.Keys(all)))
-	}
-	for name, made := range all {
-		made.Replicas, made.MaxBytes = 3, 64<<20
-		made.Metadata = maps.Clone(made.Metadata)
-		if made.Metadata == nil {
-			made.Metadata = map[string]string{}
-		}
-		made.Metadata[bus.StreamIDMetadataKey] = idOf(name)
-		testnats.CreateStreamOn(t, e.admin, made)
-	}
+	ownmail.CreateStores(t, e.admin, privateProject)
 	for _, reader := range topology.FanoutReaders() {
 		if _, err := e.js.AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(testnats.Context(t))); err != nil {
 			t.Fatalf("make the reader %s of %s: %v", reader.Consumer.Config.Durable, reader.Stream, err)
@@ -115,25 +87,6 @@ func (e *envoy) makesTheStores(t *testing.T) {
 	oldMail := topology.CatchupOldMail().Config
 	if _, err := e.js.AddConsumer(native.MailboxStream, &oldMail, nats.Context(testnats.Context(t))); err != nil {
 		t.Fatalf("make the reader of old mail: %v", err)
-	}
-	now := time.Now()
-	e.puts(t, native.PresenceBucket, native.ReadServiceKey, func() ([]byte, error) {
-		return native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
-	})
-	e.puts(t, topology.PrivateProjectsBucket, privateProject, func() ([]byte, error) { return []byte("123 committed"), nil })
-	e.puts(t, topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, func() ([]byte, error) { return []byte(now.UTC().Format(time.RFC3339)), nil })
-}
-
-func idOf(stream string) string { return "the-" + strings.ToLower(stream) }
-
-func (e *envoy) puts(t *testing.T, bucket, key string, encode func() ([]byte, error)) {
-	t.Helper()
-	value, err := encode()
-	if err == nil {
-		_, err = kvpublish.Update(testnats.Context(t), e.admin, "$KV."+bucket+"."+key, value, 0)
-	}
-	if err != nil {
-		t.Fatalf("put %s in %s: %v", key, bucket, err)
 	}
 }
 
@@ -204,35 +157,6 @@ func logsWhenFailed(t *testing.T, who string, log fmt.Stringer) {
 	})
 }
 
-func runs(t *testing.T, who string, run func(ctx context.Context) error, handler http.Handler) (stop func()) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	over := make(chan struct{})
-	var ended error
-	go func() {
-		defer close(over)
-		ended = run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.ReceiveInCleanup(t, who+" to stop", over)
-	})
-	testwait.Eventually(t, who+" to be ready", func() bool {
-		select {
-		case <-over:
-			t.Fatalf("%s has stopped: %v", who, ended)
-		default:
-		}
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-		return answer.Code == http.StatusOK
-	})
-	return func() {
-		cancel()
-		testwait.Receive(t, who+" to stop", over)
-	}
-}
-
 func (e *envoy) startsFanOut(t *testing.T) {
 	t.Helper()
 	_, token := testnatscallout.ServiceToken(t, fanoutAccount, time.Now())
@@ -240,7 +164,7 @@ func (e *envoy) startsFanOut(t *testing.T) {
 	logsWhenFailed(t, "fan-out", log)
 	values := service.Values{LogURLs: e.urls, TokenFile: token, QuietCopies: 1}
 	fanout := service.New(values, slog.New(slog.NewJSONHandler(log, nil)), clock.Real(), service.Copying(values))
-	runs(t, "fan-out", fanout.Run, fanout.Handler())
+	ownmail.Run(t, "fan-out", fanout.Run, fanout.Handler())
 	for slice := range native.FanoutSlices {
 		key, err := native.FanoutPlaceKey(slice)
 		if err != nil {
@@ -267,13 +191,15 @@ func (e *envoy) comparesTheLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.puts(t, topology.SessionRecordsBucket, "duty.lists", func() ([]byte, error) {
-		done, err := stores.EncodeCompared(stores.Compared{LogID: loss.StreamID + "." + loss.Value, RecordsID: idOf("KV_" + topology.SessionRecordsBucket)})
-		if err != nil {
-			return nil, err
-		}
-		return stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})
-	})
+	done, err := stores.EncodeCompared(stores.Compared{LogID: loss.StreamID + "." + loss.Value, RecordsID: ownmail.StreamID("KV_" + topology.SessionRecordsBucket)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duty, err := stores.EncodeDuty(stores.Duty{Holder: strings.Repeat("a", 32), Since: 1, DoneFor: done, FirstSeen: done})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownmail.Put(t, e.admin, topology.SessionRecordsBucket, "duty.lists", duty)
 }
 
 func (e *envoy) startsTheReadService(t *testing.T, c clock.Clock) (stop func()) {
@@ -282,44 +208,9 @@ func (e *envoy) startsTheReadService(t *testing.T, c clock.Clock) (stop func()) 
 	log := &logtest.Buffer{}
 	logsWhenFailed(t, "the read service", log)
 	reads := catchup.New(catchup.Values{NATSURLs: e.urls, TokenFile: token, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
-	return runs(t, "the read service", reads.Run, reads.Handler())
+	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
 }
 
-// ahead is the real clock with its hands moved on.
-type ahead struct {
-	clock.Clock
-	by time.Duration
-}
-
-func (a ahead) Now() time.Time { return a.Clock.Now().Add(a.by) }
-
-func (a ahead) NewTimer(d time.Duration) clock.Timer { return aheadTimer{a.Clock.NewTimer(d), a.by} }
-
-func (a ahead) NewTimerAt(at time.Time) clock.Timer {
-	return aheadTimer{a.Clock.NewTimerAt(at.Add(-a.by)), a.by}
-}
-
-func (a ahead) AfterFunc(d time.Duration, f func()) clock.Timer {
-	return aheadTimer{a.Clock.AfterFunc(d, f), a.by}
-}
-
-func (a ahead) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
-	return a.Clock.WithDeadline(ctx, at.Add(-a.by))
-}
-
-func (a ahead) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
-	return a.Clock.WithDeadlineCause(ctx, at.Add(-a.by), cause)
-}
-
-type aheadTimer struct {
-	clock.Timer
-	by time.Duration
-}
-
-func (a aheadTimer) ResetAt(at time.Time) bool { return a.Timer.ResetAt(at.Add(-a.by)) }
-
-// passes makes the read service live by a clock that is d ahead, and removes the first stored copies of the program's
-// mail, as the message servers do once they are 72 hours old.
 func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed int) {
 	t.Helper()
 	e.stopReading()
@@ -343,7 +234,7 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
 	if _, err := kvpublish.Update(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339)), kept.Sequence); err != nil {
 		t.Fatal(err)
 	}
-	e.stopReading = e.startsTheReadService(t, ahead{clock.Real(), d})
+	e.stopReading = e.startsTheReadService(t, clocktest.Ahead(clock.Real(), d))
 }
 
 func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
@@ -360,7 +251,6 @@ func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
 	return numbers
 }
 
-// comments stores a comment on an issue of project in Envoy. Its event_id is "e-" and the text.
 func (e *envoy) comments(t *testing.T, project, text string) {
 	t.Helper()
 	subject := contracts.DispatchIssueSubject(project, project+"-4", "comment.created")
@@ -377,7 +267,6 @@ func (e *envoy) comments(t *testing.T, project, text string) {
 	}
 }
 
-// forgets removes the record in which Envoy keeps a program's topics and its place. The program's mail stays.
 func (e *envoy) forgets(t *testing.T, program string) {
 	t.Helper()
 	subject := "$KV." + topology.SessionRecordsBucket + ".session." + program

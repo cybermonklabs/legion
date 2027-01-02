@@ -50,7 +50,7 @@ type rig struct {
 	begin  time.Time
 	h      *handover
 	stop   context.CancelFunc
-	ended  chan error
+	ended  chan struct{}
 	answer func(w http.ResponseWriter, r *http.Request, n int)
 
 	mu      sync.Mutex
@@ -65,7 +65,7 @@ type rig struct {
 }
 
 func newRig(t *testing.T) *rig {
-	r := &rig{t: t, begin: time.Now(), ended: make(chan error, 1), mostOne: true, answer: func(http.ResponseWriter, *http.Request, int) {}}
+	r := &rig{t: t, begin: time.Now(), ended: make(chan struct{}), mostOne: true, answer: func(http.ResponseWriter, *http.Request, int) {}}
 	listener := &pipeListener{conns: make(chan net.Conn), over: make(chan struct{})}
 	server := &http.Server{Handler: http.HandlerFunc(r.serve)}
 	go func() { _ = server.Serve(listener) }()
@@ -91,7 +91,10 @@ func newRig(t *testing.T) *rig {
 	})
 	ctx, stop := context.WithCancel(t.Context())
 	r.stop = stop
-	go func() { r.ended <- r.h.run(ctx) }()
+	go func() {
+		defer close(r.ended)
+		r.h.run(ctx)
+	}()
 	t.Cleanup(func() {
 		stop()
 		transport.CloseIdleConnections()
@@ -350,48 +353,6 @@ func TestHandover_AGapOfAListGoesBeforeEachMessageThatWasNotPostedYet(t *testing
 	})
 }
 
-func TestHandover_AsksBeforeEachPostWhetherTheMessageMayGo(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		replaced := errors.New("a newer copy runs")
-		var asked []string
-		may := make(chan error)
-		r.h.mayGo = func(ctx context.Context, topic string) error {
-			r.mu.Lock()
-			asked = append(asked, topic)
-			r.mu.Unlock()
-			select {
-			case err := <-may:
-				return err
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		r.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
-			if n == 1 {
-				w.WriteHeader(http.StatusInternalServerError)
-			}
-		}
-		r.adds("one", "two")
-		synctest.Wait()
-		r.wants("posted before the answer", r.bodies(), nil)
-		may <- nil
-		time.Sleep(time.Second)
-		may <- nil
-		synctest.Wait()
-		r.wants("posted", r.bodies(), []string{"one", "one"})
-		may <- replaced
-		synctest.Wait()
-		if err := <-r.ended; !errors.Is(err, replaced) {
-			t.Errorf("the hand-over ends with %v, want %v", err, replaced)
-		}
-		r.wants("asked for", asked, []string{"notifications.acme.one", "notifications.acme.one", "notifications.acme.two"})
-		handled, putOff := r.ends()
-		r.wants("handled", handled, []string{"one"})
-		r.wants("put off", putOff, []string{"two"})
-	})
-}
-
 func TestHandover_AStopLetsTheOpenPostEndAndPutsTheRestOffFromTheEnd(t *testing.T) {
 	for name, run := range map[string]struct {
 		answersAfter time.Duration
@@ -415,9 +376,7 @@ func TestHandover_AStopLetsTheOpenPostEndAndPutsTheRestOffFromTheEnd(t *testing.
 				synctest.Wait()
 				r.stop()
 				stopped := time.Now()
-				if err := <-r.ended; err != nil {
-					t.Errorf("the hand-over ends with %v, want no error at a stop", err)
-				}
+				<-r.ended
 				if took := time.Since(stopped); took != run.ends {
 					t.Errorf("the stop took %v, want %v", took, run.ends)
 				}
@@ -439,8 +398,8 @@ func TestHandover_AStopDuringAPauseEndsAtOnce(t *testing.T) {
 		time.Sleep(10 * time.Second)
 		stopped := time.Now()
 		r.stop()
-		if err := <-r.ended; err != nil || time.Since(stopped) != 0 {
-			t.Errorf("the hand-over ends with %v after %v, want at once and without an error", err, time.Since(stopped))
+		if <-r.ended; time.Since(stopped) != 0 {
+			t.Errorf("the hand-over ends after %v, want at once", time.Since(stopped))
 		}
 		_, putOff := r.ends()
 		r.wants("put off", putOff, []string{"one"})

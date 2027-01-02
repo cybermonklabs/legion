@@ -81,7 +81,6 @@ type post struct {
 	isTaken bool
 }
 
-// receiver is what a person writes beside the command: it takes POSTs and answers them.
 type receiver struct {
 	account string
 	url     string
@@ -227,7 +226,6 @@ func (c *process) isKilled(t *testing.T) {
 func TestFollow(t *testing.T) {
 	t.Parallel()
 	e := startEnvoy(t)
-	// The subtests run before startEnvoy's cleanup, since a parent's cleanup waits for its parallel subtests.
 	for name, run := range map[string]func(*testing.T, *envoy){
 		"a program gets each message once, also those of a stop, and none of a private project": eachMessageOnce,
 		"without the place that Envoy keeps, a program gets again what it has handled":          withoutItsPlace,

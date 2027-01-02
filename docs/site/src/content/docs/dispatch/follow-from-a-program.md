@@ -166,16 +166,19 @@ is handled. A program that must not act on it twice keeps the `event_id` of what
 
 **A `gap` says: look once at everything that you watch.** It comes at the first start of a new program,
 after more than 72 hours away, since Envoy keeps messages for that long, and for a single message that
-cannot be read.
+cannot be read or whose text Envoy does not have any more.
 
-One gap is not told: where a project was private for a time and became public again while the command was not running,
-its messages of that time are missing without a word.
+One gap is not told: where a project was private for a time and is public again, the messages of that time do not come,
+and the program is not told. If a topic names that project, start the command again.
 
 ## What it can follow
 
 A program can follow every topic that an agent can follow. It gets no message of a private project, and no mail to one
 agent or role. The command says at its start what it does not follow and why, and follows the other topics all the same.
 [Envoy](/legion/dispatch/envoy/) describes the topics.
+
+The command asks for a refused topic again only at its next start. So start it again once the reason is gone, for example
+once the project is public.
 
 The list in the command is the whole list. To change it, start the command with the new topics. What was already on its
 way for a topic that you took out still comes.

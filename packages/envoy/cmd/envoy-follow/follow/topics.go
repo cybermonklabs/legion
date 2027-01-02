@@ -135,6 +135,13 @@ func (l *topicList) takes(n nativeclient.SessionNews) (changes []nativeclient.To
 	return changes
 }
 
+func (l *topicList) saysRefused(refused []nativeclient.TopicRefusal) (lines []string) {
+	for _, no := range refused {
+		lines = append(lines, "not followed: "+no.Topic+": "+l.not[no.Topic])
+	}
+	return lines
+}
+
 func (l *topicList) isSettled() bool { return l.isCompared && len(l.open) == 0 }
 
 func (l *topicList) isEmpty() bool { return len(l.followed) == 0 }

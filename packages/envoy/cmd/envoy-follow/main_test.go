@@ -66,7 +66,6 @@ func TestRun_AWrongStartNamesWhatIsWrongAndConnectsNowhere(t *testing.T) {
 		values[name] = value
 		return values
 	}
-	// A command that goes on to its sign-in ends with 0 under this context.
 	over, cancel := context.WithCancel(t.Context())
 	cancel()
 	good := []string{pushes, "--to", here}

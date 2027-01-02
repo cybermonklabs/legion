@@ -6,6 +6,10 @@
 // Envoy, and nothing else is. So a message can come a second time, and then it has the event_id that it had before.
 //
 // It holds no rule on topics: what Envoy answers says which of them count.
+//
+// A program's rights name no project, so today the library never says to it that a project is gone
+// (nativeclient.WordProjectGone) or that mail of one can be missing (nativeclient.SessionNews.Missing). The host answers
+// both all the same, since nativeclient asks that of each host.
 package follow
 
 import (
@@ -30,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -39,14 +44,12 @@ const (
 )
 
 // Settings are what the command is started with. Topics are the whole list of what the program follows. To is the
-// address on this machine at which the program takes its messages. SignIn is asked before each connection, and Rights
-// are those of a program of that name.
+// address on this machine at which the program takes its messages. SignIn is asked before each connection.
 type Settings struct {
 	Topics  []string
 	To      string
 	Servers []string
 	SignIn  func(ctx context.Context) (SignedIn, error)
-	Rights  func(program string) native.TokenAnswer
 	Out     io.Writer
 	Log     *slog.Logger
 	Clock   clock.Clock
@@ -86,6 +89,9 @@ func CheckAddress(to string) error {
 
 // Run follows the topics until ctx ends, and then returns nil. It gives back what the program has not taken before it
 // returns.
+//
+// It tells Envoy that the program was never moved from an old path: a program has none, and Envoy serves no session that
+// leaves this out.
 func Run(ctx context.Context, s Settings) error {
 	list := newTopicList(s.Topics)
 	if err := errors.Join(CheckAddress(s.To), tooLong(list.wants)); err != nil {
@@ -99,11 +105,10 @@ func Run(ctx context.Context, s Settings) error {
 		}
 		return err
 	}
-	rights, err := nativeclient.NewRights(first.Program, s.Rights(first.Program))
+	rights, err := nativeclient.NewRights(first.Program, program.Rights(first.Program))
 	if err != nil {
 		return err
 	}
-	// Envoy serves no session that leaves this out. A program has no old path from which it could have moved.
 	rights.PathChange = new(uint64)
 	f.program = first.Program
 	f.dials = nativeclient.NATS(nativeclient.NATSConfig{Servers: s.Servers, Session: f.program, Name: command, NoRoles: true})
@@ -125,14 +130,14 @@ func Run(ctx context.Context, s Settings) error {
 		return err
 	}
 	close(started)
-	err = h.out.run(run)
+	h.out.run(run)
 	last, cancel := s.Clock.WithTimeout(context.WithoutCancel(ctx), stopWithin)
 	defer cancel()
 	session.Stop(last)
-	if err == nil && ctx.Err() == nil {
-		err = context.Cause(run)
+	if ctx.Err() != nil {
+		return nil
 	}
-	return err
+	return context.Cause(run)
 }
 
 func presence() native.Presence {
