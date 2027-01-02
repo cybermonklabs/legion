@@ -431,6 +431,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The store index of the outbox rows that a project pause holds now also covers the notices of outside reviews,
+  so it again lists every kind that a pause holds.
+time: 2027-01-02T10:34:59Z
+custom:
+  Issue: INFRA-3570
