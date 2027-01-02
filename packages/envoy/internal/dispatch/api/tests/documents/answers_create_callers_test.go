@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func decisionOf(t *testing.T, login, key string, body map[string]any) *http.Request {
@@ -180,9 +181,9 @@ func TestAPersonNamedInADecisionIsTold(t *testing.T) {
 			d := newDecided(t, handler, database, c.on)
 			words := "As [@Bob](dispatch://person/" + apitest.MentionBob + ") said."
 			requireDecided(t, "the decision", d.send(t, d.body(t, c.outcome, map[string]any{c.member: words})), http.StatusCreated)
-			told := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/mentions", nil, apitest.MentionBob)
+			told := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/threads?state=unread", nil, apitest.MentionBob)
 			if told.Code != http.StatusOK || !strings.Contains(told.Body.String(), d.ask) {
-				t.Fatalf("the mentions of %s = %d %s, want the ask %s", apitest.MentionBob, told.Code, told.Body, d.ask)
+				t.Fatalf("the unread threads of %s = %d %s, want the ask %s", apitest.MentionBob, told.Code, told.Body, d.ask)
 			}
 		})
 	}
@@ -193,7 +194,7 @@ func TestADecisionRecordsItsSessionAndTokenAsTheOldRoutesDo(t *testing.T) {
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
 	old := newDecided(t, rig.Handler, rig.Database, "")
 	now := old
-	personal := "Bearer " + testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson)
+	personal := "Bearer " + testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson)
 	recorded := func(ask string) string {
 		t.Helper()
 		var held string
