@@ -82,7 +82,7 @@ func (s *Server) ownSubjectPage(ctx context.Context, events []model.Event, viewe
 	})
 	err = s.projectEventPage(ctx, page, viewer, viewer, seesEveryProject)
 	page = slices.DeleteFunc(page, func(event model.Event) bool {
-		return event.Type == contracts.DispatchWithheldEvent || slices.Contains(everyProject, event.ID) && !seesEveryProject()
+		return event.Type == contracts.DispatchWithheldEvent || slices.Contains(everyProject, event.ID) && false
 	})
 	if err := errors.Join(err, unread); err != nil {
 		return nil, err
