@@ -1,0 +1,873 @@
+# TRAIN lists, written 2027-01-02T13:58:22Z by TRAIN (Legion merge train). Columns: pr, list, reason.
+pr	list	reason
+23285	g0102-6	in e93319c9 step e93319c9db70
+23555	g0102-6	in e93319c9 step 3ec93a2f0957
+17796	g0102-6	in e93319c9 step 94046986c72a
+23322	g0102-6	in e93319c9 step 6fb5c4ccf65f
+23451	g0102-6	in e93319c9 step 6cf88e72c009
+13509	g0102-6	in e93319c9 step 5065c56ab825
+23505	g0102-6	in e93319c9 step cda78717add0
+22981	g0102-6	in e93319c9 step 329f5363b250
+23030	g0102-6	in e93319c9 step c31d0fe0365a
+23064	g0102-6	in e93319c9 step 0ffb38739219
+23512	g0102-6	in e93319c9 step 4f453165e1dc
+16255	g0102-6	in e93319c9 step 9c77eb8c2c35
+23444	g0102-6	in e93319c9 step 29e54cea8877
+23540	g0102-6	in e93319c9 step ab74a5f117fd
+23519	g0102-6	in e93319c9 step c43c78ab7ffc
+18765	g0102-6	in e93319c9 step 19670b166d7f
+23207	g0102-6	in e93319c9 step 8a655b0d3473
+14857	g0102-6	in e93319c9 step d5c32ebd5e9a
+23408	g0102-6	in e93319c9 step c5649dc24562
+23456	g0102-6	in e93319c9 step 0b2aea7cd545
+22724	g0102-6	in e93319c9 step 97187aaf6a41
+23464	g0102-6	in e93319c9 step ef77ca940b6d
+23469	g0102-6	in e93319c9 step 0a19c41a0338
+23453	g0102-6	in e93319c9 step c20fd9ecb355
+22954	g0102-6	in e93319c9 step 28ea84b5020e
+23385	g0102-6	in e93319c9 step 8bd6760470eb
+23308	g0102-6	in e93319c9 step db3671adc479
+23307	g0102-6	in e93319c9 step edfdf37cc403
+23299	g0102-6	in e93319c9 step 231113519ed6
+22668	g0102-6	in e93319c9 step 499eb5b780de
+23365	g0102-6	in e93319c9 step 7c86ffdfe167
+22716	g0102-6	in e93319c9 step 5dbfb9de32f6
+22798	g0102-6	in e93319c9 step 1e39f9ff2564
+17730	g0102-6	in e93319c9 step 223599b4b994
+23210	g0102-6	in e93319c9 step 49f70dfc0c3a
+23272	g0102-6	in e93319c9 step f35cfd1fd569
+18916	g0102-6	in e93319c9 step d8c15d32a845
+22843	g0102-6	in e93319c9 step 5f800a598ae2
+23236	g0102-6	in e93319c9 step 5a7d0ac3fd39
+23404	g0102-6	in e93319c9 step 69c2293ef11f
+23390	g0102-6	in e93319c9 step 4f2d6f1466d2
+22714	g0102-6	in e93319c9 step 1e95279d0001
+15953	g0102-6	in e93319c9 step ece2fc4ebe56
+13355	g0102-6	in e93319c9 step 0f947432e800
+23383	g0102-6	in e93319c9 step 3beb2d6b5f75
+22968	g0102-6	in e93319c9 step 769196248a01
+23255	g0102-6	in e93319c9 step 69a4df74f117
+23371	g0102-6	in e93319c9 step 726f04edb681
+22385	g0102-6	in e93319c9 step c64709a4f01c
+23316	g0102-6	in e93319c9 step 698fa78f700a
+22611	g0102-6	in e93319c9 step cecb7a7a098c
+22603	g0102-6	in e93319c9 step 2a323c6dd69f
+23363	g0102-6	in e93319c9 step aa2640802e5d
+23277	g0102-6	in e93319c9 step 452623a9f6f2
+22914	g0102-6	in e93319c9 step db145deeea32
+23387	g0102-6	in e93319c9 step 9a0ade226232
+23405	g0102-6	in e93319c9 step 2edb9a6b26f9
+23442	g0102-6	in e93319c9 step d6124311eda2
+22691	g0102-6	in e93319c9 step e02d71705895
+22979	g0102-6	in e93319c9 step 802a2f14b2cc
+10506	g0102-6	in e93319c9 step a7e0bcded8f4
+10506	g0102-6	in e93319c9 step 750e51f1a133
+10506	g0102-6	in e93319c9 step 7ff710e60fb5
+22987	g0102-6	in e93319c9 step 635c28e19080
+23341	g0102-6	in e93319c9 step 73424fa85862
+22562	g0102-6	in e93319c9 step 1a6531bffaea
+21789	g0102-6	in e93319c9 step 1fd80b61dcf9
+23478	g0102-6	in e93319c9 step 38e66665f1c1
+22833	g0102-6	in e93319c9 step 9d782803bc56
+21020	g0102-6	in e93319c9 step 6a4a33ab1006
+22040	g0102-6	in e93319c9 step 60aa3f577b8e
+22827	g0102-6	in e93319c9 step e5682afba0c0
+21644	g0102-6	in e93319c9 step 53c76e890a28
+21252	g0102-6	in e93319c9 step 20ed792213eb
+23294	g0102-6	in e93319c9 step 6cf73ba5040c
+22606	g0102-6	in e93319c9 step 838de1e733ac
+23020	g0102-6	in e93319c9 step b913b4c196f8
+22946	g0102-6	in e93319c9 step 2c9ca31c830b
+23161	g0102-6	in e93319c9 step ec58e15791d0
+22766	g0102-6	in e93319c9 step a15c49eea3bf
+16711	g0102-6	in e93319c9 step 44e08bc0a3f1
+22997	g0102-6	in e93319c9 step 916427859931
+22146	g0102-6	in e93319c9 step c39b9f041318
+22904	g0102-6	in e93319c9 step 03abd188e9f8
+6945	g0102-6	in e93319c9 step faec67bc1236
+23131	g0102-6	in e93319c9 step 5084502945f5
+22779	g0102-6	in e93319c9 step d5a33613d399
+22529	g0102-6	in e93319c9 step 709047173fc6
+23281	g0102-6	in e93319c9 step c76dd7866b65
+23045	g0102-6	in e93319c9 step 5e98569d1461
+23414	g0102-6	in e93319c9 step b9461cd87731
+21899	g0102-6	appended on top (wip 307ef616)
+22529	g0102-6	appended on top (wip 307ef616)
+22980	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+21992	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+22213	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+23082	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+23083	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+23013	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+23347	g0102-6	appended: CHECK chain 7c64a56e (wip 307ef616)
+22766	g0102-6-out	step 22766+22567 taken out 13:32Z (void head; partial join)
+22567	g0102-6-out	step 22766+22567 taken out 13:32Z
+17201	g0102-6-out	member 52d1b765 conflicts with CHECK chain in api/core/request_keys.go; lay on 307ef616
+22848b	g0102-6-out	conflict at 421cf5f15496: packages/envoy/cmd/dispatch/twobuild_release_one_moved_test.go
+layout-chain	g0102-6-out	conflict at e159a997d310: packages/envoy/.changes/unreleased/INFRA-6935-new-thread-issue-agents-first-Changed-20270102-092017.yaml
+23151	g0102-6-out	conflict at 05739970e84c: packages/envoy/cmd/listener/role_sides_passed_test.go
+21806	g0102-6-out	conflict at b4dee60042a8: packages/claude-envoy/BUILD.bazel,packages/claude-envoy/tests/claude-native-mail.test.ts,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.
+22531	g0102-6-out	conflict at f438318a2420: packages/envoy/internal/dispatch/store/migration_locks_test.go
+20752	g0102-6-out	conflict at 871bc4fd7066: packages/claude-envoy/tests/claude-native-mail.test.ts,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json,packages/contracts/sc
+8612-gap	g0102-6-out	conflict at c88198e7fd0d: packages/claude-envoy/src/claude-record-delivery.ts,packages/claude-envoy/src/claude-session-way.ts,packages/claude-envoy/tests/codex-native-entry.ts,packages/envoy-client/ARCHITECTURE.md,packages/envoy-client/src/host/session-mail-host.test.ts,packages/envoy-client/src/hos
+21562	g0102-6-out	conflict at 4c7ada4bb736: packages/envoy/internal/dispatch/store/row_security_comment_acts.go,packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go
+chain10507	g0102-6-out	conflict at 6a9866f876c4: packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json,packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D.json,packages/dispatch/e2e/acceptance/root-deletes.txt
+21731	g0102-6-out	conflict at bb0e842efb32: CONTRIBUTING.md,packages/envoy/internal/dispatch/platform/keyset/page.go,packages/envoy/internal/dispatch/platform/routing/binding.go,packages/envoy/internal/dispatch/platform/routing/input_huma.go
+22777	g0102-6-out	conflict at 625372b69f73: packages/envoy/internal/dispatch/api/conversations/comment_actions.go,packages/envoy/internal/dispatch/api/inbox/agent_states_seen.go,packages/envoy/internal/dispatch/api/inbox/inbox_read.go,packages/envoy/internal/dispatch/api/inbox/mark_reads.go,packages/envoy/internal/di
+23208	g0102-6-out	conflict at 14df8e5c671d: docs/site/src/content/docs/broker/operate.md,packages/envoy/ARCHITECTURE.md,packages/envoy/cmd/cipherd/login_database_live_test.go,packages/envoy/cmd/cipherd/main.go,packages/envoy/cmd/cipherd/nats_sets.go,packages/envoy/cmd/dispatch/settings_projects.go
+23015	g0102-6-out	conflict at 22526092afc3: packages/envoy/cmd/dispatch/twobuild_step_test.go,packages/envoy/internal/dispatch/outbox/publisher.go,packages/envoy/scripts/dispatch-build-pins.txt
+22112	g0102-6-out	conflict at 3f8289adfdc5: packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json
+22474	g0102-6-out	conflict at 48f48106791c: packages/envoy/cmd/listener/role_sides_passed_test.go
+23572	g0102-6-out	conflict at c3c8ddc880e0: packages/envoy/.changes/unreleased/INFRA-7284-Changed-20270102-122500.yaml
+20261	g0102-6-out	conflict at d406ae34748b: .github/scripts/ci-required.py,.github/scripts/ci_selector_documents_test.py,.github/scripts/ci_selector_dropped_tests_test.py,CONTRIBUTING.md,docs/site/BUILD.bazel,docs/site/src/content/docs/dispatch/running-dispatch.md
+22980	g0102-6-out	err at 1d6eb10e1502fe250b2d540c60f346692a1dede4: C,o,m,m,a,n
+21992	g0102-6-out	err at 509c254ebb5ed21c2629cb71c4508e8f8a9e98ed: C,o,m,m,a,n
+22213	g0102-6-out	err at b553ff75149c196a5ce6c148aeba154348b89205: C,o,m,m,a,n
+23082	g0102-6-out	err at 5ce87c72ab20138741f6144f88444dd6bdbf788a: C,o,m,m,a,n
+23083	g0102-6-out	err at 02c0a393a73aec4365b8d80e08b41dd73353f9f5: C,o,m,m,a,n
+23013	g0102-6-out	conflict at f0353d4dcda2: packages/dispatch/web/src/features/issue-page/timeline/Timeline.tsx,packages/dispatch/web/src/features/issue-page/timeline/timeline-milestones.tsx
+22003	g0102-6-out	conflict at aa77fbe97918: docs/site/src/content/docs/dispatch/running-dispatch.md,packages/envoy/cmd/dispatch/readyz_test.go,packages/envoy/cmd/dispatch/release_passes.go,packages/envoy/cmd/dispatch/startup_database.go
+20364	g0102-6-out	conflict at 5244d817134c: packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.json,packages/envoy/internal/dispatch/api/inbox/inbox_read.go,packages/envoy/internal/dis
+22749	g0102-6-out	conflict at 1ddc0ef31f24: packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go
+23324	g0102-6-out	conflict at 592fcaa8e923: packages/dispatch/web/src/features/agent-view/send-status.ts
+23058	g0102-6-out	conflict at 145aec92d078: packages/claude-envoy/src/envoy-channel-server.ts
+22604	g0102-6-out	conflict at 1aee15057e48: packages/envoy/ARCHITECTURE.md
+17201	g0102-6-out	conflict at 8ff1076af1f2: packages/envoy-client/test/dispatch-stack.ts
+22191	g0102-6-out	conflict at a5beaeeefe2c: docs/site/src/content/docs/dispatch/for-agents.md,docs/site/src/content/docs/dispatch/running-dispatch.md,docs/site/src/content/docs/dispatch/server/backfills.md,docs/site/src/content/docs/dispatch/server/processes.md,packages/dispatch/e2e/reset.ts,packages/envoy-client/BUI
+23396	g0102-6-out	conflict at bacfc372a8f3: scripts/e2e/agent-restart.sh
+22465	g0102-6-out	conflict at c3befc7c7ee1: packages/daemon/cmd/legion-store-check/reviewed.json,packages/daemon/cmd/migration-rollback-check/accepted.go
+23375	g0102-6-out	conflict at 21ce9bdd17cc: packages/envoy/internal/cipher/api/daemon_delegation_trade_test.go
+23264	g0102-6-out	conflict at e1001d36f899: packages/envoy/internal/dispatch/mergebot/bot_view.go,packages/envoy/internal/dispatch/mergewindow/window.go
+21637	g0102-6-out	conflict at f54eff0c6797: bazel/casecap/inventory_unjudged_test.py
+23320	g0102-6-out	conflict at b439d3c6c20c: packages/envoy/internal/dispatch/mergebot/staging_readiness.go
+22886	g0102-6-out	conflict at 87d0f3674226: packages/dispatch/web/src/features/inbox/Inbox.tsx
+16163	g0102-6-out	conflict at e89331aa12e4: packages/envoy/internal/dispatch/api/tests/workflow/parent_approval_test.go
+22893	g0102-6-out	conflict at 4ad81f8e51b8: packages/envoy/internal/cipher/proof/sign.go
+23122	g0102-6-out	conflict at 8a3f57735198: packages/envoy/internal/dispatch/api/core/event_names.go,packages/envoy/internal/dispatch/outbox/publisher.go
+23075	g0102-6-out	conflict at 16d68fef9d4c: packages/envoy/internal/dispatch/api/conversations/comment_actions.go,packages/envoy/internal/dispatch/api/core/documentkit/artifacts.go
+23199	g0102-6-out	conflict at 760048632c3e: packages/envoy/cmd/dispatch/merge_bot_one_job_runtime_test.go,packages/envoy/cmd/dispatch/merge_bot_runtime_github_test.go,packages/envoy/cmd/dispatch/server_variants.bzl,packages/envoy/internal/dispatch/mergebot/mergebotgithub/staging_reads_test.go
+23217	g0102-6-out	conflict at 13937d829f5a: packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go
+22237	g0102-6-out	conflict at 60be2351d40d: packages/envoy/infra/core/testdata/authorization-containment.golden,packages/envoy/infra/core/testdata/authorization-first-hold.golden,packages/envoy/infra/core/testdata/default-render-main.golden,packages/envoy/infra/core/testdata/mutants/nats-move-record-reads-in-listener
+15815	g0102-6-out	conflict at 2ab6fe6185b9: packages/envoy/infra/eventstore/BUILD.bazel
+23293	g0102-6-out	conflict at 946ac152c903: packages/envoy/internal/dispatch/api/tests/routes/side_by_side_state_test.go
+23431	g0102-6-out	conflict at aa290ef3753d: packages/dispatch/e2e/steps.e2e.ts
+23314	g0102-6-out	conflict at 7107ec321fb1: .github/scripts/ci-required.py,README.md
+23318	g0102-6-out	conflict at 1e2fdc6cd6c8: docs/site/src/content/docs/dispatch/server/merge-group-cancel.md,packages/envoy/internal/dispatch/githubapp/cancel_client.go,packages/envoy/internal/dispatch/mergewindow/cancel/fake_github_test.go,packages/envoy/internal/dispatch/mergewindow/cancel/github.go,packages/envoy/
+21319	g0102-6-out	conflict at e068181ed3b4: docs/site/src/content/docs/dispatch/running-dispatch.md,docs/site/src/content/docs/dispatch/server/processes.md,packages/envoy/internal/dispatch/delivery/window_observed_snapshot_test.go,packages/envoy/internal/dispatch/store/row_security_relationships.go
+19711	g0102-6-out	conflict at ed9a652fdab0: scripts/e2e/docs/overview.md,scripts/e2e/single-node-acceptance.sh
+18909	g0102-6-out	conflict at 7b3ec741f636: packages/envoy/internal/dispatch/delivery/window_reconcile.go,packages/envoy/internal/dispatch/delivery/window_reconcile_test.go,packages/envoy/internal/dispatch/mergebot/staging_test.go,packages/envoy/internal/dispatch/mergewindow/evaluator.go,packages/envoy/internal/dispa
+23448	g0102-6-out	conflict at 3ba260eb70ee: packages/dispatch/e2e/preview/preview-copy.test.ts,packages/dispatch/e2e/preview/preview-copy.ts
+22922	g0102-6-out	conflict at e435246d3fed: packages/dispatch/e2e/__recordings__/stub-phone/design-pages-nav/navigation-keeps-sizes-and-type-at-390-phone-phone-only.har,packages/dispatch/e2e/__recordings__/stub-phone/design-pages-nav/navigation-shows-keyboard-focus-under-forced-colours-at-390-phone-phone-only.har,pac
+23462	g0102-6-out	conflict at c3e0b4699ca7: packages/envoy/scripts/card_questions_launcher_test.py
+23215	g0102-6-out	conflict at 5fd3cfe2f31c: packages/envoy/cmd/listener/private_scope_test.go
+23296	g0102-6-out	conflict at a4407b78d128: packages/envoy/cmd/listener/role_lane_test.go
+23271	g0102-6-out	conflict at 8f0a1550cf5a: bazel/controltest/BUILD.bazel
+23027	g0102-6-out	conflict at 638f65851250: .github/scripts/ci_build_and_test_test.py,CONTRIBUTING.md,docs/testing/which-tests-a-ci-job-ran.md
+22578	g0102-6-out	conflict at 8cb4721f0ba1: packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+23288	g0102-6-out	conflict at 8a575e6e30c3: packages/daemon/internal/supervise/machine.go
+23432	g0102-6-out	conflict at be4796f769e7: packages/envoy/internal/dispatch/telemetry/reads.go
+23364	g0102-6-out	conflict at 030c5cf31fd2: packages/envoy/cmd/listener/receive_stop_test.go
+22518	g0102-6-out	conflict at f1b4c34a1105: packages/envoy/internal/dispatch/api/tests/routes/request_pool_routes_test.go
+14592	g0102-6-out	conflict at afc5bedc2308: packages/envoy/checks/dead-code/BUILD.bazel
+22408	g0102-6-out	conflict at c5860a1876ab: scripts/e2e/agent-staging.ts
+23017	g0102-6-out	conflict at ccdc096aa6e5: packages/envoy/ARCHITECTURE.md,packages/envoy/internal/dispatch/store/closed_tables_test.go,packages/envoy/internal/dispatch/store/row_security_closed_later.go,packages/envoy/internal/dispatch/store/row_security_policies.go,packages/envoy/internal/dispatch/store/row_securit
+22957	g0102-6-out	conflict at 48384ffce674: packages/envoy/internal/dispatch/store/advisorystore/README.md,packages/envoy/internal/dispatch/store/advisorystore/rows.go,packages/envoy/internal/dispatch/store/advisorystore/testdata/keys_at_base.txt
+19999	g0102-6-out	conflict at 6074634a0688: .github/scripts/main_cache_parts_test.py
+15362	g0102-6-out	conflict at ee2d71bb5b2c: .github/scripts/ci-required.py,bazel/BUILD.bazel
+11599	g0102-6-out	conflict at 29fa7f36913f: packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fplans%2F%7Bid%7D.json,packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fplans%2F%7Bid%7D.json,packages/dispatch/e2e/timeline.e2e.ts,packages/envoy/cmd/
+23479	g0102-6-out	conflict at 1ee182ee998d: packages/envoy-client/src/host/session-mail-news.ts
+23147	g0102-6-out	conflict at 5b91bb3acb51: packages/envoy/cmd/dispatch/migrate_test.go
+23074	g0102-6-out	conflict at 84322113b627: packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-glue.ts,packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.test.ts,packages/pi-legion/scripts/skill-scenarios/seed.ts
+18072	g0102-6-out	conflict at 448094335f1f: packages/envoy/cmd/cipherd/BUILD.bazel,packages/envoy/cmd/cipherd/main.go,packages/envoy/cmd/cipherd/result_entry_digest_test.go,packages/envoy/cmd/dispatch/merge_bot_broker_test.go,packages/envoy/cmd/dispatch/settings_projects.go,packages/envoy/infra/README.md
+23218	g0102-6-out	conflict at 11f92d880ddd: packages/pi-envoy/extensions/envoy.ts
+22962	g0102-6-out	conflict at 8f042be549a1: packages/dispatch/e2e/fake/shot-page.test.ts,packages/dispatch/web/src/features/inbox/DonePane.tsx,packages/dispatch/web/src/features/issue-threads/issue-thread-rows.test.ts
+22452	g0102-6-out	conflict at 793514a1f29b: scripts/e2e/agent-report.sh,scripts/e2e/agent-staging.ts
+22532	g0102-6-out	conflict at 01e7218ed53a: packages/dispatch/e2e/issue-page-threads.ts,packages/dispatch/web/src/api/types.ts,packages/dispatch/web/src/features/conversation-tree/tree-writing.test.tsx,packages/dispatch/web/src/features/refs/reference-naming.test.tsx
+15980	g0102-6-out	conflict at ffebaa8961d0: packages/envoy/internal/dispatch/cireconcile/pass_test.go,packages/envoy/internal/dispatch/mergewindow/checkrun.go,packages/envoy/internal/dispatch/mergewindow/verdict_label_test.go,packages/envoy/internal/dispatch/mergewindow/window.go
+19313	g0102-6-out	conflict at 09fa11c0b737: packages/envoy/internal/dispatch/store/migration_locks_test.go
+23361	g0102-6-out	conflict at 0b866de4f540: packages/pi-envoy/src/subagent-inbox.test.ts
+20519	g0102-6-out	conflict at afad8979389a: docs/site/src/content/docs/dispatch/envoy.md,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fartifacts.json,packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fversions%2F%7Bnumber%7D.json,
+23348	g0102-6-out	conflict at 54c550c56b25: packages/daemon/internal/daemon/native_listed_child_todo_test.go,packages/daemon/internal/daemon/task_reconcile.go
+23347	g0102-6-out	conflict at 506b8108daa0: packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json
+22197	g0102-6-out	conflict at ec2b4871f99d: .github/scripts/ci-required.py,CONTRIBUTING.md,bazel/postgres/BUILD.bazel
+22335	g0102-6-out	conflict at 76482f3f9ab6: packages/envoy/dispatchsettings/roles/BUILD.bazel,packages/envoy/internal/dispatch/api/apitest/decision_entries.go,packages/envoy/internal/dispatch/mergewindow/cancel/BUILD.bazel,packages/envoy/internal/dispatch/roles/rolestest/BUILD.bazel
+23474	g0102-6-out	conflict at 0a75bb2ebeba: packages/daemon/internal/daemon/BUILD.bazel
+23553	g0102-6-out	conflict at f5bd3ee56604: docs/deployment.md,packages/daemon/internal/runtime/sandbox/launcher.go
+19887	g0102-6-out	conflict at 000373c5ede6: docs/site/src/content/docs/dispatch/merge-bot.md,packages/envoy/internal/dispatch/api/delivery/BUILD.bazel,packages/envoy/internal/dispatch/api/tests/delivery/merge_bot_tell_test.go,packages/envoy/internal/dispatch/delivery/window_github_readiness_retry_test.go,packages/env
+12936	g0102-5b-pass	lands in the running pass (state None)
+14597	g0102-5b-pass	lands in the running pass (state None)
+14597fix	g0102-5b-pass	lands in the running pass (state None)
+15167	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+15205	g0102-5b-landed	on main
+15237	g0102-5b-pass	lands in the running pass (state None)
+15356	g0102-5b-pass	lands in the running pass (state None)
+16549	g0102-5b-pass	lands in the running pass (state None)
+16554	g0102-5b-waits	TRAIN 13:27Z: wait rest_test_shard_3 rerun on FINAL (late lock wait; document deletes)
+16694	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+16892	g0102-5b-landed	on main
+17696	g0102-5b-waits	 | HARD_AFTER: 10020: after #22164 and #22795; joined head at READY
+18648	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+18770	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+18891	g0102-5b-pass	lands in the running pass (state None)
+19016	g0102-5b-pass	lands in the running pass (state None)
+19190	g0102-5b-pass	lands in the running pass (state None)
+19347	g0102-5b-landed	on main
+19373	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+19410	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+19552	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+20140	g0102-5b-waits	controller 12:30Z: HOLD (migration fault); new head coming
+20206	g0102-5b-landed	on main
+20334	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+20714	g0102-5b-pass	lands in the running pass (state None)
+20832	g0102-5b-pass	lands in the running pass (state head:0ce1b6cf5c)
+20851	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21094	g0102-5b-pass	lands in the running pass (state None)
+21142	g0102-5b-waits	 | HARD_AFTER: DESIGN: holds #22372 a3d6071d
+21206	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21542	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21669	g0102-5b-pass	lands in the running pass (state None)
+21689	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21705	g0102-5b-waits	TREE 12:36Z: leave out of g5b landing (part 1005 with #22718); repair on #21705
+21706	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21708	g0102-5b-waits	 | HARD_AFTER: 7284 arch: #22528 first; #21708 only with fa333277+669885ef
+21744	g0102-5b-waits	 | HARD_AFTER: BOT: after #19887
+21812	g0102-5b-pass	lands in the running pass (state None)
+21831	g0102-5b-landed	on main
+21854	g0102-5b-landed	on main
+21856	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21858	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21869	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21906	g0102-5b-pass	lands in the running pass (state None)
+21922	g0102-5b-waits	 | HARD_AFTER: DESIGN: stands on #22257
+21934	g0102-5b-landed	on main
+21938	g0102-5b-waits	 | HARD_AFTER: DESIGN 07:58Z: stands on #21869
+21954	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+21983	g0102-5b-landed	on main
+22016	g0102-5b-waits	10403 arch 13:15Z: not right behind #22164 until they check the join after it
+22047	g0102-5b-waits	 | HARD_AFTER: 7486: holds these; they land first
+22048	g0102-5b-waits	V2-D 12:30Z: HOLD at 5b09700d until READY again
+22067	g0102-5b-pass	lands in the running pass (state None)
+22086	g0102-5b-pass	lands in the running pass (state None)
+22096	g0102-5b-waits	 | HARD_AFTER: 7486: holds #22665 #22464 whole | HARD_AFTER: 7486: after #22665 #22464 and #22047
+22108	g0102-5b-pass	lands in the running pass (state None)
+22117	g0102-5b-pass	lands in the running pass (state None)
+22118	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22124	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22135	g0102-5b-waits	 | HARD_AFTER: 7423: after #22016
+22137	g0102-5b-landed	on main
+22142	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22160	g0102-5b-landed	on main
+22164	g0102-5b-landed	on main
+22166	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22173	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22175	g0102-5b-pass	lands in the running pass (state None)
+22180	g0102-5b-pass	lands in the running pass (state None)
+22189	g0102-5b-pass	lands in the running pass (state None)
+22212	g0102-5b-pass	lands in the running pass (state None)
+22218	g0102-5b-pass	lands in the running pass (state None)
+22220	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22233	g0102-5b-pass	lands in the running pass (state None)
+22245	g0102-5b-pass	lands in the running pass (state None)
+22246	g0102-5b-pass	lands in the running pass (state None)
+22250	g0102-5b-landed	on main
+22257	g0102-5b-waits	 | HARD_AFTER: DESIGN: holds #21869 #22801; after both
+22261	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22268	g0102-5b-pass	lands in the running pass (state dirty)
+22286	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22300	g0102-5b-pass	lands in the running pass (state None)
+22314	g0102-5b-waits	 | HARD_AFTER: 10469: #22314 pushed as main join after #22464 lands
+22320	g0102-5b-pass	lands in the running pass (state None)
+22321	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22326	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22327	g0102-5b-landed	on main
+22330	g0102-5b-waits	 | HARD_AFTER: 10510: rests on #22464 17e41aaa
+22331	g0102-5b-waits	TRAIN 13:31Z: e2e 1024 candidate with #22857 (controller 13:32Z); owner to check | HARD_AFTER: 10563: holds #22261
+22332	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22345	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22349	g0102-5b-pass	lands in the running pass (state None)
+22350	g0102-5b-pass	lands in the running pass (state None)
+22356	g0102-5b-pass	lands in the running pass (state dirty)
+22362	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22367	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22371	g0102-5b-landed	on main
+22372	g0102-5b-waits	 | HARD_AFTER: DESIGN: holds #22100
+22375	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22382	g0102-5b-waits	 | HARD_AFTER: 8609 PageLand2: #22376, #22691 first (type sending dup otherwise)
+22389	g0102-5b-landed	on main
+22394	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22401	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22411	g0102-5b-landed	on main
+22416	g0102-5b-landed	on main
+22418	g0102-5b-landed	on main
+22427	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22428	g0102-5b-landed	on main
+22431	g0102-5b-pass	lands in the running pass (state None)
+22433	g0102-5b-pass	lands in the running pass (state None)
+22434	g0102-5b-landed	on main
+22435	g0102-5b-landed	on main
+22438	g0102-5b-waits	10403 arch 13:15Z: not right behind #22164 until they check the join after it
+22449	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22450	g0102-5b-pass	lands in the running pass (state None)
+22455	g0102-5b-landed	on main
+22456	g0102-5b-pass	lands in the running pass (state None)
+22457	g0102-5b-waits	7344 A: stays in g5b; lands at new head (BUILD line) after #22464, at merger READY | HARD_AFTER: 7344 A: after #22464; new head with frameprojects BUILD line
+22459	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22461	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22464	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22467	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22470	g0102-5b-pass	lands in the running pass (state None)
+22476	g0102-5b-pass	lands in the running pass (state None)
+22478	g0102-5b-waits	 | HARD_AFTER: 10510: on #22330; rests on #22665 c9d4ddad
+22481	g0102-5b-waits	 | HARD_AFTER: CHECK + 7182: after #21954, #22332, #22047
+22482	g0102-5b-pass	lands in the running pass (state deps)
+22483	g0102-5b-pass	lands in the running pass (state None)
+22485	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22487	g0102-5b-landed	on main
+22490	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22493	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22494	g0102-5b-pass	lands in the running pass (state ci:["success","cancelled","succes)
+22503	g0102-5b-pass	lands in the running pass (state None)
+22506	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22507	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22508	g0102-5b-landed	on main
+22517	g0102-5b-pass	lands in the running pass (state None)
+22519	g0102-5b-pass	lands in the running pass (state None)
+22522	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22524	g0102-5b-pass	lands in the running pass (state None)
+22528	g0102-5b-pass	lands in the running pass (state head:837d3dd7df)
+22530	g0102-5b-pass	lands in the running pass (state None)
+22538	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22539	g0102-5b-pass	lands in the running pass (state None)
+22540	g0102-5b-pass	lands in the running pass (state None)
+22546	g0102-5b-pass	lands in the running pass (state None)
+22551	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22553	g0102-5b-landed	on main
+22561	g0102-5b-pass	lands in the running pass (state None)
+22563	g0102-5b-pass	lands in the running pass (state None)
+22568	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22569	g0102-5b-pass	lands in the running pass (state None)
+22573	g0102-5b-landed	on main
+22574	g0102-5b-waits	10403 arch 13:15Z: not right behind #22164 until they check the join after it
+22576	g0102-5b-landed	on main
+22582	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+22594	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22595	g0102-5b-pass	lands in the running pass (state None)
+22598	g0102-5b-pass	lands in the running pass (state None)
+22600	g0102-5b-pass	lands in the running pass (state None)
+22605	g0102-5b-waits	10403 arch 13:15Z: not right behind #22164 until they check the join after it
+22608	g0102-5b-waits	TRAIN 13:55Z: storecheck x2 red (golden lacks #23192 view; has #20140 tables); lands with repair #23544 regenerated without #20140
+22609	g0102-5b-landed	on main
+22621	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22622	g0102-5b-landed	on main
+22624	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22626	g0102-5b-pass	lands in the running pass (state None)
+22631	g0102-5b-waits	10403 arch 13:15Z: not right behind #22164 until they check the join after it
+22635	g0102-5b-pass	lands in the running pass (state None)
+22636	g0102-5b-landed	on main
+22640	g0102-5b-pass	lands in the running pass (state None)
+22643	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+22644	g0102-5b-landed	on main
+22647	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22648	g0102-5b-landed	on main
+22649	g0102-5b-pass	lands in the running pass (state None)
+22650	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22651	g0102-5b-pass	lands in the running pass (state None)
+22653	g0102-5b-pass	lands in the running pass (state None)
+22654	g0102-5b-pass	lands in the running pass (state None)
+22656	g0102-5b-pass	lands in the running pass (state None)
+22659	g0102-5b-pass	lands in the running pass (state None)
+22663	g0102-5b-pass	lands in the running pass (state None)
+22665	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22666	g0102-5b-pass	lands in the running pass (state None)
+22667	g0102-5b-pass	lands in the running pass (state None)
+22669	g0102-5b-landed	on main
+22673	g0102-5b-pass	lands in the running pass (state None)
+22675	g0102-5b-pass	lands in the running pass (state None)
+22676	g0102-5b-pass	lands in the running pass (state None)
+22677	g0102-5b-pass	lands in the running pass (state None)
+22682	g0102-5b-pass	lands in the running pass (state dirty)
+22684	g0102-5b-pass	lands in the running pass (state None)
+22685	g0102-5b-pass	lands in the running pass (state None)
+22688	g0102-5b-pass	lands in the running pass (state None)
+22690	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22692	g0102-5b-pass	lands in the running pass (state None)
+22693	g0102-5b-pass	lands in the running pass (state None)
+22694	g0102-5b-landed	on main
+22696	g0102-5b-waits	 | HARD_AFTER: 10463: #22493 then #22696
+22699	g0102-5b-pass	lands in the running pass (state None)
+22700	g0102-5b-pass	lands in the running pass (state None)
+22702	g0102-5b-pass	lands in the running pass (state None)
+22706	g0102-5b-pass	lands in the running pass (state None)
+22709	g0102-5b-landed	on main
+22715	g0102-5b-pass	lands in the running pass (state None)
+22717	g0102-5b-waits	GateFive 12:30Z: out of g5b; test-tools chain 22452>22662>22940>22717>23126>23141>23142
+22718	g0102-5b-pass	lands in the running pass (state None)
+22719	g0102-5b-pass	lands in the running pass (state None)
+22720	g0102-5b-landed	on main
+22722	g0102-5b-pass	lands in the running pass (state None)
+22728	g0102-5b-landed	on main
+22730	g0102-5b-landed	on main
+22734	g0102-5b-pass	lands in the running pass (state None)
+22735	g0102-5b-pass	lands in the running pass (state None)
+22737	g0102-5b-landed	on main
+22744	g0102-5b-landed	on main
+22745	g0102-5b-landed	on main
+22746	g0102-5b-pass	lands in the running pass (state None)
+22747	g0102-5b-pass	lands in the running pass (state None)
+22748	g0102-5b-pass	lands in the running pass (state None)
+22751	g0102-5b-pass	lands in the running pass (state None)
+22752	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22753	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+22757	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22760	g0102-5b-pass	lands in the running pass (state None)
+22762	g0102-5b-pass	lands in the running pass (state None)
+22763	g0102-5b-pass	lands in the running pass (state None)
+22765	g0102-5b-landed	on main
+22768	g0102-5b-pass	lands in the running pass (state None)
+22774	g0102-5b-pass	lands in the running pass (state None)
+22778	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22782	g0102-5b-pass	lands in the running pass (state None)
+22786	g0102-5b-pass	lands in the running pass (state None)
+22788	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22790	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22791	g0102-5b-pass	lands in the running pass (state None)
+22792	g0102-5b-pass	lands in the running pass (state None)
+22794	g0102-5b-pass	lands in the running pass (state None)
+22795	g0102-5b-landed	on main
+22799	g0102-5b-landed	on main
+22801	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22802	g0102-5b-landed	on main
+22803	g0102-5b-pass	lands in the running pass (state None)
+22807	g0102-5b-waits	 | HARD_AFTER: 9582 arch 08:02Z: stands on #22118 branch
+22808	g0102-5b-landed	on main
+22809	g0102-5b-landed	on main
+22810	g0102-5b-pass	lands in the running pass (state None)
+22811	g0102-5b-pass	lands in the running pass (state None)
+22813	g0102-5b-landed	on main
+22814	g0102-5b-pass	lands in the running pass (state dnl)
+22815	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22817	g0102-5b-pass	lands in the running pass (state deps)
+22822	g0102-5b-landed	on main
+22823	g0102-5b-pass	lands in the running pass (state None)
+22824	g0102-5b-pass	lands in the running pass (state None)
+22825	g0102-5b-pass	lands in the running pass (state None)
+22828	g0102-5b-pass	lands in the running pass (state None)
+22831	g0102-5b-waits	 | HARD_AFTER: TagGate-4 08:00Z: stacked on #22762; after or with
+22835	g0102-5b-pass	lands in the running pass (state None)
+22840	g0102-5b-pass	lands in the running pass (state None)
+22841	g0102-5b-pass	lands in the running pass (state None)
+22846	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22848	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22850	g0102-5b-landed	on main
+22852	g0102-5b-pass	lands in the running pass (state None)
+22853	g0102-5b-landed	on main
+22854	g0102-5b-landed	on main
+22857	g0102-5b-waits	TABLES 12:13Z: HOLD at 0f505fc4 (cause of anchors.e2e.ts:682)
+22860	g0102-5b-pass	lands in the running pass (state None)
+22861	g0102-5b-pass	lands in the running pass (state None)
+22862	g0102-5b-landed	on main
+22870	g0102-5b-pass	lands in the running pass (state None)
+22872	g0102-5b-pass	lands in the running pass (state None)
+22878	g0102-5b-waits	 | HARD_AFTER: BOT 07:56Z: stacked on #22416 (base INFRA-7964/conflict-base); land after #22416, base->main, approval still counts check
+22880	g0102-5b-landed	on main
+22885	g0102-5b-landed	on main
+22895	g0102-5b-pass	lands in the running pass (state None)
+22902	g0102-5b-pass	lands in the running pass (state None)
+22905	g0102-5b-pass	lands in the running pass (state None)
+22909	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+22910	g0102-5b-pass	lands in the running pass (state None)
+22911	g0102-5b-waits	 | HARD_AFTER: 9352: holds #22522 history
+22917	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+22920	g0102-5b-pass	lands in the running pass (state None)
+22924	g0102-5b-pass	lands in the running pass (state None)
+22941	g0102-5b-landed	on main
+22948	g0102-5b-waits	 | HARD_AFTER: 9351: #22086, #22453, then #22948
+22949	g0102-5b-pass	lands in the running pass (state None)
+22950	g0102-5b-landed	on main
+22952	g0102-5b-pass	lands in the running pass (state None)
+22955	g0102-5b-landed	on main
+22959	g0102-5b-landed	on main
+22960	g0102-5b-landed	on main
+22963	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+22971	g0102-5b-waits	 | HARD_AFTER: BOT 08:31Z: stack #22416->#22878->#22971
+22974	g0102-5b-pass	lands in the running pass (state None)
+22975	g0102-5b-waits	 | HARD_AFTER: 8535: joined head with those three; lands last of the eight at READY
+22976	g0102-5b-pass	lands in the running pass (state None)
+22982	g0102-5b-waits	 | HARD_AFTER: 9352: holds both heads
+22989	g0102-5b-pass	lands in the running pass (state None)
+22990	g0102-5b-pass	lands in the running pass (state None)
+22992	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+22994	g0102-5b-pass	lands in the running pass (state None)
+22998	g0102-5b-pass	lands in the running pass (state None)
+23000	g0102-5b-pass	lands in the running pass (state None)
+23010	g0102-5b-pass	lands in the running pass (state None)
+23011	g0102-5b-pass	lands in the running pass (state None)
+23025	g0102-5b-waits	 | HARD_AFTER: 9351: holds #22828 head 6d50110c; out if #22828 out
+23026	g0102-5b-pass	lands in the running pass (state None)
+23031	g0102-5b-landed	on main
+23032	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+23036	g0102-5b-landed	on main
+23037	g0102-5b-landed	on main
+23040	g0102-5b-pass	lands in the running pass (state None)
+23041	g0102-5b-waits	 | HARD_AFTER: 8633: joins main after #22719; with #23056 (23056 first)
+23045	g0102-5b-landed	on main
+23047	g0102-5b-waits	 | HARD_AFTER: stacked on #22494 8ec07211
+23052	g0102-5b-pass	lands in the running pass (state None)
+23054	g0102-5b-pass	lands in the running pass (state None)
+23056	g0102-5b-waits	 | HARD_AFTER: 8633: stands on #22719 commits
+23059	g0102-5b-pass	lands in the running pass (state None)
+23063	g0102-5b-waits	 | HARD_AFTER: 7423: #23352 lands before #23063
+23065	g0102-5b-pass	lands in the running pass (state None)
+23066	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+23073	g0102-5b-pass	lands in the running pass (state None)
+23076	g0102-5b-landed	on main
+23079	g0102-5b-landed	on main
+23084	g0102-5b-pass	lands in the running pass (state None)
+23088	g0102-5b-pass	lands in the running pass (state None)
+23101	g0102-5b-pass	lands in the running pass (state None)
+23102	g0102-5b-pass	lands in the running pass (state None)
+23103	g0102-5b-pass	lands in the running pass (state None)
+23106	g0102-5b-pass	lands in the running pass (state None)
+23111	g0102-5b-pass	lands in the running pass (state None)
+23115	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+23117	g0102-5b-landed	on main
+23120	g0102-5b-landed	on main
+23123	g0102-5b-pass	lands in the running pass (state None)
+23128	g0102-5b-pass	lands in the running pass (state None)
+23137	g0102-5b-waits	 | HARD_AFTER: 6722 arch: #23601 first
+23144	g0102-5b-pass	lands in the running pass (state None)
+23148	g0102-5b-pass	lands in the running pass (state None)
+23152	g0102-5b-waits	10403 arch 13:15Z: not right behind #22164 until they check the join after it | HARD_AFTER: 7423: repair of #22016; stacked on 30123f90; joined head pushed right after #22016 squash (TREE_EQ, green ci)
+23154	g0102-5b-landed	on main
+23155	g0102-5b-pass	lands in the running pass (state None)
+23160	g0102-5b-landed	on main
+23163	g0102-5b-pass	lands in the running pass (state None)
+23165	g0102-5b-landed	on main
+23170	g0102-5b-pass	lands in the running pass (state None)
+23171	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+23173	g0102-5b-waits	TRAIN ORDER 13:52Z: dispatch store/refs; after #21870 lands or 14:25Z
+23178	g0102-5b-pass	lands in the running pass (state None)
+23179	g0102-5b-pass	lands in the running pass (state None)
+23183	g0102-5b-waits	GateFive 11:53Z: HOLD, READY withdrawn; new head in 1-2 h. Tree holds old 93134c90 (tests only); do NOT land from g5b
+23188	g0102-5b-pass	lands in the running pass (state None)
+23190	g0102-5b-landed	on main
+23191	g0102-5b-waits	 | HARD_AFTER: DESIGN: stands on #21142
+23192	g0102-5b-landed	on main
+23193	g0102-5b-pass	lands in the running pass (state None)
+23194	g0102-5b-pass	lands in the running pass (state None)
+23202	g0102-5b-landed	on main
+23206	g0102-5b-pass	lands in the running pass (state None)
+23219	g0102-5b-waits	 | HARD_AFTER: 7175 impl: #23106 first
+23222	g0102-5b-waits	TRAIN ORDER 13:45Z: ARCHITECTURE.md/store.go/floor; after #23015 and #22590 land (release) or 14:50Z
+23229	g0102-5b-pass	lands in the running pass (state None)
+23230	g0102-5b-pass	lands in the running pass (state None)
+23234	g0102-5b-pass	lands in the running pass (state None)
+23251	g0102-5b-pass	lands in the running pass (state None)
+23261	g0102-5b-pass	lands in the running pass (state None)
+23276	g0102-5b-pass	lands in the running pass (state None)
+23281	g0102-5b-landed	on main
+23283	g0102-5b-pass	lands in the running pass (state None)
+23298	g0102-5b-landed	on main
+23303	g0102-5b-pass	lands in the running pass (state None)
+23306	g0102-5b-waits	TRAIN 13:27Z: wait e2e 1042 rerun on FINAL
+23310	g0102-5b-landed	on main
+23311	g0102-5b-pass	lands in the running pass (state None)
+23327	g0102-5b-pass	lands in the running pass (state None)
+23334	g0102-5b-pass	lands in the running pass (state None)
+23340	g0102-5b-landed	on main
+23344	g0102-5b-pass	lands in the running pass (state None)
+23352	g0102-5b-pass	lands in the running pass (state None)
+9309	g0102-5b-pass	lands in the running pass (state None)
+21562	hold	10519: test only, never land from the tree
+22379	hold	10563 arch 11:26Z: not at ec62894e; READY for new head needed
+17621	hold	7885 reviewer requested changes at 65e410ae 11:56Z
+22991	hold	10590 12:03Z: leave out of g5b landing; new head 3a6d2a1e, READY to follow
+22932	hold	7177 arch 12:02Z: leave out; do not land
+22120	hold	7885 reviewer: changes requested at 69e12515
+23459	hold	7885 reviewer 13:23Z: hold again
+22896	hold	7885 reviewer 13:23Z: hold again (new head coming)
+23559	hold	8537 merger: until CIPHER's yes, INFRA-9600's line on INFRA-7180 and READY
+23569	hold	10569: hold until #22779 on main and #23569 merged that main
+22474	hold	8535: only on READY at own head after #22975,#20752,#23151
+23196	hold	10569 arch hold: until #22640 on main and #23196 merged that main
+23412	hold	9179 arch HOLD: D16 verification approval; until architect releases
+21020	hold	7173: only at architect READY with new joined head
+22833	hold	7430: only on READY
+23478	hold	7177: at READY with new head
+22887	hold	10590 hold: until train/g0102-5b on main and READY for joined head
+23572	hold	7284: TEST-ONLY; at YES/READY
+20364	hold	10469: only at READY with new head
+23198	hold	10469: only at READY with new head
+21972	hold	10469: only at READY with new head
+20261	hold	10253: only at READY
+23185	hold	7486: TEST-ONLY until READY
+23263	hold	7486: TEST-ONLY until READY; after #23185
+22562	hold	10568: TEST-ONLY; only at READY after #22551
+23579	hold	9179 HOLD: D16 verification approval
+22113	hold	8537 hold: until #22975,#20752,#23151 on main, #22474 too or 17:00Z, and READY for new head
+23574	hold	BOT HOLD: after #23322; needs sjawhar code-owner review
+23584	hold	BOT HOLD 1cbab2ad; after #23264; READY coming
+22104	hold	7265 arch hold: until architect accepts
+23013	hold	CHECK: not READY yet
+22003	hold	10506: READY after new head / PR
+22987	hold	10506: READY after new head / PR
+10506-claims-drop	hold	10506: READY after new head / PR
+10506-commits-move	hold	10506: READY after new head / PR
+10506-board-index	hold	10506: READY after new head / PR
+16711	hold	8537 arch 13:50Z: hold until merger READY for a NEW head (release run 53304891821 began)
+15681	hold	CMPLNT: wait for launcher shards + worker results
+22819	hold	9626 arch hold (07:17Z): every head until READY; program-rights file not mounted, #22411 not on main
+23156	hold	9351: land nowhere until go at new head
+20252	hold	10507 arch: hold until g0102-5b on main and its new head approved
+17019	hold	7364 HOLD: conflicts again (#17319); new READY comes
+13662	hold	LANDLB WITHDRAW; new head 0ea45a99, READY ~14:00Z
+21899	hold	7377: test at 57424d00; land only at new READY with new head
+22604	hold	10565: hold until READY for new head (af6f0219 READY void)
+20579	hold	10495: READY after #22669 on main; Release-Lane urgent
+22191	hold	10495: only at READY
+22040	hold	10468 READY with condition: closes_test_shard_1 + projects_test_shard_1 green in g0102-6
+22112	hold	10468 READY with condition: closes_test_shard_1 + projects_test_shard_1 green in g0102-6
+23003	hold	10468 READY with condition: closes_test_shard_1 + projects_test_shard_1 green in g0102-6
+20197	hold	10470 arch HOLD: READY taken back (old v1 routes used until 5 Jan)
+23600	hold	9347 HOLD: until READY
+23252	hold	10574 arch: hold until production serves #22747
+22396	hold	10573 arch: waits for 5 Jan; keep until READY
+22856	hold	GateSix HOLD 13:15Z
+23172	hold	GateSix HOLD 13:15Z
+23218	hold	GateSix HOLD 13:15Z
+22943	hold	GateSix HOLD 13:15Z
+23057	hold	GateSix HOLD 13:15Z
+23242	hold	10569 arch: hold until #22779 on main and #23242 merged that main
+22376	hold	GateFive: not at a0943831; after #22691 then #22382; new head + READY
+23616	hold	9025 impl: hold until #23015, #21644, #21931, #22457 on main and READY with new head
+22590	hold	10517 arch: hold until READY #22590 f4374aa9
+22995	hold	10517 arch: hold until READY with full head (after evening release)
+23211	hold	10517 arch: hold until READY with full head
+23293	hold	10464 arch: leave out until READY with joined heads after g5b
+23462	hold	10464 arch: leave out until READY with joined heads after g5b
+23475	hold	8537 merger: until #23131 on main and READY
+23017	hold	DUXSEARCH: new head 3a5c1fd0; READY coming
+22749	hold	AGENTS 13:31Z: not at present heads; new heads + READY coming
+23324	hold	AGENTS 13:31Z: not at present heads; new heads + READY coming
+23058	hold	AGENTS 13:31Z: not at present heads; new heads + READY coming
+13963	hold	None
+20737	hold	10462 arch: stays last; leave out of next group
+11599	hold	BOT HOLD until READY (conflict)
+23151	hold	7052 impl HOLD d9c0ee17; behind #22975 #20752
+23166	hold	10590 arch: hold until g5b on main and READY for joined head
+23132	hold	7885 impl HOLD 906f7fc2: rest_test red; READY again later
+22465	hold	7885 reviewer 13:46Z: hold; new head coming
+23374	hold	GateFive VOID c2edf033; new head 30ccc25d no approval
+23667	hold	10465: not ready yet
+23399	hold	6722 arch: not ready at 9c6299f8; comes back after #23601
+23015	hold	9354: hold until READY at 8b8f2519 (~14:13Z); then r2 Release-Lane urgent
+23319	hold	9351: not at c59604db; new head after g5b
+23205	hold	9351: not at f2149eca; new head after g5b
+23175	hold	10519: not ready; new head coming
+22290	hold	ACP: READY void; new heads a5632186/4c6f6394; READY coming
+23440	hold	ACP: READY void; new heads a5632186/4c6f6394; READY coming
+20752	hold	9913: TEST-ONLY; land at READY
+22957	hold	7302 arch: conflicts with main; new head + READY coming
+23636	hold	7302 arch: conflicts with main; new READY coming
+20403	hold	9487 arch: hold until 9487 READY (after 9600 tag ~20:00Z, new head ~18:30Z)
+16278	hold	6722/7180: not before production login runs a release with #20403 (Sun eve / 4 Jan 16-17Z); 9487 lifts
+17201	hold	PWA: READY early; wait ci + READY
+layout-chain	g0102-7-queue	ecbc72751d8b LAYOUT 13:56Z: all ten incl. #23372 (2fef1568); needs re-lay on e93319c9/g6 tip
+23231	g0102-7-queue	5b3f41e71a68 8609 READY FRONT; after #22691; TRUE MERGE (holds #22822 commits)
+23422	g0102-7-queue	4a27a79dfdc3 8609 READY FRONT
+22985	g0102-7-queue	269f259e6324 controller READY; not before #23546
+23050	g0102-7-queue	None 7175: member on g0102-6 tree; READY after #22016/#23152 squash
+23078	g0102-7-queue	e0343923 7175: READY 09:55Z; last head after #23076
+22265	g0102-7-queue	bd06bfb4a5b9 DISK READY; INFRA-6812 rollout 3 Jan 18:00Z
+17900	g0102-7-queue	None 7181: head after g0102-5b on main; Release-Lane: urgent; migrations later numbers; by 3 Jan 06:00Z
+23417	g0102-7-queue	6eb0e3dd1299 GateFive READY any place
+23585	g0102-7-queue	85e739fa90ad 7171 READY
+23227	g0102-7-queue	03a8310e0b35 RERUN READY (INFRA-9656)
+23571	g0102-7-queue	9bc4b5b8d4e0 DEVX READY (skill text)
+23495	g0102-7-queue	3b869273bc44 DEVX READY
+22796	g0102-7-queue	None GateSix list
+23072	g0102-7-queue	None GateSix list
+23107	g0102-7-queue	None GateSix list
+23247	g0102-7-queue	None GateSix list
+23380	g0102-7-queue	d1f3bfc131f4 RERUN READY
+21602	g0102-7-queue	018acdd23243 10464 arch READY
+23454	g0102-7-queue	d5dcb81f6604 9352: in place of #22904; mb 99ce0d92; approval comes at joined head; after #22911,#22955,#22455,#23363
+22946	g0102-7-queue	None 10463: member commit on g0102-6 tree when runs green
+23561	g0102-7-queue	68c7facc356a 8609 READY; after/with #23385 f285e13a
+23153	g0102-7-queue	9181ee8e8bc3 PODS READY (architect form)
+22800	g0102-7-queue	b4b160d3b55d 10465 arch: hold lifted; before #20579 if possible
+23584	g0102-7-queue	910d052e737e 7885 approved; after #23264
+23612	g0102-7-queue	ce19a913c601 V2 READY
+23396	g0102-7-queue	bacfc372a8f3 GateFive READY
+23493	g0102-7-queue	63d777f1abe2 GateFive READY; before 18:00Z
+23448	g0102-7-queue	3ba260eb70ee 10471 READY
+23333	g0102-7-queue	f349c39e50b4 RERUN READY
+13963	g0102-7-queue	b18897c44145 LAND READY
+20725	g0102-7-queue	cc0f4c4830a5 LAND READY
+17736	g0102-7-queue	d7ecf03c29a4 LAND READY
+23366	g0102-7-queue	8b78e7c7047e 8609 READY
+15061	g0102-7-queue	2ed45947713a LAND READY
+23138	g0102-7-queue	b88729ade5a7 10583 TEST-ONLY on 83a97cb8 - needs e93319c9 base
+23356	g0102-7-queue	f56861c5819e 10022 READY
+23175	g0102-7-queue	6605b431de74 10519 READY
+23605	g0102-7-queue	58683bad7a1b 8609 READY FRONT
+17741	g0102-7-queue	14012de14014 LAND READY
+23596	g0102-7-queue	5ce72e8ce812 10018 arch READY
+12451	g0102-7-queue	50cf150f9eba LAND READY
+22426	g0102-7-queue	dab52c0e2f4d 9487 READY
+13955	g0102-7-queue	cee64a82a552 LAND READY
+17570	g0102-7-queue	2e24c750d7d5 LAND READY
+23518	g0102-7-queue	c071d3b3acae 7885 impl READY
+23338	g0102-7-queue	e47aed6cf62f DESIGN READY; after #23092
+22807	g0102-7-queue	07ae0ee1f87d 9582 TEST-ONLY; land at READY after #22118; due 3 Jan 06:00Z; needs member commit on e93319c9
+23577	g0102-7-queue	83abd574bd4c DEVX READY; same files as #23038
+23437	g0102-7-queue	d307f42e7c4f RERUN READY
+23397	g0102-7-queue	71e0cff6aa7c 9410 READY
+23582	g0102-7-queue	fec5895fe3ab BOT READY
+23609	g0102-7-queue	0180c9757ca6 CMPLNT READY
+21731	g0102-7-queue	? 7308: TEST-ONLY member on e93319c9 pending; 7178 splits chain on top
+23565	g0102-7-queue	36138960a6b2 GateFive READY any place; verify approval
+23636	g0102-7-queue	1a3012677022 7302 reviewer READY
+23125	g0102-7-queue	e173474aa310 DESIGN READY after #23338
+23592	g0102-7-queue	cd23d696b327 8609 READY
+23402	g0102-7-queue	64f814254193 9504 READY (ci running)
+23667	g0102-7-queue	4a531f34d563 10465: g7 (release 4 Jan 04:00Z); wait READY
+16351	g0102-7-queue	899f0efdf8d1 LANDLB READY; after #16255
+23646	g0102-7-queue	531a32b1f733 7302 reviewer READY
+23647	g0102-7-queue	1bf4e1eeed3c 7302 reviewer READY
+18341	g0102-7-queue	c751a1fa228f LANDLC READY
+23502	g0102-7-queue	8140441f582b BOT READY
+20752	g0102-7-queue	8e35983909b6 9913 TEST-ONLY
+22750	g0102-7-queue	7190daf27b19 9373 READY; urgent for first release after 107.2.1
+21327	g0102-7-queue	dddc6a957185 9373 READY; before/with #22750
+22935	g0102-7-queue	348e2a77b6e3 9373 READY; after #22750
+23139	g0102-7-queue	dd02e6113b6f DESIGN READY
+19475	g0102-7-queue	939a67c99826 3469 READY
+23313	g0102-7-queue	d99c914f7d29 10583 TEST-ONLY on 83a97cb8 (not e93319c9) - need member on e93319c9
+22984	g0102-7-queue	c1ffcab39c26 LAND READY
+23510	g0102-7-queue	58b63b27 POLL READY (full sha in PR)
+23050	g0102-7-queue	859388f822d7 7175 member on e93319c9; landing head 1ac90272 READY at green ci
+23078	g0102-7-queue	4014adaa1564 7175 member on e93319c9; READY void; new head after #16554
+22003	g0102-7-queue	b22da684f6f3 10506 member on e93319c9; tests running
+23586	g0102-7-queue	b1f3870aed83 V2C READY; adds required scanner no-sandbox-git-reads
+21952	solo-wait	DUXCMD rule 2: release by 02:00Z 3 Jan; READY comes
+22785	solo-wait	8609 rule 2: STAGE cut; READY in minutes
+21870	solo-wait	('3f0b1fd18ec8', 'r2 alone at 10504 READY ~14:15Z (after the six / way 1)')
+22590	solo-wait	('e77a393d113d', 'r2 Release-Lane urgent; 10517 READY ~14:05Z')
+23015	solo-wait	('a87cecb0->new head', 'r2 Release-Lane urgent (last line); 9354/10517 READY ~14:10Z; use own _merge_rest msg')
+17319	solo-wait	7288 rule 2 14:30Z
+22376	solo-wait	8609: only new head after #22691 (GateFive 13:17Z); a0943831 void
+20579	solo-wait	10495 rule 2: tonight release main of 15:30Z; after #22669
+23572	solo-wait	7284 rule 2 if g0102-6 verdict after 14:30Z: release after 107.2.1 takes main of 14:30Z; at YES line
+16711	solo-wait	('new head', 'r2 Release-Lane urgent; at 8537 merger READY for new head')
+22851	solo-wait	RANK: r2 (INFRA-8126 P0 production use 22:00Z, on main by 16:00Z) if g0102-6 verdict too late; after #22880
+23601	solo-wait	('28b9dbcc', 'r1 main repair; READY from CHAIN; approval coming')
+23676	solo-wait	('df6ca123f274', 'r2 Release-Lane urgent; evening Dispatch release; READY from owner (7170 impl)')
+23675	solo-wait	('8f4b817394c1', 'r1 main repair reset.e2e.ts:235; 7288 READY coming')
+23644	solo-auto	('1fa22a42a3b2', 'main repair: route_tour_test red (document_version_totals); TLINE READY 13:45Z', 'r1')
+23614	solo-auto	('0e709d93c2e4', 'main repair (MAIN REPAIR title); INFRA-8609 READY FRONT 13:57Z', 'r1')
+22100	landed-alone	856ecea9a76b 08:38Z
+22586	landed-alone	f93ce8bcf82d 2027-01-02T11:41:54Z
+23414	landed-alone	0dd91b06 2027-01-02T11:56:22Z
+22418	landed-alone	a756687c4d40 2027-01-02T12:00:40Z
+22822	landed-alone	6f4c11afdafc 2027-01-02T12:01:12Z
+23037	landed-alone	c6949d6b0159 2027-01-02T12:01:50Z
+22854	landed-alone	a8446718f29a 2027-01-02T12:02:11Z
+22959	landed-alone	b97849336a10 2027-01-02T12:02:55Z
+22950	landed-alone	51686d2e6baa 2027-01-02T12:03:25Z
+22802	landed-alone	3514049f87d1 2027-01-02T12:03:48Z
+23165	landed-alone	3c95714c22c3 2027-01-02T12:04:17Z
+22629	landed-alone	a3e8748bb01a 2027-01-02T12:04:52Z
+22709	landed-alone	2cd0d5bae0a7 2027-01-02T12:05:22Z
+23160	landed-alone	aff3da5babab 2027-01-02T12:06:17Z
+22160	landed-alone	b8139b21c9b6 2027-01-02T12:06:59Z
+23439	landed-alone	4a1971c0381b 2027-01-02T12:07:36Z
+23467	landed-alone	ec91c15a49dc 2027-01-02T12:08:07Z
+23228	landed-alone	dc937791bb82 2027-01-02T12:08:28Z
+23045	landed-alone	0aa1d84791db 2027-01-02T12:09:22Z
+22960	landed-alone	1a0e1cc59752 2027-01-02T12:12:47Z
+23378	landed-alone	c65d09f62e92 2027-01-02T12:14:44Z
+23300	landed-alone	881933cfab1c 2027-01-02T12:15:13Z
+23031	landed-alone	694f71bb96bf 2027-01-02T12:15:56Z
+23281	landed-alone	78a2fd9fe491 2027-01-02T12:16:56Z
+23504	landed-alone	bbe40ca51f60 2027-01-02T12:22:11Z
+23220	landed-alone	855adcadf05f 2027-01-02T12:23:40Z
+23331	landed-alone	1af9681e9bee 2027-01-02T12:24:59Z
+22250	landed-alone	92a549c0021c 2027-01-02T12:30:07Z
+23339	landed-alone	5f7afceaa3d0 2027-01-02T12:31:29Z
+23524	landed-alone	14efd23aaa5b 2027-01-02T12:36:52Z
+21934	landed-alone	d75b4ce33d34 2027-01-02T12:39:04Z
+22455	landed-alone	81a9b21091d0 2027-01-02T12:39:30Z
+23530	landed-alone	f28794fdbb73 2027-01-02T12:50:45Z
+23508	landed-alone	b317e90be3f3 2027-01-02T12:53:21Z
+22785	landed-alone	3c111919c732 2027-01-02T12:56:53Z
+17319	landed-alone	ee3381f43097 2027-01-02T12:58:35Z
+23580	landed-alone	133bd5829f45 2027-01-02T13:03:39Z
+23337	landed-alone	3dcf7b911259 2027-01-02T13:09:41Z
+23572	landed-alone	c3816b2fe3f4 2027-01-02T13:13:52Z
+22389	landed-alone	91f4b529abbb 2027-01-02T13:26:05Z
+23076	landed-alone	313c9a35f3fd 2027-01-02T13:27:43Z
+21983	landed-alone	8d05285ca33c 2027-01-02T13:28:18Z
+22327	landed-alone	b3334d6e2308 2027-01-02T13:28:46Z
+22880	landed-alone	c2b88675853e 2027-01-02T13:29:09Z
+22694	landed-alone	ab2282952be8 2027-01-02T13:29:34Z
+22737	landed-alone	38f46acb5ea0 2027-01-02T13:30:07Z
+23618	landed-alone	1414f2546a02 2027-01-02T13:30:40Z
+22411	landed-alone	a46aed79ad4e 2027-01-02T13:30:44Z
+22636	landed-alone	3b8e33860c61 2027-01-02T13:31:13Z
+23474	landed-alone	ddfcecd75a46 2027-01-02T13:31:19Z
+22622	landed-alone	93f1f5cf29f0 2027-01-02T13:31:50Z
+22813	landed-alone	dce4954b9c2a 2027-01-02T13:32:16Z
+22428	landed-alone	b18d566f4427 2027-01-02T13:32:46Z
+23154	landed-alone	3d275db9160c 2027-01-02T13:33:13Z
+22745	landed-alone	39cbe6f25e64 2027-01-02T13:33:38Z
+22853	landed-alone	cbfb72250f1d 2027-01-02T13:34:04Z
+22799	landed-alone	aa35424e328c 2027-01-02T13:34:42Z
+23120	landed-alone	484f878a9a4b 2027-01-02T13:35:24Z
+22487	landed-alone	7c6883f4dfed 2027-01-02T13:35:54Z
+23190	landed-alone	a0be52c60917 2027-01-02T13:36:51Z
+22164	landed-alone	8fc2950b6ac6 2027-01-02T13:37:16Z
+22795	landed-alone	6bc012de3cf8 2027-01-02T13:37:43Z
+22669	landed-alone	8d7ccfdd5f3f 2027-01-02T13:37:48Z
+22955	landed-alone	acd674a556fd 2027-01-02T13:38:17Z
+22885	landed-alone	67f477bb38b3 2027-01-02T13:38:41Z
+22371	landed-alone	03f629c5f3f5 2027-01-02T13:39:01Z
+22730	landed-alone	cf62c0671c38 2027-01-02T13:39:26Z
+22644	landed-alone	815df1772e7c 2027-01-02T13:40:34Z
+23605	landed-alone	286a7cee92a5 2027-01-02T13:41:01Z
+22576	landed-alone	477ab531b26c 2027-01-02T13:41:19Z
+23223	landed-alone	3515c6e7eab6 2027-01-02T13:41:38Z
+22648	landed-alone	289e08a9e7b5 2027-01-02T13:41:54Z
+22941	landed-alone	e9a40fbfe293 2027-01-02T13:42:38Z
+16892	landed-alone	0984878eb85e 2027-01-02T13:43:03Z
+22435	landed-alone	e278e3334f56 2027-01-02T13:43:25Z
+23546	landed-alone	89389ce451f9 2027-01-02T13:43:30Z
+22573	landed-alone	cbb0570cc660 2027-01-02T13:43:53Z
+22728	landed-alone	455a7a553337 2027-01-02T13:44:28Z
+23202	landed-alone	4b072c55e98a 2027-01-02T13:44:59Z
+21831	landed-alone	aeb5d83dd172 2027-01-02T13:45:37Z
+22744	landed-alone	328cb7a87d4e 2027-01-02T13:46:12Z
+22553	landed-alone	2e394249f5fb 2027-01-02T13:46:44Z
+22508	landed-alone	5c520f40831a 2027-01-02T13:47:18Z
+22862	landed-alone	70dc825e917b 2027-01-02T13:47:37Z
+15205	landed-alone	a42813f3c974 2027-01-02T13:47:57Z
+23117	landed-alone	cecf5778b7cf 2027-01-02T13:48:26Z
+21854	landed-alone	b50c949c8ea3 2027-01-02T13:48:57Z
+22765	landed-alone	bf010ca72e54 2027-01-02T13:49:40Z
+23310	landed-alone	9db49f9cb7eb 2027-01-02T13:50:18Z
+22850	landed-alone	2e260ab010c9 2027-01-02T13:50:58Z
+23079	landed-alone	0f0dda4e7722 2027-01-02T13:51:31Z
+20206	landed-alone	a41e0bc13057 2027-01-02T13:52:08Z
+22137	landed-alone	5cdaa80db777 2027-01-02T13:52:44Z
+22609	landed-alone	e84229fcb528 2027-01-02T13:53:07Z
+23036	landed-alone	6bae58b59e08 2027-01-02T13:53:27Z
+22808	landed-alone	b123db9d0753 2027-01-02T13:54:05Z
+23298	landed-alone	95695611e6ff 2027-01-02T13:54:39Z
+22416	landed-alone	63e382f69bee 2027-01-02T13:55:37Z
+19347	landed-alone	0e6fe2205668 2027-01-02T13:56:03Z
+22749	landed-alone	3826fe57daed 2027-01-02T13:56:43Z
+22434	landed-alone	68cbe82abc82 2027-01-02T13:56:47Z
+22818	landed-alone	598e68948cfc 2027-01-02T13:56:50Z
+22809	landed-alone	593babd3204d 2027-01-02T13:57:30Z
+23192	landed-alone	ee2c4c0598bb 2027-01-02T13:58:01Z
+23340	landed-alone	0a15b0f94382 2027-01-02T13:58:20Z
