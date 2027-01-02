@@ -103,7 +103,8 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
 
     Args:
       name: the suite of everything made from the test.
-      shards: the count of its shards, a multiple of the count of slices.
+      shards: the count of its shards, at least one for each slice. Where they do not divide evenly,
+        the first slices have one more than the last.
       families: its slice_family values.
       srcs: the package's test files.
       services: the servers that each shard starts (bazel/go/services.bzl).
@@ -124,9 +125,8 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
     if families[0].needs or [family for family in families[1:] if not family.needs]:
         fail("%s: the first family takes the tests that no other takes, so it alone names no needs" % name)
     count = len([None for family in families for _ in range(family.slices)])
-    if shards % count:
-        fail("%s: %d shards do not divide among %d slices" % (name, shards, count))
-    each = shards // count
+    if shards < count:
+        fail("%s: %d shards are too few for %d slices" % (name, shards, count))
     all_files()
     vet_twin(name, kwargs | {"srcs": srcs})
 
@@ -150,6 +150,7 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
     names = part_names(name, shards)
     given = ["%d=%s" % (family.slices, ",".join(family.needs)) if family.needs else str(family.slices) for family in families]
     cuts = []
+    first = 0
     for family in families:
         for _ in range(family.slices):
             number = len(cuts)
@@ -177,9 +178,10 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
                 testonly = True,
                 **kwargs
             )
+            each = shards // count + (1 if number < shards % count else 0)
             for index in range(each):
                 _shard(
-                    name = names[number * each + index],
+                    name = names[first + index],
                     inner = cut + "_inner",
                     shard = ["--shard", str(index), str(each)] if each > 1 else [],
                     args = args,
@@ -192,6 +194,7 @@ def go_sliced_test(name, shards, families, srcs, services, deadline, tools, data
                     case_caps = case_caps,
                     size = size,
                 )
+            first += each
 
     native.filegroup(
         name = name + "_slice_tests",
