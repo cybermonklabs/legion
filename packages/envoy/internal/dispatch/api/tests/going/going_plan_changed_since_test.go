@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -425,22 +424,19 @@ func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	seeded := question.ListedRows + 10
-	var creating sync.WaitGroup
-	for worker := range 16 {
-		creating.Go(func() {
-			for at := worker; at < seeded; at += 16 {
-				body := map[string]any{"id": fmt.Sprintf("pier-%04d", at), "title": fmt.Sprintf("Pier work %04d", at), "owner": "alice"}
-				if res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/priorities", body, ""); res.Code != http.StatusCreated {
-					t.Errorf("create priority pier-%04d: %d %s", at, res.Code, res.Body.String())
-					return
-				}
-			}
-		})
-	}
-	creating.Wait()
-	if t.Failed() {
-		t.FailNow()
-	}
+	apitest.SeedExec(t, w.Db, "write priorities past the rows that a plan reads", `
+		with made as (
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'priority', 'pier-' || lpad(n::text, 4, '0'), 'priority', 'project', 'live',
+				jsonb_build_object('title', 'Pier work ' || lpad(n::text, 4, '0'), 'description', '', 'owner', 'alice', 'rank', 'a' || lpad(n::text, 4, '0')),
+				now(), '{"kind": "user", "id": "alice"}'::jsonb, 0
+			from generate_series(0, $1::int - 1) n
+			returning id, attributes, made_at, made_by
+		)
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'priority', made.id, stated.kind, 'value', stated.value, made.made_at, made.made_by, 0, true
+		from made cross join lateral (values ('visibility', 'project'), ('state', 'live'), ('description', ''),
+			('owner', 'alice'), ('rank', made.attributes->>'rank'), ('title', made.attributes->>'title')) stated(kind, value)`, seeded)
 	var past struct{ Items []struct{ ID, Title string } }
 	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", question.ListedRows)
 	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the rows a plan reads", http.MethodGet, read, nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {

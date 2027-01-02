@@ -770,7 +770,7 @@ func (f *filler) recordQuestions(s slot, open []string, questions map[string]age
 		return
 	}
 	questions[fitsOf+s.id] = noul("%sThe assistant is to make this call: %s This is the only %s there is: %s. Could this %s be the one that "+
-		"`request` means, going only by the words `request` uses to call it, such as “the cert %s”, “ben's %s” or “the %s about exports”, "+
+		"`request` means, going only by the words `request` uses to call it, such as “the pager %s”, “ben's %s” or “the %s about exports”, "+
 		"and not by what `request` asks to write, send or set there? A session may be called by the role its name holds, as "+
 		"session-<role>-<number> is “the <role>”. Answer no when those words name a subject, a person, session or role, a kind, a recipient "+
 		"or a time that this %s does not show.", askedOn, summary(f.operation), s.noun, cmp.Or(s.records[only], s.options[only]), s.noun, s.noun,
