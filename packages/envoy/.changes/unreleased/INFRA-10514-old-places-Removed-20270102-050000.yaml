@@ -5,7 +5,7 @@ body: |-
   table `agreements` alone says who agreed with what. What people agreed with stays, and the API
   answers it as before.
 
-  For an operator: before you upgrade, run `legion-envoy-v107.3.0` or a later release on every
+  For an operator: before you upgrade, run `legion-envoy-v107.3.1` or a later release on every
   server, and do not go back to an earlier one afterwards. On a release before
   `legion-envoy-v102.7.0`, each agreement fails beside this schema.
   `migrate` stops and changes nothing where the older places and `agreements` do not say the same,
