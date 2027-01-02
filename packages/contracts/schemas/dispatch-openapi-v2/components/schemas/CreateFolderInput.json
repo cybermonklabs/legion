@@ -17,6 +17,7 @@
       "type": "string"
     },
     "parent_id": {
+      "format": "uuid",
       "type": [
         "null",
         "string"

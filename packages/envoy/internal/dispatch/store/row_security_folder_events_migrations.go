@@ -19,9 +19,9 @@ func RowSecurityFolderEventsSQL() (string, error) {
 	return eventsStampSQL(head, contentNewestRegistry())
 }
 
-// RowSecurityFolderEventsDownSQL renders the stamp of events as 20270102002800_comment_act_tables made it.
+// RowSecurityFolderEventsDownSQL restores the stamp installed by the comment.written migration.
 func RowSecurityFolderEventsDownSQL() (string, error) {
-	const head = "-- Restores events_row_security_stamp as 20270102002800_comment_act_tables.up.sql made it.\n" +
+	const head = "-- Restores events_row_security_stamp as " + commentWrittenEventsMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes a folder event.\n"
 	return eventsStampSQL(head, beforeFolderEvents(contentNewestRegistry()))
 }

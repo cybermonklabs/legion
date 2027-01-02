@@ -38,7 +38,7 @@ var judgedEventTypes = []string{
 	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
 	"child.added", "child.removed",
 	"child.status", "comment.accepted", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
-	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", "controller.feed", "decision.kept",
+	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "comment.withdrawn", commentWrittenType, "controller.feed", "decision.kept",
 	"deploy.recorded", "deploy.written", "document.retired", "folder.created", "folder.moved", "folder.removed", "folder.renamed",
 	"github_repository.invalidated", "handoff.recorded",
 	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",

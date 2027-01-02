@@ -36,7 +36,7 @@ type folderListQuery struct {
 type createFolderInput struct {
 	Issue    string       `json:"issue" required:"true"`
 	Name     string       `json:"name" required:"true"`
-	ParentID *string      `json:"parent_id"`
+	ParentID *string      `json:"parent_id" format:"uuid"`
 	Actor    *model.Actor `json:"actor"`
 }
 
@@ -49,7 +49,7 @@ type PatchFolderInput struct {
 }
 
 type placeArtifactInput struct {
-	FolderID *string      `json:"folder_id" required:"true"`
+	FolderID *string      `json:"folder_id" required:"true" format:"uuid"`
 	Actor    *model.Actor `json:"actor"`
 }
 

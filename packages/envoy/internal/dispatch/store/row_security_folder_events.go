@@ -6,7 +6,7 @@ import "slices"
 // folders and documents. A file older than folderEventsMigration renders the registry without them (beforeFolderEvents).
 var folderEventTypes = []string{"artifact.placed", "folder.created", "folder.moved", "folder.removed", "folder.renamed"}
 
-const folderEventsMigration = "20270102131604_events_folder_judged"
+const folderEventsMigration = "20270102140914_events_folder_judged"
 
 func judgedBeforeFolderEvents() []string {
 	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(folderEventTypes, kind) })

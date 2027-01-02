@@ -28,6 +28,7 @@ var filteredSights = map[string]string{
 	"GET /api/v2/folders":                             "it answers an issue the member cannot see as one that does not exist, as GET /api/v2/issues/{key} does",
 	"POST /api/v2/folders":                            "it makes a folder only on an issue the member can see, and answers an issue they cannot see as one that does not exist",
 	"GET /api/v2/issues":                              filteredBefore,
+	"GET /api/v2/projects":                            "it lists the projects that the caller sees, and counts those alone",
 	"GET /api/v2/reference-reads":                     filteredBefore,
 	"GET /api/v2/reference-row-count":                 filteredBefore,
 	"GET /api/v2/reference-rows":                      filteredBefore,

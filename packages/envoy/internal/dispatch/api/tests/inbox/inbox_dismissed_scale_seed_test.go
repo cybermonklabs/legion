@@ -62,13 +62,13 @@ func markDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 	t.Helper()
 	ctx := context.Background()
 	tag, err := shape.Database.Pool.Exec(ctx, `
-		insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+		insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 		select $1, ordered.id,
 		       now() - (($3::int * ordered.n) || ' minutes')::interval
 		from (
 			select root.id, row_number() over (order by root.created_at desc, root.id desc) as n
-			from messages root
-			where root.in_reply_to is null and root.target = 'session:' || $2
+			from comments root
+			where root.reply_to is null and root.direct_session_id = $2
 			  and root.body like $4
 		) ordered
 	`, apitest.DismissedScaleLogin, apitest.DismissedScaleSession, dismissedScaleAgentStep, dismissedScaleAgentPileLabel+" ask %")
@@ -105,8 +105,8 @@ func readDismissedScaleAgentThreads(t *testing.T, shape *apitest.DismissedScaleS
 	tag, err := shape.Database.Pool.Exec(context.Background(), `
 		insert into user_agent_reply_read (login, session_id, reply_id)
 		select $1, $2, reply.id
-		from messages reply
-		join messages root on root.id = reply.in_reply_to
+		from comments reply
+		join comments root on root.id = reply.answers
 		where root.body like $3
 		order by root.created_at
 		limit $4::int
@@ -129,7 +129,7 @@ func assertDismissedScaleSeed(t *testing.T, shape *apitest.DismissedScaleShape) 
 	}{
 		{"dismissed Reply threads", `select count(*) from user_threads where login = $1 and dismissed_at is not null`,
 			int64(shape.DismissedReplies)},
-		{"dismissed Agent threads", `select count(*) from user_agent_thread_dismissed where login = $1`,
+		{"dismissed Agent threads", `select count(*) from user_agent_comment_thread_dismissed where login = $1`,
 			int64(shape.DismissedAgents)},
 		{"undismissed Reply threads", `select count(*) from user_threads where login = $1 and replied_at is not null and dismissed_at is null`,
 			int64(dismissedScaleInboxReplies + dismissedScaleMarkAll)},
