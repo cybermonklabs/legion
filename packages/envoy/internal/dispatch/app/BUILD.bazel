@@ -10,6 +10,7 @@ go_library(
         "compose.go",
         "compose_testhooks.go",
         "declared.go",
+        "handoffs.go",
         "huma.go",
         "modules.go",
         "modules_testhooks.go",

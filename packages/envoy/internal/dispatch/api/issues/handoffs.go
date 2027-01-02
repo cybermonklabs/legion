@@ -215,17 +215,17 @@ func (s *Server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string) {
-	err := handoffPhaseError(phase)
+	err := handoffPhaseError(phase, apicode.HandoffInput)
 	core.WriteError(w, r, err.Code, err.Message)
 }
 
-func handoffPhaseError(phase string) *apicode.Refused {
-	return core.InputErrorf("phase", apicode.HandoffInput, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
+func handoffPhaseError(phase string, invalid apicode.Code) *apicode.Refused {
+	return core.InputErrorf("phase", invalid, "%q is not a handoff phase: %s", phase, contracts.HandoffPhaseRule)
 }
 
-func HandoffPhaseRefusal(phase string) error {
+func HandoffPhaseRefusal(phase string, invalid apicode.Code) error {
 	if !handoffPhasePattern.MatchString(phase) {
-		return handoffPhaseError(phase)
+		return handoffPhaseError(phase, invalid)
 	}
 	return nil
 }

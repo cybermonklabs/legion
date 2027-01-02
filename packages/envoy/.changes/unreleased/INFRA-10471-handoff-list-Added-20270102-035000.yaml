@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/handoffs?issue=<key>` lists the handoffs of an issue, newest first, a page at a time.
+  `phase` keeps the handoffs of one phase and `ids` those that it names. `include=body` adds their
+  texts, and `left` names the handoffs of the page whose texts did not fit into the answer. `next` is
+  the address of the next page. `GET /api/v2/issues/{key}/handoffs` answers as before.
+time: 2027-01-02T03:50:00Z
+custom:
+  Issue: INFRA-10471

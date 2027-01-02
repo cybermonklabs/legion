@@ -465,6 +465,20 @@ func TestThePolicyBoundsAPageAsItsTagsDo(t *testing.T) {
 	}
 }
 
+// TestThePolicyHasTheOrderThatAPageIsReadIn holds each column of it with its direction.
+func TestThePolicyHasTheOrderThatAPageIsReadIn(t *testing.T) {
+	for _, order := range []keyset.Order{byMade, byMade.Reversed()} {
+		paging := resource.PagedBy(order)
+		page, err := paging.Open(&keyset.Page{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if orders := paging.Orders(); !reflect.DeepEqual(orders, []keyset.Order{order}) || !reflect.DeepEqual(page.Order, order) {
+			t.Errorf("the policy has the orders %+v and a page is read in %+v, want %+v for both", orders, page.Order, order)
+		}
+	}
+}
+
 // TestAListComposesWithItsPolicy holds that the composition takes the bounds and the order of a list that
 // embeds a TokenPage.
 func TestAListComposesWithItsPolicy(t *testing.T) {

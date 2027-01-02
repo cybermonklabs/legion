@@ -403,6 +403,15 @@ func threadsTourSteps() []TourStep {
 			Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/handoffs", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				return TourRequest{
+					Query: url.Values{"issue": {issue.Key}, "ids": {tour.Handoff(t, issue) + "," + uuid.NewString()}, "include": {"body"}}, As: alice,
+				}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
