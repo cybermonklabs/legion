@@ -146,6 +146,7 @@ func (s *Service) report(final bool) {
 	if counts, first, ok := s.answer.unread.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
 	}
+	s.answer.reportDecisions()
 }
 
 func (r *Refusal) detail(kind, host string, arrived, answered time.Time) string {
