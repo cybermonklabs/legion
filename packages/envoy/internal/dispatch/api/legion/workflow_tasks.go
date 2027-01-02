@@ -106,6 +106,12 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer.TaskWorkflow.Tasks = slots
+	if pool, err := s.ReadyPool(); err == nil {
+		if err := legionkit.ProbeForgotten(r.Context(), pool, key, answer.LegacyMergedPulls, answer); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	answer.CutHiddenPulls()
 	w.Header().Add("Vary", report.TaskReturnModeHeader)
 	if texttrees.Wanted(r) {

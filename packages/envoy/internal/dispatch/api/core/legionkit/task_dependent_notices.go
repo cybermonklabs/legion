@@ -215,6 +215,11 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		return nil, nil
 	}
 	if issue != nil {
+		for _, notice := range notices {
+			if err := ProbeForgotten(ctx, tx, *issue, nil, nil, notice.Body); err != nil {
+				return nil, err
+			}
+		}
 		if err := store.LockOwner(ctx, tx, store.IssueOwner(*issue)); err != nil {
 			return nil, err
 		}
