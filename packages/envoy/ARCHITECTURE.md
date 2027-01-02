@@ -5131,6 +5131,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The dead letter of a role message that Envoy kept is built only by `internal/rolenotice`, for the listener and for a role service.
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
   Where the role lane, the relay, a takeover or a hand-over ends a message because its next copy does not fit, the listener writes the letter itself (`cmd/listener/origin_copy.go`).
+  The role service's letter of an expiry names the 72 hours only if they lie between its two times, since a message that no server can read ends before them where the operator of a move says so.
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
   The role service builds each notice from what `native.StatedEnvelope` reads of the stored text, and from the text itself where that refuses it, because an older release can have stored a text that this one does not take.
   No dead letter gives the id of a session other than its reader and the session that its reader addressed, because the session that holds or held a role can be in a private project that the reader may not see.
