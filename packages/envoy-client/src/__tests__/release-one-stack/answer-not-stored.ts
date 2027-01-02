@@ -15,7 +15,7 @@ import {
 } from "../../../test/release-one-stack";
 import { running, type StackHarness } from "./stack-harness";
 
-export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
+export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 25_000;
 
 const LONGER_THAN_AN_IDLE_CODEX_LEAVES_ITS_QUEUE_MS = 12_000;
 
