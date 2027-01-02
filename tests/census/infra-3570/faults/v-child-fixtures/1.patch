@@ -3,11 +3,16 @@ Expect: the grant must wake the current issue after its slot commits
 diff --git a/packages/daemon/internal/daemon/task_admission_cutover_test.go b/packages/daemon/internal/daemon/task_admission_cutover_test.go
 --- a/packages/daemon/internal/daemon/task_admission_cutover_test.go
 +++ b/packages/daemon/internal/daemon/task_admission_cutover_test.go
-@@ -90,14 +90,17 @@
+@@ -110,14 +110,17 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
  			default:
  			}
  		}
 -		writeBoardAdmissionSnapshot(t, r, w, issue)
+-		return true
+-	})
+-	r.boot(func(o *overrides) {
+-		o.holdOutbox = func(row record.OutboxRow) bool {
+-			return row.Issue == issue && row.Kind == record.OutboxKindSupervise
 +		w.Header().Set("Content-Type", "application/json")
 +		if err := json.NewEncoder(w).Encode(map[string]any{
 +			"issue": issue, "project": r.cfg.Project, "revision": 2, "repository": liveRepo,
@@ -15,14 +20,9 @@ diff --git a/packages/daemon/internal/daemon/task_admission_cutover_test.go b/pa
 +			"admission": map[string]any{"eligible": true, "blocked_by": []string{}},
 +		}); err != nil {
 +			t.Errorf("write workflow snapshot for %s: %v", issue, err)
-+		}
- 		return true
+ 		}
++		return true
  	})
--	r.boot(func(o *overrides) {
--		o.holdOutbox = func(row record.OutboxRow) bool {
--			return row.Issue == issue && row.Kind == record.OutboxKindSupervise
--		}
--	})
 +	r.boot()
  	if taskAdmissionSlot(t.Context(), t, r, issue) {
  		t.Fatalf("%s already held a slot before becoming eligible", issue)

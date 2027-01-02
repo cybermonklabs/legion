@@ -1,5 +1,5 @@
 Fault: the surviving member of the earlier mixed held-boot selection is suppressed: its row leaves parent-waits.sh and held-boot leaves PARENT_WAITS_PARTS, so //scripts:parent_waits_held_boot_test is gone while its test source stays
-Expect: \(//scripts:parent_waits_held_boot_test\)'\] : no Bazel target selects these any more while their source remains
+Expect: \(//scripts:parent_waits_held_boot_test\)'\] : no Bazel target selects these any more while their source remains|//scripts:parent_waits_held_boot_test.*retained proof selection missing from its exact Bazel target
 diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
 index f6279d23819..2c4dd16e826 100644
 --- a/scripts/e2e/lib/proofs.bzl

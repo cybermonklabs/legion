@@ -1,0 +1,7 @@
+<testsuites>
+  <testsuite errors="0" failures="0" skipped="0" tests="3" time="1.000" name="github.com/sjawhar/legion/envoy/internal/dispatch/api/tests/workflow.TestSelectedTaskTakesOnlyAPersonsDesignApprovalOrItsCarry" timestamp="2027-01-02T12:00:00.000Z">
+    <testcase classname="workflow" name="TestSelectedTaskTakesOnlyAPersonsDesignApprovalOrItsCarry" time="0.410"></testcase>
+    <testcase classname="workflow" name="TestSelectedTaskTakesOnlyAPersonsDesignApprovalOrItsCarry/a_person" time="0.120"></testcase>
+    <testcase classname="workflow" name="TestSelectedTaskTakesOnlyAPersonsDesignApprovalOrItsCarry/a_session" time="0.120"></testcase>
+  </testsuite>
+</testsuites>

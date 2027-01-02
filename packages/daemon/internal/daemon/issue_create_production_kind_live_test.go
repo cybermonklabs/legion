@@ -294,6 +294,34 @@ func closeIssueCreateProbe(t *testing.T, r *rig, key string) string {
 	if issue.Status != "done" {
 		t.Fatalf("%s is %q after dispatch issue-update --status done, want done", key, issue.Status)
 	}
+	var events []struct {
+		Seq   int    `json:"seq"`
+		Type  string `json:"type"`
+		Actor struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"actor"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", nil, &events)
+	posted, closed, seen := -1, -1, make([]string, 0, len(events))
+	for i, event := range events {
+		seen = append(seen, fmt.Sprintf("%d %s by %s %s", event.Seq, event.Type, event.Actor.Kind, event.Actor.ID))
+		var comment struct {
+			Body string `json:"body"`
+		}
+		switch {
+		case posted < 0 && event.Type == "comment.created" && json.Unmarshal(event.Payload, &comment) == nil && strings.Contains(comment.Body, issueCreateCloseReason):
+			posted = i
+		case posted >= 0 && closed < 0 && event.Type == "issue.closed" && event.Seq > events[posted].Seq && event.Actor == events[posted].Actor:
+			closed = i
+		}
+	}
+	if posted < 0 || closed < 0 {
+		t.Fatalf("%s holds no stored reason for its close: want a comment.created event whose body holds the reason sent with --status done, then an issue.closed event by the same actor; its event log holds %s", key, strings.Join(seen, ", "))
+	}
+	fmt.Printf("ISSUE-CREATE control close-reason PASS: %s's event %d (comment.created by %s %s) holds the reason sent with --status done, and its event %d is the issue.closed by the same actor\n",
+		key, events[posted].Seq, events[posted].Actor.Kind, events[posted].Actor.ID, events[closed].Seq)
 	return issue.Status
 }
 

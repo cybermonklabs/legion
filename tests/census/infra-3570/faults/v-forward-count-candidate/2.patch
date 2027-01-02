@@ -1,5 +1,5 @@
 Fault: statedCauses drops the failed required CI check cause from merge returns, so the mixed return loses its failed-check cause
-Expect: mixed cause not established and excluded
+Expect: expect\(received\)\.toMatchObject\(expected\)\n(?:.*\n)*?-       "cause": "ci",\n-       "state": "established",\n(?:.*\n)*?-   "class": "mixed",\n(?:.*\n)*?\+   "causes": \[\],\n\+   "class": "against-R23",
 diff --git a/packages/pi-legion/scripts/forward-count/forward-count.ts b/packages/pi-legion/scripts/forward-count/forward-count.ts
 index df4e732ef81..0731654d17d 100755
 --- a/packages/pi-legion/scripts/forward-count/forward-count.ts

@@ -99,6 +99,7 @@ _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
     exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS + [_RIG_RPC_TEST],
 ) + [
+    "extensions/controller-feeds-legacy.test.ts",
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-dispatch.test.ts",

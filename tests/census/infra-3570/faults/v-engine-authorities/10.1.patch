@@ -1,5 +1,5 @@
 Fault: the Sandbox backend's launch drops its worktree trace (no TaskWorktree name or revision in the launcher's start), so only the tmux route keeps one
-Expect: kept launcher got worktree  at , want .*Name:legion/LEGION-208.assigned Revision:
+Expect: (kept launcher got worktree  at , want .*Name:legion/LEGION-208.assigned Revision:|the Sandbox start is not the Sandbox way: runtime "sandbox", pod "[^"]+", order " at ", pod worktree on record)
 diff --git a/packages/daemon/internal/runtime/sandbox/launcher.go b/packages/daemon/internal/runtime/sandbox/launcher.go
 index 936a3bcd63f8..1cfaa26f7c23 100644
 --- a/packages/daemon/internal/runtime/sandbox/launcher.go

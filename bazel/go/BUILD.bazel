@@ -205,11 +205,15 @@ sh_test(
     ],
 )
 
-sh_test(
+harness_test(
     name = "wrapper_test",
     size = "small",
-    srcs = ["wrapper.test.sh"],
-    data = ["wrapper.sh"],
+    src = "wrapper-report.test.sh",
+    data = [
+        "wrapper.sh",
+        "wrapper.test.sh",
+        "//scripts:proof_selection_report.py",
+    ],
 )
 
 go_test(

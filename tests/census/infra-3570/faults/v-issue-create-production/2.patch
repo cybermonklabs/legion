@@ -1,0 +1,15 @@
+Fault: dispatch issue-update --status done --reason closes the issue but never posts the reason, so Dispatch stores no record of why it closed
+Expect: holds no stored reason for its close
+diff --git a/packages/envoy-client/src/dispatch-commands/issues.ts b/packages/envoy-client/src/dispatch-commands/issues.ts
+index a6344e07acfc..e8c2a9e2089b 100644
+--- a/packages/envoy-client/src/dispatch-commands/issues.ts
++++ b/packages/envoy-client/src/dispatch-commands/issues.ts
+@@ -436,7 +436,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
+   let closingNote: ClosingNote | undefined;
+   // A fold posts no reason message ahead of its write, so only a close that posts one is checked
+   // first. A fold never comes with include_children or unlink_children: the command refuses that.
+-  if (reason !== undefined && foldedInto === undefined) {
++  if (reason !== undefined && foldedInto !== undefined) {
+     await checkStatusChange(context, option, closeBasis);
+     try {
+       const comment = await client.comment(issueKey, { body: reason, actor });

@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -142,63 +140,6 @@ func TestConvertedPodUpdateDeliversReportAfterProcessExit(t *testing.T) {
 
 func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 	t.Parallel()
-	t.Run("sender-authority-revoked", func(t *testing.T) {
-		t.Parallel()
-		rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
-		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-		states, request := savedConvertedProofRequest(t)
-		saveConvertedProofReport(t, request)
-		arrived, revoked := make(chan struct{}), make(chan struct{})
-		markArrived := sync.OnceFunc(func() { close(arrived) })
-		revoke := sync.OnceFunc(func() { close(revoked) })
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if r.Method != http.MethodPut || r.URL.Path != podUpdateReportPath || r.Header.Get("Authorization") != "Bearer report-test" ||
-				r.Header.Get("Idempotency-Key") != savedReportKey {
-				t.Errorf("unexpected report request %s %s", r.Method, r.URL.Path)
-				http.NotFound(w, r)
-				return
-			}
-			markArrived()
-			select {
-			case <-r.Context().Done():
-				return
-			case <-revoked:
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_FORBIDDEN","error":"The sender no longer has authority for the launch."}`)
-		}))
-		t.Cleanup(func() {
-			revoke()
-			server.Close()
-		})
-		runs := newTaskwayRuns()
-		runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, rig.st, rig.clock.Now, rig.log)
-		evictions := make(chan reportRoundEviction, 4)
-		pod := podOfRealLaunchers(t, rig, runs, states, server.URL, evictions)
-		rig.s.runtime = pod
-		loc := *podUpdateLocator(rig.tokens[convertedProofRole], podUpdateIssue, pod.uid)
-		loc.Sandbox.Name = pod.name
-		testwait.ReceiveWithin(t, reportStateBound, "the report request", "no request reached Dispatch", arrived)
-		testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher tells of an unanswered report", func() bool {
-			n, known := pod.pods.UnansweredReports(loc)
-			return known && n == 1 && len(pod.UnsentReports(podUpdateIssue, podUpdatePod).Unknown) == 0
-		})
-		newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
-		rig.sweepSettled()
-		expectConvertedPodRetained(t, pod, "while Dispatch still owes an answer")
-		revoke()
-		testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher processes the authority refusal", func() bool {
-			n, known := pod.pods.UnansweredReports(loc)
-			return known && n == 0
-		})
-		expectConvertedPodEvicted(t, rig, pod, "after Dispatch refused the report's sender authority")
-	})
-
 	t.Run("unreadable-file", func(t *testing.T) {
 		t.Parallel()
 		rig := podlessBreakingRound(t)

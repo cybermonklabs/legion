@@ -1,0 +1,14 @@
+Fault: A run omits the committed-grant supplement TestTaskAdmissionGrantWakesCurrentIssueAfterCommit: its test report has no event for it while every other inventory case passes at the named revision.
+Expect: s2\.1 TestTaskAdmissionGrantWakesCurrentIssueAfterCommit is MISSING in \S+, not PASS
+diff --git a/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml b/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
+index ab56a78eba0c..5fc2aa375da1 100644
+--- a/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
++++ b/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
+@@ -21,7 +21,4 @@
+   <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestPauseHoldsAcrossRestart" timestamp="2027-01-02T12:00:00.000Z">
+     <testcase classname="daemon" name="TestPauseHoldsAcrossRestart" time="0.410"></testcase>
+   </testsuite>
+-  <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestTaskAdmissionGrantWakesCurrentIssueAfterCommit" timestamp="2027-01-02T12:00:00.000Z">
+-    <testcase classname="daemon" name="TestTaskAdmissionGrantWakesCurrentIssueAfterCommit" time="0.410"></testcase>
+-  </testsuite>
+ </testsuites>

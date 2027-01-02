@@ -1,0 +1,13 @@
+Fault: the store takes a probe that finds a released task launch's process still alive as the launch's end, so a second run of the task can start while the first writer runs
+Expect: a second run [^ ]+ of task work started at [^ ]+ while the first writer ran|ended the first launch in the store while its writer ran
+diff --git a/packages/daemon/internal/store/task_custody.go b/packages/daemon/internal/store/task_custody.go
+index 56b18c53774e..713483bedd3e 100644
+--- a/packages/daemon/internal/store/task_custody.go
++++ b/packages/daemon/internal/store/task_custody.go
+@@ -1431,5 +1431,5 @@ func (s *Store) RecordTaskScopeEnd(ctx context.Context, saved SavedTaskLaunch, o
+ 
+ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunch, observed runtime.Observation, scopeProven bool) error {
+-	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess ||
++	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess && observed.Kind != runtime.Alive ||
+ 		saved.ProcessLocator == nil || observed.Locator.Claim != saved.Claim ||
+ 		observed.Locator.Incarnation != saved.ProcessLocator.Incarnation || observed.At.IsZero() {

@@ -57,7 +57,12 @@ type helper struct {
 
 func startHelper(t *testing.T, environ []string, op string) *helper {
 	t.Helper()
-	h := &helper{t: t, cmd: exec.Command(legionCopy(t), "pane-host", op)}
+	return startHelperOf(t, legionCopy(t), environ, op)
+}
+
+func startHelperOf(t *testing.T, legion string, environ []string, op string) *helper {
+	t.Helper()
+	h := &helper{t: t, cmd: exec.Command(legion, "pane-host", op)}
 	h.cmd.Env = environ
 	h.cmd.Stderr = &h.said
 	h.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -596,6 +601,7 @@ func paneUserForTheSwitch(t *testing.T) (paneuser.Account, string, string) {
 				t.Fatalf("%s is %s, which is no absolute executable file", variable, path)
 			}
 		}
+		installedEndHeldToRevision(t, "LEGION_TEST_LEGION", legion, os.Getenv(installedEndRevisionEnv))
 		return account, sudo, legion
 	case 3:
 	default:

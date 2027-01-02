@@ -266,6 +266,7 @@ func writePID(dir, name string, pid int) error {
 }
 
 func serveEnd() int {
+	recordEndStarted()
 	for name, bound := range map[string]*time.Duration{graceEnv: &procgroup.StopGraceBound, delayEnv: &procgroup.WaitDelayBound} {
 		if span, err := time.ParseDuration(os.Getenv(name)); err == nil {
 			*bound = span
@@ -287,13 +288,16 @@ func serveEnd() int {
 		ctx, passed = context.WithDeadline(ctx, asked.Deadline)
 		defer passed()
 	}
+	recordEnd("end_started", map[string]any{"session": wanted.Session, "deadline": asked.Deadline})
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
 	if err := paneuser.EndSession(ctx, wanted.Session); err != nil {
 		done.Error = err.Error()
 	}
+	recordEnd("end_returned", map[string]any{"session": wanted.Session, "error": done.Error})
 	if err := json.NewEncoder(os.Stdout).Encode(done); err != nil {
 		return 1
 	}
+	recordEnd("end_answered", nil)
 	return 0
 }
 

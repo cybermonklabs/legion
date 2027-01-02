@@ -1,0 +1,15 @@
+Fault: collect reads the transcripts folder but does not use it, so every session's transcript reads as unread
+Expect: expect\(received\)\.toEqual\(expected\)\n(?:.*\n)*?-   "ses-mixed": "read",\n-   "ses-own": "read",\n-   "ses-retro": "read",\n\+   "ses-mixed": "unread",\n\+   "ses-own": "unread",\n\+   "ses-retro": "unread",
+diff --git a/packages/pi-legion/scripts/forward-count/forward-count.ts b/packages/pi-legion/scripts/forward-count/forward-count.ts
+index df4e732ef81c..62033e33e02d 100755
+--- a/packages/pi-legion/scripts/forward-count/forward-count.ts
++++ b/packages/pi-legion/scripts/forward-count/forward-count.ts
+@@ -1244,7 +1244,7 @@ export async function collect(args: CollectArgs): Promise<void> {
+         );
+       }
+     } else if (args.transcripts.kind === "dir") {
+-      transcripts = directoryTranscripts ??= directorySessions(args.transcripts.path);
++      directoryTranscripts ??= directorySessions(args.transcripts.path);
+     }
+ 
+     const collected = await mapLimit(found, 4, async (row) =>
