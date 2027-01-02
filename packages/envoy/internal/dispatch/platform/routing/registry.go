@@ -298,7 +298,7 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
-type inlineSchema interface {
+type inlineSchemaValue interface {
 	JSONSchemaBytes() ([]byte, error)
 	InlineJSONSchema()
 }
@@ -307,14 +307,14 @@ func inlineSchemaType(t reflect.Type) bool {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	return t.Implements(reflect.TypeFor[inlineSchema]())
+	return t.Implements(reflect.TypeFor[inlineSchemaValue]())
 }
 
 func statedInPlace(member *huma.Schema, t reflect.Type) *huma.Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	stated, ok := reflect.Zero(t).Interface().(inlineSchema)
+	stated, ok := reflect.Zero(t).Interface().(inlineSchemaValue)
 	if !ok {
 		switch values, mapped := member.AdditionalProperties.(*huma.Schema); {
 		case t.Kind() == reflect.Map && mapped:
