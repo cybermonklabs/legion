@@ -334,6 +334,7 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
 	ahead := &marksAhead{nodes: nodes, escapePipes: escapePipes}
+	labels := &linkLabels{nodes: nodes}
 	r.htmlLine = 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
@@ -371,6 +372,9 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
+					if mark.Type == "link" {
+						r.labelBrackets = labels.bracketsFrom(index, mark)
+					}
 					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
 				}
 				r.recordMarkRuns(marksFrom, closed)
@@ -560,9 +564,6 @@ func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
 }
 
 func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
-	if mark.Type == "link" {
-		r.labelBrackets = linkLabelBrackets(bracketsInLinkLabel(nodes, index, mark))
-	}
 	if mark.Type != "inlineCode" {
 		r.writeSyntax(openMark(mark))
 		return

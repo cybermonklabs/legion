@@ -87,6 +87,50 @@ func wholeLinkLabel(text string) string {
 	return label.String()
 }
 
+func linkLabelBrackets(brackets string) labelBrackets {
+	if bracketsBalance(brackets, false) {
+		return labelBracketsWritten
+	}
+	if bracketsBalance(brackets, true) {
+		return labelBracketsParagraph
+	}
+	return labelBracketsEscaped
+}
+
+func bracketsBalance(value string, paragraphRule bool) bool {
+	depth := 0
+	for offset := 0; offset < len(value); offset++ {
+		switch value[offset] {
+		case '[':
+			depth++
+		case paragraphEscapedBracket:
+			if !paragraphRule {
+				depth++
+			}
+		case ']':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+func labelByWalk(nodes []*Node, link Mark) string {
+	var label strings.Builder
+	for _, node := range nodes {
+		marks := visibleMarks(node.Marks)
+		if node.Type != "text" || len(marks) == 0 || !sameMark(marks[0], link) {
+			break
+		}
+		if !HasMark(node, "inlineCode") {
+			label.WriteString(wholeLinkLabel(node.Text))
+		}
+	}
+	return label.String()
+}
+
 func destinationByByte(href string, escapePipes bool, ampersand string) string {
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
@@ -146,7 +190,7 @@ func TestTheRenderersScansAnswerAsAReadingOfEachByte(t *testing.T) {
 			seen["addresses"]++
 		}
 		link := typedLink(text, "https://x.test")
-		got, want := linkLabelBrackets(bracketsInLinkLabel([]*Node{link}, 0, link.Marks[0])), linkLabelBrackets(wholeLinkLabel(text))
+		got, want := (&linkLabels{nodes: []*Node{link}}).bracketsFrom(0, link.Marks[0]), linkLabelBrackets(wholeLinkLabel(text))
 		if got != want {
 			t.Fatalf("the brackets of the label %q are %d, want %d", text, got, want)
 		}
@@ -166,6 +210,44 @@ func TestTheRenderersScansAnswerAsAReadingOfEachByte(t *testing.T) {
 	for _, kind := range []string{"free runs", "addresses", "escaped brackets", "plain destinations"} {
 		if seen[kind] < 2_000 {
 			t.Errorf("the draws hold %d %s, want at least 2,000", seen[kind], kind)
+		}
+	}
+}
+
+func TestEachLinksBracketsAreThoseOfAWalkOverItsLabel(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7430, 79))
+	pieces := []string{"a", "[", "]", "[]", "][", "[x](y)", "x", "\x00", " "}
+	links := []Mark{typedLink("", "https://a.test").Marks[0], typedLink("", "https://b.test").Marks[0], typedLink("", "https://c.test").Marks[0]}
+	seen := map[labelBrackets]int{}
+	for range 20_000 {
+		nodes := make([]*Node, 1+random.IntN(8))
+		for at := range nodes {
+			if random.IntN(12) == 0 {
+				nodes[at] = &Node{Type: "hardbreak"}
+				continue
+			}
+			nodes[at] = typedText(pieces[random.IntN(len(pieces))] + pieces[random.IntN(len(pieces))])
+			for _, mark := range append([]Mark{{Type: "strong"}, {Type: "inlineCode"}}, links...) {
+				if random.IntN(3) == 0 || mark.Type == "link" && random.IntN(2) == 0 {
+					nodes[at].Marks = append(nodes[at].Marks, mark)
+				}
+			}
+		}
+		labels := &linkLabels{nodes: nodes}
+		for index := range nodes {
+			for _, link := range links {
+				got, want := labels.bracketsFrom(index, link), linkLabelBrackets(labelByWalk(nodes[index:], link))
+				if got != want {
+					t.Fatalf("the brackets of %v from text %d are %d, want %d", link, index, got, want)
+				}
+				seen[want]++
+			}
+		}
+	}
+	for _, kind := range []labelBrackets{labelBracketsWritten, labelBracketsParagraph, labelBracketsEscaped} {
+		if seen[kind] < 2_000 {
+			t.Errorf("the draws hold %d labels of kind %d, want at least 2,000", seen[kind], kind)
 		}
 	}
 }
