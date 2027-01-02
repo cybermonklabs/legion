@@ -18,14 +18,21 @@ export function openDetail(
   { opener = null, tab, markerWindow }: Omit<Partial<DetailOpening>, "target"> = {}
 ): void {
   const params = new URLSearchParams(location.search);
-  params.set(detailParameter, detailValue(target));
-  history.pushState({ [pushedMark]: true }, "", `${location.pathname}?${params}`);
+  const value = detailValue(target);
+  // The detail is already open: a second push would need a second Back.
+  if (params.get(detailParameter) === value) return;
+  const depth = pushedDetail() + 1;
+  params.set(detailParameter, value);
+  history.pushState({ [pushedMark]: depth }, "", `${location.pathname}?${params}`);
   for (const watcher of [...watchers]) watcher({ target, opener, tab, markerWindow });
 }
 
-export function pushedDetail(): boolean {
+/** How many details this page pushed on top of the page itself: Back goes that far. */
+export function pushedDetail(): number {
   const state: unknown = history.state;
-  return typeof state === "object" && state !== null && pushedMark in state;
+  if (typeof state !== "object" || state === null || !(pushedMark in state)) return 0;
+  const depth = (state as Record<string, unknown>)[pushedMark];
+  return typeof depth === "number" ? depth : 1;
 }
 
 export function watchDetailOpen(watcher: Watcher): () => void {

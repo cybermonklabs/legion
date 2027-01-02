@@ -30,9 +30,23 @@ function eventParams(target: Target, receipt: Receipt) {
 }
 
 /** The events of one day of the window, newest first. The read gives them oldest first. */
+/** The UTC dates of the window, newest first: slice 0 runs from the last midnight to the end. */
+function daySlice(receipt: Receipt, day: number) {
+  const end = Date.parse(receipt.window.to);
+  const midnight = Math.floor((end - 1) / dayMs) * dayMs;
+  const to = day === 0 ? end : midnight - (day - 1) * dayMs;
+  const from = Math.max(Date.parse(receipt.window.from), midnight - day * dayMs);
+  return { from, to };
+}
+
+function sliceCount(receipt: Receipt) {
+  let count = 1;
+  while (daySlice(receipt, count).from < daySlice(receipt, count).to) count++;
+  return count;
+}
+
 function useDayEvents(target: Target, selection: Selection, receipt: Receipt, day: number) {
-  const to = Date.parse(receipt.window.to) - day * dayMs;
-  const from = Math.max(Date.parse(receipt.window.from), to - dayMs);
+  const { from, to } = daySlice(receipt, day);
   const query = useActivityPages(
     "/api/timeline/markers",
     markersSchema,
@@ -255,7 +269,7 @@ function EventDay({
   }, [first, reading, onEnd]);
   const shown = chosen.size === 0 ? newest : newest.filter((e) => chosen.has(eventGroup(e.kind)));
   const stale = isStaleGeneration(query.error);
-  const at = new Date(Date.parse(receipt.window.to) - day * dayMs - 1).toISOString();
+  const at = new Date(daySlice(receipt, day).to - 1).toISOString();
   return (
     <div className="detail-day" data-day={day}>
       {(shown.length > 0 || reading || query.error) && <h4>{dayHeading(shown[0]?.at ?? at)}</h4>}
@@ -316,9 +330,16 @@ function Events({
   const [chosen, setChosen] = useState<ReadonlySet<EventGroup>>(new Set());
   const [asked, setDays] = useState(1);
   const [ended, setEnded] = useState(false);
-  const windowDays = Math.max(
-    1,
-    Math.ceil((Date.parse(receipt.window.to) - Date.parse(receipt.window.from)) / dayMs)
+  const windowDays = sliceCount(receipt);
+  // The head names the newest change: until a day has one, the next older day loads by itself.
+  const found = useRef(false);
+  const report = useCallback(
+    (day: number, event: Marker | null) => {
+      onNewest(day, event);
+      if (event) found.current = true;
+      else if (!found.current) setDays((count) => Math.max(count, day + 2));
+    },
+    [onNewest]
   );
   const days = Math.min(asked, windowDays);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -360,7 +381,7 @@ function Events({
           receipt={receipt}
           day={day}
           chosen={chosen}
-          onNewest={onNewest}
+          onNewest={report}
           onEnd={end}
           reload={reload}
         />
@@ -410,8 +431,7 @@ export function DetailPage({
       reading = false;
       break;
     }
-    if (Date.parse(receipt.window.to) - (day + 1) * dayMs <= Date.parse(receipt.window.from))
-      reading = false;
+    if (day + 1 >= sliceCount(receipt)) reading = false;
   }
   return (
     <article className="detail-page-body" aria-labelledby="detail-title">

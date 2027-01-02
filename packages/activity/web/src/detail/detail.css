@@ -86,7 +86,7 @@
   min-width: 0;
   line-height: 20px;
 }
-.detail-agent-name > button,
+.detail-agent-name > a,
 .detail-agent-name > strong {
   overflow: hidden;
   text-align: left;
