@@ -432,6 +432,7 @@ func TestReadinessAsksGitHubForNoConflictResult(t *testing.T) {
 // read wakes nobody. A wake would run the repair again after windowWakeGap, and a pull request that
 // stays due after the repair's read whatever time it asked for, as one that GitHub answers with no
 // target branch, would be read every 2 seconds.
+// #7 is a Legion task's pull request, as only a Legion task's UNKNOWN owes the repair a read.
 //
 // Fails where each write of a read that owes the repair a read wakes the repair, the repair's own
 // writes included.
@@ -440,7 +441,8 @@ func TestTheReadinessRepairsOwnReadWakesNobody(t *testing.T) {
 	ctx := t.Context()
 	clk := clocktest.New(windowTestStart)
 	r, fake := newReadinessTestReconcileWithClock(t, clk)
-	fake.pulls = []map[string]any{readinessTestPull("UNKNOWN", "base")}
+	seedNativeReadinessSubject(t, r)
+	fake.pulls = []map[string]any{nativeReadinessTestPull("UNKNOWN")}
 	primeReadiness(t, r)
 	wait := readinessConflictAsked(t, r, clk)
 	if wait <= 0 {
