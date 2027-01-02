@@ -784,8 +784,8 @@ cmd_prepare() {
 }
 
 prepare_run() {
-  local part=$1 delete_after=$2 private=$3 name started snapshot multiple i tier
-  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]' PREPARE_FILL_RULES="" PREPARE_MIGRATED=null
+  local part=$1 delete_after=$2 private=$3 name started snapshot multiple i tier left
+  SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]' PREPARE_FILL_RULES="" PREPARE_MIGRATED=null PREPARE_MIGRATED_AGAIN=""
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"} "${SCRATCH_LOG_CREATE[@]}"
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
@@ -868,6 +868,8 @@ prepare_run() {
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   copy_visibility_check prepare public "nothing was frozen"
+  left=$(copy_step_bound) || exit 1
+  repair_wait "$(($(now) + left))" "the finished copy" prepare_prerequisites
   prepare_derived_rows_wait
   prepare_unwritten_wait
   prepare_keyword_option_wait
@@ -1157,6 +1159,54 @@ prepare_migrate() {
   started=$(utc_ms)
   migrate_job_run "${P}dispatch" || die "$CMD: $MIGRATE_ERROR"
   if [ "$CMD" = prepare ]; then scratch_step migrate "$started"; fi
+}
+
+# prepare_m1_migrate: the migrate step on the 1x clone, whose second run has emptied release_pass_receipts, as the
+# multiply does on the main copy: without them no server is ready. It works on a state.json of its own, since the main
+# copy's holds the step of the main copy, whose shell writes that file at the same time.
+prepare_m1_migrate() {
+  local main=$STATE STATE=$RUN_DIR/prepare-m1-state.json
+  cp -- "$main" "$STATE" || die "prepare: copying state.json for the migrate step on the 1x clone $PREPARE_M1 failed"
+  state_is '.migrate_step == true and .migrate_job != false' || return 0
+  migrate_job_run "${P}dispatch-m1" "DSN_HOST=$PREPARE_M1_ADDRESS" "DSN_LOGIN_SECRET=$PREPARE_M1_SECRET" ||
+    die "prepare: on the 1x clone $PREPARE_M1, $MIGRATE_ERROR"
+}
+
+read -r -d '' PREPARE_MIGRATE_WAIT <<'SCRIPT' || true
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }
+export DATABASE_URL="host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=dispatch sslmode=require"
+exec /usr/local/bin/envoy-dispatch migrate wait --timeout 30s
+SCRIPT
+
+# prepare_missing DEPLOYMENT: what the image misses in the copy's database, by its own rule, or nothing. It names the
+# database itself where it could not read it, which is no answer.
+prepare_missing() {
+  local said rc=0
+  said=$(kube_for 90 exec "deployment/$1" -c envoy-dispatch -- sh -ec "$PREPARE_MIGRATE_WAIT" 2>&1 </dev/null) || rc=$?
+  if ((rc != 0)) && { ! grep -q '^migrate wait: missing ' <<<"$said" || grep -qx 'migrate wait: missing database' <<<"$said"; }; then
+    printf '%s\n' "$said" >&2
+    return "$rc"
+  fi
+  sed -n 's/^migrate wait: missing //p' <<<"$said" | paste -sd, | sed 's/,/, /g'
+}
+
+# prepare_prerequisites: asks the image, and not /readyz, which a server answers from its first yes on. What is missing
+# the migrate step writes again, so it runs once more here; after that only a person can know why.
+prepare_prerequisites() {
+  local d missing log=$RUN_DIR/logs/prepare-prerequisites.log
+  state_is '.migrate_step == true and .migrate_job != false' || return 0
+  d=$(dispatch_replicas) || die "prepare: reading the run's Dispatch Deployments from state.json failed"
+  d=${d%% *} REPAIR_WHY="envoy-dispatch migrate wait in a pod of $d gave no answer, see $log"
+  missing=$(call_again prepare_missing "$d" 2>>"$log") || return "$COPY_REPAIR_STATUS"
+  if [ -n "$missing" ] && [ -z "$PREPARE_MIGRATED_AGAIN" ]; then
+    PREPARE_MIGRATED_AGAIN=1
+    note "prepare: the finished copy misses $missing, without which no server of its image is ready, so the migrate step runs once more"
+    migrate_job_run "${P}dispatch" || note "prepare: $MIGRATE_ERROR"
+    missing=$(call_again prepare_missing "$d" 2>>"$log") || return "$COPY_REPAIR_STATUS"
+  fi
+  REPAIR_WHY="it misses $missing after one more migrate step, so no clone of it may be made"
+  [ -z "$missing" ] || return "$COPY_REPAIR_STATUS"
+  note "prepare: the finished copy misses nothing that the servers of its image wait for (envoy-dispatch migrate wait in a pod of $d)"
 }
 
 prepare_fill_rules() {
@@ -1550,6 +1600,7 @@ prepare_m1_multiply() {
   prepare_m1_job prepare-m1-word-scores 86400 "check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" "the words of its keyword indexes were still checked" \
     "$2"$'\n'"$(copy_fills_script prepare-m1-word-scores "$PREPARE_M1_COPY_DIR" " -check-word-scores")"
   scratch_step search-items-1x "$started"
+  prepare_m1_migrate
 }
 
 prepare_m1_build() {

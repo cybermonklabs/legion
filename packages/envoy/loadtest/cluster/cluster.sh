@@ -1282,7 +1282,8 @@
 #       starts on the copy before its multiply has ended: after settings come the counts of search_items,
 #       the scrub (scrub; loadgen copy -scrub-only), the drop of the meaning graphs and the clone. On the
 #       clone, loadgen copy goes on at multiple 1 under the same copy id (multiply-1x), loadgen copy-fills
-#       writes its search_items (search-items-1x), and dispatch-m1 builds the graphs and then ranks the
+#       writes its search_items (search-items-1x), the image's migrate Job migrate-dispatch-m1 writes what its
+#       servers wait for, and dispatch-m1 builds the graphs and then ranks the
 #       source (ranking-1x), before hnsw-m1; each of these ends with --m1-life, as the graph build does.
 #       On the instance the multiply goes on from the scrub, with no dispatch-fill and no ranking copy, and
 #       the copy's own ranking waits for the clone's and takes the source's into copy.json. A failure on
