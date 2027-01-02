@@ -33,7 +33,7 @@ type BuildTester struct {
 
 	endedJobsPerStep int
 	endedJobsBudget  time.Duration
-	endedJobsAfter   map[string]int64
+	endedJobsRound   map[string]endedJobsRound
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
@@ -511,9 +511,6 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 	} else {
 		if !found || !w.Admitted || w.Cluster == "" {
 			if now.Sub(j.createdAt) >= t.Settings.AdmitLimit {
-				if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-					return false, err
-				}
 				return lose(fmt.Sprintf("the Job was not admitted within %s of its creation", t.Settings.AdmitLimit))
 			}
 			return false, nil
@@ -523,9 +520,6 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 			return lose("the manager Workload is admitted without an admission timestamp")
 		}
 		if at.Sub(j.createdAt) > t.Settings.AdmitLimit {
-			if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-				return false, err
-			}
 			return lose(fmt.Sprintf("the Job was admitted %s after its creation, past the limit of %s", at.Sub(j.createdAt), t.Settings.AdmitLimit))
 		}
 		if _, known := t.Workers[w.Cluster]; !known {
@@ -551,9 +545,6 @@ func (t *BuildTester) readManagerJob(ctx context.Context, s Staging, push int, j
 		reason = fmt.Sprintf("the Job had no terminal condition %s after its deadline", t.Settings.EndGrace)
 	default:
 		return moved, nil
-	}
-	if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {
-		return moved, err
 	}
 	return lose(reason)
 }

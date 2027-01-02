@@ -869,10 +869,12 @@ such Jobs
 and checks no further one 10 seconds after it began, once it checked one (`EndedJobsStepBudget`), so
 a slow manager holds back the steps of the repositories after it by no more than that, the calls
 of one Job, and the journal's list and close queries. The Jobs left, and a delete that failed, which
-it logs, wait for its next step, so a cleanup that keeps failing holds no push back. The next step
-begins after the last Job that the step before checked, in the journal's order, and after the
-newest with the oldest, so a Job whose check keeps failing holds back no other; a Job listed at a
-place that the steps already passed waits until they come round to it again. A main build keeps
+it logs, wait for its next step, so a cleanup that keeps failing holds no push back. The steps
+check the Jobs in rounds, in the journal's order: the next step begins after the last Job that the
+step before checked, a round ends at the newest Job listed when it began, and the round after it
+begins with the oldest. So a Job whose check keeps failing holds back no other and is checked again
+in each round, however fast Jobs of ended runs are listed; a Job listed while a round runs waits for
+the next round. A main build keeps
 its Jobs, and so does a run whose first result is a pass or a failure. A result written after the
 cleanup listed the run's Jobs, as the read of a bot that another bot's end of the staging came
 before, does not keep them: the staging ended without it. The first steps after a roll to this
@@ -1331,6 +1333,7 @@ It reads each object at the generation that the manifest gives and takes the bui
 Each object read has a time limit of five minutes.
 While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
 A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
+A Job not admitted within `admit_limit` of its creation, admitted after it, or whose end comes more than `end_grace` after its deadline or is not known then, is lost too. As after each loss, the tester journals the loss first and then deletes each Job of the run that the manager still runs; where a delete fails, the bot tries it again at each step until `end_grace` after the loss, then goes on without it and leaves the Job to the cleanup of ended runs.
 After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
 Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.

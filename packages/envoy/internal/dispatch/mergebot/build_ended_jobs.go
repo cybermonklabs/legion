@@ -39,10 +39,11 @@ func (t *BuildTester) deleteRefusedCreate(ctx context.Context, s Staging, push i
 }
 
 // EndedJobDeletesPerStep is the most Jobs of ended build runs that one staging step of a repository
-// checks and deletes or refuses; the rest wait for its next step, which begins with the first Job in
-// the journal's order after the last one that this step checked, and after the newest with the
-// oldest, so a Job whose check keeps failing holds back no other, and a Job listed at a place that
-// the steps already passed waits until they come round to it again.
+// checks and deletes or refuses; the rest wait for its next step. The steps check the Jobs in rounds,
+// in the journal's order: a round ends at the newest Job listed when it began, and the round after
+// it begins with the oldest, so a Job whose check keeps failing holds back no other and is checked
+// again in each round, however fast Jobs of ended runs are listed, and a Job listed while a round
+// runs waits for the next round.
 const EndedJobDeletesPerStep = 16
 
 // EndedJobsStepBudget is the time after which a staging step of a repository checks no further Job of
@@ -58,18 +59,27 @@ func (t *BuildTester) deleteEndedJobs(ctx context.Context, repo string) error {
 	limit, budget := cmp.Or(t.endedJobsPerStep, EndedJobDeletesPerStep), cmp.Or(t.endedJobsBudget, EndedJobsStepBudget)
 	began := time.Now()
 	now := began.UTC()
+	var newest int64
+	for _, e := range events {
+		newest = max(newest, e.ID)
+	}
 	t.mu.Lock()
-	last := t.endedJobsAfter[repo]
+	round := t.endedJobsRound[repo]
 	t.mu.Unlock()
-	from := max(slices.IndexFunc(events, func(e BuildEvent) bool { return e.ID > last }), 0)
-	checked := 0
+	checked := map[int64]bool{}
 	var errs []error
-	for i := range events {
-		if checked == limit || checked > 0 && time.Since(began) >= budget {
-			break
+	for fresh := false; len(checked) < limit && (len(checked) == 0 || time.Since(began) < budget); {
+		i := slices.IndexFunc(events, func(e BuildEvent) bool { return e.ID > round.after && e.ID <= round.end && !checked[e.ID] })
+		if i < 0 {
+			if fresh {
+				break
+			}
+			round, fresh = endedJobsRound{end: newest}, true
+			continue
 		}
-		e := events[(from+i)%len(events)]
-		checked, last = checked+1, e.ID
+		fresh = false
+		e := events[i]
+		checked[e.ID], round.after = true, e.ID
 		s := Staging{Repo: repo, ID: e.Staging}
 		if e.Kind == BuildJobIntent {
 			if err := t.refuseUnanswered(ctx, s, e.Push, e, now); err != nil {
@@ -82,16 +92,18 @@ func (t *BuildTester) deleteEndedJobs(ctx context.Context, repo string) error {
 		}
 	}
 	t.mu.Lock()
-	if t.endedJobsAfter == nil {
-		t.endedJobsAfter = map[string]int64{}
+	if t.endedJobsRound == nil {
+		t.endedJobsRound = map[string]endedJobsRound{}
 	}
-	t.endedJobsAfter[repo] = last
+	t.endedJobsRound[repo] = round
 	t.mu.Unlock()
 	if err := t.Journal.MarkBuildJobsCleaned(ctx, repo); err != nil {
 		errs = append(errs, fmt.Errorf("mark the cleanup of the ended build stagings closed: %w", err))
 	}
 	return errors.Join(errs...)
 }
+
+type endedJobsRound struct{ after, end int64 }
 
 func (t *BuildTester) refuseUnanswered(ctx context.Context, s Staging, push int, intent BuildEvent, now time.Time) error {
 	jobs, err := t.Manager.ListJobs(ctx, t.Settings.TokenLabel, intent.Token)
