@@ -124,7 +124,7 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	})
 }
 
-const declineWordsFromTheVerification = "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed."
+const declineWords = "The person chose not to answer this ask. Decide the next step without an answer. Do not open this ask again unless the facts change. Write in your work what you assumed."
 
 func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	t.Parallel()
@@ -147,8 +147,8 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	if resolution.At.Before(before) || resolution.At.After(after) {
 		t.Fatalf("the resolution's at = %s, want it between %s and %s", resolution.At, before, after)
 	}
-	if resolution.DispatchWords != declineWordsFromTheVerification {
-		t.Fatalf("the resolution's dispatch_words = %q, want %q", resolution.DispatchWords, declineWordsFromTheVerification)
+	if resolution.DispatchWords != declineWords {
+		t.Fatalf("the resolution's dispatch_words = %q, want %q", resolution.DispatchWords, declineWords)
 	}
 	if resolution.Reason != note {
 		t.Fatalf("the resolution's reason = %q, want the note %q alone", resolution.Reason, note)
@@ -160,7 +160,7 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	if err := json.Unmarshal([]byte(declinedAskJSON(t, handler, withNote)), &served); err != nil {
 		t.Fatalf("decode the served ask: %v", err)
 	}
-	if served["dispatch_words"] != declineWordsFromTheVerification || served["reason"] != note {
+	if served["dispatch_words"] != declineWords || served["reason"] != note {
 		t.Fatalf("the served resolution = %v, want the sentences in dispatch_words and the note in reason", served)
 	}
 
@@ -170,7 +170,7 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		t.Fatalf("decline with no note: status=%d body=%s", declined.Code, declined.Body.String())
 	}
 	bare := apitest.StoredAskResolution(t, database, withoutNote)
-	if bare.Kind != "declined" || bare.DispatchWords != declineWordsFromTheVerification || bare.Reason != "" {
+	if bare.Kind != "declined" || bare.DispatchWords != declineWords || bare.Reason != "" {
 		t.Fatalf("the resolution of a decline with no note = %+v, want the kind declined, the sentences and no reason", bare)
 	}
 

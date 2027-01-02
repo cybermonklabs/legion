@@ -1,9 +1,8 @@
+import type { Agent, UserAgentStates } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
-
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent, UserAgentStates } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { PageHeader } from "../../components/PageHeader";
@@ -73,7 +72,7 @@ export function MachinePage(): ReactNode {
 }
 
 function MachineView({ machine }: { machine: string }): ReactNode {
-  useDocumentTitle(`${machine} · Machines · Dispatch`);
+  useDocumentTitle(`${machine} · Dispatch`);
   const { agents, error, isError, isPending } = useAgentRows();
   const [picked] = useCappedAddressParam("window");
   const sessionCounts = useSessionAskCounts().data;

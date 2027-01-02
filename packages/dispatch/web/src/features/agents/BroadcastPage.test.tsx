@@ -1,6 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Agent, Message, MessageDelivery, UserAgentStates } from "@legion/contracts";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import type { BroadcastExclusion, BroadcastRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -15,14 +17,6 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Agent,
-  BroadcastExclusion,
-  BroadcastRead,
-  Message,
-  MessageDelivery,
-  UserAgentStates,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
@@ -313,7 +307,7 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     expect(row.textContent).toContain(
-      `Failed: ${NO_LIVE_SESSION}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+      `Failed: no live agent. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
     );
     const buttons = within(row)
       .getAllByRole("button")

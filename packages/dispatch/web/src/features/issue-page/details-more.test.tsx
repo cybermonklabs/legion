@@ -1388,7 +1388,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
       })
     ).toEqual([
       { author: false, chrome: true, palette: "page", text: "Session ID" },
-      { author: false, chrome: true, palette: "page", text: "Session title" },
+      { author: false, chrome: true, palette: "page", text: "Agent title" },
       { author: true, chrome: false, palette: "page", text: "legion:4" },
     ]);
 
@@ -2068,13 +2068,13 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
       within(row).queryByRole("button", { name: CONTROL_LABELS.retry });
     expect(failed.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(failed.textContent).toContain(
-      `no live session planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${safeRetryGuidance("mention")}`
+      `no live agent planner. First tried at ${momentOnPage("2026-12-27T10:02:30Z")}. Dispatch gave up after 24 hours, at ${momentOnPage("2026-12-28T10:02:42Z")}. ${safeRetryGuidance("mention")}`
     );
     expect(failed.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
     expect(retryOf(failed)).not.toBeNull();
     expect(old.textContent).toContain(DELIVERY_STATE_WORDS.failed);
     expect(retryOf(old)).toBeNull();
-    expect(overtaken.textContent).toEndWith("no live session merger");
+    expect(overtaken.textContent).toEndWith("no live agent merger");
     const reviewer = queued.querySelector('[data-agent-name="reviewer"]')?.textContent;
     expect(queued.textContent).toContain(`Queued: ${reviewer} ${queuedWait}`);
     expect(queued.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
@@ -2145,7 +2145,7 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     expect(retryOf(answered)).toBeNull();
     expect(answered.textContent).toContain(answeredWithErrorGuidance("card"));
     expect(refused.textContent).toContain(
-      `no live session reviewer-3. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
+      `no live agent reviewer-3. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
     );
     expect(refused.textContent).not.toContain(safeRetryGuidance("card"));
 

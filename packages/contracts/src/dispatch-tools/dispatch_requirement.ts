@@ -18,6 +18,7 @@ export function dispatch_requirement() {
     },
     description:
       "Propose one statement of an issue's spec, under the exchange with a person that decided it. " +
+      "In a document, a statement is a `:::requirement` block. " +
       `--under names that source on this issue: ${CONVERSATION_SOURCES}. ` +
       "Dispatch refuses any other parent with 400 NODE_NEEDS_SOURCE: ask the person first with dispatch ask, then write the statement under the answer. " +
       "Name with --informed-by each other ask, comment, message or constraint of the issue that also informed the statement; it never replaces --under. " +

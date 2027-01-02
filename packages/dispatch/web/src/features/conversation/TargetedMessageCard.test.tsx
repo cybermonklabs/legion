@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { MessageDelivery } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   DELIVERY_DUPLICATE_WINDOW_MS,
@@ -10,9 +11,7 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { heldNotDisabled } from "../../__tests__/held-press";
-import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
@@ -359,7 +358,7 @@ test("a failed attempt inside the duplicate window promises a safe retry and off
   const view = render(card({ attempts: [attempt({ error: failure })] }));
   try {
     expect(
-      screen.getByText(`Failed: ${failure}. ${safeRetryGuidance("card", failure)}`)
+      screen.getByText(`Failed: no live agent s1. ${safeRetryGuidance("card", failure)}`)
     ).toBeTruthy();
     expect(screen.queryByText(/sending in a different mode/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -430,7 +429,7 @@ test("a failed attempt past the duplicate window makes no promise and offers no 
   });
   const view = render(card({ attempts: [stale] }));
   try {
-    expect(screen.getByText(`Failed: ${NO_LIVE_SESSION} s1`)).toBeTruthy();
+    expect(screen.getByText("Failed: no live agent s1")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {
@@ -466,7 +465,7 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
     expect(screen.getByText("Ended by the post's delete")).toBeTruthy();
     expect(screen.queryByText(`Failed: ${DELETED_POST_DELIVERY_ERROR}`)).toBeNull();
     expect(screen.getByText("Attempt 1:", { exact: false }).textContent).toBe(
-      "Attempt 1: Failed: no live session s1"
+      "Attempt 1: Failed: no live agent s1"
     );
     expect(screen.queryByText(/Retry won't deliver it twice/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
@@ -477,7 +476,7 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
   const standing = render(card({ attempts: [failed] }));
   try {
     expect(
-      screen.getByText(`Failed: no live session s1. ${safeRetryGuidance("card", failed.error)}`)
+      screen.getByText(`Failed: no live agent s1. ${safeRetryGuidance("card", failed.error)}`)
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
@@ -502,13 +501,13 @@ test("a failed attempt says why, when Dispatch first tried it and when it stoppe
   const view = render(card({ attempts }));
   try {
     expect(screen.getByText(/^Failed: /).textContent).toBe(
-      `Failed: ${NO_LIVE_SESSION} s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("card")}`
+      `Failed: no live agent s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("card")}`
     );
     expect(
       screen.getAllByText("Attempt", { exact: false }).map((line) => line.textContent)
     ).toEqual([
       `Attempt 1: ${gaveUp}`,
-      `Attempt 2: Failed: ${NO_LIVE_SESSION} s1`,
+      "Attempt 2: Failed: no live agent s1",
       "Attempt 3: Ended by the post's delete",
     ]);
 

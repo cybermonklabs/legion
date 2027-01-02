@@ -74,7 +74,6 @@ import {
   logSummary,
   olderServerWarnings,
   readIssueCheckIn,
-  readIssueReferences,
   routeOf,
   sessionsNamedBy,
   sessionsOf,
@@ -409,7 +408,7 @@ export async function readCommand(
     );
     return {
       text: [
-        `Document: ${ownerKey} / ${artifact.name}`,
+        `Artifact: ${ownerKey} / ${artifact.name}`,
         ...(resolved.issue === undefined
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
@@ -499,7 +498,8 @@ export async function readCommand(
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      references,
+      setOnPurposeIn,
       inside,
       pictures.lines,
       outgoing,

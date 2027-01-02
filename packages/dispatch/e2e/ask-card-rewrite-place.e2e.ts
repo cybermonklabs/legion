@@ -1,6 +1,7 @@
 /** @stack real */
 
-import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
+import type { Ask, AskOption } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
   askNow,
@@ -2348,8 +2349,8 @@ for (const { action, place, fits } of [
       const portal = frame.locator(BLOCK_QUESTION);
       const option = opened.card.locator("[data-ask-option]").first();
       const submit = opened.card.locator("[data-ask-action]");
-      const openDecisions = page.getByRole("navigation", { name: "Open decisions" });
-      if (place === "document page") await expect(openDecisions).toContainText("2 open decisions");
+      const openDecisions = page.getByRole("navigation", { name: "Open asks" });
+      if (place === "document page") await expect(openDecisions).toContainText("2 open asks");
       await expect(content).toHaveCount(1);
       await expect(content).toBeVisible();
       await option.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
@@ -2477,7 +2478,7 @@ for (const { action, place, fits } of [
         .toBe(action === "Answer" ? "answered" : "resolved");
       if (action === "Answer") {
         expect((await askNow(seeded.askId)).answer?.text).toBe(words);
-        await expect(openDecisions).toContainText("1 open decision");
+        await expect(openDecisions).toContainText("1 open ask");
       } else if (!fits) {
         await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
       }

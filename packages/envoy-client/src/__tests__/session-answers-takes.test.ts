@@ -282,6 +282,13 @@ describe("recoverSessionAnswersSnapshot", () => {
         leftOut(5),
       ].join("\n\n")
     );
+    const earlier = legacy.replace(
+      SESSION_ANSWERS_MARKER,
+      "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]"
+    );
+    expect(earlier).not.toBe(legacy);
+    expect(recoverSessionAnswersSnapshot(earlier, options)).toEqual(snapshot);
+    expect(recoverSessionAnswersSnapshot(`${earlier}\nExtra text.`, options)).toBeUndefined();
     expect(recoverSessionAnswersSnapshot(`${legacy}\nExtra text.`, options)).toBeUndefined();
     expect(
       recoverSessionAnswersSnapshot(legacy.replace(leftOut(5), leftOut(6)), options)

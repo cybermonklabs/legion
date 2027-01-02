@@ -21,11 +21,11 @@ import {
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
   SESSION_ANSWERS_DEADLINE_MS,
-  SESSION_ANSWERS_MARKER,
   SESSION_ANSWERS_READ_TIMEOUT_MS,
   type SessionAnswersFilterable,
   type SessionAnswersSnapshot,
   sessionAnswersAfterTakes,
+  sessionAnswersList,
   sessionAnswersPrintedTargeted,
   sessionAnswersReadLineFailure,
   sessionAnswersSettled,
@@ -59,6 +59,8 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
+  forgetNotesOf,
+  noteClearedSession,
   procStarted,
   type ServedBefore,
   sessionHandoffFile,
@@ -238,6 +240,14 @@ async function recordSession(input: z.infer<typeof OpenAsksInput>): Promise<void
   if (pluginData === undefined) return keepSources(input, { kind: "unknown" })
   const handoff = sessionHandoffFile(pluginData, process.ppid)
   let previous: ServedBefore = { kind: "unknown" }
+  try {
+    if (input.source === "clear") await noteClearedSession(pluginData, handoff, input.session_id)
+    if (input.source === "resume") await forgetNotesOf(pluginData, input.session_id)
+  } catch (error) {
+    process.stderr.write(
+      `envoy: could not record which session replaces which — ${messageFor(error)}\n`,
+    )
+  }
   try {
     const isFork = input.source === "fork"
     previous = await takeSessionHandoff(handoff, process.ppid, input.session_id, isFork)
@@ -554,16 +564,17 @@ async function refreshedAnswers(
   const notice = outcome.notice ?? undefined
   const reason =
     outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
-  if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+  const list = text === undefined ? undefined : sessionAnswersList(text)
+  if (outcome.snapshot !== undefined || list === undefined) {
     return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
   }
-  const snapshot = recoverSessionAnswersSnapshot(text, {
+  const snapshot = recoverSessionAnswersSnapshot(list, {
     session,
     url: left.url,
     env: process.env,
     reason,
   })
-  if (snapshot !== undefined) return { text, notice, snapshot, reason }
+  if (snapshot !== undefined) return { text: list, notice, snapshot, reason }
   return {
     reason:
       "the refresher's list came from an earlier release and could not be checked against this session's takes",

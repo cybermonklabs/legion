@@ -1,7 +1,6 @@
+import type { CredentialSession } from "@legion/contracts";
 import type { ReactNode } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { CredentialSession } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentName } from "../refs/AgentName";
 import {
@@ -60,7 +59,7 @@ export function CredentialSessionLines({
 }): ReactNode {
   const lines = credentialSessionLines(session, agents, isError || isPending);
   if (lines.length === 0) {
-    return <span className={textMutedOnCanvas}>No session named.</span>;
+    return <span className={textMutedOnCanvas}>No agent named.</span>;
   }
   return (
     <>

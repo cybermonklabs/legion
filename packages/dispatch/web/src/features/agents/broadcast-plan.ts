@@ -1,10 +1,10 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_CAPABILITIES,
+  deliveryCauseText,
   MAX_BROADCAST_RECIPIENTS,
 } from "@legion/contracts/dispatch-api-constants";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { ownWords } from "../../lib/own-words";
 import { deliveryCapabilities, MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
@@ -159,7 +159,7 @@ export function excludedParts(
   const parts: AgentPart[] = ["Excluded: "];
   excluded.forEach(({ reason, sessionId, storedTitle }, index) => {
     if (index > 0) parts.push(", ");
-    parts.push({ sessionId, storedTitle }, ` (${reason})`);
+    parts.push({ sessionId, storedTitle }, ` (${deliveryCauseText(reason)})`);
   });
   return parts;
 }

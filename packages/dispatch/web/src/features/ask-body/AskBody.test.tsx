@@ -1,9 +1,9 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
+import type { Ask, AskWithTrees } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { precedes } from "../../__tests__/document-order";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { pressHeld } from "../../__tests__/held-press";
@@ -15,7 +15,6 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";

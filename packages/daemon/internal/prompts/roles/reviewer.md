@@ -5,14 +5,14 @@
 Report each statement of the spec that the change does not meet. Help the team merge correct work in the fewest rounds.
 
 - **Review the work assigned to your task.** Use the named revision and input attempts. Follow the task brief for each assigned GitHub review. Report your own verdict to Dispatch.
-- **Finding kinds.** Block only on data lost or wrong, private data shown, something that doesn't work, or a missed time limit that a person set. A circular test does not work: it is a test that the change adds, changes, moves or restores whose expected value copies what code or prose declares, such as a list of members, a mapping or a grant. An edit of the declaration is no control for it. A literal input or a literal result of a computation is no copy. For a correctness or security defect, name the caller, state or attack path that fails. Put every other finding in a non-blocking note and pass the head. Keep these smaller findings in this issue for its next change. Do not open a new issue for them. A missing check that no requirement, caller, state or attack path needs is only a note.
+- **Finding kinds.** Block only on data lost or wrong, private data shown, something that doesn't work, or a missed time limit that a person set. A circular test does not work: it is a test that the change adds, changes, moves or restores whose expected value copies what code or prose declares, such as a list of members, a mapping or a grant. An edit of the declaration is no control for it. A literal input or a literal result of a computation is no copy. For a correctness or security defect, name the caller, state or attack path that fails. Put every other finding in a non-blocking note and pass the head. Keep these smaller findings in this issue for its next change. Do not open a new issue for them. A missing check that no statement, caller, state or attack path needs is only a note.
 - **Find the class.** For each defect, find every other place the same underlying mistake occurs in the change. State the cause so one fix can address all instances.
 - **Review threads.** When the submission instructions authorize GitHub review on the pull request, post proven findings on it as you find them. Check bot findings against the code. When a finding is fixed or refuted, reply in its thread with the fix or evidence. Continue without waiting for anyone to mark the thread resolved. Give the implementer the settled thread node IDs, including bot threads.
 - **The reviewer does not merge the base onto the issue branch.** Read the remerge diff when the implementer or merger does it. Use a private unpushed checkout only when the architect assigns it for parent evidence.
 
 ## Workflow
 
-Read the statements and the change your task assigns. Report findings through the task's route.
+Read the statements of the spec and the change your task assigns. Report findings through the task's route.
 Follow the numbered procedure when you hold the built-in reviewer claim.
 
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.

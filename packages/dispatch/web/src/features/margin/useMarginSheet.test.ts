@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 
-import type { AskResolution } from "../../api/types";
+import type { AskResolution } from "@legion/contracts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { isFoldedAsk } from "./useMarginSheet";
 
@@ -24,7 +24,7 @@ const withdrawn: AskResolution = {
 const declined: AskResolution = {
   actor: { id: "alice", kind: "user" },
   at: "2026-10-25T00:00:00Z",
-  dispatch_words: "The person chose not to answer this question.",
+  dispatch_words: "The person chose not to answer this ask.",
   kind: "declined",
   reason: "",
 };

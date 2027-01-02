@@ -91,7 +91,7 @@ test("a type the model gives no state has no state words, and the ask, the check
   expect(nodeStateWord("no-result")).toBe("No result");
   expect(nodeStateWord("answered")).toBe("Answered");
   expect(nodeStateWord("waiting_review")).toBe("Waiting for review");
-  expect(nodeStateWord("kept")).toBe("Agreed by");
+  expect(nodeStateWord("kept")).toBe("Agreed");
   expect(nodeStateWord("replaced")).toBe("Replaced");
 });
 

@@ -1,19 +1,19 @@
 ---
 title: Using Legion
-description: Hand an issue to Legion, answer its questions and approve its spec, review and merge its pull request, and read what each Dispatch status means.
+description: Hand an issue to Legion, answer its asks and approve its spec, review and merge its pull request, and read what each Dispatch status means.
 sidebar:
   order: 3
 ---
 
 This page is for the person whose issue Legion works: you write the issue, answer the architect's
-questions, approve the spec, and review the pull request. Everything happens in
+asks, approve the spec, and review the pull request. Everything happens in
 [Dispatch](/legion/dispatch/) and on GitHub; you never need the `legion` command.
 
 ## Before you start
 
 - **The issue must be in a Dispatch project a Legion daemon runs.** Each daemon runs the projects its
   operator configured; ask your operator which ones.
-- **Assign the issue to the person who will answer for it.** Questions without an explicit
+- **Assign the issue to the person who will answer for it.** Asks without an explicit
   recipient reach the assignee, or the project's default while the issue has no assignee.
   A create normally takes its creator, its same-project parent's assignee, or the project's
   default. An API create with `unassigned: true` leaves the issue unassigned.
@@ -52,7 +52,7 @@ that slot there until the merge moves it out of `merging` or until it leaves the
 that approval it holds none there. In `verifying`, after its merge, it holds no slot at all. A step
 after `accepting` whose phase keeps a slot waits for one again
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A label an agent session set on an issue in `triage` with no parent or a parent of another project
+A label an agent set on an issue in `triage` with no parent or a parent of another project
 goes to the controller instead: the controller decides whether to admit it or leave it for you, and
 parks it only when a person asked for that or its work is done, folded into another issue or no
 longer needed.
@@ -77,10 +77,10 @@ Under a plan that names no role, or when Dispatch does not serve the issue's wor
 A child filed under such an issue while it works stops its phase.
 The issue waits, shown `in_progress`, and goes on by itself once its children are done.
 
-## Answer the questions and approve the spec
+## Answer the asks and approve the spec
 
 Shortly after admission the architect claims the issue (the issue shows **Claimed by** Legion's
-session), then grows your spec into a design: how the work splits, how each outcome is proven, and
+agent), then grows your spec into a design: how the work splits, how each outcome is proven, and
 the decisions it needs from you. Each open question is an **ask block** in the spec, with
 options and a recommendation, and it reaches your Inbox.
 
@@ -201,7 +201,7 @@ move to another status in the workflow leaves verification paused.
 
 | Status | Set by | What it means for a Legion issue |
 | --- | --- | --- |
-| `triage` | whoever files the issue | New. A person's `legion` label on an issue with no parent or a parent of another project is queued by the daemon: the issue moves to `todo` itself. A label a session set on such an issue goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. A child under a parent of its own project stays in `triage` until an explicit move to `todo`. |
+| `triage` | whoever files the issue | New. A person's `legion` label on an issue with no parent or a parent of another project is queued by the daemon: the issue moves to `todo` itself. A label an agent set on such an issue goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. A child under a parent of its own project stays in `triage` until an explicit move to `todo`. |
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person or the controller | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. Legion does not run it. |
 | `todo` | a person, the controller, the architect that manages a child that was never set to `todo`, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A labelled child in `todo` waits in the same line for a slot of its own, and admission moves it to `in_progress`. |

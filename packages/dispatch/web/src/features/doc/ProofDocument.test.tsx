@@ -1,10 +1,17 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "@legion/contracts";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { Link } from "react-router-dom";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -17,14 +24,6 @@ import {
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type {
-  Artifact,
-  Ask,
-  IssueDetails,
-  IssueReferenceSummary,
-  ReferenceTarget,
-  Version,
-} from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1485,7 +1484,7 @@ test("a pane registers no document with the margin, reports no toolbar and shows
     expect(pane.margin.current?.documentBridge).toBeUndefined();
     expect(pane.toolbarChanges).toEqual([]);
     expect(
-      within(pane.view.container).queryByRole("navigation", { name: "Open decisions" })
+      within(pane.view.container).queryByRole("navigation", { name: "Open asks" })
     ).not.toBeInTheDocument();
   } finally {
     pane.view.unmount();
@@ -1500,7 +1499,7 @@ test("a pane registers no document with the margin, reports no toolbar and shows
     await waitFor(() => expect(page.margin.current?.documentBridge).toBeDefined());
     expect(page.toolbar.current).not.toBeUndefined();
     expect(
-      await within(page.view.container).findByRole("navigation", { name: "Open decisions" })
+      await within(page.view.container).findByRole("navigation", { name: "Open asks" })
     ).toBeDefined();
   } finally {
     page.view.unmount();

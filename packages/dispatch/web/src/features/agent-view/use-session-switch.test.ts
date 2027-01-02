@@ -1,8 +1,12 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { NO_LIVE_SESSION } from "@legion/contracts";
+import {
+  type Message,
+  type MessageDelivery,
+  type MessageRead,
+  NO_LIVE_SESSION,
+} from "@legion/contracts";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Message, MessageDelivery, MessageRead } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import {
   type SessionSwitch,
@@ -146,15 +150,11 @@ test("a send Dispatch answers with a failed attempt ends at once, saying no answ
     attempt({ envelope_id: null, error: NO_LIVE_SESSION, state: "failed" }),
   ]);
   await pick(hook, MODEL_B, failed);
-  expect(hook.result.current.status).toEqual(
-    words(`No answer came from the agent: ${NO_LIVE_SESSION}`)
-  );
+  expect(hook.result.current.status).toEqual(words("No answer came from the agent: no live agent"));
   expect(hook.result.current.pending).toBe(false);
 
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
-  expect(hook.result.current.status).toEqual(
-    words(`No answer came from the agent: ${NO_LIVE_SESSION}`)
-  );
+  expect(hook.result.current.status).toEqual(words("No answer came from the agent: no live agent"));
 });
 
 test("a delivery the session's own error reply fails is the session's answer", async () => {

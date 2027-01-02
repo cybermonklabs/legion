@@ -31,6 +31,7 @@ import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
+import { NO_LIVE_SESSION } from "./dispatch-api-limits";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
@@ -795,6 +796,17 @@ function timeTried(ms: number): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
+/** A stored cause in the words a reader meets. The stored text stays as the servers write and
+ * compare it. */
+export function deliveryCauseText(cause: string): string {
+  if (cause === ROLE_SEND_UNREAD_CAUSE) {
+    return "Envoy stored the message for the role, and no agent confirmed in time that it read it; the message may already have been delivered.";
+  }
+  return cause.startsWith(NO_LIVE_SESSION)
+    ? `no live agent${cause.slice(NO_LIVE_SESSION.length)}`
+    : cause;
+}
+
 /**
  * Why a send failed, and, where Dispatch kept the times of the attempt, when it first tried it
  * and when it gave up. The dashboard and the `dispatch` command both read a failed attempt by
@@ -803,11 +815,12 @@ function timeTried(ms: number): string {
  * ended.
  */
 export function failedSendText(
-  reason: string,
+  cause: string,
   { first_tried_at: tried, stopped_at: stopped }: FailedSendTimes,
   moment: (at: string) => string
 ): string {
-  if (stopped == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
+  const reason = deliveryCauseText(cause);
+  if (stopped == null || cause === DELETED_POST_DELIVERY_ERROR) return reason;
   const because = `${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
   if (tried == null) {
     return `${because} Dispatch never tried to send it, and gave up at ${moment(stopped)}.`;

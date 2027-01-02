@@ -98,7 +98,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
       "Reply in the message box with Delivery mode set to Send. " +
         "If this question stays here after your message is sent, the form is still open, " +
         "and the agent reads your message only once the form is answered or closed " +
-        "where the session runs.",
+        "where the agent runs.",
       { exact: true }
     )
   ).toBeVisible();

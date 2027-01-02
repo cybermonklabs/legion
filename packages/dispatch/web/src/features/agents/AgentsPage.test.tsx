@@ -9,12 +9,24 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentConversationRead } from "@legion/contracts";
+import type {
+  Agent,
+  AgentConversationRead,
+  AgentPodRow,
+  IssueSummary,
+  Message,
+  MessageDelivery,
+  MessageDeliveryMode,
+  SessionAskCount,
+  UserAgentState,
+  UserAgentStates,
+} from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   NO_LIVE_SESSION,
 } from "@legion/contracts/dispatch-api-limits";
+import type { BroadcastCreated, CreateBroadcastV2Input } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   onlineManager,
@@ -52,19 +64,6 @@ import {
 } from "../../api/client";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
-import type {
-  Agent,
-  AgentPodRow,
-  BroadcastCreated,
-  CreateBroadcastV2Input,
-  IssueSummary,
-  Message,
-  MessageDelivery,
-  MessageDeliveryMode,
-  SessionAskCount,
-  UserAgentState,
-  UserAgentStates,
-} from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
@@ -2903,7 +2902,7 @@ test("a message to a role that nobody took names the role on the row of the sess
     const toRole = await turnOf("Can this ship?");
     expect(toRole).toContain("to role:reviewer");
     expect(toRole).toContain(
-      `Failed: ${NO_LIVE_SESSION} planner-session. First tried at ${momentOnPage(failed.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(failed.stopped_at)}.`
+      `Failed: no live agent planner-session. First tried at ${momentOnPage(failed.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(failed.stopped_at)}.`
     );
     await user.click(within(planner).getByRole("button", { name: "Show 1 older" }));
     expect(await turnOf("Where is the dashboard?")).not.toContain("role:");
@@ -3855,7 +3854,7 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     expect(chips()[0]).toEndWith(
       ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING}`
     );
-    expect(chips()[0]).not.toContain(NO_LIVE_SESSION);
+    expect(chips()[0]).not.toContain("no live agent");
     expect(chips()[1]).toBe("Reviewer");
     const heading = within(composer()).getByRole("heading", { level: 2 });
     expect(heading.textContent).toBe("Broadcast to 2 of 2 selected");

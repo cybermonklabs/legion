@@ -72,7 +72,7 @@ export default {
       open_collaborators: "Open the issue's collaborators in Details",
       node_kind: "Kind",
       session_id: "Session ID",
-      session_title: "Session title",
+      session_title: "Agent title",
       retry_delivery: "Delivery to an agent again",
       handoff_fields: {
         completed: "Completed",

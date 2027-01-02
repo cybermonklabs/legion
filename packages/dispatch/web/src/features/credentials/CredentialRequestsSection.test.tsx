@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { CredentialPendingResponse, CredentialPendingRow } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,7 +15,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -109,7 +109,7 @@ test("renders every pending credential request, linking a secret row to its brok
   });
   expect(machine).toHaveAttribute("href", "/credentials/machine");
   expect(machine.getAttribute("target")).toBeNull();
-  expect(screen.getAllByText("No session named.")).toHaveLength(2);
+  expect(screen.getAllByText("No agent named.")).toHaveLength(2);
 });
 
 test("shows a separate reason beside each secret request for the same name", async () => {
@@ -187,7 +187,7 @@ test("a pending Dispatch sign-in's row names it, the scopes it asks for and its 
   expect(screen.queryByText("Machine login")).toBeNull();
   expect(screen.getByText("the release tool")).toBeDefined();
   expect(screen.getAllByText("It gives no reason.")).toHaveLength(2);
-  expect(screen.queryByText("No session named.")).toBeNull();
+  expect(screen.queryByText("No agent named.")).toBeNull();
 });
 
 test("a secret row with no usable approve_url renders its summary with no link", () => {
@@ -264,7 +264,7 @@ test("an expired row of either kind is marked, says when its deadline passed, li
     expect(within(row).getByText(/^Its deadline passed/).textContent).toBe(
       `Its deadline passed ${time?.textContent}`
     );
-    expect(within(row).getByText("No session named.")).toBeDefined();
+    expect(within(row).getByText("No agent named.")).toBeDefined();
   }
 });
 

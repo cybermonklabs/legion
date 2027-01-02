@@ -142,7 +142,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(pinned).toStartWith("# Pre-mortem");
 
       const summary = await readSummary(retired.issue.key, SLUG);
-      expect(summary).toContain(`Document: ${retired.issue.key} / ${NAME}`);
+      expect(summary).toContain(`Artifact: ${retired.issue.key} / ${NAME}`);
 
       for (const output of [bySlug, byId, pinned, summary]) {
         expect(output).toMatch(/^Retired:/m);

@@ -453,7 +453,7 @@ function toolSchema(pi: PiApi): unknown {
     cancellations: z
       .array(z.object({ task: z.string(), reason: z.string() }))
       .describe(
-        "Give the ID and reason for each task removed from this task-form plan. The new version must contain at least one authored task."
+        "Give the ID and reason for each task removed from the selected task-form plan. The new version can have no tasks."
       )
       .optional(),
     transfers: z
@@ -465,7 +465,7 @@ function toolSchema(pi: PiApi): unknown {
         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
       )
       .describe(
-        "The remote tags Dispatch verifies reach the retained commits in this task-form plan."
+        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the retained commit."
       )
       .optional(),
     issues: z.array(z.string()).optional(),
@@ -691,11 +691,11 @@ export function createLegionTool(deps: {
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
         "  - Give every unfinished local implementation or joining task another task whose `attests` names it, including work without a separate merge. " +
         "When you hold the plan task, Dispatch refuses a new version if no task checks that work. `register_plan` names the task to fix.\n" +
-        "  - In a task-form plan, record what happens to removed work. To cancel a task, remove it from the next version while keeping at least one authored task in that version. " +
-        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. " +
+        "  - In a task-form plan, record what happens to removed work. To cancel a task in the selected plan, remove it from the next version. The new version can have no tasks. " +
+        "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. Use the authored task ID in `task`. " +
         "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
-        "When cancelling unmerged implementation, include `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
+        "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task` so Dispatch can verify the tag reaches the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +
         "  - For a plan with ordered steps, use `.legion/roles/<role>.md` for a custom role the plan does not define. " +
@@ -880,7 +880,7 @@ export function createLegionTool(deps: {
         "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
         "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
         "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
-        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
+        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues that the issue needs. " +
         "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
         "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
         "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
@@ -905,7 +905,7 @@ export function createLegionTool(deps: {
         "Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
-        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
+        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority level. " +
         "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +
         "A lower limit stops no running issue. At the limit, P0 issues wait in delivery-rank order. " +
         "The `p0 holders` line in `read_state` shows the effective limit and any live override. Read `configured` in the set or clear result for the configured limit.\n" +

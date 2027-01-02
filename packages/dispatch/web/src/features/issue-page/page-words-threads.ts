@@ -47,7 +47,7 @@ export default {
     EMPTY_STATE_LINES: {
       threads: "This issue has no threads yet.",
       threads_mine: "No thread of this issue holds anything you wrote.",
-      threads_waiting: `${DISPATCH_NAMES.nothing_is_waiting_on_you}.`,
+      threads_waiting: "No unread reply is waiting on you.",
       threads_agents: "No thread of this issue is between agents alone.",
       threads_none_open: "Open a thread from the list, or start one with New thread.",
     },

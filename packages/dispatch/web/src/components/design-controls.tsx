@@ -1,3 +1,4 @@
+import { CARD_HEAD_LOOK } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { dsGhostHoverOnHead, dsGhostRefused, tableFilterActive } from "../theme/classes";
@@ -6,24 +7,16 @@ import { focusVisibleRing } from "../theme/shell-classes";
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
-const ghostControlShape = `ds-control inline-flex shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing}`;
-const ghostControlFace = `${ghostControlShape} ${dsHeight}`;
+const ghostControlFace = `ds-control ${CARD_HEAD_LOOK} outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 const ghostControlBox = `${ghostControlFace} ${dsGhostHoverOnHead}`;
-const ghostTriggerBox = `${ghostControlShape} ${dsMinHeight} min-w-0 max-w-full ${dsGhostHoverOnHead}`;
-const pageGhostRefused = "refused:cursor-not-allowed refused:text-page-quiet";
 
 export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
 export const dsGhostControlOn = `${ghostControlFace} ${tableFilterActive} ${dsGhostRefused}`;
-export const dsPageGhostControl = `${ghostControlBox} ${pageGhostRefused}`;
+export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
 export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
-
-export const dsGhostTrigger = `${ghostTriggerBox} ${dsGhostRefused}`;
-export const dsPageGhostTrigger = `${ghostTriggerBox} ${pageGhostRefused}`;
-
-export const dsGhostTriggerFace = "flex items-center";
 
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
   return (
@@ -47,14 +40,6 @@ export function ClockIcon({ className, paused = false }: { className?: string; p
     <StrokeIcon className={className}>
       <circle cx={8} cy={8} r={6} />
       {paused ? <path d="M6.75 5.75v4.5M9.25 5.75v4.5" /> : <path d="M8 4.75V8l2.25 1.5" />}
-    </StrokeIcon>
-  );
-}
-
-export function ChevronDownIcon({ className }: { className?: string }) {
-  return (
-    <StrokeIcon className={className}>
-      <path d="M4.5 6.25 8 9.75l3.5-3.5" />
     </StrokeIcon>
   );
 }

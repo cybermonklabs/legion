@@ -56,7 +56,7 @@ describe("the line Legion of an issue's read", () => {
     [
       "named blockers",
       read({ start_wait: "dependency" }, blocked),
-      "has not started it: it waits for ACME-1, ACME-7",
+      "has not started it: it needs ACME-1, ACME-7",
     ],
     [
       "a blocker that the read does not name",
@@ -96,7 +96,7 @@ describe("the line Legion of an issue's read", () => {
     [
       "an issue that waits",
       read({}, { ...asking, blocked_by: ["ACME-1"] }, {}, "in_progress"),
-      "phase held since 2027-01-01T10:00:00Z; it waits for ACME-1; it waits for ask (ask ask-1)",
+      "phase held since 2027-01-01T10:00:00Z; it needs ACME-1; it waits for ask (ask ask-1)",
     ],
     ["a read that failed", "unavailable", "unavailable"],
   ] as const) {

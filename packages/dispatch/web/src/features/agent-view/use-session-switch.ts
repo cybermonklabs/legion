@@ -1,6 +1,6 @@
+import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "@legion/contracts";
+import { deliveryCauseText } from "@legion/contracts/dispatch-api-constants";
 import { useCallback, useEffect, useRef, useState } from "react";
-
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
   acceptedAttemptFailure,
   rowAnsweredWithError,
@@ -107,7 +107,9 @@ function storedAnswer(
   if (attempt?.state !== "failed") return undefined;
   return {
     phase: "ended",
-    status: { words: `No answer came from the agent: ${attempt.error ?? "the attempt failed"}` },
+    status: {
+      words: `No answer came from the agent: ${deliveryCauseText(attempt.error ?? "the attempt failed")}`,
+    },
   };
 }
 
@@ -193,7 +195,8 @@ export function useSessionSwitch(
         attempt?.accepted_as === "user_turn" ? acceptedAttemptFailure(attempt) : undefined;
       if (attempt?.state === "failed") {
         const words =
-          failure ?? `No answer came from the agent: ${attempt.error ?? "the attempt failed"}`;
+          failure ??
+          `No answer came from the agent: ${deliveryCauseText(attempt.error ?? "the attempt failed")}`;
         const phase =
           failure !== undefined && !rowAnsweredWithError(attempt) ? "unanswered" : "ended";
         setCurrent((previous) =>

@@ -1,4 +1,5 @@
 import type { Agent, Comment, CommentDelivery, Message, MessageDelivery } from "@legion/contracts";
+import { deliveryCauseText } from "@legion/contracts/dispatch-api-constants";
 import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
@@ -142,7 +143,7 @@ function outcomeWords(outcome: Outcome): string {
     case "failed":
       return `Failed: ${outcome.error}`;
     case "left out":
-      return `Left out: ${outcome.reason}`;
+      return `Left out: ${deliveryCauseText(outcome.reason)}`;
   }
 }
 

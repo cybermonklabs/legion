@@ -26,7 +26,7 @@ The issue has a title that states the outcome and a spec with acceptance criteri
 ## 2. Admission and the architect's claim
 
 With a slot free, the daemon admits the issue: the status becomes `in_progress`, and moments later
-the architect claims it, so the issue shows it as claimed by Legion's session.
+the architect claims it, so the issue shows it as claimed by Legion's agent.
 
 ![The issue after admission: status In progress, claimed by the issue's architect, with the claim in its Conversation.](/legion/media/legion/admitted.png)
 

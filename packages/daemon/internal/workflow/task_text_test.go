@@ -942,6 +942,15 @@ func TestOwnerAcceptanceInstructionsPreserveLaterPlanText(t *testing.T) {
 	if got != want {
 		t.Fatalf("redelivered acceptance = %q; want %q", got, want)
 	}
+	const now, was = "If a statement is unmet, use `request_backward_move`. Give the approved version and statement.",
+		"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
+	saved := strings.Replace(withGuidance, now, was, 1)
+	if saved == withGuidance {
+		t.Fatalf("the guidance %q does not end with %q", withGuidance, now)
+	}
+	if got := WithOwnerAcceptanceGuidance(WithTaskText(saved, current)); got != want {
+		t.Fatalf("redelivered acceptance that an earlier daemon saved = %q; want %q", got, want)
+	}
 	if malformed := task + ownerAcceptanceGuidance; WithTaskText(malformed, current) != malformed {
 		t.Fatal("control: a task with guidance appended after the fence unexpectedly accepts new plan text")
 	}

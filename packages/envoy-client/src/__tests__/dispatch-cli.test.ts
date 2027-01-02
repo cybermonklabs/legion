@@ -535,13 +535,8 @@ const server = Bun.serve({
         }))
       );
     }
-    if (
-      pathname === "/api/v1/issues/DSP-3/references" ||
-      pathname === "/api/v1/issues/DSP-4/references" ||
-      pathname === "/api/v1/issues/DSP-6/references" ||
-      pathname === "/api/v1/references"
-    ) {
-      return Response.json({ node: { kind: "issue", id: "DSP-3" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-3" }, items: [], total: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(issue);
@@ -1557,7 +1552,7 @@ describe("the dispatch CLI", () => {
       "",
     ].join("\n");
     const unsent =
-      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role.\n";
+      "dispatch: warning: the command did not send --role. Dispatch records the role that you hold on DSP-1. Record results without --role.\n";
     expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
     expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
       code: 0,
@@ -3761,7 +3756,7 @@ describe("the dispatch CLI", () => {
     const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const { pathname } = new URL(request.url);
-      if (request.method === "POST" && pathname === "/api/v1/artifacts/doc-2/edits") {
+      if (request.method === "POST" && pathname === "/api/v2/artifacts/doc-2/edits") {
         sent = await request.json();
         return Response.json({ applied: 1, version: { number: 4 }, token: "sha256:read" });
       }

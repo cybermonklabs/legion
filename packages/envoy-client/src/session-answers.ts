@@ -26,12 +26,22 @@ const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
 export const SESSION_ANSWERS_MARKER =
   "[Dispatch: what people wrote to you in the last 72 hours, newest first, word for word. Reference, not a new request.]";
 
+const EARLIER_SESSION_ANSWERS_MARKER =
+  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+
 const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could not be read (";
 
 export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route";
 
+export function sessionAnswersList(text: string): string | undefined {
+  if (text.startsWith(SESSION_ANSWERS_MARKER)) return text;
+  return text.startsWith(EARLIER_SESSION_ANSWERS_MARKER)
+    ? SESSION_ANSWERS_MARKER + text.slice(EARLIER_SESSION_ANSWERS_MARKER.length)
+    : undefined;
+}
+
 export function isSessionAnswersText(text: string): boolean {
-  return text.startsWith(SESSION_ANSWERS_MARKER) || text.startsWith(FAILURE_MARKER);
+  return sessionAnswersList(text) !== undefined || text.startsWith(FAILURE_MARKER);
 }
 
 export function renderSessionAnswerItem(item: SessionAnswer): string {
@@ -428,6 +438,8 @@ export function recoverSessionAnswersSnapshot(
   options: RecoverSessionAnswersOptions
 ): SessionAnswersSnapshot | undefined {
   const { session, url, reason } = options;
+  const list = sessionAnswersList(text);
+  if (list === undefined) return undefined;
   const recover = (cache: SessionAnswersCache | undefined): SessionAnswersSnapshot | undefined => {
     if (cache === undefined) return undefined;
     try {
@@ -440,7 +452,7 @@ export function recoverSessionAnswersSnapshot(
           reason === NO_ANSWERS_ROUTE_REASON || reason === `${NO_ANSWERS_ROUTE_REASON}.`,
       };
       const rendered = renderSessionAnswers(cache.items, renderOptions);
-      if (rendered.text === text) {
+      if (rendered.text === list) {
         return { items: cache.items, options: renderOptions, shown: rendered.shown };
       }
     } catch {}
