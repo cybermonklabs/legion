@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,14 +21,17 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -40,6 +45,27 @@ const (
 	sessionsOfSlice = 2
 	rights          = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 )
+
+const childOfMain = "main"
+
+func init() {
+	child = func() int {
+		ctx, stop := serviceboot.SignalContext(context.Background())
+		defer stop()
+		return run(ctx, nil, os.Environ(), os.Stdout, os.Stderr, func(values service.Values, logger *slog.Logger) *service.Service {
+			if os.Getenv(childSetting) == childOfMain {
+				s := newFanout(values, logger)
+				s.Hook(service.Hooks{Rule: hubRule})
+				return s
+			}
+			s := service.New(values, logger, clock.Real(), func(ctx context.Context, taken service.Taken) service.Slice {
+				return &copier{ctx: ctx, Taken: taken, on: taken.Stores, deaf: true}
+			})
+			s.Hook(service.Hooks{Rule: hubRule, Pace: pace})
+			return s
+		})
+	}
+}
 
 type letter struct {
 	logSeq uint64
