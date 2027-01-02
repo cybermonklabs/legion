@@ -359,6 +359,9 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
+const buildWriteIDIndex = `create unique index if not exists events_write_id
+	on events (lower(payload->>'write_id')) where payload->>'write_id' is not null`
+
 type writeIDRow struct {
 	writeID  string
 	eventID  int64
@@ -465,6 +468,7 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 	})
 	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
 	t.Run("by events_write_id alone, where event_write_ids has no row", func(t *testing.T) {
+		apitest.SeedExec(t, database, "build the index on the events", buildWriteIDIndex)
 		apitest.SeedExec(t, database, "take the UUID's row out of event_write_ids", `delete from event_write_ids`)
 		r.requireTaken(t, r.issue.Key, r.writeID)
 		r.requireTaken(t, other.Key, strings.ToUpper(r.writeID))
@@ -485,7 +489,9 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			ctx := testwait.Context(t)
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 			if row.indexOwed {
-				apitest.SeedExec(t, database, "leave the index on the events owed", `drop index events_write_id`)
+				apitest.SeedExec(t, database, "leave the index on the events owed", `drop index if exists events_write_id`)
+			} else {
+				apitest.SeedExec(t, database, "build the index on the events", buildWriteIDIndex)
 			}
 			id := uuid.NewString()
 			type write struct {
