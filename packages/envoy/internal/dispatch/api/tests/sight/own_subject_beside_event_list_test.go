@@ -3,6 +3,7 @@
 package sight_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -123,7 +124,8 @@ func storeEventsOfEachAuthor(t *testing.T, rig *testserver.PrivateProjectRig, is
 			actor["project"] = author.entry
 		}
 		for _, event := range []recordedEvent{
-			{kind: "issue.updated", payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": "A title", "changed": ["title"]}`, issue))},
+			{kind: "issue.updated", payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": "A title", "changed": ["title"],
+				"created_by": %[2]s, "claim": {"actor": %[2]s, "at": "2026-12-20T10:00:00Z"}}`, issue, encoded(actor)))},
 			{kind: model.HandoffRecorded.Type(), payload: json.RawMessage(`{"phase": "implement", "version": 1}`)},
 		} {
 			event.recording, event.actor = event.kind+" of "+author.agent, json.RawMessage(encoded(actor))
@@ -242,6 +244,14 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	for _, event := range []recordedEvent{
 		{recording: "a receipt of a role of the visible project", kind: "comment.delivery", payload: receiptOf("role:legion-brk-reviewer")},
 		{recording: "a receipt of a role of the hidden project", kind: "comment.delivery", payload: receiptOf("role:legion-priv-reviewer")},
+		{
+			recording: "a check with a result of a hidden issue", kind: "check.state_changed",
+			payload: json.RawMessage(fmt.Sprintf(`{"issue": %q, "repo": "acme/widgets", "head": "a-head", "pull_requests": [1], "checks": ["b-unit"], "check": "b-unit",
+				"state": "no", "reason": "fail", "roles": ["tester", "reviewer"], "results": [%q, %q], "result_sources": %s, "ci_case": "", "serial": 1}`,
+				names.owner, uuid.NewString(), uuid.NewString(), encoded([]contracts.DispatchCheckResultSource{
+					{Project: apitest.BrokerTestProject, Role: "tester"}, {Project: apitest.PrivateTestProject, Role: "reviewer"},
+				}))),
+		},
 		{recording: "a visible child", kind: "child.added", payload: json.RawMessage(fmt.Sprintf(`{"child_key": %q}`, names.owner))},
 		{recording: "an undelivered event of the visible project", kind: model.RoleUndeliveredEventType, payload: undeliveredOf(apitest.BrokerTestProject)},
 		{
@@ -472,7 +482,9 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			if item.SourceSession == messages.names.session {
 				answered[hiddenAgentLabel]++
 			}
-			for what, count := range messages.names.counted(encoded(item)) {
+			envelope := item
+			envelope.Payload = ""
+			for what, count := range messages.names.counted(encoded(envelope) + item.Payload) {
 				if count > answered[what] {
 					t.Errorf("%s: the message names %s %d times, and its answer %d times: %s", event.recording, what, count, answered[what], encoded(item))
 				}
@@ -486,8 +498,21 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 				if !strings.HasSuffix(event.recording, " of "+author.agent) {
 					continue
 				}
-				if says := strings.Contains(said[id].Payload, `"session_title":`+encoded(author.agent)); says != author.keepsItsOrigin {
-					t.Errorf("%s: the message says where its author works: %t, want %t: %s", event.recording, says, author.keepsItsOrigin, said[id].Payload)
+				var message struct{ Actor, Payload json.RawMessage }
+				if err := json.Unmarshal([]byte(said[id].Payload), &message); err != nil {
+					t.Errorf("read the message of %s: %v", event.recording, err)
+					continue
+				}
+				for place, text := range map[string]struct{ stored, told json.RawMessage }{
+					"its author": {event.actor, message.Actor}, "the same agent in its payload": {event.payload, message.Payload},
+				} {
+					want, title := 0, []byte(`"session_title":`+encoded(author.agent))
+					if author.keepsItsOrigin {
+						want = bytes.Count(text.stored, title)
+					}
+					if says := bytes.Count(text.told, title); says != want {
+						t.Errorf("%s: the message says %d times where %s works, want %d: %s", event.recording, says, place, want, text.told)
+					}
 				}
 			}
 		}

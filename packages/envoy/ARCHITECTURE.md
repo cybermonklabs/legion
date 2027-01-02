@@ -4439,7 +4439,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It gets no `result.recorded` or `result.retracted` of a hidden issue, since the text does not name that issue and the listener gives nobody a result that it cannot place.
   An event that the lists withhold from that reader has no message there, and neither has a `role.undelivered` whose event is of a project hidden from them.
   Where the text cannot be read, the copy fails like a send, because a message without its parent or its blockers would tell the daemon something wrong about the issue: the event is tried again, and the later events of its issue or project wait for it.
-  Where one answer for several events fails or takes too long, the outbox asks for each alone with a limit of its own, so the events of one issue do not hold up those of another.
+  Where one answer for several events fails or takes too long, the outbox asks for each alone with a limit of its own, so no issue holds up the others for good.
   It asks for the first event of each issue or project before any second one, for those with the fewest attempts first, and for none behind one that failed.
   The reads of one pass have one limit together, since a batch that waits holds up every message behind it: an event that they leave no time for waits for a later pass and counts no attempt.
   The outbox reads only the texts of events that are due.
