@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An issue whose work finished before its project moved to task workflows can close when its pull
+  request merges. The old report names the pull request by repository name and number, without
+  GitHub's ids, so the close answered `409 CLOSE_DELIVERY_MISSING`. Dispatch now finds the pull
+  request by that number in the repository whose GitHub id the project had recorded at the import.
+  A pull request in another repository that has the name, or in a repository whose id the project
+  recorded only after the import, still does not close the issue. The import also marks a merged
+  pull request that an old report names, and that Dispatch stored without GitHub's ids, to be read
+  from GitHub again. Dispatch starts no second merger while an imported merger still has the pull
+  request.
+time: 2027-01-02T12:24:58Z
+custom:
+    Issue: INFRA-3570
