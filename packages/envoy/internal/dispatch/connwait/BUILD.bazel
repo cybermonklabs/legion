@@ -23,10 +23,11 @@ go_test(
     size = "small",
     srcs = [
         "connwait_test.go",
+        "places_internal_test.go",
         "places_test.go",
     ],
+    embed = [":connwait"],
     deps = [
-        ":connwait",
         "//packages/envoy/internal/dispatch/accesslog",
         "@org_golang_x_sync//singleflight",
     ],
