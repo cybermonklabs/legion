@@ -138,7 +138,6 @@ type life struct {
 	mu      sync.Mutex
 	changes []string
 	dieAt   int
-	after   bool
 	dead    bool
 	done    func(what string)
 }
@@ -153,9 +152,6 @@ func (l *life) through(what string, do func() error) error {
 	dies := len(l.changes) == l.dieAt
 	l.dead = dies
 	l.mu.Unlock()
-	if dies && !l.after {
-		return errDied
-	}
 	err := do()
 	if dies {
 		return errDied
@@ -256,6 +252,7 @@ func (h *hubs) scene(t *testing.T) *scene {
 	}
 	require.NoError(t, purge(t.Context(), h.oldAt, s.name("KV_empty"), settings{}))
 	s.put("$KV."+s.name("state")+".deleted", "deleted by a call")
+	s.put("log."+s.tag+".deleted", "deleted by a call")
 	return s
 }
 

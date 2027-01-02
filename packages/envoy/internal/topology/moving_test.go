@@ -48,7 +48,7 @@ func TestApplyLeavesAStoreOfTheMoveAsItIs(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NotEmpty(t, h.check(t, rows), "without the mark")
-	h.settle(t, rows)
+	h.applied(t, rows)
 	info, err = h.admin.StreamInfo(held.Name())
 	require.NoError(t, err)
 	require.EqualValues(t, -1, info.Config.MaxMsgs)

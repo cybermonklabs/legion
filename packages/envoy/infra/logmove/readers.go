@@ -1,6 +1,7 @@
 package logmove
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 )
@@ -13,7 +14,32 @@ func (r *reader) placeable() bool {
 	return false
 }
 
-func (r *reader) done() bool { return r.Pending == 0 && r.AckPending == 0 }
+func (r *reader) subjects() []string {
+	if many, ok := r.Config["filter_subjects"].([]any); ok && len(many) > 0 {
+		subjects := make([]string, len(many))
+		for i, subject := range many {
+			subjects[i] = fmt.Sprint(subject)
+		}
+		return subjects
+	}
+	return []string{cmp.Or(r.Config.text("filter_subject"), ">")}
+}
+
+func (r *reader) done(ctx context.Context, at Asker, stream string) (bool, error) {
+	if r.Pending > 0 || r.AckPending > 0 {
+		return false, nil
+	}
+	for _, subject := range r.subjects() {
+		last, err := readMessage(ctx, at, stream, settings{"last_by_subj": subject})
+		if err != nil {
+			return false, err
+		}
+		if last != nil && last.Seq > r.Delivered.Stream {
+			return false, nil
+		}
+	}
+	return true, nil
+}
 
 func makeReader(ctx context.Context, p *pair, r *reader) error {
 	config := r.Config.withMetadata(func(map[string]any) {})
@@ -48,7 +74,14 @@ func (m *Move) placeReaders(ctx context.Context, p *pair) error {
 		}
 		var reading *reader
 		for i := range stand {
-			if !stand[i].placeable() && !stand[i].done() {
+			if stand[i].placeable() {
+				continue
+			}
+			done, err := stand[i].done(ctx, m.Old, p.Stream)
+			if err != nil {
+				return fmt.Errorf("the reader %s: %w", stand[i].Name, err)
+			}
+			if !done {
 				reading = &stand[i]
 			}
 		}
@@ -56,7 +89,7 @@ func (m *Move) placeReaders(ctx context.Context, p *pair) error {
 			break
 		}
 		if ctx.Err() != nil {
-			return fmt.Errorf("the reader %s starts at the newest message and has %d messages to read and %d to acknowledge", reading.Name, reading.Pending, reading.AckPending)
+			return fmt.Errorf("the reader %s starts at the newest message and has not read everything: it stands at number %d, with %d messages to read and %d to acknowledge", reading.Name, reading.Delivered.Stream, reading.Pending, reading.AckPending)
 		}
 	}
 	for _, r := range stand {

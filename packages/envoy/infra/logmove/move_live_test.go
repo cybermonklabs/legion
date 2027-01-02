@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,11 +37,11 @@ func (s *scene) requireWhole() {
 	missing := func() (string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		lacks := map[string]int{}
+		lacks := map[string][]string{}
 		for id := range s.stored {
 			for name, read := range s.read {
 				if (id[0] == '2') == (name == "copies") && read[id] == 0 {
-					lacks[name]++
+					lacks[name] = append(lacks[name], id)
 				}
 			}
 		}
@@ -92,7 +95,9 @@ func (h *hubs) copied(t *testing.T) *scene {
 	s := h.scene(t)
 	s.fill(100)
 	require.NoError(t, s.move(&life{}).Copy(t.Context(), ""))
-	require.NoError(t, purge(t.Context(), s.oldAt, s.name("KV_state"), settings{"filter": "$KV." + s.name("state") + ".deleted"}))
+	for store, subject := range map[string]string{"KV_state": "$KV." + s.name("state"), "LOG": "log." + s.tag} {
+		require.NoError(t, purge(t.Context(), s.oldAt, s.name(store), settings{"filter": subject + ".deleted"}))
+	}
 	return s
 }
 
@@ -148,6 +153,42 @@ func TestAFetchedMessageAnswersNoOtherRequest(t *testing.T) {
 	require.Equal(t, "the answer", string(is.answer))
 }
 
+// A batch ends where its room is used up. The server says so, but not where the last message fills the room exactly.
+func TestAReaderGoesOnWhereABatchFillsItsRoom(t *testing.T) {
+	_, url := testnats.Start(t)
+	at := Conn{testnats.Connect(t, url)}
+	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
+	const messages = 5
+	for range messages {
+		_, err := at.Request("stored.large", make([]byte, 900<<10), askWait)
+		require.NoError(t, err)
+	}
+	name, server, err := makeCursor(t.Context(), at, "STORED")
+	require.NoError(t, err)
+	c := follow(t.Context(), at, "STORED", name, server, messages)
+	for seq := range uint64(messages) {
+		one, going := c.next()
+		require.True(t, going, "message %d, after: %v", seq+1, c.failed)
+		require.Equal(t, seq+1, one.seq)
+	}
+	_, going := c.next()
+	require.False(t, going)
+	require.NoError(t, c.failed)
+
+	name, _, err = makeCursor(t.Context(), at, "STORED")
+	require.NoError(t, err)
+	take := func(room int) []*nats.Msg {
+		some, err := at.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT.STORED."+name, fmt.Appendf(nil, `{"batch":2,"max_bytes":%d,"no_wait":true}`, room), 2)
+		require.NoError(t, err)
+		return some
+	}
+	first := take(1 << 20)
+	require.Len(t, first, 1)
+	began := time.Now()
+	require.Len(t, take(len(first[0].Subject)+len(first[0].Reply)+len(first[0].Data)), 1)
+	require.GreaterOrEqual(t, time.Since(began), askWait, "the server says that the room is used up")
+}
+
 type late struct {
 	Conn
 	fetches *atomic.Int64
@@ -176,6 +217,76 @@ func TestAReaderThatIsNotKnownYetIsAskedAgain(t *testing.T) {
 	_, going = c.next()
 	require.False(t, going)
 	require.NoError(t, c.failed)
+}
+
+// Programs deleted more messages of the log after the copy than a switch purges. It says so before it changes
+// anything, and goes through once the mirror is made anew.
+func TestAMirrorWithManyDeletedMessagesIsMadeAnew(t *testing.T) {
+	s := startHubs(t).scene(t)
+	group, ctx := errgroup.WithContext(t.Context())
+	group.SetLimit(32)
+	for n := range fewMessages + 1 {
+		group.Go(func() error {
+			asked, cancel := context.WithTimeout(ctx, askWait)
+			defer cancel()
+			_, err := s.oldAt.RequestWithContext(asked, fmt.Sprintf("log.%s.gone.%d", s.tag, n), nil)
+			return err
+		})
+	}
+	require.NoError(t, group.Wait())
+	s.fill(100)
+	m := s.move(&life{})
+	require.NoError(t, m.Copy(t.Context(), ""))
+	require.NoError(t, purge(t.Context(), s.oldAt, s.name("LOG"), settings{"filter": "log." + s.tag + ".gone.>"}))
+	err := m.Switch(t.Context())
+	require.ErrorContains(t, err, "nothing is changed")
+	require.ErrorContains(t, err, "copy --again "+s.name("LOG"))
+	require.NoError(t, m.Copy(t.Context(), s.name("LOG")))
+	require.NoError(t, m.Switch(t.Context()))
+	s.requireOnTheNewServers()
+}
+
+type behind struct {
+	Asker
+	list  string
+	held  atomic.Bool
+	lists atomic.Int64
+	again func()
+}
+
+var toRead = regexp.MustCompile(`"num_pending":\d+`)
+
+func (b *behind) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	if strings.HasPrefix(subject, apiPrefix+"STREAM.UPDATE.") {
+		b.held.Store(true)
+	}
+	answer, err := b.Asker.Ask(ctx, subject, body)
+	if err != nil || subject != b.list {
+		return answer, err
+	}
+	if b.held.Load() && b.lists.Add(1) == 2 {
+		b.again()
+	}
+	return toRead.ReplaceAll(answer, []byte(`"num_pending":0`)), nil
+}
+
+// A reader that starts at the newest message has read nothing yet, and its server, whose copy of the store is
+// behind, says that it has read everything. The switch waits for it all the same, and it gets each message. It
+// starts to read only when the switch asks about it a second time.
+func TestAReaderThatOnlySeemsToHaveReadEverythingIsWaitedFor(t *testing.T) {
+	s := startHubs(t).scene(t)
+	s.reader("LOG", "late", "new", "")
+	s.fill(100)
+	require.NoError(t, s.move(&life{}).Copy(t.Context(), ""))
+	reading, stop := context.WithCancel(t.Context())
+	stopOthers := s.stopReading
+	s.stopReading = func() { stop(); stopOthers() }
+	m := s.move(&life{})
+	m.Old = &behind{Asker: m.Old, list: apiPrefix + "CONSUMER.LIST." + s.name("LOG"), again: func() {
+		s.readers.Go(func() { s.follow(reading, s.name("LOG"), "late") })
+	}}
+	require.NoError(t, m.Switch(t.Context()))
+	s.requireOnTheNewServers()
 }
 
 // A log moves while programs write to it and read from it. Each message is there once under its own number,
@@ -232,47 +343,121 @@ func TestAHoldThatArrivesLateIsTakenBack(t *testing.T) {
 	s.requireOnTheOldServers()
 }
 
-// The command dies at each of its changes, once before the change and once after it. Started again, it ends
-// the switch, or it goes back where the new log has taken no message yet. No message is lost either way.
-func TestACommandThatDiedGoesOnOrGoesBack(t *testing.T) {
+type trigger struct {
+	Asker
+	subject string
+	do      func()
+	once    sync.Once
+}
+
+func (b *trigger) Ask(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	if strings.HasPrefix(subject, b.subject) {
+		b.once.Do(b.do)
+	}
+	return b.Asker.Ask(ctx, subject, body)
+}
+
+// A command died with a request to open a new store on its way, and the store opens only after the next
+// command has looked. The switch goes on, and the way back deletes the store unless it has taken a message.
+func TestAStoreThatOpensLate(t *testing.T) {
+	h := startHubs(t)
+	for name, then := range map[string]func(t *testing.T, s *scene, m *Move, openLog func()){
+		"switch": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			pairs, err := m.look(t.Context())
+			require.NoError(t, err)
+			openLog()
+			require.NoError(t, m.cross(t.Context(), pairs))
+			require.NoError(t, m.finish(t.Context(), pairs))
+			s.requireOnTheNewServers()
+		},
+		"back": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: openLog}
+			require.NoError(t, m.Back(t.Context()))
+			s.requireOnTheOldServers()
+		},
+		"back after a message": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: func() {
+				openLog()
+				_, err := s.newAt.Request("log."+s.tag+".one", []byte("on the new servers"), askWait)
+				require.NoError(t, err)
+			}}
+			require.ErrorContains(t, m.Back(t.Context()), "has taken messages")
+			require.NoError(t, m.each(t.Context(), logOf(t, s, m), func(_ context.Context, p *pair) error {
+				require.Equal(t, open, p.at())
+				require.False(t, p.oldHeld())
+				return nil
+			}))
+			require.ErrorContains(t, m.Back(t.Context()), "the way back is over")
+			s.stopWriting()
+			s.writers.Wait()
+			s.stopReading()
+			s.readers.Wait()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := h.copied(t)
+			m := s.move(&life{})
+			pairs, err := m.look(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, m.cross(t.Context(), pairs))
+			then(t, s, m, func() {
+				for _, p := range logOf(t, s, m) {
+					require.NoError(t, unhold(t.Context(), p.To, p.new))
+				}
+			})
+		})
+	}
+}
+
+func logOf(t *testing.T, s *scene, m *Move) []*pair {
+	t.Helper()
+	pairs, err := m.look(t.Context())
+	require.NoError(t, err)
+	return slices.DeleteFunc(pairs, func(p *pair) bool { return p.Stream != s.name("LOG") })
+}
+
+// The command dies after each of its changes in turn. Started again, it ends the switch, or it goes back where
+// the new log has taken no message yet. No message is lost either way.
+func TestASwitchGoesOnAfterADeathAtAnOddChange(t *testing.T)     { diesAtEach(t, 1, "switch") }
+func TestASwitchGoesOnAfterADeathAtAnEvenChange(t *testing.T)    { diesAtEach(t, 2, "switch") }
+func TestTheWayBackGoesOnAfterADeathAtAnOddChange(t *testing.T)  { diesAtEach(t, 1, "back") }
+func TestTheWayBackGoesOnAfterADeathAtAnEvenChange(t *testing.T) { diesAtEach(t, 2, "back") }
+
+func diesAtEach(t *testing.T, first int, again string) {
 	h := startHubs(t)
 	whole := &life{}
 	s := h.copied(t)
 	require.NoError(t, s.move(whole).Switch(t.Context()))
 	s.requireOnTheNewServers()
-	running := make(chan struct{}, 6)
-	for n := range whole.changes {
-		for _, after := range []bool{false, true} {
-			for _, again := range []string{"switch", "back"} {
-				when := map[bool]string{false: "before", true: "after"}[after]
-				t.Run(fmt.Sprintf("%s change %d, then %s", when, n+1, again), func(t *testing.T) {
-					t.Parallel()
-					running <- struct{}{}
-					defer func() { <-running }()
-					s := h.copied(t)
-					l := &life{dieAt: n + 1, after: after}
-					err := s.move(l).Switch(t.Context())
-					if !l.over() {
-						require.NoError(t, err)
-						t.Skipf("this switch needed only %d changes", len(l.changes))
-					}
-					require.ErrorIs(t, err, errDied)
-					t.Logf("it died %s %s", when, l.changes[n])
-					m := s.move(&life{})
-					if again == "back" {
-						err := m.Back(t.Context())
-						if err == nil {
-							s.requireOnTheOldServers()
-							return
-						}
-						require.True(t, s.toNew.Load(), "the way back failed before the programs were on the new servers: %v", err)
-						require.ErrorContains(t, err, "has taken messages")
-					}
-					require.NoError(t, m.Switch(t.Context()))
-					s.requireOnTheNewServers()
-				})
+	running := make(chan struct{}, 8)
+	for n := first; n <= len(whole.changes); n += 2 {
+		t.Run(fmt.Sprintf("after change %d", n), func(t *testing.T) {
+			t.Parallel()
+			running <- struct{}{}
+			defer func() { <-running }()
+			s := h.copied(t)
+			l := &life{dieAt: n}
+			err := s.move(l).Switch(t.Context())
+			if !l.over() {
+				require.NoError(t, err)
+				t.Skipf("this switch needed only %d changes", len(l.changes))
 			}
-		}
+			require.ErrorIs(t, err, errDied)
+			t.Logf("it died after %s", l.changes[n-1])
+			m := s.move(&life{})
+			if again == "back" {
+				err := m.Back(t.Context())
+				if err == nil {
+					s.requireOnTheOldServers()
+					return
+				}
+				require.True(t, s.toNew.Load(), "the way back failed before the programs were on the new servers: %v", err)
+				require.ErrorContains(t, err, "has taken messages")
+			}
+			require.NoError(t, m.Switch(t.Context()))
+			s.requireOnTheNewServers()
+		})
 	}
 }
 

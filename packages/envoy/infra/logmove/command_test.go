@@ -42,13 +42,12 @@ func TestACommandThatCannotRunNamesWhatIsWrong(t *testing.T) {
 	}
 }
 
-// Without --stores every store goes over but the one that nobody may need any more.
 func TestTheStoresThatGoOver(t *testing.T) {
 	t.Parallel()
 	all, err := options{}.chosen()
 	require.NoError(t, err)
 	require.Equal(t, []string{
-		"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_dpop_proofs", "KV_envoy_presence", "KV_envoy_private_projects", "KV_legion_agents",
+		"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_dpop_proofs", "KV_envoy_presence", "KV_envoy_private_projects", "KV_envoy_transfers", "KV_legion_agents",
 	}, all)
 	named, err := options{stores: "KV_envoy_transfers,ENVOY_NOTIFICATIONS"}.chosen()
 	require.NoError(t, err)

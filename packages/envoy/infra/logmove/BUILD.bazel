@@ -66,10 +66,16 @@ go_test(
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/fake",
         "@io_k8s_client_go//testing",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
-_EACH_DEATH = "TestACommandThatDiedGoesOnOrGoesBack"
+_EACH_DEATH = [
+    "TestASwitchGoesOnAfterADeathAtAnEvenChange",
+    "TestASwitchGoesOnAfterADeathAtAnOddChange",
+    "TestTheWayBackGoesOnAfterADeathAtAnEvenChange",
+    "TestTheWayBackGoesOnAfterADeathAtAnOddChange",
+]
 
 # keep
 go_tagged_test(
@@ -78,7 +84,7 @@ go_tagged_test(
     of = "logmove_test",
     args = [
         "-test.skip",
-        anchored([_EACH_DEATH]),
+        anchored(_EACH_DEATH),
     ],
     deadline = 240,
     tag = "natslive",
@@ -91,8 +97,8 @@ go_tagged_test(
     of = "logmove_test",
     args = [
         "-test.run",
-        anchored([_EACH_DEATH]),
+        anchored(_EACH_DEATH),
     ],
-    deadline = 1200,
+    deadline = 420,
     tag = "natslive",
 )

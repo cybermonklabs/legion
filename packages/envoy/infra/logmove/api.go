@@ -25,7 +25,7 @@ const (
 )
 
 // Asker sends a request to one set of servers and returns the answer. Fetch sends body to subject and returns
-// the n messages that answer it, or fewer where one of the servers tells that there are no more.
+// the n messages that answer it, or fewer where there are no more or the room that body gives is used up.
 type Asker interface {
 	Ask(ctx context.Context, subject string, body []byte) ([]byte, error)
 	Fetch(ctx context.Context, subject string, body []byte, n int) ([]*nats.Msg, error)
@@ -45,7 +45,10 @@ func (c Conn) Ask(ctx context.Context, subject string, body []byte) ([]byte, err
 	return answer.Data, nil
 }
 
-// Fetch asks for n messages, and waits 5 seconds at most for each. It listens outside the inbox in which the
+const roomUsed = "Message Size Exceeds MaxBytes"
+
+// Fetch asks for n messages, and waits 5 seconds at most for each. Where the last message fills the room that body
+// gives to the byte, no server says so, and the wait ends the answer. It listens outside the inbox in which the
 // connection gets the answers to its requests: a stored message arrives under its own subject, and there the
 // client gives one to the only request that waits.
 func (c Conn) Fetch(ctx context.Context, subject string, body []byte, n int) ([]*nats.Msg, error) {
@@ -66,13 +69,16 @@ func (c Conn) Fetch(ctx context.Context, subject string, body []byte, n int) ([]
 		waiting, cancel := context.WithTimeout(ctx, askWait)
 		message, err := arriving.NextMsgWithContext(waiting)
 		cancel()
+		if err != nil && ctx.Err() == nil && len(messages) > 0 {
+			return messages, nil
+		}
 		if err != nil {
 			return nil, err
 		}
 		switch status := message.Header.Get("Status"); {
 		case status == "":
 			messages = append(messages, message)
-		case status == strconv.Itoa(http.StatusNotFound):
+		case status == strconv.Itoa(http.StatusNotFound), message.Header.Get("Description") == roomUsed:
 			return messages, nil
 		default:
 			return nil, fmt.Errorf("the servers answer %s %s", status, message.Header.Get("Description"))
