@@ -20,15 +20,16 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // index probes per root: the person's roots (comments_direct_roots), the replies of one root's
 // thread, every one stored against the root (comments_reply_to), the person's marks on their
 // conversations (user_threads_conversations, and user_threads_uncovered for the few dismissals that
-// leave a reply out) and the session's marks.
+// leave a reply out), the session's marks and the replies read by id.
 //
 // The definition of "a reply this login has not read in this session" is the one that the Agents
 // page's New replies badge (agentStatesQuery, api/inbox/agent_states.go) and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
 // latest of their read mark and their Clear (user_agents) and the time up to which they read the
-// conversation (user_threads). The reads here ask that question of one root at a time, and the badge
-// asks it of every agent at once, so the two can differ in what they cost and not in what they mean.
-// UnreadReply spells it for the reads here and for the window.
+// conversation (user_threads), and not one they have read by its id (user_agent_reply_read). The
+// reads here ask that question of one root at a time, and the badge asks it of every agent at once,
+// so the two can differ in what they cost and not in what they mean. UnreadReply spells it for the
+// reads here and for the window.
 //
 // Parameters are unreadDirectRepliesArgs (api/inbox/replies.go): $1 and $2 both hold the person's
 // canonical login. The first free one is
@@ -84,13 +85,16 @@ func ReplyFound(root, reply, viewer string) string {
 
 // MyAgentRootFilter is what makes a comment one of the person's direct posts to a session: a post
 // of theirs that starts a direct conversation, excluding a command the session took as a turn,
-// whose receipt the live conversation already shows. OwnConversation matches the index
-// comments_direct_roots, so the Inbox's own states read the person's roots through that index.
-// row names the relation it reads the comment from, since the Dismissed view
+// whose receipt the live conversation already shows. Its first line is comments_direct_roots'
+// predicate, whose key the author test reads, so the Inbox's own states read the person's roots
+// through that index. agentRoot (api/inbox/agent_states.go) and agentCommentRootsCTE
+// (api/conversations/direct_posts.go) hold the same predicate for their own reads, and each has to match the
+// index. row names the relation it reads the comment from, since the Dismissed view
 // reads that comment by its primary key and the write recipients read the root of a session's
 // write.
 func MyAgentRootFilter(row string) string {
-	return OwnConversation(row, "$1") + `
+	return row + `.direct_session_id is not null and ` + row + `.reply_to is null and ` + row + `.author->>'kind' = 'user'
+		  and lower(` + row + `.author->>'id') = $1
 		  and ($3::text is null or ` + row + `.direct_session_id = $3::text)
 		  and not (left(` + row + `.body, 1) in ('/', '!') and exists (
 			select 1 from comment_deliveries delivered

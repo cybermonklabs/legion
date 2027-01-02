@@ -29,9 +29,9 @@ var (
 	seenAgentStates   = agentStatesQuery("$5", ` where `+access.SessionClauseAmongAsked("held.session_id", "$5"))
 )
 
-var agentRoot = inboxsql.OwnConversation("root", "$1")
-
 const (
+	agentRoot = `root.direct_session_id is not null and root.reply_to is null
+			  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1`
 	agentAsked = `($2::text[] is null or session_id = any($2::text[]))`
 	agentBatch = `64`
 
@@ -41,7 +41,8 @@ const (
 func unreadReplies(replies string) string {
 	return `with reply as materialized (` + replies + `)
 		select session_id, root_id, id, author from reply
-		where not exists (select from user_threads held where held.login = $1 and held.thread_id = reply.root_id
+		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))
+		  and not exists (select from user_threads held where held.login = $1 and held.thread_id = reply.root_id
 			and held.agent_session_id is not null and (held.read_through >= reply.created_at
 				or held.dismissed_at is not null and not ` + inboxsql.ReplyLeftOut("reply") + `) offset 0)`
 }

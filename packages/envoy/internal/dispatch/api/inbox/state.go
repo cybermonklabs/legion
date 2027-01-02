@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -480,22 +479,15 @@ func foreignReplySQL(seen string) string {
 		limit 1`
 }
 
-func conversationsOfRepliesSQL(seen string) string {
-	return `
-		select distinct root.id::text from comments reply join comments root on root.id = reply.reply_to
-		where reply.id = any($2::uuid[]) and ` + inboxsql.OwnConversation("root", "$1") + seen
-}
-
-// conversationsOfReplies names the first post of each conversation of login that one of replies stands in. It passes over a
-// reply that the request may not read: the caller locks these posts before it refuses such a reply, and a wait for one would
-// tell a hidden reply from a missing one.
 func conversationsOfReplies(ctx context.Context, tx pgx.Tx, login string, replies []string) ([]string, error) {
 	if len(replies) == 0 {
 		return nil, nil
 	}
-	statement, args := core.HeldStatement(ctx, conversationsOfRepliesSQL(""),
-		conversationsOfRepliesSQL(" and "+access.PostClause("reply", "$3")), login, replies)
-	rows, err := tx.Query(ctx, statement, args...)
+	rows, err := tx.Query(ctx, `
+		select distinct root.id::text from comments reply join comments root on root.id = reply.reply_to
+		where reply.id = any($2::uuid[]) and root.direct_session_id is not null
+		  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
+	`, login, replies)
 	if err != nil {
 		return nil, fmt.Errorf("read the conversations of the replies: %w", err)
 	}
