@@ -19,6 +19,7 @@ const (
 	cipherTokenFileSetting = "ENVOY_LOGIN_CIPHER_TOKEN_FILE"
 	databaseIDSetting      = "ENVOY_LOGIN_DATABASE_ID"
 	hubKeysSetting         = "ENVOY_LOGIN_HUB_KEYS"
+	withoutCipherSetting   = "ENVOY_LOGIN_WITHOUT_CIPHER"
 	metricsListenSetting   = "ENVOY_LOGIN_METRICS_LISTEN_ADDR"
 
 	judgeMode            = "judge"
@@ -34,6 +35,7 @@ type Settings struct {
 	DatabaseID        string
 	HubKeys           HubKeys
 	MetricsListenAddr string
+	WithoutCipher     bool
 }
 
 // HubKeys are the public keys of the login in the hub's file.
@@ -51,23 +53,31 @@ func Load(getenv func(string) string) (Settings, error) {
 		return Settings{}, fmt.Errorf("%s must be %s, got %q", modeSetting, judgeMode, mode)
 	}
 	settings := Settings{MetricsListenAddr: trimmed(getenv, metricsListenSetting)}
+	switch without := trimmed(getenv, withoutCipherSetting); without {
+	case "", "false":
+	case "true":
+		settings.WithoutCipher = true
+	default:
+		return Settings{}, fmt.Errorf("%s must be true or false, got %q", withoutCipherSetting, without)
+	}
 	for _, needed := range []struct {
 		setting string
 		value   *string
+		mayMiss bool
 	}{
-		{cipherURLSetting, &settings.CipherURL},
-		{cipherTokenFileSetting, &settings.CipherTokenFile},
-		{databaseIDSetting, &settings.DatabaseID},
+		{cipherURLSetting, &settings.CipherURL, false},
+		{cipherTokenFileSetting, &settings.CipherTokenFile, false},
+		{databaseIDSetting, &settings.DatabaseID, settings.WithoutCipher},
 	} {
-		if *needed.value = trimmed(getenv, needed.setting); *needed.value == "" {
+		if *needed.value = trimmed(getenv, needed.setting); *needed.value == "" && !needed.mayMiss {
 			return Settings{}, notSet(needed.setting)
 		}
 	}
 	if address, err := url.Parse(settings.CipherURL); err != nil || address.Host == "" || address.Scheme != "http" && address.Scheme != "https" {
 		return Settings{}, fmt.Errorf("%s must be an http or https URL with a host", cipherURLSetting)
 	}
-	if id, err := uuid.Parse(settings.DatabaseID); err != nil || id.String() != settings.DatabaseID {
-		return Settings{}, fmt.Errorf("%s must be the id that the broker logs of the NATS login's database at its start, got %q", databaseIDSetting, settings.DatabaseID)
+	if id, err := uuid.Parse(settings.DatabaseID); settings.DatabaseID != "" && (err != nil || id.String() != settings.DatabaseID) {
+		return Settings{}, fmt.Errorf("%s must be the id of the NATS login's database, which the broker logs at its start and %s migrate prints, got %q", databaseIDSetting, programName, settings.DatabaseID)
 	}
 	var err error
 	if settings.HubKeys, err = parseHubKeys(trimmed(getenv, hubKeysSetting)); err != nil {
