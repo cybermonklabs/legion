@@ -789,7 +789,12 @@ func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
 		t.Fatalf("call %s's rights are %+v; want its one right, taken by the lost incarnation %s", call, rows, lost.incarnationID())
 	}
 	right := rows[0]
-	gen := lost.openGenerationOf(r.sid)
+	var gen *generation
+	if s := lost.heldState(r.sid); s != nil {
+		s.mu.Lock()
+		gen = s.gen
+		s.mu.Unlock()
+	}
 	if gen == nil || gen.launcher == nil || gen.number != right.Generation {
 		t.Fatalf("the lost executor holds generation %+v; want the generation %d its right was taken in", gen, right.Generation)
 	}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The migration that lets the fill of `meaning_vectors` run to its end by itself has a number of its
+  own, `20270102052241`. It had the number of another migration, so a Dispatch built from `main`
+  could not migrate and did not start. The check of edited migrations now accepts such a repair.
+time: 2027-01-02T05:21:49Z
+custom:
+  Issue: INFRA-8556

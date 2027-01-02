@@ -158,6 +158,98 @@ func TestASignInWaitsSevenSecondsFromItsArrival(t *testing.T) {
 	require.EqualValues(t, 1, b.listed(t, "no_place"))
 }
 
+func signInsThatWaitForAPlace() int {
+	return len(goroutinetest.ParkedIn("select", "catchup.(*pool).take("))
+}
+
+//nolint:paralleltest // it reads every goroutine of the process (signInsThatWaitForAPlace), and one of another test would count as its own.
+func TestTheNewestSignInGoesFirst(t *testing.T) {
+	with, works := worksByHand()
+	groups := make(chan chan struct{}, 1)
+	var turn atomic.Int64
+	with.queue = func(context.Context, string) (func(context.Context) error, error) {
+		if turn.Add(1) == 1 {
+			return waitsForItsGroup(groups), nil
+		}
+		return nil, nil
+	}
+	b := startBench(t, benchWith{calls: with, prepare: func(s *catchup.Service) {
+		s.LimitSignIns(catchup.ListRoom{AtOnce: 1, Calls: 8, Bytes: 1 << 20})
+	}})
+	waits := func(n int) {
+		testwait.Until(t, fmt.Sprintf("%d sign-ins to wait for the place", n), func() (int, bool) {
+			waiting := signInsThatWaitForAPlace()
+			return waiting, waiting == n
+		})
+	}
+	behindItsGroup := b.asksForAList(t, signsIn(benchSession))
+	group := testwait.Receive(t, "the first sign-in to wait for its group", groups)
+	has := b.asksForAList(t, signsIn(benchSession))
+	work := testwait.Receive(t, "the sign-in that has the place", works)
+	var came []string
+	for n := range 2 {
+		b.clock.Advance(time.Second)
+		came = append(came, b.asksForAList(t, signsIn(benchSession)))
+		waits(n + 1)
+	}
+	group <- struct{}{}
+	waits(3)
+	for _, next := range []string{behindItsGroup, came[1], came[0]} {
+		work.answers <- listNone
+		require.NotNil(t, b.hearsOfAList(t, has).Result)
+		work, has = testwait.Receive(t, "the next sign-in", works), next
+		require.Equal(t, next, work.request.RequestID)
+	}
+	work.answers <- listNone
+	require.NotNil(t, b.hearsOfAList(t, has).Result)
+}
+
+//nolint:paralleltest // it reads every goroutine of the process (signInsThatWaitForAPlace), and one of another test would count as its own.
+func TestSignInsAboveTheirPaceGetInAllTheTime(t *testing.T) {
+	const atOnce, eachSecond, seconds, stretches = 2, 3, 4, 5
+	var begun atomic.Int64
+	with := &fakeCalls{}
+	b := startBench(t, benchWith{calls: with, prepare: func(s *catchup.Service) {
+		s.LimitSignIns(catchup.ListRoom{AtOnce: atOnce, Calls: 64, Bytes: 1 << 20})
+	}})
+	with.list = func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
+		stored := b.clock.After(seconds * time.Second)
+		begun.Add(1)
+		<-stored
+		return listNone, nil
+	}
+	sent := 0
+	atRest := func() {
+		testwait.Until(t, "each sign-in to be answered, at work or in the line", func() (string, bool) {
+			through, cut, refused := int(b.listed(t, "no_list")), int(b.listed(t, "unavailable")), int(b.listed(t, "no_place"))
+			held, _ := b.service.ListsHeld()
+			places, _ := b.service.ListPlaces()
+			waiting := signInsThatWaitForAPlace()
+			return fmt.Sprintf("%d sent, %d held, %d waiting, %d places, %d begun, %d through, %d cut, %d refused", sent, held, waiting, places, begun.Load(), through, cut, refused),
+				sent == held+through+cut+refused && held == waiting+places && int(begun.Load()) == through+cut+places
+		})
+	}
+	for stretch := range stretches {
+		before := b.listed(t, "no_list")
+		for range seconds {
+			for range eachSecond {
+				b.asksForAList(t, signsIn(benchSession))
+				sent++
+			}
+			atRest()
+			b.clock.Advance(time.Second)
+			atRest()
+		}
+		t.Logf("after %d seconds: %g through, %g refused, %g cut off at work", (stretch+1)*seconds, b.listed(t, "no_list"), b.listed(t, "no_place"), b.listed(t, "unavailable"))
+		require.Greater(t, b.listed(t, "no_list"), before, "nobody got in during stretch %d of %d seconds", stretch+1, seconds)
+	}
+	require.Zero(t, b.listed(t, "unavailable"), "sign-ins that were cut off at work")
+	for held := 1; held != 0; held, _ = b.service.ListsHeld() {
+		b.clock.Advance(time.Second)
+		atRest()
+	}
+}
+
 func TestASignInWhoseFirstStepEndsInNothingGivesItsPlaceBack(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -2,10 +2,10 @@
 
 The secrets broker of a proof that runs a Legion daemon on its own Dispatch, sourced after `lib/rig.sh`.
 A daemon that configures `dispatch_url` refuses to boot without `dispatch_token_broker` (`packages/daemon/internal/daemon/bootreads.go`, `sharedBearerRefusal`), so it trades its machine identity at a broker for a token of `legion-daemon:<project>`, and Dispatch reads that token back at the same broker.
-The broker is this checkout's `packages/dispatch/e2e/fake-broker.ts`, which mints the daemon's token (the one project, scope `legion-status`) and answers Dispatch's introspection of it.
-It checks no subject token and no caller, so the identity file the daemon presents is a placeholder.
+The broker is this checkout's `packages/envoy/cmd/cipher-fake`, which mints the daemon's token (the one project, scope `legion-status`) and answers Dispatch's introspection of it.
+It checks no subject token and takes any bearer, so the identity file the daemon presents is a placeholder.
 
-`dispatch_broker_start` needs `$bun_bin`, the Bun that [`lib/rig.sh`](./rig.md)'s `pinned_bun` printed, and this checkout's `node_modules`.
+`dispatch_broker_start` needs `go`, with which it builds the broker into `$work/bin`.
 It starts the broker as the service `dispatch_broker` on a port the kernel chose and sets:
 
 - `dispatch_broker_url`: the broker's URL.
@@ -20,4 +20,4 @@ A command the daemon runs that calls the real broker runs it first ([`lib/github
 
 The daemon's `legion.yaml` sets `dispatch_token_broker: true`.
 Under tmux it keeps `dispatch_token_file`, which is then the bearer of each Claude Code pane; each Oh My Pi pane trades a session of its own.
-[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh), [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) source it, and each sets `$bun_bin` with `pinned_bun` before it calls `dispatch_broker_start`.
+[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh), [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) source it.

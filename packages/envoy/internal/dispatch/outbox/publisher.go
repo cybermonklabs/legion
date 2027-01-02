@@ -104,10 +104,10 @@ type Deps struct {
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
-	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
+	// RoleClaims and Sessions are where a role route's holder is resolved (roleresolution.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
-	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
+	// roleresolution.Buckets for both, reading on the connection the outbox publishes through (Publisher),
 	// so the publisher hold's test of that connection covers these reads too.
 	RoleClaims roleresolution.ClaimStore
 	Sessions   roleresolution.SessionLookup
@@ -115,7 +115,7 @@ type Deps struct {
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
 	// outbox and decides no send, so cmd/dispatch runs it on the shared client
-	// (roles.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
+	// (roleresolution.WatchControllerClaims). A watch that ends while its turn as the holder goes on, as one
 	// does when that client replaces a closed connection, is called again after
 	// controllerWatchRetry, and one that keeps failing, as while the role bucket does not exist, at
 	// waits that double up to controllerWatchRetryBound. Nil watches nothing, and each turn as the
@@ -142,7 +142,8 @@ type Deps struct {
 	// SelectWriteDestinations): whether the publisher that it answers for sends to roles through the role
 	// service. That publisher skips or holds back copies of a comment that one at the listener sends, and the
 	// service keeps a copy whose holder does not respond. An outbox that sends says it by its RoleSender.
-	RolesAtService bool
+	RolesAtService     bool
+	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
 	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
@@ -486,6 +487,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
 		events[index] = newBatchEvent(pending[index], deps.SessionCopyForm)
+		events[index].asksSessions = pending[index].private && deps.PrivateCopyRefusal != nil
 		if pending[index].due {
 			result.sendable++
 		}
@@ -589,7 +591,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			event.outcome.accountedIntents = event.accountedIntents
 			event.outcome.recipients = deps.recipientsOf(event)
-			event.outcome.unrecorded = unrecordedCopies(event)
 			event.outcome.unmarked = !event.marked
 			event.outcome.earlierTrace = event.earlierTrace
 			part.outcomes = append(part.outcomes, event.outcome)
@@ -974,12 +975,9 @@ type outcome struct {
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
-	reached []string
-	refused []refusedDestination
-	// unrecorded are those of reached that the record leaves out of published_destinations
-	// (unrecordedCopies).
-	unrecorded []unrecordedCopy
-	batched    []string
+	reached   []string
+	refused   []refusedDestination
+	whileHeld []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1046,7 +1044,7 @@ func (d destination) owedKey() string {
 }
 
 func (o outcome) marks(holds bool) bool {
-	return o.state == published && (holds || len(o.batched) == 0)
+	return o.state == published && (holds || len(o.whileHeld) == 0)
 }
 
 type refusedDestination struct {
@@ -1106,7 +1104,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
 			if send.batched || send.dest.forward.storedByRoleService() {
-				result.batched = append(result.batched, send.dest.subject)
+				result.whileHeld = append(result.whileHeld, send.dest.subject)
 			}
 		case refused:
 			result.refused = append(result.refused, refusedDestination{subject: send.dest.subject, err: send.err.Error()})
@@ -1379,15 +1377,12 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		delays = append(delays, delay)
 		until = append(until, result.until)
 		for _, topic := range result.reached {
-			if slices.ContainsFunc(result.unrecorded, func(left unrecordedCopy) bool { return left.subject == topic }) {
-				continue
-			}
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
-			reachedBatched = append(reachedBatched, slices.Contains(result.batched, topic))
+			reachedBatched = append(reachedBatched, slices.Contains(result.whileHeld, topic))
 		}
 		owedKnown = append(owedKnown, result.owedKnown)
-		batched = append(batched, len(result.batched) != 0)
+		batched = append(batched, len(result.whileHeld) != 0)
 		owedSeqs = append(owedSeqs, int32(result.owedSeq))
 		for _, key := range result.owed {
 			owedIDs = append(owedIDs, result.id)
@@ -1406,7 +1401,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientReasons = append(recipientReasons, row.Reason)
 			recipientPlaces = append(recipientPlaces, int64(row.Place))
 			recipientFollows = append(recipientFollows, row.Follows)
-			recipientBatched = append(recipientBatched, row.Batched)
+			recipientBatched = append(recipientBatched, row.WhileHeld)
 			recipientTryUnknown = append(recipientTryUnknown, result.earlierTrace)
 			var ago *float64
 			reason := ""
@@ -1432,10 +1427,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	args = append(args, stored...)
 	var recordedWarnings, leftOpen []int64
 	batch := &pgx.Batch{}
-	if deadline, ok := ctx.Deadline(); ok {
-		left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
-		batch.Queue(`select set_config('transaction_timeout', $1, true)`, strconv.FormatInt(left, 10))
-	}
 	batch.Queue(`select from events where id = any($1::bigint[]) order by id for no key update`, ids)
 	batch.Queue(`
 		with event_record_hold as (
@@ -1520,7 +1511,15 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	`, args...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
 	})
-	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
+	if err := deps.lanes.statement(func() error {
+		if deadline, ok := ctx.Deadline(); ok {
+			left := store.AtLeastMilliseconds(max(time.Until(deadline), time.Millisecond))
+			batch.QueuedQueries = slices.Insert(batch.QueuedQueries, 0, &pgx.QueuedQuery{
+				SQL: `select set_config('transaction_timeout', $1, true)`, Arguments: []any{strconv.FormatInt(left, 10)},
+			})
+		}
+		return deps.Store.Pool.SendBatch(ctx, batch).Close()
+	}); err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
@@ -1531,13 +1530,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
-	}
-	for _, result := range outcomes {
-		// Logged whatever the event's state: the batch that publishes it may send that subject nothing.
-		for _, left := range result.unrecorded {
-			deps.log().Warn("dispatch outbox: a subject is too long for published_destinations, so the event's record leaves it out",
-				"event_id", result.id, "kind", left.kind, "reason", left.reason, "bytes", len(left.subject), "copy", left.copied)
-		}
 	}
 	return holds, events, nil
 }
@@ -1557,7 +1549,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
 	ownSources := make(map[string]struct{})
-	var taskChanges, finalized []int64
+	var finalized []int64
+	var sourceEvents []taskSourceEvent
 	want := newWanted()
 	var notices placedNotices
 	for _, event := range events {
@@ -1591,12 +1584,12 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			if own {
 				ownSources[source] = struct{}{}
 			}
-			switch event.event.Type {
-			case report.TaskChangedEvent:
-				taskChanges = append(taskChanges, event.event.ID)
-			case "pull_request.finalized":
+			if event.event.Type == "pull_request.finalized" {
 				finalized = append(finalized, event.event.ID)
 			}
+		}
+		if source, wakes := taskHolderSource(event.event, event.record); wakes {
+			sourceEvents = append(sourceEvents, taskSourceEvent{id: event.event.ID, source: source})
 		}
 		_, _ = eventDestinations(event, want)
 	}
@@ -1604,8 +1597,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
 	var dependentIssues map[string][]taskDependentIssue
-	var grantTargets map[int64]taskDependentIssue
-	var joinedTargets map[int64][]taskDependentIssue
+	var grantTargets, joinedTargets map[int64][]taskDependentIssue
 	var dependencyErr error
 	db := deps.queryer()
 	if err := deps.lanes.statement(func() error {
@@ -1618,8 +1610,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, db, slices.Sorted(maps.Keys(dependencySources)),
 				slices.Sorted(maps.Keys(ownSources)), deps.TaskPlanDependents)
 		}
-		if dependencyErr == nil && len(taskChanges) != 0 {
-			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, taskChanges)
+		if dependencyErr == nil && len(sourceEvents) != 0 {
+			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, db, sourceEvents)
 		}
 		if dependencyErr == nil && len(finalized) != 0 {
 			joinedTargets, dependencyErr = readTaskJoinedWakeTargets(ctx, db, finalized)
@@ -1631,19 +1623,18 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
-		source, wakes, own := taskDependencySource(event.event, event.record)
+		source, wakes := taskHolderSource(event.event, event.record)
 		if wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
-				var targets []taskDependentIssue
-				for _, target := range dependentIssues[source] {
-					if target.issue != source || own {
-						targets = append(targets, target)
+				targets := slices.Clone(grantTargets[event.event.ID])
+				if _, dependents, own := taskDependencySource(event.event, event.record); dependents {
+					for _, target := range dependentIssues[source] {
+						if target.issue != source || own {
+							targets = append(targets, target)
+						}
 					}
-				}
-				if target, held := grantTargets[event.event.ID]; held {
-					targets = append(targets, target)
 				}
 				targets = append(targets, joinedTargets[event.event.ID]...)
 				for _, target := range targets {
@@ -1696,61 +1687,81 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 	}
 }
 
+// taskHolderSource names the issue whose tasks an event changes: for each event that wakes the issue's
+// dependents, and for each other one at which the daemon of a task's holder reads the issue again.
+func taskHolderSource(event model.Event, record *recordIssue) (source string, wakes bool) {
+	if source, wakes, _ := taskDependencySource(event, record); wakes {
+		return source, true
+	}
+	if event.IssueKey == nil || event.ArtifactID != nil {
+		return "", false
+	}
+	update, _ := issueOf(event)
+	return *event.IssueKey, report.ChangesIssueTasks(event.Type, report.IssueUpdate{Changed: update.Changed, Status: update.Status,
+		StatusRights: update.StatusRights, LegionLabelChange: update.LegionLabelChange})
+}
+
 type taskDependentIssue struct {
 	project string
 	issue   string
 }
 
-// A team can hold a task without depending on it. A delayed event asks the
-// currently executing issue to reread its grants.
-func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
+// taskSourceEvent is an event of the issue source that changes its tasks (taskHolderSource). A plan
+// record has no issue of its own, so the source stands beside its id.
+type taskSourceEvent struct {
+	id     int64
+	source string
+}
+
+// readTaskGrantWakeTargets answers the issues whose teams hold or held a task of an event's source. A
+// team can hold a task without depending on it.
+//
+// The daemon of a team in the source's own project reads the source's events itself, and is asked only
+// to reread the open grant of a changed task. The daemon of another project hears of the source by
+// these wakes alone: every event of the source wakes the holder, also of a closed or cancelled task,
+// and a change of a task wakes each open issue that has held it, since a release takes the holder out
+// of the slot before the event is sent. A private source wakes them too: the wake names the team's
+// issue and no other.
+//
+// The slot is read when the event is sent. A holder that another plan took out of it in the seconds
+// before is not found, and its daemon learns of the event at its next hourly read of the source.
+//
+// The lateral with offset 0 takes the team's issue out of the attempt before the join. Under the row
+// rules Postgres gives an index no condition that holds the operator ->>, which is not leakproof, and
+// would read every issue of the team's project for each attempt.
+func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, events []taskSourceEvent) (map[int64][]taskDependentIssue, error) {
+	ids, sources := make([]int64, len(events)), make([]string, len(events))
+	for i, event := range events {
+		ids[i], sources[i] = event.id, event.source
+	}
 	rows, err := db.Query(ctx, `
-		select e.id, team.project_key, team.key
-		from events e
-		join issues source on source.key = e.issue_key
-		join projects project on project.key = source.project_key
+		select distinct e.id, team.project_key, team.key
+		from unnest($1::bigint[], $2::text[]) as changed(id, source)
+		join events e on e.id = changed.id
+		join issues source on source.key = changed.source
+		join workflow_task_slots s on s.issue_key = source.key
 		cross join lateral (
-			select s.attempt, s.closed_at, s.cancelled from workflow_task_slots s
-			where s.issue_key = e.issue_key and (s.task_key = e.payload->>'task' or s.task_id = e.payload->>'task')
-			order by (s.task_key = e.payload->>'task') desc, s.task_key limit 1
-		) slot
-		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
-		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
-		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
-		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
-	`, eventIDs)
+			select e.type = $3 and coalesce(e.payload->>'task' in (s.task_key, s.task_id), false) as task
+		) changes
+		cross join lateral (
+			select a.id, a.task->>'team_issue' as team_issue, a.team_project
+			from workflow_task_attempts a
+			where a.issue_key = s.issue_key and a.task_key = s.task_key and (a.id = s.attempt or changes.task)
+			offset 0
+		) a
+		join issues team on team.key = a.team_issue and team.project_key = a.team_project
+		where team.key <> source.key and case when team.project_key = source.project_key
+			then changes.task and a.id = s.attempt and s.closed_at is null and not s.cancelled
+			else a.id = s.attempt or team.closed_at is null end
+		order by e.id, team.project_key, team.key
+	`, ids, sources, report.TaskChangedEvent)
 	if err != nil {
 		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
 	}
-	defer rows.Close()
-	targets := make(map[int64]taskDependentIssue)
-	for rows.Next() {
-		var id int64
-		var target taskDependentIssue
-		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
-			return nil, err
-		}
-		targets[id] = target
-	}
-	return targets, rows.Err()
+	return readWakeTargets(rows)
 }
 
-func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64][]taskDependentIssue, error) {
-	rows, err := db.Query(ctx, `
-		select distinct e.id, source.project_key, source.key
-		from events e
-		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
-		`+store.AttributedPullRequestMergeTargetJoin+`
-		join issues source on source.key = h.issue_key
-		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
-		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
-		  and lower(landed.repo) = lower(e.payload->>'repository')
-		  and landed.number::text = e.payload->>'number'
-		  and landed.head_sha = e.payload->>'head' and landed.merge_commit_sha = e.payload->>'merge'
-		order by e.id, source.project_key, source.key`, eventIDs)
-	if err != nil {
-		return nil, fmt.Errorf("read joined delivery wake destinations: %w", err)
-	}
+func readWakeTargets(rows pgx.Rows) (map[int64][]taskDependentIssue, error) {
 	defer rows.Close()
 	targets := make(map[int64][]taskDependentIssue)
 	for rows.Next() {
@@ -1762,6 +1773,25 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 		targets[id] = append(targets[id], target)
 	}
 	return targets, rows.Err()
+}
+
+func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64][]taskDependentIssue, error) {
+	rows, err := db.Query(ctx, `
+		select distinct e.id, source.project_key, source.key
+		from events e
+		`+store.AttributedPullRequestMergeSourcesJoin("e.payload->>'repository'", "(e.payload->>'number')::int")+`
+		`+store.AttributedPullRequestMergeTargetJoin+`
+		join issues source on source.key = h.issue_key
+		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged' and h.base_ref = e.payload->>'base'
+		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
+		  and lower(landed.repo) = lower(e.payload->>'repository')
+		  and landed.number::text = e.payload->>'number'
+		  and landed.head_sha = e.payload->>'head' and landed.merge_commit_sha = e.payload->>'merge'
+		order by e.id, source.project_key, source.key`, eventIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read joined delivery wake destinations: %w", err)
+	}
+	return readWakeTargets(rows)
 }
 
 // readTaskDependentIssues answers, for each source issue, the issues a change of it wakes: its
@@ -2004,14 +2034,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	}
 	d.intentTargets, d.commentID = intentTargetsOf(eventIntents), intentCommentOf(eventIntents)
 	d.lostAnswers = lostAnswersOf(eventIntents)
-	// Add one destination per pending attempt-1 delivery intent of this event that this build
-	// relays and whose place no later attempt has, BEFORE any other copy of the event so
-	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
 		if ei.intent.State != model.IntentPending {
 			d.accountedIntents = append(d.accountedIntents, ei.intent.ID)
 		}
-		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
+		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue
 		}
 		intentCopy := ei.intent

@@ -117,6 +117,12 @@ export async function latestReadOnlyRow(browser: Browser, testInfo: TestInfo): P
   await evidence.attach();
 }
 
+function versionReads(seeded: { readonly artifactId: string; readonly version: number }) {
+  return (path: string, query: URLSearchParams) =>
+    path === `/api/v2/artifacts/${seeded.artifactId}` &&
+    query.get("version") === String(seeded.version);
+}
+
 export async function versionTreeRow(browser: Browser, testInfo: TestInfo): Promise<void> {
   await createProject({ key: PROJECT, name: "Drawing" });
   const evidence = new RowEvidence(testInfo, "task drawing/version-tree");
@@ -127,9 +133,7 @@ export async function versionTreeRow(browser: Browser, testInfo: TestInfo): Prom
       const seeded = await seedDocument(fixture, PROJECT, "published");
       const version = await storedVersion(seeded.artifactId, seeded.version);
       expectKept(version.tree, fixture, `${fixture.name}: version`);
-      const answers = watchAnswers(page, (path) =>
-        path.endsWith(`/artifacts/${seeded.artifactId}/versions/${seeded.version}`)
-      );
+      const answers = watchAnswers(page, versionReads(seeded));
       const { root, state } = await openVersion(page, seeded.issueKey, seeded.version);
       await answers.settled();
       answers.dispose();
@@ -182,9 +186,7 @@ export async function versionBrowserParseRow(browser: Browser, testInfo: TestInf
     for (const fixture of formFixtures()) {
       const seeded = await seedDocument(fixture, PROJECT, "published");
       const page = await alice.newPage();
-      const answers = watchAnswers(page, (path) =>
-        path.endsWith(`/artifacts/${seeded.artifactId}/versions/${seeded.version}`)
-      );
+      const answers = watchAnswers(page, versionReads(seeded));
       const { root, state } = await openVersion(page, seeded.issueKey, seeded.version);
       await answers.settled();
       answers.dispose();

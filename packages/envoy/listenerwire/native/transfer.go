@@ -357,6 +357,9 @@ func decodeOpenTransfer(r *recordReader, t *Transfer) {
 	if (t.Step == TransferStepLogins || t.Step == TransferStepRead || t.Step == TransferStepEnd) && !t.changedTo(t.To) {
 		r.fail("the step %s without this move's own change to %s", t.Step, t.To)
 	}
+	if t.Step == TransferStepEnd && t.Change != nil && t.Change.Start != nil && (t.Change.Start.Back == nil || t.Change.Start.Back.EndOwed == nil) {
+		r.fail("the step end without an end that is owed")
+	}
 	if r.has("before") {
 		t.Before = decodeTransferChange(r.object("before", r.fields["before"]), *t, true)
 		switch {

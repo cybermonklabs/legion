@@ -379,7 +379,7 @@ test("a gap no-answer can resubscribe on retry without borrowing its cursor for 
   expect(failure.history.top).toBe(split.history.top);
   const retry = failure.history.gaps[0];
   if (retry?.kind !== "gap") throw new Error("expected a retryable gap");
-  expect(retry.error).toBe(true);
+  expect(retry.error).toBe("failed");
   const expired = rejectHistoryPage(failure.history, { cursor: retry, kind: "gap" }, true, 2);
   expect(expired.resubscribe).toBe(true);
   const replayed = acceptHistoryReplay(
@@ -621,6 +621,9 @@ test("the top distinguishes unsupported, probing, retrying, loading and the star
   const next = acceptHistoryPage(paging, read, [turn(1)], undefined, 2);
   expect(next.history.top).toEqual({ kind: "start" });
   expect(next.conversation.historyMessages).toEqual(new Set(["t1"]));
+  const cut = acceptHistoryPage(paging, read, [turn(1)], undefined, 2, false);
+  expect(cut.history.top).toEqual({ kind: "unsupported" });
+  expect(historyTopControl(cut.history, true)).toEqual({ kind: "unavailable" });
 });
 
 test("an interrupted top retry returns to a plain page and a new failure shows an error", () => {

@@ -56,7 +56,7 @@ func writeSightWindows(t *testing.T, database *store.Store, kind refs.ItemKind) 
 func windowSightTexts(t *testing.T, tour *testserver.RouteTour) {
 	t.Helper()
 	run, wait := apitest.SideBySide(t)
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		run(fmt.Sprintf("the windows of every %s", kind), func(t *testing.T) { writeSightWindows(t, tour.Database, kind) })
 	}
 	run("the text of every file", func(t *testing.T) {

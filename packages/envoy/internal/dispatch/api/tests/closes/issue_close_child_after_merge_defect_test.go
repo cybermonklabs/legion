@@ -92,8 +92,9 @@ func TestAnAfterMergeFailureAtTheParentMergeThatDeliversAChildIsTheChildsDefectA
 	notices := func(t *testing.T, result string) []string {
 		t.Helper()
 		var targets []string
-		if err := child.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(target order by created_at), '{}') from messages
-			where issue_key = $1 and strpos(body, $2) > 0`, child.Issue, result).Scan(&targets); err != nil {
+		if err := child.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(m.target order by c.created_at), '{}')
+			from comments c join comment_mentions m on m.comment_id = c.id
+			where c.issue_key = $1 and strpos(c.body, $2) > 0`, child.Issue, result).Scan(&targets); err != nil {
 			t.Fatalf("read the messages naming result %s: %v", result, err)
 		}
 		return targets

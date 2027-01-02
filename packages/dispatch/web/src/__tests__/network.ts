@@ -6,6 +6,7 @@ import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/we
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
+import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
@@ -46,10 +47,10 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
-  http.get("/api/v1/agents/states", () =>
+  http.get("/api/v2/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/agents/pods", () =>
+  http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
   http.get("/api/v1/projects", () => Response.json([])),
@@ -62,7 +63,7 @@ const shellHandlers: RequestHandler[] = [
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
-  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
+  http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   http.get("/api/v2/issues/:key", ({ request, params }) => {
     const url = new URL(request.url);
@@ -107,7 +108,6 @@ const shellHandlers: RequestHandler[] = [
 const SINGLE_READS = [
   "asks/*",
   "comments/*",
-  "issues/*/messages/*",
   "issues/*/summary",
   "projects/*/artifacts/*/summary",
   "reference-targets",
@@ -154,8 +154,6 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
         return api.getAsk(second);
       case "comments/*":
         return api.getComment(second);
-      case "issues/*/messages/*":
-        return api.getMessage(second, fourth);
       case "issues/*/summary":
         return api.getIssueSummary(second);
       case "projects/*/artifacts/*/summary":
@@ -219,6 +217,10 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
+export function asInboxAnswers<Row extends object>(rows: readonly Row[]): Row[] {
+  return rows.map((row) => ({ ...row, labels: [...(rowLabelsOf(row) ?? [])] }));
+}
+
 export async function answerMyInbox(
   query: Parameters<typeof api.getMyInbox>[0] = {},
   asksWaiting = 0
@@ -246,6 +248,7 @@ export async function answerMyInbox(
         ask: ask as unknown as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
+        labels: [...(rowLabelsOf(ask) ?? [])],
         type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
       })
     ),
@@ -253,6 +256,7 @@ export async function answerMyInbox(
       (thread): MeInboxEntry => ({
         at: threads.as_of,
         kind: "thread",
+        labels: [...(rowLabelsOf(thread) ?? [])],
         thread: thread as unknown as MeInboxEntry["thread"],
         type: "thread",
       })
