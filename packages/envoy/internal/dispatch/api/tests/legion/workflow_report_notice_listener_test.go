@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -112,7 +113,7 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 		running := deps
 		running.Events = events.NewBroker()
 		running.Envoy = dispatchenvoy.New(listenerURL, dispatchenvoy.WithAccountTokenFile(listener.AccountTokenFile(t)))
-		served := api.RegisterForTest(mux, ctx, running)
+		served := app.MountForTest(mux, ctx, running)
 		close := sync.OnceFunc(func() {
 			stop()
 			testserver.WaitBackgroundOf(t, served)

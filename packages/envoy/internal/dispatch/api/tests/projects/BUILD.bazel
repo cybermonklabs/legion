@@ -58,6 +58,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/issues/lists",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",

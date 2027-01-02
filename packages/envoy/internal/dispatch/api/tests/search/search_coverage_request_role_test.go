@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -81,7 +81,7 @@ func searchCoverageInEachStateOfRowSecurity(t *testing.T, upkeep bool) {
 	roles.Store(&storetest.RequestRoles{})
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins:   []string{apitest.AccessAdmin},
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, app.MountForTest),
 	})
 	owner := served.Deps
 	owner.Requests = owner.Store

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -401,7 +402,7 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 	deps := (*api.ServerDepsForTest(rig.Served))
 	deps.Notices = nil
 	lifetime, stop := context.WithCancel(t.Context())
-	stopping := api.RegisterForTest(mux, lifetime, deps)
+	stopping := app.MountForTest(mux, lifetime, deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, stopping) })
 	stop()
 

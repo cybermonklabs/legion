@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -38,7 +39,7 @@ func serveLiveSockets(t *testing.T, deps core.Deps) *httptest.Server {
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)

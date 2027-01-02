@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -246,7 +247,7 @@ func (c *heldContextCallbackConn) Close() error {
 func TestAgentListenerOwnerJoinsItsRunningContextCloseCallback(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		serverConn, client := net.Pipe()
 		defer func() { _ = client.Close() }()
 		conn := &heldContextCallbackConn{Conn: serverConn, reading: make(chan struct{}), entered: make(chan struct{}), release: make(chan struct{})}

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +47,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	firstDeps := deps
 	firstDeps.Store = firstStore
 	firstHandler := http.NewServeMux()
-	testcleanup.Add(t, api.Register(firstHandler, t.Context(), firstDeps).Wait)
+	testcleanup.Add(t, app.MountAPI(firstHandler, t.Context(), firstDeps).Wait)
 	if _, err := firstStore.Pool.Exec(ctx, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()); err != nil {
 		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID(), err)
 	}

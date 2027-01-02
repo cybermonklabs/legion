@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -75,7 +76,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	registered := api.RegisterForTest(mux, t.Context(), deps)
+	registered := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, registered) })
 
 	rig := &servedOriginsRig{handler: mux, database: database, deps: deps, documents: documents}

@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -21,10 +20,10 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -47,9 +46,7 @@ func newSwitchRigOn(t *testing.T, register testserver.RegisterServer) *switchRig
 }
 
 func registering(registries core.RouteRegistriesForTest) testserver.RegisterServer {
-	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
-		return api.RegisterWithForTest(mux, lifetime, deps, registries)
-	}
+	return app.MountTableForTest(registries)
 }
 
 func newSwitchRigServing(t *testing.T, serving testserver.TestServerOptions, options ...func(*ciphertoken.Options)) *switchRig {

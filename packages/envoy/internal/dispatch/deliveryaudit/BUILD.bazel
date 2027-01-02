@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",

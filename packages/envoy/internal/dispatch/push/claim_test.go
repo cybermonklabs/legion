@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -40,7 +40,7 @@ func (f *senderTest) signOut(sessions *peoplestore.PgSessionStore, generation in
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: browser})
 	f.t.Cleanup(func() { checkTest(f.t, docstest.Shutdown(f.t, context.WithoutCancel(f.ctx), documents)) })
 	ctx, cancel := context.WithCancel(f.ctx)
-	app, err := routes.BuildAppContext(routes.AppContextOptions{
+	appContext, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: signing, People: people, Sessions: sessions, Identity: browser, Store: database,
 		Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
 	})
@@ -48,7 +48,7 @@ func (f *senderTest) signOut(sessions *peoplestore.PgSessionStore, generation in
 		cancel()
 		f.t.Fatal(err)
 	}
-	handler, background := routes.New(app, api.Register, roles.All)
+	handler, background := routes.New(appContext, app.MountAPI, roles.All)
 	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
 	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
 	checkTest(f.t, err)

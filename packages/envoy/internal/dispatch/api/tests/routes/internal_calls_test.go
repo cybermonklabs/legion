@@ -103,7 +103,7 @@ func respelled(pattern string) string {
 // It leaves out the one that stands at a public address alone: the kept answer of a document's own remover.
 func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	t.Parallel()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
+	served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}})
 	var table []core.ApiRouteForTest
 	entries, moved := 0, map[string]string{}
 	for _, row := range append(api.ServerRouteRowsForTest(served), testserver.MadeUpRows(served)...) {

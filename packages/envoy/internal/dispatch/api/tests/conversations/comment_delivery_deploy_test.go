@@ -10,9 +10,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -63,7 +63,7 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 	ageAttempts(t, database, comment.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
-	deployed := api.RegisterForTest(mux, next, deps)
+	deployed := app.MountForTest(mux, next, deps)
 	testserver.RunRelayBeside(t, deployed)
 	testcleanup.Add(t, func() {
 		stopNext()

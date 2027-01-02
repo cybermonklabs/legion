@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -302,7 +303,7 @@ func (rig *fenceRig) oneConnectionServerOn(t *testing.T, callDeps core.Deps) (ht
 	callStore, _ := apitest.OneConnectionStoreOn(t, config)
 	callDeps.Store, callDeps.Metrics = callStore, nil
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), callDeps)
+	served := app.MountForTest(mux, t.Context(), callDeps)
 	served.ServerFenceState = rig.Served.ServerFenceState
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	return mux, serverIdentity(identity.String())

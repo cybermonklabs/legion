@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,7 +66,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	logged, logger := apitest.ServerLog()
 	lifetime, endLifetime := context.WithCancel(t.Context())
 	defer endLifetime()
-	served := api.RegisterForTest(http.NewServeMux(), lifetime, core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held(), Logger: logger})
+	served := app.MountForTest(http.NewServeMux(), lifetime, core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held(), Logger: logger})
 	served.Hooks.Fanout = &core.TestHookFanout{Server: served.Server, Lifetime: lifetime}
 	core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 
@@ -297,7 +298,7 @@ func TestTheJoinEndsWithinTheUpgradeBoundOfASocketWhose101IsStuck(t *testing.T) 
 	t.Parallel()
 	const margin = time.Second
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held()})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held()})
 		socket, page := net.Pipe()
 		defer func() { _ = page.Close() }()
 		entered, upgrade, handled := make(chan struct{}), make(chan struct{}), make(chan struct{})

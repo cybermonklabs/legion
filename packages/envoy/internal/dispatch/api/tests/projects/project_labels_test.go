@@ -7,18 +7,18 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 func TestProjectLabelRouteRequiresSignIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	api.Register(mux, t.Context(), core.Deps{Identity: identity.HeaderIdentity{}, AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
+	app.MountAPI(mux, t.Context(), core.Deps{Identity: identity.HeaderIdentity{}, AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/projects/CORE/labels", nil))
 	apitest.WantStatus(t, "project labels without a credential", response, http.StatusUnauthorized)

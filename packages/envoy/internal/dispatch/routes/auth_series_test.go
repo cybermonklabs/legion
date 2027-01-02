@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -140,7 +140,7 @@ func startAuthSeriesGitHub(t *testing.T) (*auth.AppConfig, string) {
 
 func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) {
 	t.Parallel()
-	app, githubURL := startAuthSeriesGitHub(t)
+	githubApp, githubURL := startAuthSeriesGitHub(t)
 
 	t.Run("on a cookie router", func(t *testing.T) {
 		t.Parallel()
@@ -148,7 +148,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		rig := newSignInRig(t, "http://dispatch.test")
 		options := rig.options
 		options.Metrics = registry
-		options.App = app
+		options.App = githubApp
 		options.AgentTokens = sharedAgentTokens(t, "the-shared-token")
 		options.OIDC = noServiceToken{}
 		options.GitHubAPIBase = githubURL
@@ -157,7 +157,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build cookie router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register, roles.All)
+		handler, background := New(ctx, app.MountAPI, roles.All)
 		cleanupRouterBackground(t, background)
 		rig.handler = handler
 
@@ -246,7 +246,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			SigningKey:    testSigningKey,
 			People:        people,
 			Identity:      identity.HeaderIdentity{People: people},
-			App:           app,
+			App:           githubApp,
 			GitHubAPIBase: githubURL,
 			Metrics:       registry,
 			Lifetime:      t.Context(),
@@ -255,7 +255,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build header router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register, roles.All)
+		handler, background := New(ctx, app.MountAPI, roles.All)
 		cleanupRouterBackground(t, background)
 
 		send := func(method, target, login string, wantStatus int) {
@@ -304,7 +304,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build dev sign-in router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register, roles.All)
+		handler, background := New(ctx, app.MountAPI, roles.All)
 		cleanupRouterBackground(t, background)
 
 		requireAuthSeriesMoved(t, registry, "GET /auth/_dev/signin", map[string]int64{}, func() {

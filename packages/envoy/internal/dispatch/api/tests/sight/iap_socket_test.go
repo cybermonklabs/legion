@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -218,7 +219,7 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	rig.served = api.RegisterForTest(mux, t.Context(), deps)
+	rig.served = app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, rig.served) })
 	rig.sockets = &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.Serve(mux.ServeHTTP))

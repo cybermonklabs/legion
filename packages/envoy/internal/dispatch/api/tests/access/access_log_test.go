@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1140,7 +1141,7 @@ func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, storetest
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	deps.Store = callStore
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	(*api.ServerInboxStatementBoundForTest(served)) = apitest.PastTheRun
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	return mux, pid

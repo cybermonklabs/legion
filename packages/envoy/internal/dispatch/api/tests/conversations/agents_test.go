@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -596,7 +597,7 @@ func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testi
 	mux := http.NewServeMux()
 	lifetime, shutdown := context.WithCancel(context.Background())
 	shutdown()
-	api.RegisterForTest(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
+	app.MountForTest(mux, lifetime, core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listenerURL)})
 
 	for read := 1; read <= 2; read++ {
 		if got := agentIDs(t, mux); !reflect.DeepEqual(got, []string{"ses-live"}) {

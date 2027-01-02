@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -36,7 +37,7 @@ func TestLegacyPreparedTesterRequiresItsBoundOpeningPull(t *testing.T) {
 			logged, logger := apitest.ServerLog()
 			tour := testserver.NewRouteTourServing(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 				deps.Logger = logger
-				return api.RegisterForTest(mux, lifetime, deps)
+				return app.MountForTest(mux, lifetime, deps)
 			})
 			issue := tour.Issue(t)
 			project := core.LegionProjectOfForTest(issue.Key)

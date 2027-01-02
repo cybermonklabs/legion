@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,7 +71,7 @@ func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T
 	}
 
 	ctx := t.Context()
-	successor := api.RegisterForTest(http.NewServeMux(), ctx, deps)
+	successor := app.MountForTest(http.NewServeMux(), ctx, deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, successor) })
 	if err := testserver.RelayOnce(t, successor, database, message.ID); err != nil {
 		t.Fatalf("the successor's relay of the attempt the exiting process left: %v", err)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -447,7 +448,7 @@ func TestARelatedRecordRetryTheStopRefusesStillLogsItsLoss(t *testing.T) {
 	t.Parallel()
 	const message = "dispatch: related-item check not recorded"
 	logged, logger := apitest.ServerLog()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{Logger: logger})
+	served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{Logger: logger})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
 	wrote := false
@@ -508,7 +509,7 @@ func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestio
 
 func TestARewriteSideQuestionOnceDetachedWorkClosedAnswersNoSideAnswer(t *testing.T) {
 	t.Parallel()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+	served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
 	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), asks.AskRewriteRunForTest{}, reviewer.Subject{}, time.Time{})

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -122,7 +123,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(dispatchapi.Register(muxes[i], t.Context(), deps).Wait)
+		t.Cleanup(app.MountAPI(muxes[i], t.Context(), deps).Wait)
 	}
 	if services[0].ProcessID() == services[1].ProcessID() {
 		t.Fatal("both URLs share a document process")
