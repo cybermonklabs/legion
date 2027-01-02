@@ -8,7 +8,8 @@
 # It reads these environment variables; each is required, and only the HTTP address has a default:
 #   LEGION_READER_NATS_URLS             the NATS servers, comma-separated (nats://host:4222,...)
 #   LEGION_READER_NATS_USER             the NATS user it reads the durables as
-#   LEGION_READER_NATS_PASSWORD         that user's password (the hub takes the issuer-signed JWT)
+#   LEGION_READER_NATS_PASSWORD         that user's password: an issuer-signed NATS user JWT, or the
+#                                       platform token that the auth service's clickhouse kind admits
 #   LEGION_READER_CLICKHOUSE_ADDRESS    ClickHouse's native interface, host:port
 #   LEGION_READER_CLICKHOUSE_USER       a ClickHouse user of the role legion_bus_writer
 #   LEGION_READER_CLICKHOUSE_PASSWORD   that user's password, URL-safe: it goes into a DSN as it is

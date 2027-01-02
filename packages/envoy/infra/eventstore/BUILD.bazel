@@ -30,6 +30,7 @@ go_test(
         "bucket_live_test.go",
         "ensemble_test.go",
         "eventstore_test.go",
+        "reader_token_live_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
@@ -46,6 +47,7 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -59,11 +61,13 @@ go_tagged_test(
     data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
+        "//bazel/redpanda:connect",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
     ],
     deadline = 180,
     env = {
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
+        "EVENTSTORE_READER_RUNFILE": "$(rlocationpath //bazel/redpanda:connect)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
     tag = "clickhouselive",

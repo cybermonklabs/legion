@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -235,7 +236,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
 		return 2
 	}
-	service, refusal := serviceReader(env, flags, natsURL, tokenFile, googleAudience, breakGlass)
+	service, refusal := serviceReader(ctx, env, flags, natsURL, tokenFile, googleAudience, breakGlass)
 	if refusal != "" {
 		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
 		return 2
@@ -705,7 +706,7 @@ const (
 
 var credentialVariables = [...]string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar}
 
-func serviceReader(env func(string) (string, bool), flags *flag.FlagSet, natsURL, tokenFile, googleAudience string, breakGlass bool) (natscred.TokenReader, string) {
+func serviceReader(ctx context.Context, env func(string) (string, bool), flags *flag.FlagSet, natsURL, tokenFile, googleAudience string, breakGlass bool) (natscred.TokenReader, string) {
 	var named []string
 	flags.Visit(func(set *flag.Flag) {
 		if set.Name == "token-file" || set.Name == "google-audience" {
@@ -741,7 +742,41 @@ func serviceReader(env func(string) (string, bool), flags *flag.FlagSet, natsURL
 	if audience == "" {
 		return nil, "--google-audience is set but empty"
 	}
-	return natscred.ServiceGoogle(audience, "--google-audience"), ""
+	return googleToken{ctx: ctx, audience: audience}, ""
+}
+
+type googleToken struct {
+	ctx      context.Context
+	audience string
+}
+
+func (g googleToken) Read() (string, error) {
+	return natscred.ReadServiceGoogle(g.ctx, g.audience, "--google-audience")
+}
+
+type firstToken struct {
+	mu     sync.Mutex
+	token  string
+	reader natscred.TokenReader
+}
+
+func (f *firstToken) Read() (string, error) {
+	f.mu.Lock()
+	token := f.token
+	f.token = ""
+	f.mu.Unlock()
+	if token != "" {
+		return token, nil
+	}
+	return f.reader.Read()
+}
+
+func endpoint(natsURL string) string {
+	u, err := url.Parse(bus.NATSURLWithoutUserinfo(natsURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "the --nats URL"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func connect(ctx context.Context, stderr io.Writer, natsURL string, service natscred.TokenReader, options ...bus.ConnectOption) *bus.Client {
@@ -755,21 +790,22 @@ func connect(ctx context.Context, stderr io.Writer, natsURL string, service nats
 			stderrf(stderr, "%s\n", unreadableURL)
 			return nil
 		}
-		if _, err := service.Read(); err != nil {
+		token, err := service.Read()
+		if err != nil {
 			stderrf(stderr, "envoy-infra buckets: connect: %v\n", err)
 			return nil
 		}
 		var credential nats.Option
-		credential, keeper = natscred.Service(service)
+		credential, keeper = natscred.Service(&firstToken{token: token, reader: service})
 		options = append(slices.Clip(options), bus.WithCredential(credential, nil))
 	}
-	nc, err := bus.Connect([]string{natsURL}, options...)
+	nc, err := bus.Connect([]string{natsURL}, append(slices.Clip(options), bus.WithStartContext(ctx))...)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableNATSURL):
 		stderrf(stderr, "%s\n", unreadableURL)
 		return nil
 	case err != nil:
-		stderrf(stderr, "envoy-infra buckets: connect to %s: %v\n", bus.NATSURLWithoutUserinfo(natsURL), err)
+		stderrf(stderr, "envoy-infra buckets: connect to %s: %v\n", endpoint(natsURL), err)
 		return nil
 	}
 	if keeper != nil {

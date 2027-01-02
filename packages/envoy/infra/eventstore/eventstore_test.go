@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/xml"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/core"
@@ -190,12 +192,53 @@ func requiredReaderVariables(config string) map[string]bool {
 	return required
 }
 
+type readerInputs struct {
+	Input struct {
+		Broker struct {
+			Inputs []struct {
+				Label         string         `yaml:"label"`
+				NATSJetStream map[string]any `yaml:"nats_jetstream"`
+			} `yaml:"inputs"`
+		} `yaml:"broker"`
+	} `yaml:"input"`
+}
+
+func inputsWithoutTheTokenLogin(config string) ([]string, error) {
+	var parsed readerInputs
+	if err := yaml.Unmarshal([]byte(config), &parsed); err != nil {
+		return nil, err
+	}
+	want := map[string]any{"user": "${" + eventstore.ReaderNATSUserEnv + "}", "password": "${" + eventstore.ReaderNATSPasswordEnv + "}"}
+	var without []string
+	for _, input := range parsed.Input.Broker.Inputs {
+		auth, _ := input.NATSJetStream["auth"].(map[string]any)
+		if input.NATSJetStream == nil || fmt.Sprint(auth) != fmt.Sprint(want) {
+			without = append(without, input.Label)
+		}
+	}
+	if len(parsed.Input.Broker.Inputs) != 2 {
+		without = append(without, fmt.Sprintf("%d inputs in place of 2", len(parsed.Input.Broker.Inputs)))
+	}
+	return without, nil
+}
+
 func TestTheTokenReaderSignsInAsClickHouseWithAPasswordThePlatformSets(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, string(eventstoreaccess.ReaderConfig), eventstore.ReaderTokenConfig())
 	require.NotContains(t, eventstore.ReaderTokenConfig(), "nkey_file")
-	require.Contains(t, eventstore.ReaderTokenConfig(), `user: "${LEGION_READER_NATS_USER}"`)
-	require.Contains(t, eventstore.ReaderTokenConfig(), `password: "${LEGION_READER_NATS_PASSWORD}"`)
+	without, err := inputsWithoutTheTokenLogin(eventstore.ReaderTokenConfig())
+	require.NoError(t, err)
+	require.Empty(t, without, "each of the reader's two NATS inputs signs in with the user and the password the platform sets, and nothing else")
+	secondAuth := strings.LastIndex(eventstore.ReaderTokenConfig(), "          auth:\n")
+	require.Positive(t, secondAuth)
+	withSeed := eventstore.ReaderTokenConfig()[:secondAuth] + strings.Replace(eventstore.ReaderTokenConfig()[secondAuth:], "          auth:\n", "          auth:\n            nkey_file: /seed\n", 1)
+	without, err = inputsWithoutTheTokenLogin(withSeed)
+	require.NoError(t, err)
+	require.Equal(t, []string{"clickhouse_ci"}, without, "control: a configuration whose second input also presents a seed")
+	withoutFirst := strings.Replace(eventstore.ReaderTokenConfig(), "          auth:\n", "          unused:\n", 1)
+	without, err = inputsWithoutTheTokenLogin(withoutFirst)
+	require.NoError(t, err)
+	require.Equal(t, []string{"clickhouse_notifications"}, without, "control: a configuration whose first input presents no password")
 
 	env, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", "nats://b:4222"}, "store:9000")
 	require.NoError(t, err)
@@ -299,11 +342,14 @@ func TestTheTokenReaderRefusesAURLThatCarriesACredential(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := eventstore.ReaderTokenEnv([]string{hub.URL(), row.url}, "store:9000")
+			require.Error(t, err)
+			if strings.Contains(err.Error(), password) {
+				t.Fatal("the refusal holds the URL's password (error not shown)")
+			}
 			var refused *core.InputError
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, "natsUrls", refused.Input)
 			require.ErrorContains(t, err, "natsUrls[1] carries a user name or password, which the NATS client would present in place of the reader's token (not echoed)")
-			require.NotContains(t, err.Error(), password)
 		})
 	}
 }

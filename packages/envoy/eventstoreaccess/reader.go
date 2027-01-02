@@ -16,7 +16,7 @@ var ReaderNkeyConfig = []byte(nkeyForm.Replace(string(ReaderConfig)))
 var nkeyForm = strings.NewReplacer(
 	"            user: \"${LEGION_READER_NATS_USER}\"\n            password: \"${LEGION_READER_NATS_PASSWORD}\"\n",
 	"            nkey_file: \"${LEGION_READER_NATS_NKEY_FILE}\"\n",
-	"#   LEGION_READER_NATS_USER             the NATS user it reads the durables as\n#   LEGION_READER_NATS_PASSWORD         that user's password (the hub takes the issuer-signed JWT)\n",
+	"#   LEGION_READER_NATS_USER             the NATS user it reads the durables as\n#   LEGION_READER_NATS_PASSWORD         that user's password: an issuer-signed NATS user JWT, or the\n#                                       platform token that the auth service's clickhouse kind admits\n",
 	"#   LEGION_READER_NATS_NKEY_FILE        the path of a file holding its NATS user's nkey seed\n",
 )
 

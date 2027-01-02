@@ -1,0 +1,91 @@
+//go:build unix
+
+package natscred_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+type failingReader struct{ err error }
+
+func (r failingReader) Read() (string, error) { return "", r.err }
+
+func TestAServiceLoginWhoseReadFailsSendsNoConnect(t *testing.T) {
+	t.Parallel()
+	unread := errors.New("the test's token cannot be read")
+	option, _ := natscred.Service(failingReader{unread})
+	opts := nats.GetDefaultOptions()
+	require.NoError(t, option(&opts))
+	require.NotNil(t, opts.UserJWT, "the option sets no check that ends a login whose read failed")
+	user, password := opts.UserInfo()
+	require.Equal(t, natscred.ServiceUser, user)
+	require.Empty(t, password)
+	_, err := opts.UserJWT()
+	require.ErrorIs(t, err, unread, "the login would go on with an empty password")
+
+	_, url := testnats.Start(t)
+	_, err = nats.Connect(url, option, nats.Timeout(10*time.Second), nats.NoReconnect())
+	require.ErrorIs(t, err, unread, "a hub that takes any password admitted a login whose read failed")
+
+	file := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(file, []byte("service-token\n"), 0o600))
+	working, _ := natscred.Service(natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE"))
+	conn, err := nats.Connect(url, working, nats.Timeout(10*time.Second), nats.NoReconnect())
+	require.NoError(t, err, "control: a login whose read succeeds")
+	conn.Close()
+	wopts := nats.GetDefaultOptions()
+	require.NoError(t, working(&wopts))
+	_, password = wopts.UserInfo()
+	require.Equal(t, "service-token", password)
+	jwt, err := wopts.UserJWT()
+	require.NoError(t, err, "control: a read that succeeds ends no login")
+	require.Empty(t, jwt, "control: the check adds no JWT to the CONNECT")
+}
+
+func TestAServiceTokenFileSwappedForANamedPipeIsRefusedWithoutAWait(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "token")
+	require.NoError(t, os.WriteFile(file, []byte("service-token\n"), 0o600))
+	reader := natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE")
+	token, err := reader.Read()
+	require.NoError(t, err)
+	require.Equal(t, "service-token", token)
+
+	pipe := filepath.Join(dir, "pipe")
+	require.NoError(t, syscall.Mkfifo(pipe, 0o600))
+	require.NoError(t, os.Rename(pipe, file))
+	read := make(chan error, 1)
+	go func() {
+		_, err := reader.Read()
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		require.Error(t, err)
+		require.True(t, strings.HasSuffix(err.Error(), "is no regular file, and a read of anything else, such as a named pipe, can wait without end"), "%v", err)
+		require.Contains(t, err.Error(), "NATS_SERVICE_TOKEN_FILE")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read of a named pipe with no writer waited 5s")
+	}
+
+	link := filepath.Join(dir, "link")
+	target := filepath.Join(dir, "target")
+	require.NoError(t, os.WriteFile(target, []byte("linked-token\n"), 0o600))
+	require.NoError(t, os.Symlink(target, link))
+	token, err = natscred.ServiceFile(link, "NATS_SERVICE_TOKEN_FILE").Read()
+	require.NoError(t, err, "control: a symbolic link to a regular file, as a projected token is")
+	require.Equal(t, "linked-token", token)
+}

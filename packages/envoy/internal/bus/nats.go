@@ -111,6 +111,7 @@ type connectOpts struct {
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	batchGateVersion            func(context.Context, *nats.Conn) string
 	unreadable                  unreadableSeries
+	startContext                context.Context
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -262,6 +263,12 @@ func WithSourceCheck(enabled bool) ConnectOption {
 
 func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
+}
+
+// WithStartContext bounds the first connection of Connect and ConnectOwningStream by ctx: once ctx ends,
+// the start dials no more and returns ctx's error.
+func WithStartContext(ctx context.Context) DialOption {
+	return func(o *connectOpts) { o.startContext = ctx }
 }
 
 func WithConnectInBackground() DialOption {
@@ -795,7 +802,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	callbacks := c.callbacks()
 	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
+		return connectTrying(cmp.Or(opts.startContext, context.Background()), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
