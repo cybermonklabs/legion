@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"fmt"
 )
 
 // Check compares the copies that count with the code of the linked program: how many, how many of them are another one there, and for how many the copy of the
