@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 
-# The daemon test has 112 shards.
+# The daemon test has 110 shards.
 RUNNER_BOUND = {'//packages/daemon/internal/daemon:daemon_test'}
 
 # In Main cache run 52807069992, each of the 8 jobs ran its 14 shards one at a time in 423 to 809 s, and
