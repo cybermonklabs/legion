@@ -273,7 +273,7 @@ func (f *filler) pageSize() {
 
 func codeSet(field field) bool { return field.query && slices.Contains(codeSetKeys, field.name) }
 
-func (f *filler) wordsSaid(schema map[string]any) map[string]string {
+func (f *filler) wordsSaid(schema map[string]any, bare bool) map[string]string {
 	options := map[string]string{}
 	add := func(value, meaning string) {
 		if _, held := options[value]; !held && fits(schema, value) {
@@ -300,6 +300,9 @@ func (f *filler) wordsSaid(schema map[string]any) map[string]string {
 	}
 	for _, key := range keys {
 		add(key, "The issue key "+key+", which `request` names.")
+	}
+	if !bare {
+		return options
 	}
 	for _, word := range labelWords(f.said) {
 		add(word, "The word “"+word+"” of `request`.")

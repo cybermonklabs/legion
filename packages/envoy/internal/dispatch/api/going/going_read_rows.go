@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -28,16 +29,12 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	if answer.Status/100 != 2 || s.AgentReadRoutes == nil {
 		return answer, nil
 	}
-	asked, err := url.Parse(path)
+	_, address, _ := goingapi.ReadAddress(path)
+	asked, err := url.Parse(address)
 	if err != nil {
 		return goingRowsWithheld(), nil
 	}
-	probe, err := http.NewRequestWithContext(ctx, http.MethodGet, s.Deps.Origins.Canonical()+path, nil)
-	if err != nil {
-		return goingRowsWithheld(), nil
-	}
-	_, pattern := s.AgentReadRoutes.Handler(probe)
-	pattern = strings.TrimPrefix(pattern, http.MethodGet+" ")
+	pattern := s.readPattern(ctx, path)
 	if rows := s.GoingReadSources[pattern]; !rows.Open {
 		return answer, nil
 	}
