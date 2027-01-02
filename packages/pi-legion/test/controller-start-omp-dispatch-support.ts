@@ -461,6 +461,7 @@ async function startDispatchController(
   return { session, live, listener, controller, taken: session.turns.length };
 }
 
+export type { DispatchListener };
 export {
   createDispatchFixture,
   DISPATCH_PROJECT,

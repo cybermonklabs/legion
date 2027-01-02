@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ElementTree
 
 DISPATCH = "extensions/controller-start-omp-dispatch.test.ts"
 HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
+LEGACY = "extensions/controller-feeds-legacy.test.ts"
 ROWS = (
     (DISPATCH,
      "a daemon-launched controller receives Dispatch requests, peer messages and side turns"),
@@ -14,6 +15,7 @@ ROWS = (
     (HANDOVER,
      "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, "
      "and reaches the model after recovery"),
+    (LEGACY, "TestALegacyControllerKeepsOneSessionThroughItsMessagesAndStuckCalls"),
 )
 FILES = " and ".join(dict.fromkeys(file for file, _ in ROWS))
 USAGE = "usage: dispatch-stack-rows-check.py <Bun's JUnit report> | --list"
