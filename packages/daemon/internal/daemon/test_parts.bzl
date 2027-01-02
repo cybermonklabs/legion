@@ -44,6 +44,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_PROJECT_RELEASE_RESTART = [
+    "TestAProjectReleaseAndRestartOnTheSameConfiguration",
+]
+
 _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
@@ -167,6 +171,7 @@ PART_TESTS = (
     + _KEPT_PROPERTY
     + _NATS_GRANT_SERVERS
     + _PROJECT_MOVE
+    + _PROJECT_RELEASE_RESTART
     + _WORKER_STREAM_TLS
     + _STATE_EVENT_WIRE
     + _TASK_LAUNCH_ROLES
@@ -276,6 +281,22 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_PROJECT_MOVE),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_project_release_restart_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PROJECT_RELEASE_RESTART),
         ],
         deadline = 120,
         shared = True,
