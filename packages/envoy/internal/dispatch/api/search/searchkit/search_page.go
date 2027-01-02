@@ -285,13 +285,8 @@ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 	return searchQueryBodyReading(keywordLegs, fused, exclude, "", searchPresentTexts, "", seen)
 }
 
-<<<<<<< 484fd8c5f0da3badc9154a7618a1d72383c15022
 func searchQueryBodyReading(keywordLegs, fused, exclude, beyond, texts, shown string, seen int) string {
-	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
-=======
-func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
 	return searchKindsCTE(keywordLegs, exclude, shown, seen) + `ranked as (
->>>>>>> 33a246ccc713ea8e24cefae3c33a6201fd174673
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds
