@@ -16,7 +16,7 @@ import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { useRunsFold } from "../../plan/runs-fold";
 import { standsFailed } from "../../refs/reference-target";
-import { StepHistory, TaskSection } from "../../steps/StepsTab";
+import { ClaimPlanOutline, StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
 import { drawnLine, firstLineOf } from "../first-line";
@@ -124,7 +124,7 @@ export function ViewPlanSlot({
       ),
     [planBlocks.data]
   );
-  const { cardRuns, otherTasks } = useMemo(
+  const { cardRuns, claimTasks, otherTasks } = useMemo(
     () => planRuns(stepsRead.data, artifact, taskIds),
     [artifact, stepsRead.data, taskIds]
   );
@@ -167,6 +167,7 @@ export function ViewPlanSlot({
     <NoTooltips>
       {}
       <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+        {address.filter === "" ? <ClaimPlanOutline tasks={claimTasks} /> : null}
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}

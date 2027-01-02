@@ -256,10 +256,9 @@ dispatch steps --issue "$ISSUE"
 ```
 
 Replace `ISSUE` with the issue key and `PLAN_ID` with the plan's UUID.
-In the browser, open the issue's Plan tab and expand **Steps and runs**.
-If the issue already has plan cards from a document, expand **Other task runs** for the claim plan.
+In the browser, open the issue's Plan tab and find **Claim plan**.
 To revise the plan, use the same UUID, set `previous_version` to the current version, and send the next `version` with the full task list.
-`dispatch api --path "/api/v2/issues/$ISSUE/step-tasks"` reads the current UUID and version in `claim_plan`.
+`dispatch api --path "/api/v2/issues/$ISSUE/runs"` reads the current UUID and version in the `claim_plan` field of each row in `claim_tasks`.
 Generation zero means there is no run; saving this plan does not start work, and Legion does not use it for execution if it later takes the issue.
 
 ## Reading delivery rank

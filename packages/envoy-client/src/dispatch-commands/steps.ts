@@ -123,6 +123,24 @@ export async function stepsCommand(context: CommandContext): Promise<DispatchToo
   const read = await client.listSteps(issue());
   const tasks = runsByTask(read);
   const records = tasks.flatMap((task) => task.steps);
+  const claimTasks = read.claim_tasks ?? [];
+  const claim = claimTasks[0]?.claim_plan;
+  if (claim != null) {
+    const outline = claimTasks.map((task) =>
+      taskLine(task.task, task.needs ?? null, task.planned ?? [])
+    );
+    return {
+      text: [
+        read.issue,
+        `Claim plan v${claim.version}`,
+        ...outline,
+        ...(records.length === 0
+          ? []
+          : ["Earlier runs", ...variantLines(records), ...records.map(stepLine)]),
+      ].join("\n"),
+      details: { issue: read.issue, tasks: [...claimTasks, ...tasks] },
+    };
+  }
   const lines = tasks.flatMap((task) => {
     const runs = task.steps.map(stepLine);
     const planned = task.planned ?? [];

@@ -294,6 +294,7 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	prepare := task("prepare", []string{}, "planner")
 	join := task("join", needs, "implementer", "tester")
 	first := body(0, design, prepare, join)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, first), http.StatusForbidden, "STEP_WRITER", "ordinary claim")
 	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, other, first), http.StatusForbidden, "STEP_WRITER")
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, person, first), http.StatusForbidden, "STEP_WRITER")
@@ -302,9 +303,11 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	checkReaders := func(version int, steps ...string) {
 		t.Helper()
 		v1 := apitest.ReadSteps(t, rig.Handler, rig.Issue.Key)
-		v2 := apitest.DecodeBody[struct{ Items []model.StepTask }](t, apitest.WantStatus(t, "read the step-tasks collection",
-			rig.Call(t, http.MethodGet, "/step-tasks", person, nil), http.StatusOK))
-		for _, tasks := range [][]model.StepTask{v1.Tasks, v2.Items} {
+		v2 := apitest.DecodeBody[struct {
+			ClaimTasks []model.StepTask `json:"claim_tasks"`
+		}](t, apitest.WantStatus(t, "read the claim plan alongside the runs",
+			rig.Call(t, http.MethodGet, "/runs", person, nil), http.StatusOK))
+		for _, tasks := range [][]model.StepTask{v1.Tasks, v2.ClaimTasks} {
 			if len(tasks) != 3 || tasks[0].Task != "design" || tasks[1].Task != "prepare" || tasks[2].Task != "join" {
 				t.Fatalf("reader changed the planned task order: %+v", tasks)
 			}
@@ -323,7 +326,7 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 		}
 	}
 	checkReaders(1, "implementer", "tester")
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, first), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, first), http.StatusConflict, "RUN_REPORT_CONFLICT", "current version")
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder,
 		body(1, design, prepare, task("join", []string{"missing"}, "tester"))), http.StatusBadRequest, "PLAN_INPUT")
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder,
@@ -332,8 +335,17 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	second := body(1, design, prepare, task("join", needs, "reviewer", "tester"))
 	apitest.WantStatus(t, "revise over the current version", rig.Call(t, http.MethodPut, path, holder, second), http.StatusOK)
 	checkReaders(2, "reviewer", "tester")
+	read := rig.RequestFor(t, http.MethodGet, "", person, nil)
+	read.URL.RawQuery = "include=timeline,progress"
+	issue := apitest.DecodeBody[struct {
+		Progress *model.IssueProgress
+		Timeline *struct{ Tasks []struct{ Key string } }
+	}](t, apitest.WantStatus(t, "read the timeline and progress", rig.Serve(read), http.StatusOK))
+	if issue.Timeline == nil || len(issue.Timeline.Tasks) != 0 || issue.Progress == nil || issue.Progress.Tasks != nil {
+		t.Fatalf("a display-only claim plan changed timeline tasks or spec progress: %+v", issue)
+	}
 	apitest.WantStatus(t, "release the original claim", rig.Call(t, http.MethodDelete, "/claim", holder, map[string]any{}), http.StatusOK)
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, holder, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER", "ordinary claim")
 	apitest.WantStatus(t, "make the issue available to Legion", rig.Call(t, http.MethodPatch, "", person,
 		map[string]any{"labels_add": []string{"legion"}, "status": "in_progress"}), http.StatusOK)
 	drift := apitest.DecodeBody[struct {
@@ -347,10 +359,136 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 	rig.SetPlan(t, apitest.JoinedTask())
 	apitest.WantStatus(t, "take an ordinary claim on the issue that now has a Legion plan",
 		rig.Call(t, http.MethodPut, "/claim", other, map[string]any{}), http.StatusOK)
-	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, other, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, other, body(2, design, prepare, join)), http.StatusForbidden, "STEP_WRITER", "Legion plan")
 	selected := apitest.ReadSteps(t, rig.Handler, rig.Issue.Key)
 	if len(selected.Tasks) != 1 || selected.Tasks[0].Task != "join" || len(selected.Tasks[0].Planned) != 0 {
 		t.Fatalf("claim plan shadowed the Legion plan: %+v", selected)
+	}
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from events e join event_delivery_state d on d.id = e.id
+		where e.issue_key = $1 and e.type = 'issue.claim_plan_changed' and not e.notify and d.published_at is not null
+		and e.payload = '{}'::jsonb and actor->>'id' = $2`, rig.Issue.Key, answer.Session); got != 2 {
+		t.Fatalf("the claim holder's two writes stored %d quiet claim plan events, want 2", got)
+	}
+}
+
+func TestClaimPlanRejectsRunFields(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"attempts", "attempt"} {
+		t.Run(field, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			holder := rig.Worker(t, "claim-plan-holder")
+			apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
+			task := map[string]any{"id": "work", "steps": []string{"tester"}}
+			input := map[string]any{"source": "claim", "generation": 0, "previous_version": 0, "version": 1, "tasks": []any{task}}
+			if field == "attempts" {
+				input[field] = []map[string]any{{"id": "forged"}}
+			} else {
+				task[field] = 1
+			}
+			apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, input), http.StatusBadRequest, "PLAN_INPUT", field)
+		})
+	}
+}
+
+func TestClaimPlanDoesNotAdoptOrReorderEarlierRuns(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	first, second := uuid.NewString(), uuid.NewString()
+	rig.WriteStep(t, rig.Issue, first, apitest.TourTaskStart("alpha", 1))
+	rig.WriteStep(t, rig.Issue, second, apitest.WithFields(apitest.TourTaskStart("beta", 2),
+		map[string]any{"started_at": apitest.StepStart.Add(time.Minute)}))
+	type tasksPage struct{ Items []model.StepTask }
+	readTasks := func(t *testing.T) []model.StepTask {
+		t.Helper()
+		return apitest.DecodeBody[tasksPage](t, apitest.WantStatus(t, "read plan tasks",
+			rig.Call(t, http.MethodGet, "/step-tasks", testserver.TourPerson("alice"), nil), http.StatusOK)).Items
+	}
+	before := readTasks(t)
+	if len(before) != 2 || before[0].Task != "alpha" || before[1].Task != "beta" {
+		t.Fatalf("expected two earlier run groups in order, got %+v", before)
+	}
+
+	cut := apitest.DatabaseCut(t, rig.Database)
+	holder := rig.Worker(t, "new-plan-holder")
+	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
+	write := map[string]any{"source": "claim", "generation": 0, "previous_version": 0, "version": 1,
+		"tasks": []map[string]any{{"id": "beta", "steps": []string{"tester"}}, {"id": "alpha", "steps": []string{"reviewer"}, "needs": []string{"beta"}}}}
+	apitest.WantStatus(t, "record the new holder's plan", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, write), http.StatusOK)
+
+	after := readTasks(t)
+	if len(after) != 2 || after[0].Task != "alpha" || after[1].Task != "beta" ||
+		after[0].ClaimPlan != nil || after[1].ClaimPlan != nil {
+		t.Fatalf("the released step-tasks reader needs one row per historical slug: %+v", after)
+	}
+	read := apitest.DecodeBody[struct {
+		ClaimTasks []model.StepTask   `json:"claim_tasks"`
+		Runs       []model.StepRecord `json:"runs"`
+	}](t, apitest.WantStatus(t, "read the complete runs and claim outline",
+		rig.Call(t, http.MethodGet, "/runs", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if len(read.ClaimTasks) != 2 || read.ClaimTasks[0].Task != "beta" || read.ClaimTasks[1].Task != "alpha" ||
+		read.ClaimTasks[0].ClaimPlan == nil || read.ClaimTasks[1].ClaimPlan == nil ||
+		len(read.ClaimTasks[0].Steps) != 0 || len(read.ClaimTasks[1].Steps) != 0 {
+		t.Errorf("runs read did not preserve the separate claim plan order: %+v", read.ClaimTasks)
+	}
+	if len(read.Runs) != 2 || read.Runs[0].ID != first || read.Runs[1].ID != second {
+		t.Errorf("claim plan changed the runs read: %+v", read.Runs)
+	}
+	pastRequest := rig.RequestFor(t, http.MethodGet, "/runs", testserver.TourPerson("alice"), nil)
+	pastRequest.URL.RawQuery = url.Values{"as_of": {cut.String()}}.Encode()
+	past := apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "read runs from before the claim plan",
+		rig.Serve(pastRequest), http.StatusOK))
+	if _, found := past["claim_tasks"]; found {
+		t.Errorf("past response held the current claim plan: %+v", past["claim_tasks"])
+	}
+	var planned, historical []string
+	for _, task := range apitest.ReadSteps(t, rig.Handler, rig.Issue.Key).Tasks {
+		if task.ClaimPlan != nil {
+			if len(task.Steps) != 0 {
+				t.Errorf("claim task %s acquired earlier runs: %+v", task.Task, task.Steps)
+			}
+			planned = append(planned, task.Task)
+			continue
+		}
+		if len(task.Steps) != 1 {
+			t.Fatalf("earlier task %s has %d runs, want 1", task.Task, len(task.Steps))
+		}
+		historical = append(historical, task.Task+"/"+task.Steps[0].ID)
+	}
+	if !slices.Equal(planned, []string{"beta", "alpha"}) || !slices.Equal(historical, []string{"alpha/" + first, "beta/" + second}) {
+		t.Errorf("claim plan tasks %v and earlier runs %v: want plan order beta, alpha and the original runs in alpha, beta order", planned, historical)
+	}
+	runs := apitest.DecodeBody[struct{ Items []model.StepRecord }](t,
+		apitest.WantStatus(t, "read only runs", rig.Call(t, http.MethodGet, "/steps", testserver.TourPerson("alice"), nil), http.StatusOK))
+	if len(runs.Items) != 2 || runs.Items[0].ID != first || runs.Items[1].ID != second {
+		t.Fatalf("the flat run read changed its order: %+v", runs.Items)
+	}
+}
+
+func TestClaimPlanNeedsTheReadersProjectAccess(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	person := testserver.TourPerson("alice")
+	holder := rig.Worker(t, "private-plan-holder")
+	apitest.WantStatus(t, "take the ordinary claim", rig.Call(t, http.MethodPut, "/claim", holder, map[string]any{}), http.StatusOK)
+	testserver.MakeDependencyNoticeProjectPrivate(t, rig.RouteTour, core.LegionProjectOfForTest(rig.Issue.Key))
+	input := map[string]any{"source": "claim", "generation": 0, "previous_version": 0, "version": 1,
+		"tasks": []map[string]any{{"id": "hidden-work", "steps": []string{"tester"}}}}
+	apitest.WantStatus(t, "write a plan in the private project",
+		rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), holder, input), http.StatusOK)
+	read := apitest.DecodeBody[struct {
+		ClaimTasks []model.StepTask `json:"claim_tasks"`
+	}](t, apitest.WantStatus(t, "the reader with access sees plan tasks", rig.Call(t, http.MethodGet, "/runs", person, nil), http.StatusOK))
+	if len(read.ClaimTasks) != 1 || read.ClaimTasks[0].Task != "hidden-work" {
+		t.Fatalf("the reader with project access did not see the claim task: %+v", read.ClaimTasks)
+	}
+	events := apitest.DecodeBody[struct{ Items []apitest.FeedEvent }](t,
+		apitest.WantStatus(t, "the reader with access sees its events", rig.Call(t, http.MethodGet, "/events", person, nil), http.StatusOK))
+	if !slices.ContainsFunc(events.Items, func(e apitest.FeedEvent) bool { return e.Type == "issue.claim_plan_changed" }) {
+		t.Fatalf("the private issue's member did not see the plan event: %+v", events.Items)
+	}
+	other := testserver.TourPerson("bob")
+	for _, path := range []string{"/step-tasks", "/steps", "/runs", "/events"} {
+		apitest.RequireRefused(t, rig.Call(t, http.MethodGet, path, other, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
 	}
 }
 

@@ -945,6 +945,41 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks });
   });
 
+  test("prints a claim outline and earlier runs that use the same task ID", async () => {
+    const planned: NonNullable<IssueRuns["claim_tasks"]>[number] = {
+      task: "work",
+      claim_plan: { id: "1e5372ba-90c3-4ab1-8190-ffb1ecbcb584", version: 1 },
+      document: null,
+      needs: [],
+      planned: [{ step: 1, name: "tester", state: "not started" }],
+      steps: [],
+    };
+    const history = {
+      task: "work",
+      document: null,
+      needs: null,
+      steps: [{ ...implementer, task: "work" }],
+    };
+    const answer = {
+      ...runsOf({ issue: "LEG-1", tasks: [history] }),
+      claim_tasks: [planned],
+    };
+    const { result, requests } = await readRuns(answer);
+    expect(requests).toEqual([`GET ${RUNS_PATH}`]);
+    expect(result.details).toEqual({ issue: "LEG-1", tasks: [planned, history] });
+    expect(
+      result.text
+        .split("\n")
+        .slice(1)
+        .map((line) => line.split(" ", 3))
+    ).toEqual([
+      ["Claim", "plan", "v1"],
+      ["task", "work", "needs"],
+      ["Earlier", "runs"],
+      ["work", "2", "step"],
+    ]);
+  });
+
   test("a GitHub reference prints the key Dispatch resolved it to", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",

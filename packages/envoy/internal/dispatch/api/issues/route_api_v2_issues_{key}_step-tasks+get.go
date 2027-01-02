@@ -27,8 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each " +
 			stepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
-			"When no Legion plan has been selected, the ordinary claim holder's recorded tasks are answered with claim_plan " +
-			"{id, version}, no document, and every planned step not started. " +
 			hiddenRunText + "A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueStepTasksV2,

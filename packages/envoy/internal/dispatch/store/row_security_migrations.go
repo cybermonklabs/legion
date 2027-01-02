@@ -404,7 +404,7 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
 func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
-	return beforeEventTypes(classes, slices.Concat([]string{milestoneRecordType}, checkInEventTypes, other)...)
+	return beforeEventTypes(classes, slices.Concat([]string{milestoneRecordType, claimPlanEventType}, checkInEventTypes, other)...)
 }
 
 func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
@@ -472,14 +472,26 @@ const milestoneEventsMigration = "20270102002730_events_milestone_judged"
 func RowSecurityMilestoneEventsSQL() (string, error) {
 	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentNewestRegistry())
+	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), claimPlanEventType))
 }
 
 // RowSecurityMilestoneEventsDownSQL restores the stamp installed by the reply preview migration.
 func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
-	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), milestoneRecordType))
+	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), milestoneRecordType, claimPlanEventType))
+}
+
+const claimPlanEventsMigration = "20270102041217_events_claim_plan_judged"
+
+func rowSecurityClaimPlanEventsSQL() (string, error) {
+	const head = "-- Use the issue's project for claim plan changes so its readers can refresh the plan.\n"
+	return eventsStampSQL(head, contentNewestRegistry())
+}
+
+func rowSecurityClaimPlanEventsDownSQL() (string, error) {
+	const head = "-- Restore the stamp after the last writer of claim plan changes has stopped.\n"
+	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), claimPlanEventType))
 }
 
 func withRecordParent(parents from, types []string) from {

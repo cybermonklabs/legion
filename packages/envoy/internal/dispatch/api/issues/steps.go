@@ -561,6 +561,10 @@ func stepConversationRoots(reader sightkit.ConversationReader) string {
 
 // ReadIssueSteps reads an issue's historical and native steps from one snapshot.
 func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
+	return s.readIssueSteps(ctx, key, true)
+}
+
+func (s *Server) readIssueSteps(ctx context.Context, key string, includeClaimPlan bool) (model.IssueSteps, error) {
 	var read model.IssueSteps
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
@@ -574,7 +578,7 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		if project == "" || !core.ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		read, err = issueStepsInSnapshot(ctx, tx, key)
+		read, err = issueStepsInSnapshot(ctx, tx, key, includeClaimPlan)
 		return err
 	})
 	return read, err
@@ -599,33 +603,31 @@ func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte
 	return contracts.EncodeInStoredOrder(stored, members)
 }
 
-func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string, includeClaimPlan bool) (model.IssueSteps, error) {
 	facts, err := issueStepFacts(ctx, q, key, false)
-	if err != nil || len(facts.versions) != 0 {
+	if err != nil || !includeClaimPlan || len(facts.versions) != 0 {
 		return facts.steps, err
 	}
+	tasks, err := readClaimPlanStepTasks(ctx, q, key)
+	if len(tasks) != 0 {
+		facts.steps.Tasks = append(tasks, facts.steps.Tasks...)
+	}
+	return facts.steps, err
+}
+
+func readClaimPlanStepTasks(ctx context.Context, q store.Queryer, key string) ([]model.StepTask, error) {
 	claim, err := workflowstore.ReadClaimPlan(ctx, q, key)
 	if err != nil || claim == nil {
-		return facts.steps, err
+		return nil, err
 	}
 	ref := &model.StepClaimPlan{ID: claim.ID, Version: claim.Version}
-	tasks := make([]model.StepTask, 0, len(claim.Tasks)+len(facts.steps.Tasks))
-	indexes := make(map[string]int, len(claim.Tasks))
+	tasks := make([]model.StepTask, 0, len(claim.Tasks))
 	for _, task := range claim.Tasks {
 		planned := plannedStepTask(task, nil, nil)
 		planned.ClaimPlan = ref
-		indexes[task.ID] = len(tasks)
 		tasks = append(tasks, planned)
 	}
-	for _, task := range facts.steps.Tasks {
-		if index, found := indexes[task.Task]; found {
-			tasks[index].Steps = task.Steps
-		} else {
-			tasks = append(tasks, task)
-		}
-	}
-	facts.steps.Tasks = tasks
-	return facts.steps, err
+	return tasks, nil
 }
 
 type issueStepsFacts struct {

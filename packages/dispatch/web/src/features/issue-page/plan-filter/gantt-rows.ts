@@ -167,7 +167,7 @@ function actualTimes(
  * None of them gets an actual bar.
  */
 export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
-  const read = steps?.tasks ?? [];
+  const read = (steps?.tasks ?? []).filter((task) => task.claim_plan == null);
   const plan = roleDocument(issue, "plan");
   const bySlug = artifactsBySlug(issue);
   const byBlock = new Map((blocks ?? []).map((block) => [block.id, block]));
@@ -226,5 +226,16 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
           },
         ]
   );
-  return [...rows, ...legionRows];
+  const claimRows = (steps?.tasks ?? []).flatMap((task): GanttRow[] =>
+    task.claim_plan == null
+      ? []
+      : [
+          {
+            dependsOn: (task.needs ?? []).map((need) => `claim/${need}`),
+            key: `claim/${task.task}`,
+            label: task.task,
+          },
+        ]
+  );
+  return [...rows, ...claimRows, ...legionRows];
 }

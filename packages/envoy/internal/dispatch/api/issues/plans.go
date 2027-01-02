@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -154,17 +155,13 @@ func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core
 		core.WriteError(w, r, apicode.StepWriter, "a claim plan cannot be written on an issue managed by Legion or with a recorded Legion plan")
 		return
 	}
-	if input.Generation == nil || *input.Generation != 0 || input.Version == nil || input.PreviousVersion == nil ||
-		!reflect.DeepEqual(input.PlanWrite, report.PlanWrite{Source: input.Source, Generation: input.Generation,
-			Version: input.Version, PreviousVersion: input.PreviousVersion, Tasks: input.Tasks}) {
-		core.WriteError(w, r, apicode.PlanInput, "a claim plan needs generation 0, version, previous_version and tasks, with no run or document fields")
+	if input.Generation == nil || *input.Generation != 0 || input.Version == nil || input.PreviousVersion == nil {
+		core.WriteError(w, r, apicode.PlanInput, "a claim plan needs generation 0, version, previous_version and tasks")
 		return
 	}
-	for _, task := range input.Tasks {
-		if !reflect.DeepEqual(task, report.PlanTaskInput{ID: task.ID, Steps: task.Steps, Needs: task.Needs}) {
-			core.WriteError(w, r, apicode.PlanInput, "a claim plan task can name only id, steps and needs")
-			return
-		}
+	if err := readClaimPlanFields(core.V2BodyBytes(r)); err != nil {
+		core.WriteError(w, r, apicode.PlanInput, err.Error())
+		return
 	}
 	plan, err := workflowstore.PutClaimPlan(ctx, tx, key, *input.PreviousVersion,
 		workflowstore.ClaimPlan{ID: r.PathValue("id"), Version: *input.Version, Tasks: input.StoreTasks()}, writer.Actor, time.Now())
@@ -179,13 +176,37 @@ func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	changed, err := s.AppendEvent(ctx, tx, model.IssueClaimPlanChanged.New(model.Event{IssueKey: &key}, writer.Actor, struct{}{}))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(ctx, changed)
 	record := core.PlanRecord(workflowstore.Plan{ID: plan.ID, Issue: key, Source: workflowstore.PlanSourceClaim, Tasks: plan.Tasks})
 	record.Version = &plan.Version
 	routing.WriteJSON(w, http.StatusOK, record)
+}
+
+func readClaimPlanFields(raw []byte) error {
+	var allowed struct {
+		Actor           json.RawMessage `json:"actor"`
+		Generation      *int64          `json:"generation"`
+		Source          *string         `json:"source"`
+		Version         *int            `json:"version"`
+		PreviousVersion *int            `json:"previous_version"`
+		Tasks           []struct {
+			ID    string    `json:"id"`
+			Steps []string  `json:"steps"`
+			Needs *[]string `json:"needs"`
+		} `json:"tasks"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(&allowed)
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
