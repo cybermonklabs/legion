@@ -33,14 +33,14 @@ func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 	key := func(generation uint64) record.LaunchKey {
 		return record.LaunchKey{Claim: agent, Generation: generation}
 	}
-	began := record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3}
+	began := record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3}
 	liveNoEnd := record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{{Generation: 2}}}
 	liveFinalKept := record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{
 		{Generation: 2, Final: read(3, calls(modelA, 2))}}}
-	noStartBegan := record.StartTotals{Generation: 2, Live: true, FromZero: 3}
+	noStartBegan := record.StartLaunch{Generation: 2, Live: true, FromZero: 3}
 	for _, tc := range []struct {
 		name       string
-		began      record.StartTotals
+		began      record.StartLaunch
 		now        record.AgentLaunches
 		pending    FactPendingFinals
 		wantSpans  []launchSpan
@@ -203,7 +203,7 @@ func checkEndBeforeStart(t *testing.T, startCalls, endCalls, endSequence uint64,
 		if err != nil {
 			return err
 		}
-		if err := record.NewStore().KeepStartTotals(ctx, tx, next.Ref, record.StartTotals{
+		if err := record.NewStore().KeepStartLaunch(ctx, tx, next.Ref, record.StartLaunch{
 			Generation: 3, Live: true, FromZero: 4, Read: read(1, 90),
 		}); err != nil {
 			return err
@@ -232,7 +232,7 @@ func checkEndBeforeStart(t *testing.T, startCalls, endCalls, endSequence uint64,
 	}
 	ended := runWaitOf(t, pool, run.Ref)
 	before := stepWrites(t, pool, issue)
-	if ended.Mark != record.RunEnded || ended.StartTotals == nil || ended.StartTotals.Read != nil ||
+	if ended.Mark != record.RunEnded || ended.StartLaunch == nil || ended.StartLaunch.Read != nil ||
 		len(before) != 1 || !isEnd(before[0]) || before[0].Answers != nil {
 		t.Fatalf("before start read: run = %+v, writes = %+v, want the ended run with unknown answers", ended, before)
 	}
@@ -254,8 +254,8 @@ func checkEndBeforeStart(t *testing.T, startCalls, endCalls, endSequence uint64,
 		t.Fatalf("the sweep and repeated callbacks changed the step writes from %+v to %+v", after, got)
 	}
 	replacement := runWaitOf(t, pool, next.Ref)
-	if replacement.Mark != record.RunOpen || replacement.StartTotals == nil || replacement.StartTotals.Generation != 3 ||
-		replacement.StartTotals.Read == nil || !slices.Equal(replacement.StartTotals.Read.Totals.Counts, []shimwire.ModelCount{calls(modelA, 90)}) {
+	if replacement.Mark != record.RunOpen || replacement.StartLaunch == nil || replacement.StartLaunch.Generation != 3 ||
+		replacement.StartLaunch.Read == nil || !slices.Equal(replacement.StartLaunch.Read.Totals.Counts, []shimwire.ModelCount{calls(modelA, 90)}) {
 		t.Fatalf("replacement run = %+v, want its own open run and baseline on launch 3", replacement)
 	}
 	launches, err := store.ReadOnly(ctx, pool, "read the replacement launch after the old callbacks", func(ctx context.Context, tx pgx.Tx) (record.AgentLaunches, error) {
@@ -299,8 +299,8 @@ func checkAdjacentRunCounts(t *testing.T, hasFirstSample, olderStart bool) {
 		Tree: issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
 	first := claimRunOf(t, pool, issue, 1, agent)
-	if first.StartTotals != nil {
-		t.Fatalf("expected the initial run to have no saved start totals, got %+v", first.StartTotals)
+	if first.StartLaunch != nil {
+		t.Fatalf("expected the initial run to have no saved start totals, got %+v", first.StartLaunch)
 	}
 	if _, err := pool.Exec(ctx, `update claims set locator = '{}'::jsonb where token = $1`, agent); err != nil {
 		t.Fatal(err)
@@ -361,8 +361,8 @@ func checkAdjacentRunCounts(t *testing.T, hasFirstSample, olderStart bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if (ended.StartTotals != nil) != hasFirstSample {
-		t.Fatalf("ended run's start totals = %+v, had a saved start sample: %t", ended.StartTotals, hasFirstSample)
+	if (ended.StartLaunch != nil) != hasFirstSample {
+		t.Fatalf("ended run's start totals = %+v, had a saved start sample: %t", ended.StartLaunch, hasFirstSample)
 	}
 	var second record.Run
 	transact("apply the second start", func(ctx context.Context, tx pgx.Tx) error {
@@ -423,7 +423,7 @@ func TestAnEndedStepUsesOnlyAFinalThatCoversItsFact(t *testing.T) {
 			start := totalsOf(modelA, calls(modelA, 1))
 			start.Read = 1
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{
+				return records.KeepStartLaunch(ctx, tx, run.Ref, record.StartLaunch{
 					Generation: key.Generation, Live: true, FromZero: 3,
 					Read: &record.LaunchRead{Totals: *start, At: time.Now()},
 				})
@@ -551,7 +551,7 @@ func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 	if err != nil || !ran {
 		return intake.Result{}, fmt.Errorf("read the run of %s: ran %t, %v", h.agent, ran, err)
 	}
-	run.StartTotals = &record.StartTotals{
+	run.StartLaunch = &record.StartLaunch{
 		Generation: 2, Live: true, Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3,
 	}
 	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 2,
@@ -623,7 +623,7 @@ func TestAnEndFactAwaitsTheFinalOfALaunchSupersededAfterSampling(t *testing.T) {
 	}
 	baseline := read(1, 0, calls(modelA, 1))
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{
+		if err := records.KeepStartLaunch(ctx, tx, run.Ref, record.StartLaunch{
 			Generation: 2, Live: true, Read: &baseline, FromZero: 3,
 		}); err != nil {
 			return err

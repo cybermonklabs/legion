@@ -253,22 +253,22 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 		name     string
 		launches AgentLaunches
 		used     *LaunchRead
-		want     StartTotals
+		want     StartLaunch
 	}{
 		{"a live launch with a read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
-			&read, StartTotals{Generation: 5, Live: true, Read: &read, FromZero: 6}},
+			&read, StartLaunch{Generation: 5, Live: true, Read: &read, FromZero: 6}},
 		{"a live launch with no usable read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 5}}},
-			nil, StartTotals{Generation: 5, Live: true, FromZero: 6}},
+			nil, StartLaunch{Generation: 5, Live: true, FromZero: 6}},
 		{"a launch that ended before the step", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 5, Final: &read}}},
-			nil, StartTotals{Generation: 5, FromZero: 6}},
+			nil, StartLaunch{Generation: 5, FromZero: 6}},
 		{"a generation not launched yet", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 3}}},
-			nil, StartTotals{Generation: 5, FromZero: 5}},
-		{"a claim never launched", AgentLaunches{}, nil, StartTotals{}},
+			nil, StartLaunch{Generation: 5, FromZero: 5}},
+		{"a claim never launched", AgentLaunches{}, nil, StartLaunch{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.launches.StartTotals(tc.used)
+			got := tc.launches.StartLaunch(tc.used)
 			if got.Generation != tc.want.Generation || got.Live != tc.want.Live || got.FromZero != tc.want.FromZero || !sameRead(got.Read, tc.want.Read) {
-				t.Fatalf("StartTotals = {generation %d live %t read %s fromZero %d}, want {generation %d live %t read %s fromZero %d}",
+				t.Fatalf("StartLaunch = {generation %d live %t read %s fromZero %d}, want {generation %d live %t read %s fromZero %d}",
 					got.Generation, got.Live, readText(got.Read), got.FromZero,
 					tc.want.Generation, tc.want.Live, readText(tc.want.Read), tc.want.FromZero)
 			}
@@ -284,14 +284,14 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
 	at := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
 	read := launchRead(4, at, opus(3))
-	kept := StartTotals{Generation: 2, Live: true, Read: &read, FromZero: 3}
-	startTotalsOf := func(tx pgx.Tx) *StartTotals {
+	kept := StartLaunch{Generation: 2, Live: true, Read: &read, FromZero: 3}
+	startTotalsOf := func(tx pgx.Tx) *StartLaunch {
 		t.Helper()
 		latest, _, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
 		must(t, err)
-		return latest.StartTotals
+		return latest.StartLaunch
 	}
-	sameStart := func(what string, got *StartTotals, want *StartTotals) {
+	sameStart := func(what string, got *StartLaunch, want *StartLaunch) {
 		t.Helper()
 		if (got == nil) != (want == nil) || got != nil && (got.Generation != want.Generation || got.Live != want.Live ||
 			got.FromZero != want.FromZero || !sameRead(got.Read, want.Read)) {
@@ -301,13 +301,13 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		first := start(t, tx, "LEGION-1", testing3, tester, at)
 		sameStart("a start that kept none", startTotalsOf(tx), nil)
-		must(t, store.KeepStartTotals(t.Context(), tx, first.Ref, kept))
+		must(t, store.KeepStartLaunch(t.Context(), tx, first.Ref, kept))
 		sameStart("the start's own read", startTotalsOf(tx), &kept)
-		sameStart("the end's read of its run", end(t, tx, first.Ref).StartTotals, &kept)
+		sameStart("the end's read of its run", end(t, tx, first.Ref).StartLaunch, &kept)
 		second := start(t, tx, "LEGION-1", testing3, tester, at.Add(time.Hour))
 		sameStart("the next start", startTotalsOf(tx), nil)
 
-		must(t, store.KeepStartTotals(t.Context(), tx, second.Ref, kept))
+		must(t, store.KeepStartLaunch(t.Context(), tx, second.Ref, kept))
 		if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and run = 'open'`); err != nil {
 			t.Fatalf("mark the place's latest run uncounted, as the roll forward of a rollback does: %v", err)
 		}
@@ -323,9 +323,9 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		missing := start(t, tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, tester, at)
 		_, err = tx.Exec(t.Context(), `delete from step_starts where `+runKey, missing.Ref.keyArgs()...)
 		must(t, err)
-		err = store.KeepStartTotals(t.Context(), tx, missing.Ref, kept)
+		err = store.KeepStartLaunch(t.Context(), tx, missing.Ref, kept)
 		if err == nil || !strings.Contains(err.Error(), "no such run") {
-			t.Fatalf("KeepStartTotals of a run no start began = %v, want a refusal naming no such run", err)
+			t.Fatalf("KeepStartLaunch of a run no start began = %v, want a refusal naming no such run", err)
 		}
 	})
 }

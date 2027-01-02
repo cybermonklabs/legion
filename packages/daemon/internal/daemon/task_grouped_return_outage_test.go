@@ -201,7 +201,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			if takeBeforeUpgrade {
 				release = "50.0.3"
 			}
-			previous := dispatch.New(r.cfg.DispatchURL, 481, legacy, dispatch.Release(release))
+			previous := dispatch.New(r.cfg.DispatchURL, legacy, dispatch.Release(release))
 			ready := typedPlanSlot(t, readTypedPlan(t, previous, r.key), "a")
 			if !ready.Ready || ready.Attempt != setup.a.Run || ready.TeamRun == "" {
 				t.Fatalf("the previous daemon could not restart A: %+v", ready)
@@ -857,7 +857,7 @@ func TestOnlyTheOutsideHoldersDaemonReturnsATaskItsTeamHolds(t *testing.T) {
 	}
 	server := g.dispatch.serve(t, "source")
 	sourceDaemon := &workflowRuntime{pool: sourceStore.Pool(), bootStore: sourceStore, records: record.NewStore(),
-		dispatch: dispatch.New(server.URL, 1, server.Client().Transport), dispatchProject: "SOURCE", projectID: "source",
+		dispatch: dispatch.New(server.URL, server.Client().Transport), dispatchProject: "SOURCE", projectID: "source",
 		log: quietLogger(), now: time.Now}
 	sourceTeam := heldReturnCustody{run: checkers.TeamRun, project: "SOURCE"}
 	held := heldReturnSnapshot(heldReturnSource, "SOURCE", heldReturnCustody{run: g.run, project: "LEGION", issue: g.team}, sourceTeam)
@@ -1067,7 +1067,7 @@ func (g *heldReturnRig) daemon(transport http.RoundTripper) *workflowRuntime {
 		transport = g.server.Client().Transport
 	}
 	return &workflowRuntime{pool: g.st.Pool(), bootStore: g.st, records: record.NewStore(),
-		dispatch: dispatch.New(g.server.URL, 1, transport), dispatchProject: "LEGION", projectID: "legion",
+		dispatch: dispatch.New(g.server.URL, transport), dispatchProject: "LEGION", projectID: "legion",
 		log: quietLogger(), now: time.Now}
 }
 

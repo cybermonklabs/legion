@@ -34,7 +34,7 @@ func launcherTokenFlag(path string) string { return " --token-file " + shellpref
 // launcherShellCommand is the command of a pane whose process is a launcher: it starts the agent
 // program when the daemon orders it, and ends everything below it with the pane. It runs in the
 // workspace of the agent, by which VerifyTaskWorktree knows the pane.
-func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, stopGrace time.Duration) string {
+func launcherShellCommand(c launcherCommand, loc runtime.Locator, role claim.Role, stopGrace time.Duration) string {
 	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + " pane-host launcher --connect " + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
 		"--role " + shellprefix.Word(string(role)) + " --sandbox " + shellprefix.Word(c.socket) +
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
@@ -66,7 +66,6 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun)
 	if err != nil {
 		return shimwire.LauncherStart{}, err
 	}
-	// The worker shim uses the same directory, so a role goes on with its conversation in either of them.
 	configDir, err := makeClaudeConfigDir(root, spec.Claim, host.Modes)
 	if err != nil {
 		return shimwire.LauncherStart{}, err
@@ -166,7 +165,7 @@ func (r *Runtime) awaitLauncher(ctx context.Context, loc runtime.Locator) (*laun
 }
 
 // LauncherResolver admits the launcher of a pane by the boot token of its run, which resolve reads
-// as it does for a worker shim.
+// as the daemon does for a claim.
 func (r *Runtime) LauncherResolver(resolve stream.HelloResolver) stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		token, generation, stale, known, err := resolve(hello.Token)

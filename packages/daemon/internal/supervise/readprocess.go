@@ -49,11 +49,11 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 		return ProcessUnanswered
 	}
 	var clearErr error
-	if cleared, delivery, outlived := m.recordProcessVerdict(observation); cleared || outlived {
+	if cleared, outlived := m.recordProcessVerdict(observation); cleared || outlived {
 		if cleared {
 			m.spendStart()
 		}
-		if clearErr = m.writeCleared(ctx, delivery); clearErr != nil {
+		if clearErr = m.persist(ctx); clearErr != nil {
 			m.logStoreFailure(ctx, clearErr, slog.LevelError, clearUnwritten, "incarnation", m.claim.Locator.Incarnation)
 		}
 	}

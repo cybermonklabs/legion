@@ -27,10 +27,7 @@
         "conflicts/overlap-map.ts",
         "dispatch/comment-delivery/report.ts",
         "e2e/codegraph-text.ts",
-        "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        // scripts/e2e/owner-steps-client.sh runs it, through TestOwnerStepsClientLive.
-        "e2e/owner-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
         "e2e/dispatch-delivery-intents.ts",
@@ -41,7 +38,6 @@
         "e2e/lib/host-records-pi-agent.ts",
         "e2e/lib/host-records-pi-older-build.ts",
         "e2e/lib/host-records-row-freeze.ts",
-        "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
         "e2e/session-path-host.ts",
@@ -164,8 +160,7 @@
         "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
-        "scripts/skill-scenarios/served-parsers.ts",
-        "test/host-stop-pane.ts"
+        "scripts/skill-scenarios/served-parsers.ts"
       ]
     },
     "packages/envoy-client": {

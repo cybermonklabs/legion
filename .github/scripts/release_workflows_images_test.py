@@ -159,11 +159,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(worker[1], selected)
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
-                                 "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(worker))
-                self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
-                stamped = ("worker_image_test",) if missing else ("worker_image_test", "dist_build")
-                self.assertEqual(sorted(row[1] for row in run.ledger("contract-stamp")), sorted(stamped))
-                for job in stamped:
+                                 "PI_DISPATCH_VERSION=77.8.9"} <= set(worker))
+                for job in ("worker_image_test",) if missing else ("worker_image_test", "dist_build"):
                     self.assertIn(("checkout", job, "0", "blob:none"), run.ledger("checkout"))
                 notices = [("notices", workflow, selected)]
                 if not missing:
@@ -171,14 +168,13 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     [dist] = run.ledger("dist-input")
                     self.assertEqual(dist[1:3], (selected, selected))
                     self.assertIn(f"LEGION_REVISION={selected}", dist)
-                    self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
+                    self.assertIn("PI_DISPATCH_VERSION=77.8.9", dist)
                     self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
                 else:
                     self.assertEqual(run.ledger("dist-input", "dist-archive"), [])
                 self.assertEqual(run.ledger("notices"), notices)
                 planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
-                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion", "pi_dispatch")})
+                self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_dispatch")})
                 rows, images = run.ledger(), run.ledger("image-input")
                 for row in images:
                     self.assertEqual(row[2:4], (selected, selected))
@@ -254,7 +250,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             for name, job in load_workflow(path.name)["jobs"].items():
                 for index, step in enumerate(job.get("steps", [])):
                     run = step.get("run", "")
-                    if "pi-envoy-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
+                    if "pi-dispatch-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
                         continue
                     planners.add((path.name, name))
                     installs = {before.get("if") for before in job["steps"][:index] if before.get("uses") == "./.github/actions/setup-bun"}
@@ -403,8 +399,8 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
                     run.rerun_call(caller)
                 self.assertEqual(run.ledger("npm", "release", "image", "index")[before:],
                                  expected_effects(run.sha)["nats"] + expected_effects(run.sha)["postgres"])
-        for family, stopped in (("legion", ("worker", *LEGION_GROUPS)), ("pi_envoy", ("pi_envoy", "worker", *LEGION_GROUPS)),
-                                ("pi_legion", ("pi_legion", "worker", *LEGION_GROUPS)), ("claude_envoy", (*CLAUDE_GROUPS, "worker", *LEGION_GROUPS))):
+        for family, stopped in (("legion", ("worker", *LEGION_GROUPS)), ("pi_dispatch", ("pi_dispatch", "worker", *LEGION_GROUPS)),
+                                ("pi_envoy", ("pi_envoy",)), ("pi_legion", ("pi_legion",)), ("claude_envoy", CLAUDE_GROUPS)):
             with self.subTest(family=family):
                 world = self.world("only-" + family)
                 sha, newer = world.source_sha, world.commit()

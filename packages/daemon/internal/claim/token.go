@@ -24,11 +24,9 @@ var (
 
 var Roles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger}
 
-// RolesByCommand are the roles whose agents can read their task with a dispatch command and report it
-// with one: their text and the end of their task's text name only commands. The launcher runs the
-// program of no other role.
+// LegionRoles are the roles of Legion itself. A role of a plan or of a repository serves as one of them.
 // The controller has no task: it reads the board of its project itself.
-var RolesByCommand = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger, RoleController}
+var LegionRoles = []Role{RoleArchitect, RolePlanner, RoleImplementer, RoleTester, RoleReviewer, RoleMerger, RoleController}
 
 func ProjectToken(project string) (string, error) {
 	return listenerwire.LegionProjectToken(project)
@@ -59,7 +57,7 @@ func IsRole(role Role) bool {
 
 func IsBuiltin(role Role) bool { return slices.Contains(Roles, role) }
 
-func ByCommand(role Role) bool { return slices.Contains(RolesByCommand, role) }
+func IsLegionRole(role Role) bool { return slices.Contains(LegionRoles, role) }
 
 func IsPlanRoleName(role Role) bool { return IsRole(role) && !IsBuiltin(role) }
 

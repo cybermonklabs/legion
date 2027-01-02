@@ -48,10 +48,8 @@ type taskStart struct {
 	unpin, moved func()
 	c            supervise.Claim
 	held         []store.SavedTaskLaunch
-	// endedLaunch is the number of the launch that this pass already ended in Dispatch, and byCommand says that
-	// its agent got its task by command.
+	// endedLaunch is the number of the launch that this pass already ended in Dispatch.
 	endedLaunch uint64
-	byCommand   bool
 
 	facts           taskgraph.StartFacts
 	tmux            *tmux.Runtime
@@ -60,7 +58,6 @@ type taskStart struct {
 	binding         report.Binding
 	bindingErr      error
 	served          claimRole
-	way             agentWay
 	expected        report.Placement
 	sandboxWorktree *string
 	opening         *report.ResultPullRequest
@@ -74,9 +71,8 @@ type taskStart struct {
 	otherReservation bool
 	// seen is the process of the live session that a confirmation names, read before Dispatch confirms it. An
 	// end that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
-	seen          *runtime.Locator
-	recoverNotice func(supervise.Claim) bool
-	confirmed     report.Confirmation
+	seen      *runtime.Locator
+	confirmed report.Confirmation
 	// failed is the error that ended the start of this pass.
 	failed error
 }
@@ -89,6 +85,11 @@ func (s *taskStart) run(ctx context.Context) (err error) {
 	defer func() { s.release(err) }()
 	if s.readLeft(); s.outside {
 		if err := s.load(ctx); err != nil {
+			return err
+		}
+	}
+	if s.facts.Left.Exists {
+		if err := s.w.bootStore.RetireLeftDelivery(ctx, s.c); err != nil {
 			return err
 		}
 	}
@@ -108,18 +109,10 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 		return true, s.wait(ctx, step)
 	case taskgraph.ReadPlace:
 		return false, s.readPlace(ctx)
-	case taskgraph.ReadPredecessor:
-		return false, s.readPredecessor(ctx)
 	case taskgraph.ReadImportedPull:
 		return false, s.readImportedPull(ctx)
 	case taskgraph.ReadSessionFit:
 		return false, s.readSessionFit(ctx)
-	case taskgraph.DropMessage:
-		return false, s.dropMessage(ctx)
-	case taskgraph.SendMessage:
-		return true, s.m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: s.c.Token})
-	case taskgraph.StartForMessage:
-		return true, s.startForMessage(ctx)
 	case taskgraph.RefusePlacement:
 		return true, s.refusePlacement(ctx)
 	case taskgraph.RefuseRevision:
@@ -138,7 +131,10 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 	case taskgraph.AttachProcess:
 		return true, s.attach(ctx, step)
 	case taskgraph.AwaitSession:
-		_, _, err := s.bindText(ctx, step)
+		if err := s.w.taskTreeHold(ctx, s.issue, s.m.View().Claim); err != nil {
+			return true, err
+		}
+		_, err := s.bindText(ctx)
 		return true, err
 	case taskgraph.ResumeSession, taskgraph.StartProcess, taskgraph.ReplaceSession, taskgraph.RestartProcess:
 		return s.start(ctx, step)
@@ -170,16 +166,12 @@ func (s *taskStart) read(ctx context.Context) error {
 	s.expected.Repository = cmp.Or(s.expected.Repository, s.binding.Repository)
 
 	s.c = s.m.View().Claim
-	serving := s.serving()
-	programRole := s.role
-	if w.agentProgramOf != nil && !claim.IsBuiltin(s.role) {
+	if !claim.IsBuiltin(s.role) {
 		var err error
-		if s.served, err = w.servedTaskRole(ctx, w.outbox.supervisor.deps.Specs, serving, s.role, s.snapshot, s.attempt, s.issue, s.binding.Repository); err != nil {
+		if s.served, err = w.servedTaskRole(ctx, w.outbox.supervisor.deps.Specs, s.c, s.role, s.snapshot, s.attempt, s.issue, s.binding.Repository); err != nil {
 			return err
 		}
-		programRole = s.served.typeServes
 	}
-	s.way = nextAgentWay(w.agentProgramOf, rt, s.c.Token, programRole)
 
 	s.opening = openingPullForDefaultCheck(s.snapshot, s.attempt)
 	plannedPull := s.opening == nil && taskHasPlannedPull(s.attempt)
@@ -202,23 +194,6 @@ func (s *taskStart) read(ctx context.Context) error {
 	return nil
 }
 
-// serving is the worker without the task that an earlier release queued for this attempt, which the start
-// takes over.
-func (s *taskStart) serving() supervise.Claim {
-	c := s.c
-	if s.holdsQueued() {
-		c.Pending = nil
-	}
-	return c
-}
-
-func (s *taskStart) holdsQueued() bool {
-	p := s.c.Pending
-	return p != nil && p.TaskLaunch == nil && p.ID == s.queued.ID && string(s.c.Token) == s.queued.Claim &&
-		s.c.Issue == s.issue && int64(p.Generation) == s.queued.Generation &&
-		cmp.Or(p.Entry, p.PhaseAssignmentEntry) == cmp.Or(s.queued.Entry, s.queued.PhaseAssignmentEntry)
-}
-
 func (s *taskStart) readDispatchLaunch() {
 	s.session = s.launch.Session
 	for _, prior := range s.attempt.Launches {
@@ -234,40 +209,20 @@ func (s *taskStart) readDispatchLaunch() {
 	}
 }
 
-// readWorker takes what the claim says now of the worker, its process and the message it holds.
+// readWorker takes what the claim says now of the worker and its process.
 func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
 		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue),
 		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
-	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
+	f.Launch = taskgraph.StartLaunch{Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
-		Prepared:      launch.PreparedPod != nil,
-		NoticeDiffers: launch.RecoveryNotice != "" && c.Pending != nil && launch.RecoveryNotice != c.Pending.ID}
-	serving := s.serving()
-	f.RunsByCommand = s.w.agentRunOrdered(c.Token, c.Generation)
+		Prepared: launch.PreparedPod != nil}
 	registers := s.w.outbox.supervisor.deps.Registrar != nil
-	f.RunsWithKey = registers && f.RunsByCommand && c.Locator != nil && c.Locator.Sandbox != nil
-	serving.Locator = nil
-	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
-	f.StartsWithKey = registers && f.StartsByCommand && s.podRuntime
-	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
+	f.RunsWithKey = registers && c.Locator != nil && c.Locator.Sandbox != nil
+	f.StartsWithKey = registers && s.podRuntime
 	f.NeedsNewProcess = s.needsNewProcess()
-	switch p := c.Pending; {
-	case p == nil:
-		f.Message = taskgraph.MessageNone
-	case s.holdsQueued():
-		f.Message = taskgraph.MessageImported
-	case p.TaskLaunch != nil && *p.TaskLaunch == launch.TaskLaunch:
-		f.Message = taskgraph.MessageOfLaunch
-	case p.TaskLaunch != nil:
-		f.Message = taskgraph.MessageOfOtherLaunch
-	case p.Relaunch():
-		f.Message = taskgraph.MessageRelaunch
-	default:
-		f.Message = taskgraph.MessageOther
-	}
 }
 
 func startProcess(c supervise.Claim) taskgraph.Process {
@@ -330,7 +285,7 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 			matches = live == want.taskWorktree(s.issue).Name
 		}
 	}
-	if s.tmux != nil && s.expected.Workspace == "worktree" && (matches || s.facts.Message == taskgraph.MessageOfLaunch) {
+	if s.tmux != nil && s.expected.Workspace == "worktree" && matches {
 		if err := s.w.verifyTaskPane(ctx, s.tmux, s.snapshot, s.attempt, s.c, s.expected); err != nil {
 			return err
 		}
@@ -360,48 +315,6 @@ func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {
 	return err
 }
 
-// readPredecessor looks for the launch whose process the held relaunch sentence speaks of. Launches between
-// that one and this were reserved for the same sentence and started nothing.
-func (s *taskStart) readPredecessor(ctx context.Context) error {
-	s.facts.Predecessor = taskgraph.PredecessorUnknown
-	c, notice := s.c, s.c.Pending.ID
-	ended := s.launch
-	for {
-		previous := ended.TaskLaunch
-		previous.Launch--
-		var err error
-		ended, err = s.w.bootStore.ReadTaskLaunch(ctx, previous, s.launch.TeamRun)
-		if errors.Is(err, store.ErrTaskCustodyChanged) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if ended.ProcessGeneration != 0 || ended.ProcessLocator != nil {
-			break
-		}
-		if ended.Launch <= 1 || ended.Claim != c.Token || ended.RecoveryNotice != notice ||
-			ended.EndedAt == nil || ended.Session != "" {
-			return nil
-		}
-	}
-	reservation := s.launch
-	if ended.Launch+1 < s.launch.Launch && reservation.RecoveryNotice == "" {
-		reservation.RecoveryNotice = notice
-	}
-	matches := func(current supervise.Claim) bool {
-		current.Over = current.Over && s.kind != supervise.RetroAfterClose
-		return (taskRecoveryNoticeMatches(current, ended, notice) ||
-			taskRecoveryReplacementMatches(current, reservation, ended, notice)) &&
-			current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
-	}
-	s.facts.Predecessor = taskgraph.PredecessorDiffers
-	if matches(c) {
-		s.facts.Predecessor, s.recoverNotice = taskgraph.PredecessorMatches, matches
-	}
-	return nil
-}
-
 func (s *taskStart) readImportedPull(ctx context.Context) error {
 	s.facts.ImportedPull = taskgraph.No
 	if s.podRuntime && !s.podWorktrees {
@@ -419,8 +332,7 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	spec.Way = &s.way
-	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.m.LastAnswer().Model)
+	mismatch, roleType, err := taskSessionMismatch(ctx, s.w.outbox.supervisor.deps.Specs, s.c, s.role, spec, s.c.AnsweredModel)
 	if err != nil {
 		return err
 	}
@@ -431,21 +343,6 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	s.reuseRoleType = roleType
 	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: cmp.Or(otherAgent, mismatch)}
 	s.facts.NeedsNewProcess = s.needsNewProcess()
-	return nil
-}
-
-func (s *taskStart) dropMessage(ctx context.Context) error {
-	var err error
-	if s.facts.Message == taskgraph.MessageRelaunch {
-		err = s.m.DropAgentRelaunch(ctx, true)
-	} else {
-		err = s.m.DropBoundTaskDelivery(ctx, s.launch.TaskLaunch, s.launch.TaskLaunchProof)
-	}
-	if err != nil {
-		return err
-	}
-	s.c = s.m.View().Claim
-	s.readWorker()
 	return nil
 }
 
@@ -460,10 +357,6 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon = func() { w.taskIssues.readSoon(s.hint()) }
 	}
 	switch step.Missing {
-	case taskgraph.MissingTurnEnd:
-		if s.turnEndsUnreported() {
-			later()
-		}
 	case taskgraph.MissingPodRound:
 		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
 			return nil
@@ -486,7 +379,7 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		w.log.Warn("a task waits for what its agent's last process left", "error", s.failed)
 		soon()
 	case taskgraph.MissingLauncher:
-		w.log.Warn("the start of a task ordered a program that the launcher of its pod is too old to run; the task starts again the old way", "error", s.failed)
+		w.log.Warn("the start of a task ordered a program that the launcher of its pod is too old to run; the task waits until its pod is replaced", "error", s.failed)
 		soon()
 	case taskgraph.MissingCheckout:
 		w.deferTaskLaunch(launch, s.snapshot.Revision, "its working copy lacks the commit that it starts at", s.failed)
@@ -495,10 +388,6 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		later()
 		w.log.Info("a task waits until the broker confirms the key of its agent", "issue", launch.Issue, "task", launch.Task,
 			"attempt", launch.Attempt, "launch", launch.Launch, "worker", s.c.Token, "generation", s.c.Generation)
-	case taskgraph.MissingMessageEnd:
-		if step.Reason != "" {
-			s.m.TaskMessageBlocked(step.Reason)
-		}
 	case taskgraph.MissingSession:
 		if step.Unbound {
 			later()
@@ -511,7 +400,7 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	case taskgraph.MissingReports:
 		later()
 		// A state that the launcher told before the read was owed brought none.
-		if w.taskIssues != nil && w.awaitsReport(launch, s.byCommand) == "" {
+		if w.taskIssues != nil && w.awaitsReport(launch) == "" {
 			w.taskIssues.retryNow(s.snapshot.Issue)
 		}
 	case taskgraph.MissingMoveEnd:
@@ -527,23 +416,6 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 			record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 	}
 	return nil
-}
-
-func (s *taskStart) turnEndsUnreported() bool {
-	f := s.facts
-	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
-		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther || f.Message == taskgraph.MessageImported)
-}
-
-func (s *taskStart) startForMessage(ctx context.Context) error {
-	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
-		return err
-	}
-	err := s.m.StartTaskProcess(ctx, "", false, s.kind, nil)
-	if s.w.waitsForFailedPod(s.snapshot, err) {
-		return nil
-	}
-	return s.w.deferBehindPreviousTree(s.launch, s.snapshot.Revision, err)
 }
 
 func (s *taskStart) refusePlacement(ctx context.Context) error {
@@ -681,70 +553,46 @@ func (s *taskStart) reviewPull() *dispatch.WorkflowPull {
 	return taskLaunchPull(s.snapshot, p.Repository, p.PullRequest, identity, p.RepositoryID > 0 && p.PullID > 0)
 }
 
-// bindText writes the text of the task and, for an agent that reads its task by command, saves it in
-// Dispatch. It answers false when Dispatch refused the text and the launch is settled.
-func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (delivery supervise.RequestDeliver, bound bool, err error) {
+// bindText writes the text of the task and saves it in Dispatch. It answers false when Dispatch refused the text and the launch is settled.
+func (s *taskStart) bindText(ctx context.Context) (bound bool, err error) {
 	w, launch := s.w, s.launch
 	branch, err := w.taskLaunchBranch(ctx, s.snapshot, s.attempt, launch, *s.confirmed.Placement)
 	if err != nil {
-		return delivery, false, err
+		return false, err
 	}
-	roleType := cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType)
-	if step.ByCommand {
-		roleType = string(s.served.def.Type)
-	}
+	roleType := string(s.served.def.Type)
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.role, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.role, Branch: branch})
 	if err != nil {
-		return delivery, false, err
+		return false, err
 	}
-	if step.ByCommand {
-		if step.Do == taskgraph.AttachProcess || step.Do == taskgraph.AwaitSession {
-			if err := w.taskTreeHold(ctx, s.issue, s.m.View().Claim); err != nil {
-				return delivery, false, err
-			}
+	saved, err := w.bindTaskText(ctx, s.client, launch, s.binding, s.snapshot, s.confirmed, text)
+	if taskCustodyRefusal(err) {
+		w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
+		var refused *dispatch.Error
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict {
+			return false, errors.Join(fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err),
+				w.custodyRefusals.refused(ctx, s.c.Token, launch, err))
 		}
-		saved, err := w.bindTaskText(ctx, s.client, launch, s.binding, s.snapshot, s.confirmed, text)
-		if taskCustodyRefusal(err) {
-			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
-			var refused *dispatch.Error
-			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-				return delivery, false, errors.Join(fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err),
-					w.custodyRefusals.refused(ctx, s.c.Token, launch, err))
-			}
-			return delivery, false, w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, launch, err)
-		}
-		if err != nil {
-			return delivery, false, errors.Join(err, w.custodyRefusals.refused(ctx, s.c.Token, launch, err))
-		}
-		if saved.Placement == nil || *saved.Placement != *s.confirmed.Placement {
-			return delivery, false, store.ErrTaskCustodyChanged
-		}
-		s.confirmed, text = saved, saved.TaskText.Text
+		return false, w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, launch, err)
 	}
-	delivery = supervise.RequestDeliver{Claim: s.c.Token, ID: launch.BindingID, Task: text, PlanTask: s.slot.Key,
-		TaskLaunch: &s.launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
-	if step.ByCommand && s.facts.Message == taskgraph.MessageImported {
-		if err := s.m.AdoptQueuedTaskDelivery(ctx, s.queued.ID, delivery, true); err != nil {
-			return delivery, false, err
-		}
-		s.c = s.m.View().Claim
+	if err != nil {
+		return false, errors.Join(err, w.custodyRefusals.refused(ctx, s.c.Token, launch, err))
 	}
-	return delivery, true, nil
-}
-
-// adopt makes the message that the worker holds the message of this launch.
-func (s *taskStart) adopt(ctx context.Context, step taskgraph.StartStep, delivery supervise.RequestDeliver) (adopted bool, err error) {
-	if !step.Adopt || s.c.Pending == nil || step.ByCommand && s.facts.Message == taskgraph.MessageImported {
-		return false, nil
+	if saved.Placement == nil || *saved.Placement != *s.confirmed.Placement {
+		return false, store.ErrTaskCustodyChanged
 	}
-	return true, s.m.AdoptQueuedTaskDelivery(ctx, s.c.Pending.ID, delivery, false)
+	s.confirmed = saved
+	return true, nil
 }
 
 // attach gives the task to the live session.
 func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error {
 	w, m, c := s.w, s.m, s.c
-	delivery, bound, err := s.bindText(ctx, step)
+	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
+		return err
+	}
+	bound, err := s.bindText(ctx)
 	if !bound || err != nil {
 		return err
 	}
@@ -760,12 +608,7 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 			return err
 		}
 	}
-	// The recorded session opens the send of the kept message, so its text is written first.
-	adopted, err := s.adopt(ctx, step, delivery)
-	if err != nil {
-		return err
-	}
-	if err := w.bootStore.RecordTaskSession(ctx, s.launch, s.binding.Session); err != nil || step.NoticeOnly {
+	if err := w.bootStore.RecordTaskSession(ctx, s.launch, s.binding.Session); err != nil {
 		return err
 	}
 	if s.facts.Worker.State == taskgraph.WorkerInTurn {
@@ -779,23 +622,14 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
 		return err
 	}
-	switch {
-	case adopted:
-		return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
-	case step.ByCommand:
-		return nil
-	}
-	if err := m.Handle(ctx, delivery); err != nil || s.outside {
-		return err
-	}
-	return w.giveEntryOfTaskLaunch(ctx, m)
+	return nil
 }
 
 // start starts a process for the task: in the session of the launch, in the kept session at another commit,
 // or in a new one.
 func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over bool, err error) {
 	w, m := s.w, s.m
-	delivery, bound, err := s.bindText(ctx, step)
+	bound, err := s.bindText(ctx)
 	if !bound || err != nil {
 		return true, err
 	}
@@ -813,18 +647,11 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		if step.Do == taskgraph.RestartProcess {
 			err = m.StopReadyTaskProcess(ctx, s.c)
 		} else {
-			expected := s.c
-			if !step.Adopt {
-				expected.Pending = nil
-			}
-			err = m.EndIncompatibleTaskSession(ctx, expected, s.kind, s.role, step.Reason)
+			err = m.EndIncompatibleTaskSession(ctx, s.c, s.kind, s.role, step.Reason)
 		}
 		if err != nil {
 			return true, err
 		}
-	}
-	if _, err := s.adopt(ctx, step, delivery); err != nil {
-		return true, err
 	}
 	p := s.confirmed.Placement
 	s.binding.Repository, s.binding.Revision, s.binding.PullRequest = p.Repository, p.Revision, p.PullRequest
@@ -856,34 +683,12 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return bindPod(ctx, s.launch, loc)
 		}
 	}
-	if !step.Notice {
-		role := s.role
-		if step.Do == taskgraph.ResumeSession {
-			role = ""
-		}
-		return s.started(ctx, spec,
-			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
-	}
-	if notice := s.c.Pending.ID; s.launch.RecoveryNotice != notice {
-		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, s.launch, notice); err != nil {
-			if errors.Is(err, store.ErrTaskCustodyChanged) {
-				return true, nil
-			}
-			return true, err
-		}
-		s.launch.RecoveryNotice = notice
-	}
-	if prepare != nil {
-		// The start confirms the launch before it takes the notice, so the process needs no second answer.
-		prepare = func(ctx context.Context, generation uint64, _ string) error {
-			if err := s.launchHold(ctx); err != nil {
-				return err
-			}
-			return w.bootStore.BindTaskProcess(ctx, s.launch, generation)
-		}
+	role := s.role
+	if step.Do == taskgraph.ResumeSession {
+		role = ""
 	}
 	return s.started(ctx, spec,
-		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+		m.StartTaskProcess(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 }
 
 func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
@@ -919,10 +724,6 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 	if s.podWorktrees && spec.usesTaskWorktree() {
 		s.launch.SandboxWorktree = spec.taskWorktree(s.issue).Name
 	}
-	if !step.ByCommand {
-		s.way.program = ""
-	}
-	spec.Way = &s.way
 	return spec, nil
 }
 

@@ -42,9 +42,6 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
 	}
 	start := launcherCommand(l, r)
-	if start.ResumeFile != transcript {
-		t.Errorf("the start frame resumes %q, want %s", start.ResumeFile, transcript)
-	}
 	env := startEnv(start)
 	for name, want := range map[string]string{"CLAUDE_CONFIG_DIR": home + "/claude", "XDG_STATE_HOME": home} {
 		if env[name] != want {
@@ -59,7 +56,6 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plugins := testPlugins()
 	for _, tc := range []struct {
 		spec runtime.SpawnSpec
 		home string
@@ -67,25 +63,10 @@ func TestTwoClaimsOfOneRoleKeepTwoStateHomes(t *testing.T) {
 		{reroledSpec(t), scratchRoot + "/state/implementer"},
 		{workerSpec(t), scratchRoot + "/state/tester"},
 	} {
-		tc.spec.Plugins = plugins
 		l := launchOf(t, r, tc.spec)
 		start := launcherCommand(l, r)
 		if got := startEnv(start)["XDG_STATE_HOME"]; got != tc.home {
 			t.Errorf("%s on the role %s is told XDG_STATE_HOME=%q, want %q", tc.spec.Claim, tc.spec.Role, got, tc.home)
-		}
-		genDir := rolestart.PluginGenDir(tc.home, tc.spec.Generation)
-		if !slices.ContainsFunc(start.Argv, func(arg string) bool {
-			return strings.Contains(arg, "mkdir -p -- "+shellprefix.Literal(genDir))
-		}) {
-			t.Errorf("%s's start wrapper does not install plugins at %s", tc.spec.Claim, genDir)
-		}
-		argv := l.agentArgv(r.agent)
-		at := slices.Index(argv, "--extension")
-		if at < 0 || at+1 == len(argv) {
-			t.Fatalf("%s's agent command %q names no extension", tc.spec.Claim, argv)
-		}
-		if extension := argv[at+1]; !strings.HasPrefix(extension, tc.home+"/") {
-			t.Errorf("%s's extension %s is not under its state home %s", tc.spec.Claim, extension, tc.home)
 		}
 	}
 }

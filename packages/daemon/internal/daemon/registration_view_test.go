@@ -1,12 +1,10 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"testing"
 	"time"
 
@@ -22,7 +20,7 @@ import (
 func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testing.T) {
 	t.Parallel()
 
-	t.Run("from the launch, the hello and the relaunch the deadline retired, and none below the entry", func(t *testing.T) {
+	t.Run("from the launch, the hello and the relaunch the deadline retired", func(t *testing.T) {
 		r := registrationRig(t, nil)
 		r.rt.ProvisionGrace = 20 * time.Minute
 		issue := r.issue(1)
@@ -36,19 +34,11 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		launch := lastLaunch(t, r.rt.Runtime, c.Token)
 		base := r.cfg.WorkerBootTimeout * time.Duration(r.cfg.WorkerBootRegistrationDeadlineIntervals)
 		launchedAt := r.rt.launchesOf(c.Token)[0].at
-		entry := registrationEntry()
-		for _, contract := range []int{entry, api.DaemonAPIVersion()} {
-			for route, body := range registrationBodies(t, r, issue, contract) {
-				view := registrationClaim(t, body, route == "state", issue, claim.RoleArchitect)
-				wantRegistration(t, fmt.Sprintf("%s at %d", route, contract), view, launchedAt.Add(base+r.rt.ProvisionGrace), 0, r.cfg.LaunchFailureLimit)
-			}
-		}
-		for route, body := range registrationBodies(t, r, issue, entry-1) {
+		for route, body := range registrationBodies(t, r, issue) {
 			view := registrationClaim(t, body, route == "state", issue, claim.RoleArchitect)
-			wantNoRegistration(t, route+" below the entry", view)
-			readOlderRegistrationClaim(t, view)
+			wantRegistration(t, route, view, launchedAt.Add(base+r.rt.ProvisionGrace), 0, r.cfg.LaunchFailureLimit)
 		}
-		status, observed := registrationRequest(t, r, "/legion/v1/state?view=observed", api.DaemonAPIVersion())
+		status, observed := registrationRequest(t, r, "/legion/v1/state?view=observed")
 		if status != http.StatusOK {
 			t.Fatalf("observed state = %d: %s", status, observed)
 		}
@@ -56,10 +46,10 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 
 		r.clock.advance(time.Minute)
 		helloAt := r.clock.Now()
-		r.dialShim(launch.BootToken)
+		r.d.tells(c.Token, supervise.StreamHello{Claim: c.Token, Generation: launch.Generation})
 		r.awaitState(c.Token, supervise.StateShimConnected, "the first shim hello")
 		r.machine(c.Token).Wait()
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			wantRegistration(t, route+" after the hello", registrationClaim(t, body, route == "state", issue, claim.RoleArchitect), helloAt.Add(base), 0, r.cfg.LaunchFailureLimit)
 		}
 		r.clock.advanceTo(helloAt.Add(base))
@@ -67,7 +57,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 			return r.claim(c.Token).Generation > launch.Generation && len(r.rt.launchesOf(c.Token)) == 2
 		})
 		r.machine(c.Token).Wait()
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			wantRegistration(t, route+" after the deadline", registrationClaim(t, body, route == "state", issue, claim.RoleArchitect),
 				r.rt.launchesOf(c.Token)[1].at.Add(base+r.rt.ProvisionGrace), 1, r.cfg.LaunchFailureLimit)
 		}
@@ -86,7 +76,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 			t.Fatalf("write the stored count: %v", err)
 		}
 		deadline := r.clock.Now().Add(r.cfg.WorkerBootTimeout * time.Duration(r.cfg.WorkerBootRegistrationDeadlineIntervals))
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			wantRegistration(t, route+" stored count", registrationClaim(t, body, route == "state", issue, claim.RoleArchitect), deadline, 2, r.cfg.LaunchFailureLimit)
 		}
 		other := stored
@@ -104,7 +94,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 			t.Fatalf("%s's machine is %s over %+v (wake %+v), want it launching over the process %s it watches",
 				c.Token, view.Claim.State, view.Claim.Locator, view.WakeWaiting, stored.Locator.Incarnation)
 		}
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			wantNoRegistration(t, route+" another incarnation", registrationClaim(t, body, route == "state", issue, claim.RoleArchitect))
 		}
 	})
@@ -138,7 +128,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 			return len(r.rt.launchesOf(launched)) == 1 && r.claim(launched).Locator != nil
 		})
 		r.machine(launched).Wait()
-		for route, body := range registrationBodies(t, r, waiting.Issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, waiting.Issue) {
 			view := registrationClaim(t, body, route == "state", waiting.Issue, waiting.Role)
 			wantNoRegistration(t, route+" pacing wait", view)
 			if _, waits := view["wake"]; !waits {
@@ -166,7 +156,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		})
 		r.machine(c.Token).Wait()
 		old := *r.claim(c.Token).Locator
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			view := registrationClaim(t, body, route == "state", issue, claim.RoleArchitect)
 			for _, key := range registrationViewKeys {
 				if _, carried := view[key]; !carried {
@@ -179,7 +169,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 			return registrationPacedOverProcess(r, c.Token, old.Incarnation)
 		})
 		r.machine(c.Token).Wait()
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			view := registrationClaim(t, body, route == "state", issue, claim.RoleArchitect)
 			wantNoRegistration(t, route+" paced relaunch over its recorded process", view)
 			if locator, _ := view["locator"].(map[string]any); locator == nil || locator["incarnation"] != old.Incarnation {
@@ -215,7 +205,7 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		})
 		r.machine(waiting).Wait()
 		waitingRole, startedRole := r.claim(waiting).Role, r.claim(started).Role
-		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
+		for route, body := range registrationBodies(t, r, issue) {
 			wantNoRegistration(t, route+" pod-start wait", registrationClaim(t, body, route == "state", issue, waitingRole))
 			startedView := registrationClaim(t, body, route == "state", issue, startedRole)
 			for _, key := range registrationViewKeys {
@@ -241,15 +231,6 @@ func registrationRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
 			tune(cfg)
 		}
 	})
-}
-
-func registrationEntry() int {
-	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == "claim-registration-view" {
-			return entry.Number
-		}
-	}
-	return api.DaemonAPIVersion() + 1
 }
 
 var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
@@ -285,14 +266,13 @@ func registrationPacedOverProcess(r *pauseDaemonRig, token claim.Token, incarnat
 		!view.Claim.LastDeathAt.IsZero() && len(r.rt.launchesOf(token)) == 1
 }
 
-func registrationRequest(t *testing.T, r *pauseDaemonRig, path string, contract int) (int, []byte) {
+func registrationRequest(t *testing.T, r *pauseDaemonRig, path string) (int, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(r.ctx, http.MethodGet, r.d.base+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
 	response, err := r.d.client.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
@@ -305,13 +285,13 @@ func registrationRequest(t *testing.T, r *pauseDaemonRig, path string, contract 
 	return response.StatusCode, answered
 }
 
-func registrationBodies(t *testing.T, r *pauseDaemonRig, issue string, contract int) map[string][]byte {
+func registrationBodies(t *testing.T, r *pauseDaemonRig, issue string) map[string][]byte {
 	t.Helper()
 	bodies := map[string][]byte{}
 	for name, path := range map[string]string{"state": "/legion/v1/state", "record": "/legion/v1/issues/" + issue + "/record"} {
-		status, body := untilStateAnswers(t, func() (int, []byte) { return registrationRequest(t, r, path, contract) })
+		status, body := untilStateAnswers(t, func() (int, []byte) { return registrationRequest(t, r, path) })
 		if status != http.StatusOK {
-			t.Fatalf("%s at %d = %d: %s", path, contract, status, body)
+			t.Fatalf("%s = %d: %s", path, status, body)
 		}
 		bodies[name] = body
 	}
@@ -372,47 +352,5 @@ func wantNoRegistration(t *testing.T, where string, view map[string]any) {
 		if value, carried := view[key]; carried {
 			t.Errorf("%s carries %s=%v, want none", where, key, value)
 		}
-	}
-}
-
-type olderRegistrationClaimReader struct {
-	Session            string                    `json:"session"`
-	State              string                    `json:"state"`
-	Locator            *runtime.Locator          `json:"locator,omitempty"`
-	Capabilities       *api.CapabilityReportView `json:"capabilities,omitempty"`
-	ServingGeneration  uint64                    `json:"servingGeneration,omitempty"`
-	PluginContract     int                       `json:"pluginContract"`
-	UpdateRound        string                    `json:"updateRound,omitempty"`
-	UpdateHead         string                    `json:"updateHead,omitempty"`
-	UpdateReasons      string                    `json:"updateReasons,omitempty"`
-	UpdateState        api.UpdateState           `json:"updateState,omitempty"`
-	LastTurnStart      *time.Time                `json:"lastTurnStart,omitempty"`
-	LastTurnEnd        *time.Time                `json:"lastTurnEnd,omitempty"`
-	LastDeathCause     string                    `json:"lastDeathCause,omitempty"`
-	LastDeathAt        *time.Time                `json:"lastDeathAt,omitempty"`
-	LastStartFailure   string                    `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt *time.Time                `json:"lastStartFailureAt,omitempty"`
-	LastReady          *time.Time                `json:"lastReady,omitempty"`
-	ProviderErrorRun   int                       `json:"providerErrorRun,omitempty"`
-	PendingTask        *api.PendingTaskView      `json:"pendingTask,omitempty"`
-	Step               *api.StepView             `json:"step,omitempty"`
-	Wake               *api.WakeView             `json:"wake,omitempty"`
-	Failure            *api.ClaimFailureView     `json:"failure,omitempty"`
-	PendingCause       supervise.FailureCause    `json:"pendingCause,omitempty"`
-	LeakCheckCause     string                    `json:"leakCheckCause,omitempty"`
-	LaunchProfile      string                    `json:"launchProfile,omitempty"`
-}
-
-func readOlderRegistrationClaim(t *testing.T, view map[string]any) {
-	t.Helper()
-	encoded, err := json.Marshal(view)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.DisallowUnknownFields()
-	var read olderRegistrationClaimReader
-	if err := decoder.Decode(&read); err != nil {
-		t.Errorf("the older claim reader refused %s: %v", encoded, err)
 	}
 }

@@ -117,11 +117,11 @@ func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 			}
 			handler := NewServer("127.0.0.1", 0, opts).Handler
 			if row.foreign {
-				foreign := recordNaming(t, handler, "192.0.2.1:1", key, foreignToken, DaemonAPIVersion())
+				foreign := recordNaming(t, handler, "192.0.2.1:1", key, foreignToken)
 				wantCompletionPhase(t, foreign, "")
 				wantCompletionRetroReport(t, foreign, "")
 			}
-			body := recordNaming(t, handler, "192.0.2.1:1", key, token, DaemonAPIVersion())
+			body := recordNaming(t, handler, "192.0.2.1:1", key, token)
 			wantCompletionPhase(t, body, row.want)
 			wantCompletionRetroReport(t, body, "false")
 			if string(body["phase"]) != `"implementing"` {

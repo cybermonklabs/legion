@@ -145,7 +145,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r.startByAgentLookup()
 		r.connect()
 
-		if err := r.registerAs(idSession, idSessionFile, r.deps.PluginContract); err != nil {
+		if err := r.registerAs(idSession, idSessionFile); err != nil {
 			t.Fatalf("the registration as %s on %s = %v; want it accepted", idSession, idSessionFile, err)
 		}
 
@@ -186,11 +186,8 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		g := r.startByAgentLookup()
 		r.connect()
 
-		if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
+		if err := r.registerAs(otherSession, otherSessionFile); !errors.Is(err, claim.SameAgentRefusal) {
 			t.Fatalf("the registration as %s = %v; want the same-agent refusal, 409, as today", otherSession, err)
-		}
-		if lines := r.records.prefixed(rollEdgeLine); len(lines) != 0 {
-			t.Errorf("the refusal wrote %d roll-edge lines; want none for a start by Oh My Pi's own lookup", len(lines))
 		}
 		if c := r.claim(); c.Session != idSession || c.SessionFile != "" {
 			t.Errorf("the refused registration left the claim recording %q and %q; want %s and no file", c.Session, c.SessionFile, idSession)
@@ -242,7 +239,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 
 			r.wantResumedThroughTheLauncher(0)
 			r.connect()
-			if err := r.registerAs(idSession, idSessionFile, r.deps.PluginContract); err != nil {
+			if err := r.registerAs(idSession, idSessionFile); err != nil {
 				t.Fatalf("the registration as %s = %v; want it accepted", idSession, err)
 			}
 			if c := r.claim(); c.Session != idSession || c.SessionFile != idSessionFile || c.AgentResumeGeneration != 0 {
@@ -315,7 +312,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r := newByIDRig(t, byIDQueued(0), olderLauncher)
 		g := r.startByAgentLookup()
 		r.connect()
-		if err := r.registerAs(idSession, idSessionFile, r.deps.PluginContract); err != nil {
+		if err := r.registerAs(idSession, idSessionFile); err != nil {
 			t.Fatalf("the registration as %s = %v; want it accepted", idSession, err)
 		}
 		from := len(r.rt.Calls())
@@ -332,27 +329,23 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		}
 	})
 
-	t.Run("row 12: the fresh agent of the forget registers on an older plugin contract", func(t *testing.T) {
-		r := newByIDRig(t, markedClaim(0), func(h *harness) {
-			olderLauncher(h)
-			h.deps.PluginRelaunchable = true
-		})
+	t.Run("row 12: the fresh agent of the forget is relaunched before its first ready", func(t *testing.T) {
+		r := newByIDRig(t, markedClaim(0), olderLauncher)
 		r.must(RequestSpawn{Claim: testToken})
 		r.wantForgotAfterAgentLookup(0, 0)
 		r.connect()
+		if err := r.registerAs(newSession, newSessionFile); err != nil {
+			t.Fatalf("the fresh agent's registration = %v; want it accepted", err)
+		}
 
 		from := len(r.rt.Calls())
-		err := r.registerAs(newSession, newSessionFile, r.olderContract())
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
-			t.Fatalf("the fresh agent's registration on contract %d = %v; want the stale-plugin refusal after its relaunch", r.olderContract(), err)
-		}
+		r.observe(runtime.StaleAddress)
 		starts := r.starts(from)
 		if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSessionFile != newSessionFile {
-			t.Fatalf("the stale-plugin relaunch made %s; want one Resume of the fresh agent's file %s", startsText(starts), newSessionFile)
+			t.Fatalf("the repoint made %s; want one Resume of the fresh agent's file %s", startsText(starts), newSessionFile)
 		}
 		if built := r.specs.last(t); built.SessionLost != SessionLossNotResumedByID {
-			t.Errorf("the stale-plugin relaunch was built with SessionLost %q; want the forget's cause %q, kept until the claim's first ready", built.SessionLost, SessionLossNotResumedByID)
+			t.Errorf("the relaunch was built with SessionLost %q; want the forget's cause %q, kept until the claim's first ready", built.SessionLost, SessionLossNotResumedByID)
 		}
 		if c := r.claim(); c.Session != newSession || c.Abandoned.Session != idSession {
 			t.Errorf("the claim records %q and abandoned %q; want the fresh agent's %s, and %s still the one abandoned", c.Session, c.Abandoned.Session, newSession, idSession)
@@ -360,8 +353,8 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r.wantLost(SessionLossNotResumedByID)
 
 		r.connect()
-		if err := r.registerAs(newSession, newSessionFile, r.deps.PluginContract); err != nil {
-			t.Fatalf("the relaunched agent's registration on the daemon's contract = %v; want it accepted", err)
+		if err := r.registerAs(newSession, newSessionFile); err != nil {
+			t.Fatalf("the relaunched agent's registration = %v; want it accepted", err)
 		}
 		r.readyAs(newSession)
 		r.observe(runtime.Gone)
@@ -371,36 +364,4 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		}
 		r.wantLost(SessionLossNotResumedByID)
 	})
-}
-
-func TestAnEndThePolicyChargesNothingIsNoEndOfTheControllersSession(t *testing.T) {
-	t.Parallel()
-	for _, end := range []struct {
-		name string
-		end  func(r *byIDRig)
-	}{
-		{"its process is reported gone", func(r *byIDRig) { r.observe(runtime.Gone) }},
-		{"its registration deadline passes", func(r *byIDRig) { r.advance(deadline) }},
-	} {
-		t.Run(end.name, func(t *testing.T) {
-			c := byIDClaim(StateLaunching, 3)
-			c.Token, c.Tree, c.Issue, c.Role = controllerClaim().Token, "", "", claim.RoleController
-			c.Locator.Claim = c.Token
-			r := newByIDRig(t, c, nil)
-			r.connect()
-			if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
-				t.Fatalf("the registration as %s on the earlier release's contract = %v; want the same-agent refusal, 409", otherSession, err)
-			}
-			from := len(r.rt.Calls())
-
-			end.end(r)
-
-			r.wantBudgets(Budgets{})
-			r.wantFirstStartResumesByID(from)
-			if s := r.claim().Session; s != idSession {
-				t.Fatalf("the claim records session %q after the uncharged end; want %s resumed", s, idSession)
-			}
-			r.wantEnds(0)
-		})
-	}
 }

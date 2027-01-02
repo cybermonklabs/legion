@@ -1,5 +1,4 @@
 import { mkdtempSync } from "node:fs"
-import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { shellCommandFrom } from "@legion/contracts/agent-stream"
@@ -12,6 +11,8 @@ import {
 } from "@legion/envoy-client/shell-host"
 import type { ShellConfig } from "@legion/envoy-client/typed-shell"
 import { until } from "@legion/test-fixtures/wait"
+import { type ClaudeStop, createClaudeStop } from "./claude-stop"
+import type { ModStopEvent } from "./mod-session"
 
 export const testCommands = new Map<string, RunningShellCommand>()
 export const { executeCommand: executeShellCommand, stopAll: stopAllCommands } =
@@ -91,31 +92,45 @@ export function makeHostAdapter(
   }
 }
 
-export function fakeInboxServer(socketPath: string): { server: Server; listening: Promise<void> } {
-  const { promise: listening, resolve: onListening } = Promise.withResolvers<void>()
-  const server = createServer((conn) => {
-    let buf = ""
-    conn.setEncoding("utf8")
-    conn.on("data", (chunk: string) => {
-      buf += chunk
-      let end = buf.indexOf("\n")
-      while (end >= 0) {
-        const line = buf.slice(0, end)
-        buf = buf.slice(end + 1)
-        const req = JSON.parse(line) as { id: string; kind: string; turn: string }
-        if (req.kind === "stop") {
-          conn.write(
-            `${JSON.stringify({ id: req.id, ok: true, outcome: "stopped", withdrawn: [] })}\n`,
-          )
-        }
-        end = buf.indexOf("\n")
-      }
-    })
+export function terminalClaudeStop(sessionId: string, turn: string): ClaudeStop {
+  const watchers = new Set<(event: ModStopEvent) => void>()
+  const state = { interactive: true, idle: false, turnId: turn, unread: [] }
+  let token: string | undefined
+  return createClaudeStop({
+    sessionId: () => sessionId,
+    markWaiting: () => ({ finish: () => [] }),
+    log: () => undefined,
+    tmux: {
+      mod: {
+        connected: () => true,
+        stopState: async () => state,
+        armStop: async (args) => {
+          token = args.token
+          return args.turnId === turn
+        },
+        cancelStop: async () => undefined,
+        watchStopEvents: (report) => {
+          watchers.add(report)
+          report({ kind: "state", state })
+          return () => {
+            watchers.delete(report)
+          }
+        },
+      },
+      pane: {
+        verify: async () => undefined,
+        key: async (_key, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current() || token === undefined) return false
+          beforeWrite()
+          const stop = { token, withdrawn: [] }
+          for (const report of watchers) {
+            report({ kind: "turn-complete", turnId: turn, stopReason: "aborted", stop })
+          }
+          return true
+        },
+      },
+    },
   })
-  server.listen(socketPath, () => {
-    onListening()
-  })
-  return { server, listening }
 }
 
 export function deliveryFixture(overrides?: Partial<DispatchDelivery>): DispatchDelivery {

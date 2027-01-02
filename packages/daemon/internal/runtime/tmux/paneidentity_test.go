@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -750,7 +749,7 @@ func TestNewRefusesAPaneVariableTheBrokerSets(t *testing.T) {
 		opts := Options{
 			Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 			EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-			Conns: fake.NewConns(), Environ: environ, TmuxPath: filepath.Join(bin, "tmux"),
+			Environ: environ, TmuxPath: filepath.Join(bin, "tmux"),
 			Executable: func() (string, error) { return "/opt/legion", nil }, Log: quietLog(),
 			DispatchURL: "https://dispatch.example", DispatchTokenFile: "/state/secrets/dispatch-token", DispatchTokenBroker: broker,
 			PaneEnv: map[string]string{"AGENT_SECRETS_KEY_DIR": "/srv/keys"},

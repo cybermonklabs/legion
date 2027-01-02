@@ -144,18 +144,11 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
     fail "the declared tmux is not executable: $LEGION_TEST_TMUX"
   export LEGION_TMUX_PATH="$LEGION_TEST_TMUX"
-  contracts=$("$work/legion" version --contracts)
-  [ "$("$work/legiond" version --contracts)" = "$contracts" ] ||
-    fail "the declared legion and legiond binaries report different contracts"
-  read -r field contract <<<"$contracts"
-  [[ $field == contract && $contract =~ ^[1-9][0-9]*$ ]] ||
-    fail "legion version --contracts did not report a positive contract number"
 else
   [ -n "${LEGION_E2E_PG_DSN:-}" ] ||
     fail "LEGION_E2E_PG_DSN is unset, so there is no Postgres to run stage 1 against: run bazel test //scripts:stage1_skeleton_test, whose postgres service (services = [\"postgres\"]) starts one, or set LEGION_E2E_PG_DSN to a loopback server that checks passwords, with a user and password in the URL. In a Legion pod the route is the Bazel test too: legion-testpg's server checks no password, and stage 1 holds a wrong one refused."
   host_legion
   dsn_name=LEGION_E2E_PG_DSN
-  contract=$(bash "$root/scripts/daemon-contract.sh")
 fi
 command -v psql >/dev/null || fail "psql is required to create and drop the Stage 1 database"
 export XDG_STATE_HOME="$work/xdg"
@@ -212,7 +205,7 @@ database_created=1
 
 # shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
 . "$root/scripts/e2e/lib/daemon-rig.sh"
-daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
+daemon_rig_omp "$work/home" "$work/omp" "$work/operator-token" "$project"
 export LEGION_OMP_PATH="$work/omp"
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")

@@ -63,16 +63,12 @@ func urlPassword(value string) bool {
 
 func PaneVariableRefusal(name, value string) string {
 	switch {
-	case slices.Contains(CodexRuntimeVariables, name):
-		return "the runtime sets it for a Codex launch"
 	case slices.Contains(SessionPlacingNames, name):
 		return "it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself"
 	case name == ClaudeConfigDirVariable || slices.Contains(ClaudeDisabledFeatures, name):
 		return "the runtime sets it on every Claude Code pane itself, after the operator's variables"
 	case name == SessionExclusiveVariable:
 		return "the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"
-	case name == SystemPromptArmsVariable:
-		return "the runtime points it at the launch's own system prompt arm manifest"
 	case name == RoleIdentitiesVariable:
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	case name == RoleProfileVariable:

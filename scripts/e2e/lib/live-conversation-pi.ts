@@ -136,7 +136,6 @@ export default function liveConversation(pi: PiApi): void {
         ["conversation-fixture", true, "VISIBLE"],
         ["conversation-fixture", false, "HIDDEN"],
         ["envoy-message", false, "ENVOY-HIDDEN"],
-        ["legion-workspace-recreated", true, "WORKSPACE-NOTICE"],
         ["dispatch-ask-reminder", false, "ASK-REMINDER"],
       ] as const) {
         await pi.sendMessage(

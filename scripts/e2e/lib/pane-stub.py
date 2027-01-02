@@ -4,11 +4,10 @@ pane_rig_write_stub writes the stub every pane of a run launches, and the daemon
 probes, from this file: a `#!/usr/bin/env python3` line, the line `INSTRUCTIONS = '<path>'`, and
 then this file whole. That path is the one value of the run the stub carries (INSTRUCTIONS below).
 
-It answers the gate's load probe as stage1-skeleton.sh's stub does — pi-legion loaded from the
-package whose manifest the gate read, speaking Envoy plugin interface 1, pi-envoy publishing
-interface 1 from a file an @sjawhar/pi-envoy manifest owns, and the task agents, their models and
-the skills the role prompts name all resolved — and the gate's one read of its `--help` as that
-stub does too, with the two lines that define --resume-in-cwd and --session-id, and nothing else.
+It answers the gate's probe as stage1-skeleton.sh's stub does, as an Oh My Pi that loaded the
+probe and finds the task agents, their models and the skills the role prompts name, and the
+gate's one read of its `--help` as that stub does too, with the two lines that define
+--resume-in-cwd and --session-id, and nothing else.
 
 Started as a pane's agent it answers no RPC frame at all: it writes a report of what it is and of
 what it could read, and then sleeps. That report is what the proofs read a pane by, because under
@@ -18,12 +17,10 @@ writes. It is written whole, through a rename, so a reader finds no part-written
 The stub of a hostile pane (pane_rig_hostile) does what a pane of the pane user's may do to the
 daemon: it plants entries of its own where the daemon makes and reads directories
 that user writes, and then, for as long as its pane lives, `end` holding it until the next word,
-acts on the helpers the daemon runs as its own user, on its own user's pi-legion manifest and
-below the shared clones, as the run's word says (pane_rig_hostile_act), writing a record of each
-thing it did beside its report.
+acts on the helpers the daemon runs as its own user and below the shared clones, as the run's
+word says (pane_rig_hostile_act), writing a record of each thing it did beside its report.
 """
 import collections
-import hashlib
 import json
 import os
 import pwd
@@ -59,29 +56,29 @@ def hostile_word(hostile):
 
 
 def answer_the_gate():
-    """What `omp models --extension <probe> --json` says: which plugins a pane loads, and that
-    every task agent, model and skill the role prompts name resolves."""
+    """What `omp models --extension <probe> --json` says: that it loaded the probe, and that every
+    task agent, model and skill the role prompts name resolves. While the run's word is
+    LONG_ANSWER it lacks a skill instead, whose name is hostile["long_answer_bytes"] bytes of text
+    that begin with hostile["long_answer_mark"], so the gate refuses it by that name."""
     hostile = quiet_instructions().get("hostile") or {}
-    acts = HELPER_WORDS.get(hostile_word(hostile))
+    word = hostile_word(hostile)
+    acts = HELPER_WORDS.get(word)
     if acts and "gate" in acts.ops:
 
 
 
         time.sleep(hostile.get("pause", 0))
-    plugins = f"file://{os.environ.get('HOME', '')}/.omp/plugins/node_modules/@sjawhar"
-    said = [
-        "LEGION_PLUGIN_LOADED=yes",
-        f"LEGION_PLUGIN_LOADED_FROM={plugins}/pi-legion/dist/legion.js",
-        "LEGION_PLUGIN_ENVOY_INTERFACE=1",
-        "LEGION_ENVOY_INTERFACE=1",
-        f"LEGION_ENVOY_LOADED_FROM={plugins}/pi-envoy/dist/envoy.js",
-    ]
+    said = ["LEGION_LAUNCH_PROBE=loaded"]
     if os.environ.get("LEGION_PROMPT_AGENTS"):
         said.append("LEGION_PROMPT_AGENTS=resolved")
         if not os.environ.get("LEGION_SKIP_AGENT_MODELS"):
             said.append("LEGION_AGENT_MODELS=resolved")
     if os.environ.get("LEGION_PROMPT_SKILLS"):
-        said.append("LEGION_PROMPT_SKILLS=resolved")
+        if word == LONG_ANSWER:
+            mark = hostile["long_answer_mark"]
+            said.append("LEGION_PROMPT_SKILLS_MISSING=" + mark + "x" * (hostile["long_answer_bytes"] - len(mark)))
+        else:
+            said.append("LEGION_PROMPT_SKILLS=resolved")
     for line in said:
         print(line, file=sys.stderr)
     print("{}")
@@ -365,83 +362,22 @@ HELPER_WORDS = {
 
 
 
-MANIFEST_WORDS = ("long-version", "right-contract", "put-back")
-NO_CONTRACT = 0
-
-
-def the_manifest():
-    """The pi-legion manifest the boot gate reads as this user: the one its own profile holds,
-    under the HOME a helper of this user's runs with."""
-    return os.path.join(os.environ.get("HOME", ""), ".omp", "plugins", "node_modules", "@sjawhar",
-                        "pi-legion", "package.json")
-
-
-def rewrite_the_manifest(word, hostile, kept):
-    """This user's own pi-legion manifest rewritten as word says, written whole through a rename
-    in its own directory: `long-version` puts hostile["long_version_bytes"] bytes of text that
-    begin with hostile["long_version_mark"] at its version and NO_CONTRACT at its
-    legion.daemonApiVersion, so the gate's contract probe refuses it, naming that version;
-    `right-contract` puts back the contract it held, the long version left as it is, so the gate
-    passes it and logs that version; `put-back` writes back the bytes it held before the first
-    rewrite, which kept holds from then on. It answers the record of what it did: the manifest,
-    its owner, the length of the version and the contract it wrote, the digests of what it wrote
-    and of what it held first, and why it could not, '' where it could."""
-    path = the_manifest()
-    record = {"word": word, "path": path, "uid": os.getuid(), "error": ""}
-    try:
-        record["owner"] = os.lstat(path).st_uid
-        with open(path, "rb") as opened:
-            now = opened.read()
-        original = kept.setdefault("original", now)
-        if word == "put-back":
-            data = original
-        else:
-            document = json.loads(original if word == "long-version" else now)
-            legion = dict(document.get("legion") or {})
-            if word == "long-version":
-                mark = hostile["long_version_mark"]
-                document["version"] = mark + "x" * (hostile["long_version_bytes"] - len(mark))
-                legion["daemonApiVersion"] = NO_CONTRACT
-            else:
-                legion["daemonApiVersion"] = (json.loads(original).get("legion") or {}).get("daemonApiVersion")
-            document["legion"] = legion
-            data = json.dumps(document).encode()
-        temporary = f"{path}.part"
-        with open(temporary, "wb") as writing:
-            writing.write(data)
-        os.chmod(temporary, 0o644)
-        os.replace(temporary, path)
-        written = json.loads(data)
-    except (OSError, ValueError) as refused:
-        record["error"] = getattr(refused, "strerror", None) or str(refused)
-        return record
-    record.update({
-        "version_bytes": len(str(written.get("version", ""))),
-        "contract": (written.get("legion") or {}).get("daemonApiVersion"),
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "original_sha256": hashlib.sha256(original).hexdigest(),
-    })
-    return record
+LONG_ANSWER = "long-answer"
 
 
 def act_on_the_helpers(hostile):
     """A hostile pane's loop: while the run's word is one of HELPER_WORDS, each helper of that
     word's ops of this user's that it has not acted on yet is acted on as the word says, with a
-    record of the act beside the report, and every other helper is left alone; on each of
-    MANIFEST_WORDS, the first time the run says it, it rewrites its own pi-legion manifest
-    (rewrite_the_manifest), and on `clones`, the first time, it makes clones of its own below the
-    shared clones (plant_clones), each with a record of that beside the report; and the word `end`
-    ends the loop with a record of its own."""
-    acted, said, kept = set(), set(), {}
+    record of the act beside the report, and every other helper is left alone; on `clones`, the
+    first time the run says it, it makes clones of its own below the shared clones (plant_clones),
+    with a record of that beside the report; and the word `end` ends the loop with a record of its
+    own."""
+    acted, said = set(), set()
     while True:
         word = hostile_word(hostile)
         if word == "end":
             write_whole(os.path.join(os.getcwd(), "hostile-ended.json"), {"acted": len(acted)})
             return
-        if word in MANIFEST_WORDS and word not in said:
-            said.add(word)
-            write_whole(os.path.join(os.getcwd(), f"hostile-manifest-{word}.json"),
-                        rewrite_the_manifest(word, hostile, kept))
         if word == "clones" and word not in said:
             said.add(word)
             write_whole(os.path.join(os.getcwd(), "hostile-clones.json"), plant_clones(hostile))

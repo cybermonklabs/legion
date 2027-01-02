@@ -180,28 +180,19 @@ func newOmpResumeRig(t *testing.T, omp string) ompResumeRig {
 		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
 		"modelRoles:\n  default: operator/resume-test\n")
-	if err := os.WriteFile(o.plugin(legionPlugin), []byte(savesTheSessionAsLegionDoes), 0o600); err != nil {
+	if err := os.WriteFile(o.extension(), []byte(savesTheSessionAsLegionDoes), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	o.environ = testbin.OMPEnviron(home)
 	return o
 }
 
-func (o ompResumeRig) plugin(root string) string {
-	return filepath.Join(o.dir, filepath.Base(root)+".js")
-}
+// extension is the stand-in for the plugin that saves each session; a pod's profile names the real one.
+func (o ompResumeRig) extension() string { return filepath.Join(o.dir, "saves.js") }
 
 func (o ompResumeRig) argv(t *testing.T, l launch) []string {
 	t.Helper()
-	args := withPromptFile(t, l.agentArgv([]string{o.omp}), "Review the fixture.\n")
-	for _, root := range []string{envoyPlugin, legionPlugin} {
-		at := slices.Index(args, root)
-		if at < 0 {
-			t.Fatalf("agentArgv %q names no %s", args, root)
-		}
-		args[at] = o.plugin(root)
-	}
-	return args
+	return withPromptFile(t, slices.Insert(l.agentArgv([]string{o.omp}), 1, "--extension", o.extension()), "Review the fixture.\n")
 }
 
 func (o ompResumeRig) save(t *testing.T) (id, file string) {

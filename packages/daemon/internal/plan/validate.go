@@ -45,13 +45,6 @@ func quoted(word string) string {
 
 func Quoted(word string) string { return quoted(word) }
 
-func listed(ids []string) string {
-	if len(ids) <= MostReasons {
-		return strings.Join(ids, ", ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(ids[:MostReasons], ", "), len(ids)-MostReasons)
-}
-
 const noTask = "the plan has no task block, so it gives Legion no work."
 
 const notYet = " This release of Legion does not carry it out yet."

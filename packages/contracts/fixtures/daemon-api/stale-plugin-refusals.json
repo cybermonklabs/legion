@@ -1,8 +1,0 @@
-{
-  "stale": {
-    "error": "pi-legion speaks daemon API contract 426; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
-  },
-  "unrecorded": {
-    "error": "pi-legion registered no daemon API contract; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
-  }
-}

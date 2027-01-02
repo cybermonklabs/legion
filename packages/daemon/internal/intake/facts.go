@@ -1057,6 +1057,7 @@ type ClaimFailed struct {
 
 	OpenedAt time.Time `json:",omitzero"`
 
+	// PendingLook is the look of the message the claim held. Only a fact that an earlier release saved has one.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
 	StartRow int64 `json:",omitzero"`
@@ -1073,18 +1074,9 @@ type ClaimFailed struct {
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 
 func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
-	var openedAt time.Time
-	var pendingLook *supervise.CheckLook
-	if pending := c.Pending; pending != nil {
-		look := pending.CheckLook
-		pendingLook, openedAt = &look, look.OpenedAt
-	}
-	if openedAt.IsZero() {
-		openedAt = c.ServingCheck().OpenedAt
-	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, FailedAt: c.FailedAt}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: c.ServingCheck().OpenedAt, StartRow: c.LastStartRow, FailedAt: c.FailedAt}
 }
 
 // ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
@@ -1185,14 +1177,6 @@ type ClaimReady struct {
 }
 
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
-
-type TaskConfirmed struct {
-	Issue      string
-	Role       claim.Role
-	Generation uint64
-}
-
-func (f TaskConfirmed) namedIssue() (string, bool) { return f.Issue, true }
 
 type GateRequestFound struct {
 	Issue        string
@@ -1359,15 +1343,6 @@ type KeptNotice struct {
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
-type OlderPluginTask struct {
-	Issue string
-	Role  claim.Role
-	Claim claim.Token
-	Run   uint64
-}
-
-func (f OlderPluginTask) namedIssue() (string, bool) { return f.Issue, true }
-
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)
 }
@@ -1531,11 +1506,6 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
 }
 
-func TaskOfNoPlan(issue, task string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
-		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
-}
-
 func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
@@ -1607,21 +1577,8 @@ func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID strin
 		}
 	}
 	joins := pg.CommitScoped(ctx)
-	if !joins && !readAlready(ctx) {
-		ctx = readFact(ctx, pool, fact, handlers)
-	}
-	var reread []record.LaunchKey
 	for {
 		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
-		var needed *ReadsNeeded
-		if errors.As(err, &needed) && !joins &&
-			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
-			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
-				"source", source, "event_id", eventID, "launches", needed.Keys)
-			ctx = needed.read(ctx, needed.Keys)
-			reread = append(reread, needed.Keys...)
-			continue
-		}
 		var pending interface{ SettleProcessStart(context.Context) error }
 		if joins || !errors.As(err, &pending) {
 			return result, err

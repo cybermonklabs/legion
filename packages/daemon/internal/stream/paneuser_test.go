@@ -15,7 +15,7 @@ func TestTheListenerGivesItsSocketToTheGroup(t *testing.T) {
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := Listen(ctx, "unix://"+path, defaultResolver().resolve,
+	if _, err := Listen(ctx, "unix://"+path,
 		Options{RPCTimeout: time.Second, Modes: paneuser.ModesFor(account)}); err != nil {
 		t.Fatalf("Listen under a pane user: %v", err)
 	}

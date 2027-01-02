@@ -18,7 +18,7 @@ Set `TMPDIR` to the scratch directory to use.
 It names the `omp` binary, default `/opt/omp/bin/omp.real`, the release binary; `/opt/omp/bin/omp` is a wrapper script and would measure that script's launch too.
 It is refused unless it is an executable file.
 
-A plugins directory, the `--plugins <dir>` of `prime`, `pair` and `round`, holds `<dir>/pi-envoy` and `<dir>/pi-legion`: a directory `pack` wrote, or `/opt/legion` in a worker pod.
+A plugins directory, the `--plugins <dir>` of `prime`, `pair` and `round`, holds `<dir>/pi-envoy` and `<dir>/pi-legion`: a directory `pack` wrote.
 It is refused when either plugin has no `package.json`, no nonempty `omp.extensions` list, or an extension entry that does not name a file: Oh My Pi can silently skip a missing manifest entry without printing a load error.
 It is also refused when it holds a `packed.json` that names no full commit sha.
 

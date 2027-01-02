@@ -468,13 +468,13 @@ func TestClaudeKeeperRefusesASessionIDThatIsNoUUID(t *testing.T) {
 		claudeSession + "/..",
 		"..",
 	} {
-		if _, err := newClaudeKeeper(env(session), "", "", io.Discard); err == nil || !strings.Contains(err.Error(), claudelaunch.SessionVariable) {
-			t.Errorf("newClaudeKeeper(session %q) refused with %v, want a refusal naming %s", session, err, claudelaunch.SessionVariable)
+		if _, err := newKeeper(claudeProgram, env(session), "", io.Discard); err == nil || !strings.Contains(err.Error(), claudelaunch.SessionVariable) {
+			t.Errorf("newKeeper(session %q) refused with %v, want a refusal naming %s", session, err, claudelaunch.SessionVariable)
 		}
 	}
-	k, err := newClaudeKeeper(env(claudeSession), "", "", io.Discard)
+	k, err := newKeeper(claudeProgram, env(claudeSession), "", io.Discard)
 	if err != nil || k == nil {
-		t.Fatalf("newClaudeKeeper(session %q) made a keeper: %v, err %v; want a keeper", claudeSession, k != nil, err)
+		t.Fatalf("newKeeper(session %q) made a keeper: %v, err %v; want a keeper", claudeSession, k != nil, err)
 	}
 	if want := filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json"); k.record.path != want {
 		t.Errorf("the kept record is %s, want %s", k.record.path, want)
@@ -501,7 +501,7 @@ func TestClaudeKeeperRespectsCreationOffAtOpenAndReconnect(t *testing.T) {
 	env := []string{"CLAUDE_CONFIG_DIR=" + t.TempDir(), claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile,
 		ompsessions.CreateTableVariable + "=0"}
-	k, err := newClaudeKeeper(env, "", "", io.Discard)
+	k, err := newKeeper(claudeProgram, env, "", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func TestClaudeKeeperFreshStartDoesNotCreateTablesWhenOff(t *testing.T) {
 			if c.off {
 				env = append(env, ompsessions.CreateTableVariable+"=0")
 			}
-			k, err := newClaudeKeeper(env, "", "", io.Discard)
+			k, err := newKeeper(claudeProgram, env, "", io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -635,7 +635,7 @@ func keeperRigWithOwnership(t *testing.T, dsnFile string, owned bool) *keeperRig
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
 	c.env = []string{"CLAUDE_CONFIG_DIR=" + configDir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	if c.k, err = newClaudeKeeper(c.env, "", "", c.log); err != nil {
+	if c.k, err = newKeeper(claudeProgram, c.env, "", c.log); err != nil {
 		t.Fatal(err)
 	}
 	if owned {
@@ -658,7 +658,7 @@ func (c *keeperRig) seed(path, content string) {
 
 func (c *keeperRig) resumed() *claudeKeeper {
 	c.t.Helper()
-	k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+	k, err := newKeeper(claudeProgram, c.env, "", c.log)
 	if err != nil {
 		c.t.Fatal(err)
 	}

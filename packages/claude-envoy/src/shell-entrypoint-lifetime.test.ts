@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
-import { type ClaudeStop, createClaudeStop } from "./claude-stop"
+import { until } from "@legion/test-fixtures/wait"
 import {
   alive,
   awaitProcessExit,
   executeShellCommand,
-  fakeInboxServer,
   makeHostAdapter,
   readChildPid,
   scratch,
   stopAllCommands,
+  terminalClaudeStop,
   testCommands,
 } from "./shell-entrypoint-helpers"
 
@@ -141,10 +141,6 @@ describe("shell and model turn lifetimes are independent", () => {
   })
 
   test("model-turn Stop leaves a running shell command alive; output delivered once", async () => {
-    const inboxPath = join(directory, "inbox.sock")
-    const { server, listening } = fakeInboxServer(inboxPath)
-    await listening
-
     const pidFile = join(directory, "model-stop-child.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const injections: Array<{ sid: string; report: string; mid: string }> = []
@@ -182,14 +178,9 @@ describe("shell and model turn lifetimes are independent", () => {
 
     const childPid = await readChildPid(pidFile)
 
-    const claudeStop: ClaudeStop = createClaudeStop({
-      inboxSocket: inboxPath,
-      stopSocket: inboxPath,
-      sessionId: () => "ses_model_stop",
-      markWaiting: () => ({ finish: () => [] }),
-      log: () => {},
-    })
-    expect(claudeStop.capability).toEqual({ stoppable: true, path: "bridge" })
+    const claudeStop = terminalClaudeStop("ses_model_stop", "turn_active")
+    await until("the check of the pane", () => claudeStop.capability.stoppable)
+    expect(claudeStop.capability).toEqual({ stoppable: true, path: "tmux" })
 
     const stopResult = await claudeStop.stopTurn("turn_active")
     expect(stopResult.outcome).toBe("stopped")
@@ -208,15 +199,9 @@ describe("shell and model turn lifetimes are independent", () => {
     expect(reports[0]?.report).not.toContain("stopped")
     expect(injections[0]?.report).not.toContain("stopped")
     expect(testCommands.get("ses_model_stop")).toBeUndefined()
-
-    server.close()
   })
 
   test("negative control: wiring stopTurn to stopping the command would kill the shell", async () => {
-    const inboxPath = join(directory, "inbox-neg.sock")
-    const { server, listening } = fakeInboxServer(inboxPath)
-    await listening
-
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const adapter = makeHostAdapter(
       {
@@ -239,13 +224,7 @@ describe("shell and model turn lifetimes are independent", () => {
     await started
     expect(testCommands.get("ses_neg_stop")).toBeDefined()
 
-    const claudeStop: ClaudeStop = createClaudeStop({
-      inboxSocket: inboxPath,
-      stopSocket: inboxPath,
-      sessionId: () => "ses_neg_stop",
-      markWaiting: () => ({ finish: () => [] }),
-      log: () => {},
-    })
+    const claudeStop = terminalClaudeStop("ses_neg_stop", "turn_neg")
     const stopResult = await claudeStop.stopTurn("turn_neg")
     expect(stopResult.outcome).toBe("stopped")
 
@@ -254,8 +233,6 @@ describe("shell and model turn lifetimes are independent", () => {
     const outcome = await running
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
     expect(testCommands.get("ses_neg_stop")).toBeUndefined()
-
-    server.close()
   })
 
   test("shutdown (stopAllCommands) kills running command and its grandchild processes", async () => {

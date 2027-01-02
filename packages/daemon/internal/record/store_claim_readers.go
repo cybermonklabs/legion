@@ -136,13 +136,10 @@ func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 			from claims c
 			where c.project = $1 and ` + heldOf + `)
 		select h.token, h.issue, h.role, h.tree, h.state, h.last_turn_start, h.last_turn_end,
-			case when d.confirmed_at is null then d.queued_at end, h.starting_since, s.queued_at,
-			d.claim_token is not null and d.confirmed_at is null,
-			h.process_ended_at, h.start_owed_since
-		from held h left join pending_task_deliveries d on d.claim_token = h.token
-		left join starts s on s.token = h.token
+			h.starting_since, s.queued_at, h.process_ended_at, h.start_owed_since
+		from held h left join starts s on s.token = h.token
 		union all
-		select '', s.issue, s.role, '', '', null, null, null, null, s.queued_at, false, null, null
+		select '', s.issue, s.role, '', '', null, null, null, s.queued_at, null, null
 		from starts s
 		where not exists (select 1 from held h where h.token = s.token)`
 }
@@ -157,19 +154,19 @@ func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any)
 	claims := []HolderClaim{}
 	for rows.Next() {
 		var (
-			held                                                     HolderClaim
-			token, role, state                                       string
-			turnStart, turnEnd, queuedAt, startingSince, startQueued *time.Time
-			processEnded, startOwed                                  *time.Time
+			held                                           HolderClaim
+			token, role, state                             string
+			turnStart, turnEnd, startingSince, startQueued *time.Time
+			processEnded, startOwed                        *time.Time
 		)
-		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &turnStart, &turnEnd, &queuedAt, &startingSince,
-			&startQueued, &held.Pending, &processEnded, &startOwed); err != nil {
+		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &turnStart, &turnEnd, &startingSince,
+			&startQueued, &processEnded, &startOwed); err != nil {
 			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)
 		held.State = supervise.ClaimState(state)
 		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
-		held.QueuedAt, held.StartingSince = utcOrZero(queuedAt), utcOrZero(startingSince)
+		held.StartingSince = utcOrZero(startingSince)
 		held.StartQueuedAt = utcOrZero(startQueued)
 		held.ProcessEndedAt, held.StartOwedSince = utcOrZero(processEnded), utcOrZero(startOwed)
 		claims = append(claims, held)

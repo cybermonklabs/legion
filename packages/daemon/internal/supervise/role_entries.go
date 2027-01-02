@@ -53,18 +53,6 @@ func (c Claim) servedEntryOf(role claim.Role) int64 {
 	return c.ServedEntry
 }
 
-func (c Claim) pendingOf(role claim.Role) *Delivery {
-	if p := c.Pending; p != nil && p.Role == c.otherRole(role) {
-		return p
-	}
-	return nil
-}
-
-func (c Claim) HoldsEntryOf(role claim.Role, entry int64) bool {
-	p := c.pendingOf(role)
-	return p != nil && entry > 0 && p.Entry == entry
-}
-
 func EncodeRoleEntries(e RoleEntries) ([]byte, error) {
 	if len(e) == 0 {
 		return []byte("{}"), nil

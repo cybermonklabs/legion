@@ -2,9 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,10 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -94,19 +89,6 @@ type firstLook struct {
 	notices        int
 	completion     int
 	completionBody string
-}
-
-func thirdWaitsForTheFifth(r *doneByChecksRig, third, fifth string) {
-	r.t.Helper()
-	r.awaitIssue(third, "the fifth issue beneath it", func(issue api.Issue) error {
-		if err := inVerifying(issue); err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(issue.CloseWait.Beneath, func(beneath api.CloseWaitIssueView) bool { return beneath.Key == fifth }) {
-			return fmt.Errorf("its closeWait %+v names no %s beneath it", issue.CloseWait, fifth)
-		}
-		return nil
-	})
 }
 
 func (r *doneByChecksRig) mergeStatusShown() {
@@ -238,20 +220,6 @@ func inPhase(want phase.Phase) func(api.Issue) error {
 	}
 }
 
-func inVerifying(issue api.Issue) error {
-	if issue.Phase != phase.Verifying || issue.Status != "in_progress" || issue.CloseWait == nil {
-		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status in_progress", issue.Phase, issue.Status, issue.CloseWait)
-	}
-	return nil
-}
-
-func productionOf(issue api.Issue) *api.CloseWaitProductionView {
-	if issue.CloseWait == nil {
-		return nil
-	}
-	return issue.CloseWait.Production
-}
-
 func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 	t := r.t
 	t.Helper()
@@ -361,58 +329,6 @@ func (r *doneByChecksRig) openRequest(issue string) (record.Defect, bool) {
 	return record.Defect{}, false
 }
 
-func (r *doneByChecksRig) controllerRequest(issue string) int {
-	t := r.t
-	t.Helper()
-	session := r.controllerSession
-	r.dispatch.stop()
-	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
-	r.dispatch.start()
-	broker := sharedScratchBroker()
-	identity := broker.withDaemonIdentity(nil)
-	cfg := config.Config{Project: r.cfg.Project, DispatchURL: r.dispatch.base, DispatchTokenBroker: true}
-	transport, err := settledDispatch(t.Context(), cfg, func(name string) string {
-		value, _ := envValue(identity, name)
-		return value
-	}, quietLogger())
-	if err != nil {
-		t.Fatalf("authenticate the test's controller publisher: %v", err)
-	}
-	daemon := daemonDispatchClient(cfg, transport, "")
-	binding, err := daemon.PutProjectController(t.Context(), r.cfg.Project, dispatch.ProjectControllerPublication{
-		StatusSession: &session, Revision: 1,
-	})
-	if err != nil || binding.StatusSession == nil || *binding.StatusSession != session {
-		t.Fatalf("publish the controller status binding: %+v, %v", binding, err)
-	}
-	if code, posted := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
-		"body":  "Reopened after an early close: the widgets report no merge on main. The early-close table of this project records it.",
-		"actor": map[string]string{"kind": "session", "id": session},
-	}); code != http.StatusCreated {
-		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
-	}
-	reading := scratchIssueOf(t, r.dispatch.base, issue)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := broker.mint(session, r.cfg.Project, false, keyThumbprint(t, key))
-	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	_, from := r.standIn.requestsSince(0)
-	status, body := dispatchAnswerWithClient(t, client, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
-		map[string]any{"status": "todo", "expected_sequence": reading.LastSeq}, func(request *http.Request) {
-			request.Header.Set("Authorization", "DPoP "+token)
-		})
-	var written scratchIssue
-	if err := json.Unmarshal(body, &written); err != nil || status != http.StatusOK || written.Status != "todo" || written.LastSeq <= reading.LastSeq {
-		t.Fatalf("the controller's Dispatch todo on %s = %d %s (%v), want todo after %d", issue, status, body, err, reading.LastSeq)
-	}
-	r.awaitApplied("the controller's Dispatch todo", issue, func(event doneByChecksEvent) bool {
-		return event.Seq == written.LastSeq && event.Type == "issue.updated"
-	})
-	return from
-}
-
 func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]record.DesignGate, sent int) {
 	t := r.t
 	t.Helper()
@@ -505,4 +421,11 @@ func (g *doneByChecksGitHub) prepareRepairBranch(branch string) string {
 	base := g.refs["main"]
 	g.refs[branch] = base
 	return base
+}
+
+func inVerifying(issue api.Issue) error {
+	if issue.Phase != phase.Verifying || issue.Status != "in_progress" {
+		return fmt.Errorf("it stands in %s with status %s, want verifying with status in_progress", issue.Phase, issue.Status)
+	}
+	return nil
 }

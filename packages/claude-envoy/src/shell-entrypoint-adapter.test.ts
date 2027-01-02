@@ -8,7 +8,6 @@ import { createCommandScope, type RunningShellCommand } from "@legion/envoy-clie
 import { until } from "@legion/test-fixtures/wait"
 import { personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
-import { type ClaudeStop, createClaudeStop } from "./claude-stop"
 import { codexCardNotifier, createCodexShellHostAdapter } from "./codex/codex-server"
 import { type CodexShellState, createCodexShellAdapter } from "./codex/codex-shell-adapter"
 import { createChannelRouter } from "./envoy-channel-server"
@@ -18,11 +17,11 @@ import {
   alive,
   awaitProcessExit,
   executeShellCommand,
-  fakeInboxServer,
   readChildPid,
   runTestShellLine,
   scratch,
   stopAllCommands,
+  terminalClaudeStop,
   testCommands,
 } from "./shell-entrypoint-helpers"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "./user-turn-router"
@@ -94,28 +93,12 @@ describe("production adapter acceptance: real host factories", () => {
       expect(refused.report).toStartWith("!printf private_marker\n\nThe command was not run: ")
       expect(testCommands.get(sid)).toBeUndefined()
       env["ENVOY_LAUNCHER_SOCKET"] = ""
-      for (const marker of [
-        "LEGION_CODEX_THREAD_FILE",
-        "LEGION_CLAUDE_INBOX",
-        "LEGION_CODEX_QUEUE_REMOTE",
-      ]) {
-        env[marker] = join(directory, "worker")
-        const guarded = await run()
-        expect(guarded.started).toBe(false)
-        expect(guarded.refusal).toBe("managed")
-        expect(starts).toEqual([])
-        delete env[marker]
-      }
       expect((await run()).result?.output).toBe("private_marker")
       expect(starts).toEqual([sid])
     },
   )
 
   test("turn Stop through production Claude adapter: command and child stay alive, then shutdown kills both", async () => {
-    const inboxPath = join(directory, "inbox-prod.sock")
-    const { server, listening } = fakeInboxServer(inboxPath)
-    await listening
-
     const pidFile = join(directory, "prod-claude-child.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
     const injections: Array<{ sid: string; report: string; mid: string }> = []
@@ -145,13 +128,7 @@ describe("production adapter acceptance: real host factories", () => {
 
     const childPid = await readChildPid(pidFile)
 
-    const claudeStop: ClaudeStop = createClaudeStop({
-      inboxSocket: inboxPath,
-      stopSocket: inboxPath,
-      sessionId: () => "ses_prod_claude",
-      markWaiting: () => ({ finish: () => [] }),
-      log: () => {},
-    })
+    const claudeStop = terminalClaudeStop("ses_prod_claude", "turn_prod")
     const stopResult = await claudeStop.stopTurn("turn_prod")
     expect(stopResult.outcome).toBe("stopped")
 
@@ -167,15 +144,9 @@ describe("production adapter acceptance: real host factories", () => {
     expect(injections[0]?.mid).toBe("msg_prod_claude")
     expect(injections[0]?.report).toContain("prod_claude_output")
     expect(testCommands.get("ses_prod_claude")).toBeUndefined()
-
-    server.close()
   })
 
   test("turn Stop through production Claude adapter: shutdown kills child after turn stop left it alive", async () => {
-    const inboxPath = join(directory, "inbox-kill.sock")
-    const { server, listening } = fakeInboxServer(inboxPath)
-    await listening
-
     const pidFile = join(directory, "prod-kill-child.pid")
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
 
@@ -200,13 +171,7 @@ describe("production adapter acceptance: real host factories", () => {
 
     const childPid = await readChildPid(pidFile)
 
-    const claudeStop: ClaudeStop = createClaudeStop({
-      inboxSocket: inboxPath,
-      stopSocket: inboxPath,
-      sessionId: () => "ses_kill_claude",
-      markWaiting: () => ({ finish: () => [] }),
-      log: () => {},
-    })
+    const claudeStop = terminalClaudeStop("ses_kill_claude", "turn_kill")
     const stopResult = await claudeStop.stopTurn("turn_kill")
     expect(stopResult.outcome).toBe("stopped")
     expect(alive(childPid)).toBe(true)
@@ -217,8 +182,6 @@ describe("production adapter acceptance: real host factories", () => {
     expect(outcome?.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
 
     await awaitProcessExit(childPid)
-
-    server.close()
   })
 
   test("program switch through production adapters: directory, stale rejection, output, context injection", async () => {

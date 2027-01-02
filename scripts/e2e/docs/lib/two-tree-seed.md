@@ -1,6 +1,6 @@
 # lib/two-tree-seed.go.txt
 
-The source of the program that seeds the late-completion fixture in the store of an older release.
+The source of the program that seeds the two-tree fixture in the store of an older release.
 `two_tree_build` (in [the build helper](two-tree-completion.md)) materializes three templates into its archived tree under `packages/daemon/cmd/two-tree-seed/`: this base template as `main.go`, the native adapter selected for the release commit as `native.go`, and the engine form selected for its contract as `engine.go`.
 The selected tree's Go metadata determines the import prefix.
 Only parsed import literals change, before the materialized source is hashed; canonical templates, other strings and comments remain unchanged.

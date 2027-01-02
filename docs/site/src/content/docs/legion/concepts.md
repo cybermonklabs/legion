@@ -164,7 +164,7 @@ A worker can keep its saved session across assignments and pod replacements: a l
 Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 When a claim is over, it is `queued` and no longer holds its role.
 
-An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
+An architect can take a task of another issue with `dispatch task take`, giving the original issue key and task key.
 The taking team uses its existing capacity, and the task, worker reports and results stay on the original issue.
 The daemon checks that team's repository access and tools, and Dispatch checks the task's original approval and custody.
 Use `@plan` as the task key when taking the issue's plan.
@@ -229,7 +229,7 @@ Leave `workspace` and `pull_request` out of authored plans until the deployment 
 
 This example adds JSON output to the `inventory list` command.
 Substitute your issue key for `WIDGETS-42` in the references.
-Publish it to Dispatch as Markdown named `plan.md` and select that version with the `legion` tool's `register_plan`.
+Publish it to Dispatch as Markdown named `plan.md` and select that version with `dispatch plan register`.
 
 ```markdown
 :::plan_task{#a role="implementer" agent="inventory-json" merges="false" size="45"}
@@ -261,7 +261,7 @@ B stays done, and J, T and R use the corrected work when A reports again.
 Each named test and review has to stand at merge. Each included implementation task needs a current pass from an agent who wrote none of that task's implementation.
 Only the architect-only experiment group waives independence. Architect acceptance does not supply a test or review attestation.
 When the architect holds the plan task, Dispatch refuses to select a new version if no other task's `attests` names an unfinished local implementation or joining task.
-This applies even to work without a separate merge. `register_plan` names the work that needs a check.
+This applies even to work without a separate merge. `dispatch plan register` names the work that needs a check.
 The architect-only experiment and tasks delegated to child issues are exempt from this check.
 
 Publishing a version leaves the selected plan in place until the architect selects the new version.
@@ -666,7 +666,7 @@ can lag behind the base: the merger first tests the head on the tip of the base 
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.
 For a confirmed conflict, the merger reports a retained entry and waits, as the rule below says, and merges the base once the queue has taken the entry out.
 It may ask the implementer, the tester or the reviewer what they know over
-Envoy. For the merge itself, it sends the issue back with `request_backward_move` only for a
+Envoy. For the merge itself, it returns the work with a failing task report only for a
 conflict it cannot resolve, or for a check the repository requires that the change itself fails,
 where the fix is a change to the change's own logic that no merge of the base resolves, saying why.
 A design change that makes the head stale still sends it back under the design gate's rule.
@@ -752,7 +752,7 @@ For a missing branch, the first input commit in the brief supplies `<revision>`.
 
 This route applies only to a next change after a retained predecessor merge.
 It must open no pull request of its own and correct only a document or record outside the repository.
-It resolves the reasons for the change through independent results, not through `handoff_complete` without a pull request.
+It resolves the reasons for the change through independent results, not through a completion without a pull request.
 
 1. The implementer sends the architect the exact changed record, its version and the evidence, then stops.
    It creates no empty commit or pull request, claims no completion, closes no issue and moves no phase.
@@ -782,7 +782,7 @@ It resolves the reasons for the change through independent results, not through 
    The authorized actor uses `dispatch result --retract <id> --reason '<old/new versions and why disproved>'`.
    Any failure that still applies stays recorded.
    If no authorized session can act, the architect asks a person for the authorized retraction.
-5. The checker sends the evidence back, without a `test` handoff or `handoff_complete` outside its assigned phase.
+5. The checker sends the evidence back, without a `test` handoff or a report outside its assigned phase.
    The architect reads `dispatch results --issue <issue>` and confirms a standing pass for each carried check the document still holds.
    The change stays open if such a check has no result, or its answer is unread or unknown.
    An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
@@ -823,7 +823,7 @@ on the issue resumes verification, and so does the controller's `todo` on a chil
 other status of the workflow leaves verification paused.
 A session with a claim in the tree can change the Dispatch status within the workflow while
 verification stays paused.
-The daemon also asks Dispatch for verified close when the architect calls `close_root` on a root or a child.
+The daemon also asks Dispatch for verified close when the architect runs `dispatch issue close` on a root or a child.
 The operation queues the close request.
 Dispatch checks delivery, results, defects and asks, and refuses `CLOSE_CHILD_OPEN` while any issue
 beneath it, at every depth, is not `done`. The daemon leaves the workflow when it receives the close
@@ -875,10 +875,6 @@ A post-merge pass comes from continuous integration (CI), another program, or an
 
 A tester already running a Dispatch production task can finish and report that task, including after verified close if its claim is still live.
 Dispatch creates no new production tester task at delivery.
-
-If a `Production check of` assignment from the daemon still has an open look, report through `handoff_complete` using the exact `check_opened_at` and `look_id` from the brief.
-Use the result basis the brief names for each check and confirm that the live deployment runs a commit on the compared branch that contains any merge the check requires before recording an observation.
-A requirement that is still unobserved is `pending` and closes the daemon check as `not_run`.
 An observed unmet requirement is a `fail`.
 The daemon starts no production look.
 It marks any open daemon checks `not_run` on boot, on issue resume or close as `done`, or at linger expiry.
@@ -914,7 +910,7 @@ The retro's task says that the issue is closed. The retro moves the closed issue
 daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
-its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
+its pull request merged, the retro records the requirement in its task report for the issue's
 next change.
 
 The retro ends when its agent reports, its claim fails, or the issue moves to another run.
@@ -940,7 +936,7 @@ outstanding, prompts it acknowledged without taking a turn or answering, and the
 relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
 it charges nothing and ends the run of silent prompts.
 A turn that starts, delivery of a pending task to a turn, or a report for a previously assigned daemon production look resets both counts.
-Once `prompt_failure_limit` sends of one task have failed with an answer other than
+Once 3 sends (the default limit) of one task have failed with an answer other than
 a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
 and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
 drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
@@ -1005,11 +1001,11 @@ issue with `legion claims spawn`. A move of an issue out of the workflow, to `ba
 session of a claim of the tree, or a session that such a claim left behind. Dispatch keeps a claim
 while it reads the holder as live, and refuses the release with 409 `ISSUE_CLAIMED`. The daemon
 tries again for up to an hour. A release that leaves the claim of an issue the workflow records
-writes why into the issue's record, and the `legion` tool's `read_record` returns it as
+writes why into the issue's record, and `GET /legion/v1/issues/<key>/record` returns it as
 `claimLeft`: the holder, the reason and the time. The reason is one word, such as `person` (a
 person holds the claim), `other-tree` (a session of another tree holds it) or `held-an-hour`
 (Dispatch refused the release for an hour).
-[Contract entry 20261127202231 (claim-left)](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/api/contract_20261127202231_claim-left.go)
+`legionClaimLeft` in [`legion-api.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/legion-api.ts)
 lists all eleven reasons.
 
 A launch failure that is charged is spaced from the next try by a backoff: 2 s after the first,

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 func TestThePaneMarkerNamesTheTmuxTheBootResolved(t *testing.T) {
@@ -43,7 +42,7 @@ func tmuxPathOptions(stateDir, tmuxPath string) Options {
 	return Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: tmuxPath,
+		Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: tmuxPath,
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	}
 }

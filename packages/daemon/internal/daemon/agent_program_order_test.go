@@ -41,13 +41,13 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.sup.store, rig.sup.deps.Store = st, st
-	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer, commandPrompts: composer,
-		appOwners: noAppOwners, agentRole: func(role claim.Role) bool { return role == claim.RoleImplementer },
+	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer,
+		appOwners:  noAppOwners,
 		backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
@@ -941,9 +941,7 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) {
-		return "", 0, false, false, nil
-	}, stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1611,7 +1609,7 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 	} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
-			yaml := agentPods + "acp_roles: [implementer]\nworker_backends: {implementer: " + backend + "}\n"
+			yaml := agentPods + "worker_backends: {implementer: " + backend + "}\n"
 			start := orderOfARole(t, yaml, claim.RoleImplementer, "")
 			order := start.Agent
 			if order == nil || order.Program != want.program || order.Role != "implementer" || order.RoleType != "implementer" ||
@@ -1629,7 +1627,7 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 	}
 }
 
-// A project whose every role runs on Oh My Pi gives each role by command an order of its own: its text, the
+// A project whose every role runs on Oh My Pi gives each role an order of its own: its text, the
 // settings files that role_config_files gives it and no other role's, and the conversation that it has.
 func TestTheConfigurationOrdersOhMyPiForEachRole(t *testing.T) {
 	t.Parallel()
@@ -1640,7 +1638,8 @@ func TestTheConfigurationOrdersOhMyPiForEachRole(t *testing.T) {
 	yaml := agentPods + `    pod:
       volumes: [{name: operator, config_map: {name: operator}}]
       volume_mounts: [{volume: operator, mount_path: /var/run/operator}]
-acp_roles: [` + runtime.JoinRoles(claim.Roles) + "]\nrole_config_files:\n"
+role_config_files:
+`
 	for _, role := range claim.Roles {
 		yaml += fmt.Sprintf("  %s: [%s]\n", role, settings(role))
 	}
@@ -1694,13 +1693,13 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 	if err := prepareAgentRuns(ctx, cfg, &p, st, nil, quietLogger()); err != nil {
 		t.Fatal(err)
 	}
-	composer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.NewFor(t.TempDir(), prompts.ReviewApprove)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rig.sup.store, rig.sup.deps.Store = st, st
-	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer, commandPrompts: composer,
-		appOwners: noAppOwners, agentRole: cfg.ACPRole, backendFor: cfg.BackendFor, modelKeyCommand: cfg.ModelKeyCommand,
+	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer,
+		appOwners: noAppOwners, backendFor: cfg.BackendFor, modelKeyCommand: cfg.ModelKeyCommand,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
@@ -1708,9 +1707,8 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 	if _, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	way := nextAgentWay(p.agentProgramOf, rig.rt, token, role)
 	startCtx := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
-		Placement: report.Placement{Repository: "acme/widgets"}, Way: &way})
+		Placement: report.Placement{Repository: "acme/widgets"}})
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
 		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
 	if err != nil {
@@ -1735,7 +1733,7 @@ func orderOfARole(t *testing.T, file string, role claim.Role, conversation strin
 		t.Fatal(err)
 	}
 	rest := issueSandboxOptions(t, st, quietLogger())
-	opts.Store, opts.StreamURL, opts.Conns, opts.AgentRuns = st, rest.StreamURL, rest.Conns, runs
+	opts.Store, opts.StreamURL, opts.AgentRuns = st, rest.StreamURL, runs
 	opts.Tokens, opts.GitHubBundles, opts.ControllerCredential, opts.GitHubDirs = rest.Tokens, rest.GitHubBundles, rest.ControllerCredential, rest.GitHubDirs
 	opts.CacheRepositories = rest.CacheRepositories
 	cluster := newIssueSandboxAPI()

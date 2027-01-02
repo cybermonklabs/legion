@@ -236,7 +236,7 @@ func TestTheSandboxBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.block), noEnv)
+			_, err := LoadForValidation(writeConfigFile(t, withoutSecrets(kubernetesFile)+tc.block), noEnv)
 			if err == nil {
 				t.Fatalf("LoadForValidation succeeded, want %q", tc.want)
 			}

@@ -266,10 +266,6 @@ func (c *Conn) TokenReads() int {
 	return c.tokenReads
 }
 
-func (c *Conn) ModelTotals(_ context.Context) (runtime.LaunchTotals, error) {
-	return runtime.LaunchTotals{}, errors.New("fake: the shim was asked for its model totals, and the double counts none")
-}
-
 func (c *Conn) Prompts() []Prompt {
 	c.mu.Lock()
 	defer c.mu.Unlock()

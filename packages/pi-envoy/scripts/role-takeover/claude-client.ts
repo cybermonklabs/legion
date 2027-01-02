@@ -1,9 +1,23 @@
 #!/usr/bin/env bun
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import type { Subprocess } from "bun";
+import {
+  MOD_INSTANCE_HEADER,
+  MOD_MIN_CLAUDE_VERSION,
+  MOD_PLUGIN_NAME,
+  MOD_ROUTE_EVENTS,
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
+  MOD_STATUS_UNNAMED,
+  MOD_URL_BASE,
+  type ModEvent,
+  type ModRequest,
+  type ModRequestsBody,
+  type ModResult,
+  modSocketPath,
+} from "../../../claude-envoy/hooks/mod-protocol";
 
 interface Options {
   readonly server: string;
@@ -13,8 +27,8 @@ interface Options {
   readonly heartbeatMs: string;
   readonly stderr: string | undefined;
   readonly envFile: string | undefined;
-  readonly inbox: string | undefined;
-  readonly withholdInboxAnswers: boolean;
+  readonly mod: boolean;
+  readonly withholdModAnswers: boolean;
   readonly startupStage: "identity-ready" | "transport-initialized";
 }
 
@@ -86,8 +100,8 @@ function parseOptions(argv: readonly string[]): Options {
     heartbeatMs,
     stderr: values.get("stderr"),
     envFile: values.get("env-file"),
-    inbox: values.get("inbox"),
-    withholdInboxAnswers: values.get("withhold-inbox-answers") === "true",
+    mod: values.get("mod") === "true",
+    withholdModAnswers: values.get("withhold-mod-answers") === "true",
     startupStage,
   };
 }
@@ -107,79 +121,107 @@ function readEnvFile(file: string | undefined): Record<string, string> {
 
 const delivered: string[] = [];
 
-interface InboxLine {
-  readonly id: string;
-  readonly kind?: string;
-  readonly content: string;
-  readonly blocks?: readonly unknown[];
-  readonly inputUuid?: string;
-}
-
-function writeConversationRow(line: InboxLine): void {
+function writeConversationRow(text: string): void {
   const project = join(options.configDirectory, "projects", "stand-in");
   mkdirSync(project, { recursive: true });
   const row = {
     type: "user",
     sessionId: conversation,
-    uuid: line.inputUuid ?? crypto.randomUUID(),
+    uuid: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
-    message: { role: "user", content: line.blocks ?? line.content },
+    origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+    message: { role: "user", content: text },
+    pluginPrompt: { text },
   };
   appendFileSync(join(project, `${conversation}.jsonl`), `${JSON.stringify(row)}\n`);
 }
 
-function answerInbox(line: InboxLine): Record<string, unknown> | undefined {
-  if (line.kind === "capabilities") {
-    return { ok: true, capabilities: { inputUuid: true, correlatedAnswers: true } };
+function answerMod(request: ModRequest): ModResult | undefined {
+  const { id } = request;
+  if (request.call === "session.recorded") return { id, ok: true, value: {} };
+  if (request.call !== "session.message") {
+    return { id, ok: false, error: `the stand-in for Claude Code has no ${request.call}` };
   }
-  if (line.kind !== undefined) {
-    return { ok: false, error: `the bridge reads no inbox line of kind ${line.kind}` };
-  }
-  delivered.push(line.content);
-  if (options.withholdInboxAnswers) return undefined;
-  writeConversationRow(line);
-  return { ok: true };
+  const { text } = request.args.message;
+  delivered.push(text);
+  if (options.withholdModAnswers) return undefined;
+  writeConversationRow(text);
+  return { id, ok: true, value: { as: "prompt" } };
 }
 
-function serveInbox(path: string): Promise<void> {
-  const inbox = createServer((connection) => {
-    let buffered = "";
-    connection.on("data", (chunk) => {
-      buffered += chunk.toString("utf8");
-      for (let newline = buffered.indexOf("\n"); newline !== -1; newline = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, newline)) as InboxLine;
-        buffered = buffered.slice(newline + 1);
-        const answered = answerInbox(line);
-        if (answered !== undefined) {
-          connection.write(`${JSON.stringify({ id: line.id, ...answered })}\n`);
-        }
-      }
-    });
+function postFromMod(route: string, body: unknown): Promise<Response> {
+  if (modSocket === undefined) throw new Error("no directory is short enough for the mod's socket");
+  return fetch(`${MOD_URL_BASE}${route}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      [MOD_INSTANCE_HEADER]: `stand-in-${process.pid}`,
+    },
+    body: JSON.stringify(body),
+    unix: modSocket,
   });
-  const listening = Promise.withResolvers<void>();
-  inbox.once("error", listening.reject);
-  inbox.listen(path, listening.resolve);
-  return listening.promise;
+}
+
+function isServerRunning(): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+async function sendModEvent(event: ModEvent): Promise<void> {
+  while (isServerRunning()) {
+    const answer = await postFromMod(MOD_ROUTE_EVENTS, { events: [event] }).catch(() => undefined);
+    if (answer?.ok) return;
+    if (answer !== undefined) {
+      throw new Error(`the channel server refused the mod's ${event.kind}: ${answer.status}`);
+    }
+    await Bun.sleep(10);
+  }
+}
+
+function sendHello(): Promise<void> {
+  return sendModEvent({
+    kind: "hello",
+    sessionId: conversation,
+    claudeVersion: MOD_MIN_CLAUDE_VERSION,
+    interactive: true,
+  });
+}
+
+async function serveMod(): Promise<void> {
+  while (isServerRunning()) {
+    const answer = await postFromMod(MOD_ROUTE_REQUESTS, {}).catch(() => undefined);
+    if (answer === undefined) {
+      await Bun.sleep(10);
+      continue;
+    }
+    if (answer.status === MOD_STATUS_UNNAMED) {
+      await sendHello();
+      continue;
+    }
+    if (!answer.ok) throw new Error(`the channel server refused the mod's poll: ${answer.status}`);
+    const { requests } = (await answer.json()) as ModRequestsBody;
+    const results = requests.map(answerMod).filter((result) => result !== undefined);
+    if (results.length > 0) await postFromMod(MOD_ROUTE_RESULTS, { results });
+  }
 }
 
 const options = parseOptions(process.argv.slice(2));
 let conversation = options.session;
 const { PATH } = process.env;
-if (options.inbox !== undefined) await serveInbox(options.inbox);
+const environment: Record<string, string> = {
+  ...bunCacheOff,
+  ...readEnvFile(options.envFile),
+  PATH: PATH ?? "",
+  HOME: options.stateDirectory,
+  CLAUDE_CONFIG_DIR: options.configDirectory,
+  CLAUDE_CODE_SESSION_ID: options.session,
+  CLAUDE_PLUGIN_DATA: options.stateDirectory,
+  ENVOY_HEARTBEAT_MS: options.heartbeatMs,
+};
+const modSocket = modSocketPath(options.session, environment);
 
 const child: Subprocess<"pipe", "pipe", "pipe"> = Bun.spawn([process.execPath, options.server], {
   cwd: options.stateDirectory,
-  env: {
-    ...bunCacheOff,
-    ...readEnvFile(options.envFile),
-    PATH: PATH ?? "",
-    HOME: options.stateDirectory,
-    CLAUDE_CONFIG_DIR: options.configDirectory,
-    CLAUDE_CODE_SESSION_ID: options.session,
-    CLAUDE_PLUGIN_DATA: options.stateDirectory,
-    ENVOY_HEARTBEAT_MS: options.heartbeatMs,
-    ...(options.inbox === undefined ? {} : { LEGION_CLAUDE_INBOX: options.inbox }),
-  },
+  env: environment,
   stdin: "pipe",
   stdout: "pipe",
   stderr: "pipe",
@@ -266,7 +308,9 @@ async function run(command: Command): Promise<Record<string, unknown>> {
     case "clear": {
       if (command.session === undefined) throw new Error("clear needs the id Claude Code minted");
       conversation = command.session;
-      return { handoff: writeHandoff(command.session) };
+      const handoff = writeHandoff(command.session);
+      if (options.mod) await sendModEvent({ kind: "session-id", sessionId: command.session });
+      return { handoff };
     }
     case "kill": {
       child.kill("SIGKILL");
@@ -338,10 +382,12 @@ async function start(): Promise<void> {
   });
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   await child.stdin.flush();
+  const mod = options.mod ? sendHello().then(() => void serveMod()) : undefined;
   if (options.startupStage === "transport-initialized") return;
   for (;;) {
     try {
       await run({ op: "tool", name: "envoy_whoami", args: {} });
+      await mod;
       return;
     } catch (error) {
       const rpcError = error instanceof ChannelResponseError ? error.response.error : undefined;

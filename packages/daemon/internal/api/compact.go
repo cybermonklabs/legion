@@ -50,7 +50,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: "+callerName(target.by)+" compacted an agent's session", "claim", target.token, "issue", target.issue,
 		"role", target.role, "compacted", answer.Compacted, "reason", answer.Reason)
-	s.writeAnswer(w, r, AnswerCompact, http.StatusOK, answer)
+	writeAnswer(w, http.StatusOK, answer)
 }
 
 func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +67,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 	s.operatorDone(r, token)
 	s.log.Info("api: the operator compacted a claim's session", "claim", token,
 		"compacted", answer.Compacted, "reason", answer.Reason)
-	s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
+	writeAnswer(w, http.StatusOK, answer)
 }
 
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,

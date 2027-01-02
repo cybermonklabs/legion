@@ -27,18 +27,14 @@ func gateLaunch(store supervise.Store, release *projectRelease, check func(conte
 
 type launchGatedStore struct {
 	supervise.Store
-	release     *projectRelease
-	check       func(context.Context, supervise.Claim) error
-	podTries    func(context.Context, supervise.Claim) error
-	codexIssues *codexIssuePolicy
+	release  *projectRelease
+	check    func(context.Context, supervise.Claim) error
+	podTries func(context.Context, supervise.Claim) error
 }
 
 func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if s.release.held() {
 		return fmt.Errorf("launch %s: %w", c.Token, errProjectReleased)
-	}
-	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
-		return err
 	}
 	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
 		if check == nil {
@@ -54,9 +50,6 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
 func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	if s.release.held() {
 		return supervise.Claim{}, fmt.Errorf("admit %s: %w", c.Token, errProjectReleased)
-	}
-	if _, err := s.codexIssues.checkClaim(ctx, c); err != nil {
-		return supervise.Claim{}, refuseScopedCodexAdmission("admit the claim", err)
 	}
 	return s.Store.AdmitClaim(ctx, c)
 }

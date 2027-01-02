@@ -80,14 +80,6 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			subject, strconv.Quote(fact.Session), runner)
 		line = "workflow: a worker forgot its recorded session, which its pod's launcher could not look up and Oh My Pi did not resume by its id"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
-	case supervise.SessionLossResumeDirectoryUnknown:
-		kind = "session-forgotten"
-		told = fmt.Sprintf("The %s of %s did not resume the session it recorded, %s: its pod, which an earlier release made on another worker image, cannot show that its Oh My Pi takes --resume-in-cwd, "+
-			"and without that option the session could run in the directory it was saved in rather than the workspace. "+
-			"The daemon deleted nothing of that session or of the workspace. The %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.",
-			fact.Role, issue.Key, strconv.Quote(fact.Session), fact.Role)
-		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
-		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	case supervise.SessionLossBackendChanged, supervise.SessionLossClaudeRoleChanged:
 		kind = "session-forgotten"
 		told = fmt.Sprintf("%s forgot the session it recorded, %s: %s. "+

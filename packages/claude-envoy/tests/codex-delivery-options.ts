@@ -2,11 +2,10 @@ import {
   type CodexDelivery,
   type CodexDeliveryOptions,
   createCodexDelivery,
-  type ManagedHandoffs,
   type SettleHelp,
 } from "../src/codex/codex-delivery"
 import type { CodexHostRecords } from "../src/codex/codex-host-records"
-import { retryHookTake, takenBy } from "../src/codex/codex-inbox"
+import { takenBy } from "../src/codex/codex-inbox"
 import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
 import { decideEntry, type SessionStanding } from "../src/codex/codex-take-rule"
 import {
@@ -32,7 +31,6 @@ export function codexDelivery(
   given: Pick<CodexDeliveryOptions, Needed> & Partial<CodexDeliveryOptions>,
 ): CodexDelivery {
   return createCodexDelivery({
-    managed: undefined,
     synchronize: async () => () => true,
     passOn: () => undefined,
     settle: async () => ({ kind: "give", wasGiven: false }),
@@ -43,23 +41,9 @@ export function codexDelivery(
   })
 }
 
-export function managedHandoffs(given: Partial<ManagedHandoffs>): ManagedHandoffs {
-  return {
-    prepare: async () => undefined,
-    resume: async () => undefined,
-    giveAgain: async () => undefined,
-    isPending: async () => false,
-    isTaken: async () => false,
-    confirm: async () => undefined,
-    putBack: async ({ inbox, entry }) => retryHookTake(inbox, entry),
-    recover: async () => [],
-    ...given,
-  }
-}
-
 export const settleAlone: SettleHelp = {
   waits: () => undefined,
-  isOwned: async () => false,
+  isOwned: () => false,
   endOf: () => undefined,
   inTurn: (work) => work(),
 }
@@ -74,7 +58,6 @@ export function takesOf(
     warn: () => undefined,
     sessionOf: (thread) => thread,
     before: codexSessionsBefore(given.stateDirectory),
-    handoffs: async () => [],
     hold: () => undefined,
     process: () => ({ pid: process.pid }),
     standing: () => ({ isPod: false, role: "none" }),

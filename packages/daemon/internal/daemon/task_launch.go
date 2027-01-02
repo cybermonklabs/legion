@@ -910,32 +910,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	return s.run(ctx)
 }
 
-// giveEntryOfTaskLaunch records, once a task launch's delivery reaches a live worker, the latest entry of the
-// worker's step on its issue as given to it, as the outbox's start of that entry records it. The launch's
-// delivery names no entry. Where a re-admission took back the untaken task of the entry, the claim keeps the
-// entry it served last, and the design news is never told to a claim whose given entry is behind its step's
-// (record.ReadOwedHolders takes the same latest entry, record.NewsClaimTakes compares them), so a worker
-// whose step runs on through its tree's re-admission would hear no news while its step runs.
-func (w *workflowRuntime) giveEntryOfTaskLaunch(ctx context.Context, m *supervise.Machine) error {
-	if w.records == nil {
-		return nil
-	}
-	c := m.View().Claim
-	var latest record.Run
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := w.records.EntryRuns(ctx, tx, []string{c.Issue})
-		for _, run := range runs {
-			if run.Claim == c.Token && run.Entry.Entry > latest.Entry.Entry {
-				latest = run
-			}
-		}
-		return err
-	}); err != nil || latest.Entry.Entry == 0 {
-		return err
-	}
-	return m.EntryGiven(ctx, latest.Role, latest.Entry.Entry)
-}
-
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
 // of it or of its tree's root back to todo (spec R36), once, as the outbox's start of a re-admitted issue did
 // (supervise.Machine.TakeTaskReadmission): the worker's failed-launch hour starts over and a failed worker is
@@ -952,19 +926,6 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim, passed func()) {
 	if w.life != nil && c.Issue != "" {
 		go w.wakeTaskClaimStart(w.life, c, passed)
 	}
-}
-
-func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, notice string) uint64 {
-	if ended.ProcessGeneration != 0 {
-		return ended.ProcessGeneration
-	}
-	loc := ended.ProcessLocator
-	if notice == "" || ended.RecoveryNotice != notice || ended.Session != "" || loc == nil ||
-		loc.Runtime != runtime.RuntimeSandbox || loc.Claim != ended.Claim || loc.Validate() != nil ||
-		c.EndedWork.Death != runtime.DeathMissingCheckout || c.EndedWork.Generation != loc.Sandbox.Generation {
-		return 0
-	}
-	return loc.Sandbox.Generation
 }
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
@@ -986,43 +947,6 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 		}
 	}
 	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
-}
-
-func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
-	generation := taskRecoveryEndGeneration(c, ended, notice)
-	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
-		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
-		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || generation == 0 ||
-		c.Generation != generation || c.Locator == nil || c.Locator.Claim != c.Token ||
-		!reflect.DeepEqual(c.Locator, ended.ProcessLocator) {
-		return false
-	}
-	_, inTurn := c.OpenTurn()
-	death := c.ProcessEndedAt()
-	// PostgreSQL stores the end receipt at microsecond precision.
-	return !inTurn && !death.IsZero() && ended.EndedAt.UnixMicro() == death.UnixMicro()
-}
-
-// taskRecoveryReplacementMatches checks the claim after its launch write cleared the exact
-// process end. The reservation must carry the notice marked at that end or passed through
-// intervening reservations that ended without a process. A nil locator alone proves no custody.
-func taskRecoveryReplacementMatches(c supervise.Claim, reservation, ended store.SavedTaskLaunch, notice string) bool {
-	if notice == "" || reservation.RecoveryNotice != notice || reservation.Claim != c.Token ||
-		reservation.EndedAt != nil || reservation.ProcessGeneration != 0 || reservation.ProcessLocator != nil ||
-		reservation.Session != "" || reservation.Launch <= ended.Launch || reservation.Issue != ended.Issue ||
-		reservation.Task != ended.Task || reservation.Attempt != ended.Attempt || reservation.TeamRun != ended.TeamRun {
-		return false
-	}
-	generation := taskRecoveryEndGeneration(c, ended, notice)
-	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
-		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
-		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || generation == 0 ||
-		ended.ProcessLocator == nil || c.Generation <= generation ||
-		c.Locator != nil || c.ProcessEnded != (supervise.EndedProcess{}) {
-		return false
-	}
-	_, inTurn := c.OpenTurn()
-	return !inTurn
 }
 
 func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) error {
@@ -1050,40 +974,6 @@ func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attem
 		}
 	}
 	return false, nil
-}
-
-func (w *workflowRuntime) verifyTaskDeliveryPlacement(ctx context.Context, client dispatch.TaskWorkflowClient,
-	worker supervise.Claim, key claim.TaskLaunch,
-) error {
-	rt, ok := w.outbox.supervisor.deps.Runtime.(*tmux.Runtime)
-	if !ok {
-		return nil
-	}
-	snapshot, err := client.WorkflowSnapshot(ctx, key.Issue)
-	if err != nil {
-		return fmt.Errorf("read the task delivery's placement: %w", err)
-	}
-	attempt, found := taskAttemptOf(snapshot, key.Attempt)
-	proof := worker.Pending.TaskLaunchProof
-	if snapshot.Issue != key.Issue || !found || !attempt.Current || attempt.Report != nil ||
-		attempt.TaskKey != key.Task || attempt.TeamRun != proof.TeamRun ||
-		cmp.Or(attempt.TeamIssue, snapshot.Issue) != worker.Issue || len(attempt.Launches) == 0 {
-		return store.ErrTaskCustodyChanged
-	}
-	current := attempt.Launches[len(attempt.Launches)-1]
-	if current.Number != key.Launch || current.Session != worker.Session || current.Retired ||
-		current.ScopeEndedAt != nil || current.Placement == nil ||
-		current.BindingID != "" && current.BindingID != proof.BindingID {
-		return store.ErrTaskCustodyChanged
-	}
-	switch current.Placement.Workspace {
-	case "issue":
-		return nil
-	case "worktree":
-		return w.verifyTaskPane(ctx, rt, snapshot, attempt, worker, *current.Placement)
-	default:
-		return fmt.Errorf("tmux cannot deliver a task in workspace %q", current.Placement.Workspace)
-	}
 }
 
 func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, snapshot dispatch.WorkflowSnapshot,
@@ -1466,31 +1356,6 @@ func (w *workflowRuntime) importedTaskAttempt(ctx context.Context, issue, attemp
 		return nil, stage, nil
 	}
 	return imported, stage, nil
-}
-
-func (w *workflowRuntime) passedImportedTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch, delivery string) (bool, error) {
-	if isOutsideTaskLaunch(launch) {
-		return false, nil
-	}
-	imported, stage, err := w.importedTaskAttempt(ctx, launch.Issue, launch.Attempt)
-	if err != nil || imported == nil || len(imported.Launches) == 0 {
-		return false, err
-	}
-	if slices.ContainsFunc(imported.Launches, func(l dispatch.TaskImportLaunch) bool {
-		return l.Number > launch.Launch || l.Number == launch.Launch && launch.EndedAt == nil
-	}) {
-		return false, nil
-	}
-	source, err := decodeTaskImportSource(launch.Issue, stage)
-	if err != nil {
-		return false, err
-	}
-	at := slices.IndexFunc(source.Runs, func(run store.LegacyTaskRun) bool { return run.ID(launch.Issue) == launch.Attempt })
-	if at < 0 {
-		return false, nil
-	}
-	queued := source.DeliveryForRun(source.Runs[at])
-	return queued != nil && queued.ID == delivery, nil
 }
 
 func claimLeftLaunchProcess(c supervise.Claim, launch store.SavedTaskLaunch) bool {
@@ -2233,9 +2098,6 @@ func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m
 				return err
 			}
 		}
-		if err := m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -2466,16 +2328,12 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 		return false, false, err
 	}
 	var runs, working bool
-	var delivered *claim.TaskLaunch
 	if exists {
 		defer unpin()
 		c := m.View().Claim
 		runs, working = !c.RunsNothing(), c.State == supervise.StateWorking
-		if c.Pending != nil {
-			delivered = c.Pending.TaskLaunch
-		}
 		if c.Role == claim.RoleArchitect {
-			return working && delivered != nil && *delivered == former.TaskLaunch, true, nil
+			return false, true, nil
 		}
 	}
 	if !runs {
@@ -2485,9 +2343,6 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 	// launch while that one has no report. After that it can be on any other.
 	attempt, _ := taskAttemptOf(snapshot, former.Attempt)
 	inTurnOn := func(other store.SavedTaskLaunch) bool {
-		if delivered != nil {
-			return working && *delivered == other.TaskLaunch
-		}
 		return working && taskReportReceipted(attempt, former)
 	}
 	held, err := w.bootStore.TaskClaimLaunches(ctx, former.Claim)
@@ -2521,9 +2376,6 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	}
 	if exists {
 		defer unpin()
-		if err := m.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
-			return err
-		}
 	}
 	if launch.EndedAt != nil && !outside || outside && launch.ScopeEnd != nil {
 		return nil

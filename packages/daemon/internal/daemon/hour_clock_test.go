@@ -94,10 +94,3 @@ func (c *hourClock) passTheHold(until time.Time) {
 		t.f()
 	}
 }
-
-func countOnlyPassesFrom(timer *owedPassTimer, now time.Time) {
-	timer.mu.Lock()
-	timer.cycle, timer.sum = append(timer.cycle[:0], now), 0
-	timer.mu.Unlock()
-	timer.wake()
-}

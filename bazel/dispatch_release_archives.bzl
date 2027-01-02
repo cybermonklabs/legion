@@ -12,14 +12,6 @@ DISPATCH_CI_ARCHIVES = {
             "linux-arm64": "76fbc197de94051153682fa3cc1ee36cc45cdefbb6daeccdb488131bf6544502",
         },
     ),
-    "dispatch_owner_source": struct(
-        commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
-        variant = "with-pi-shared",
-        sha256 = {
-            "linux-amd64": "5578dbe9a16e805814767232b562432233c65345d568cef3683c9925b007fa72",
-            "linux-arm64": "17fe3b2344134534cf58f98d8c7a95205dab6bf740adefe24d647a42d16238da",
-        },
-    ),
     "dispatch_previous_release_source": struct(
         commit = "7b04cd31309fe3873449a0f2284199dc244c3742",
         variant = "without-pi-shared",

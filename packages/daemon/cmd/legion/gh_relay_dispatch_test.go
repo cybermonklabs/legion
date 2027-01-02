@@ -377,7 +377,7 @@ func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*",
 		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`})
 	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
-	runs := make(chan ghShimRun, 2)
+	runs := make(chan ghAgentRun, 2)
 	go func() { runs <- ghRelayRun(t, env, args...) }()
 	select {
 	case <-first:
@@ -705,7 +705,7 @@ func TestADispatchDuringAnUnkeyedResendIsJournaledAsNoKeyedAttempt(t *testing.T)
 		ghRelayReply{Status: 200, Body: `{"workflow_run_id":915}`})
 	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
 
-	first := make(chan ghShimRun, 1)
+	first := make(chan ghAgentRun, 1)
 	go func() { first <- ghRelayRun(t, env, args...) }()
 	select {
 	case <-resending:

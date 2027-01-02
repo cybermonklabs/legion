@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -144,7 +143,6 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 		status, body := dispatchAnswerWithClient(t, f.home.d.client, f.home.d.base, http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 			GrantID: grant(), Issue: issue.Key, ArtifactID: doc, Version: version, Cancellations: cancellations, Archives: archives,
 		}, func(req *http.Request) {
-			req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 		})
 		composedCapture(t, name+"-"+label+".json", map[string]any{"status": status, "body": json.RawMessage(body)})
 		return status, body

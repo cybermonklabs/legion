@@ -17,10 +17,6 @@ export type LegionNoticeSubscription = (
   whileHolding: string
 ) => Promise<void>;
 
-export type RoleRegainReason = "reclaimed" | "reregistered";
-
-type LegionRoleRegained = (role: string, reason: RoleRegainReason) => Promise<void>;
-
 export type LegionRoleClaimInstance = {
   readonly claim: LegionRoleClaim;
   readonly subscribe: LegionNoticeSubscription;
@@ -30,7 +26,6 @@ export type LegionRoleClaimInstance = {
 export type LegionRoleClaimBridge = {
   readonly instances: LegionRoleClaimInstance[];
   readonly managedSessions: Set<string>;
-  regained: LegionRoleRegained | undefined;
   controllerProcess: boolean;
 };
 
@@ -83,10 +78,4 @@ export async function subscribeLegionNotice(
     context,
     whileHolding
   );
-}
-
-export function onEnvoyRoleRegained(
-  listener: (role: string, reason: RoleRegainReason) => Promise<void>
-): void {
-  legionRoleClaimBridge().regained = listener;
 }

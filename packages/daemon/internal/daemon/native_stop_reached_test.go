@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -58,7 +57,7 @@ func TestANativeIssueStoppedNotificationAppliesTheStopOnceThroughTheIssueWorker(
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	engine := workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project, records: r.records, engine: engine,
 		log: quietLogger(), now: time.Now}
@@ -159,7 +158,7 @@ func requireMissingStopWarning(t *testing.T, r *busRig) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(r.cfg.DispatchURL, nil)
 	log := slog.New(slog.NewJSONHandler(r.logs, nil))
 	work := &workflowRuntime{pool: r.st.Pool(), records: r.records, dispatch: client, dispatchProject: r.cfg.Project, log: log}
 	var attempts atomic.Int32

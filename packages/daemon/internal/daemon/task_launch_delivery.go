@@ -97,19 +97,6 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 			return w.endReleasedTaskLaunch(ctx, launch)
 		}
 	}
-	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
-	if err != nil || !exists {
-		return err
-	}
-	defer unpin()
-	c := m.View().Claim
-	p := c.Pending
-	// A report can reach Dispatch before the turn's result reaches this daemon; the drop waits for that
-	// result, which marks the delivery ran (supervise.Machine.DropSettledTaskDelivery).
-	if p != nil && p.TaskLaunch != nil && *p.TaskLaunch == launch.TaskLaunch &&
-		(c.State != supervise.StateWorking || p.ConfirmedAt.IsZero()) {
-		return m.DropSettledTaskDelivery(ctx, launch.TaskLaunch)
-	}
 	return nil
 }
 
@@ -153,14 +140,10 @@ func (w *workflowRuntime) endMergerWithoutProcess(ctx context.Context, snapshot 
 	if allowed, err := w.taskLaunchAllowed(ctx, team); err != nil || !allowed {
 		return err
 	}
-	byCommand, err := w.ranByCommand(ctx, launch)
-	if err != nil {
-		return err
-	}
-	if why := w.awaitsReport(launch, byCommand); why != "" {
+	if why := w.awaitsReport(launch); why != "" {
 		w.log.Info("the ended merger of a dropped task stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 			"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
-		s := &taskStart{w: w, snapshot: snapshot, launch: launch, byCommand: byCommand}
+		s := &taskStart{w: w, snapshot: snapshot, launch: launch}
 		return s.wait(ctx, taskgraph.StartStep{Do: taskgraph.StartWaits, Missing: taskgraph.MissingReports})
 	}
 	if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {

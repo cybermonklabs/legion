@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -45,7 +43,7 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	})
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller's launch as %s = %d; body %s", session, status, body)
@@ -57,85 +55,12 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	return sh, registration
 }
 
-func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	rt := fake.NewRuntime()
-	var record built
-	d := startDaemon(t, cfg, fakeRuntime(rt, &record))
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := claim.ControllerToken(project)
-	launch := controllerLaunched(t, rt, token)
-	if launch.Role != claim.RoleController || launch.Issue != "" || launch.Tree != "" || !launch.Repository.IsZero() || launch.BootToken == "" {
-		t.Fatalf("the controller was launched as %+v, want the controller role on no issue, no repository, with a boot token", launch)
-	}
-
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
-	if status != http.StatusConflict || !strings.Contains(string(body), "controller: daemon") {
-		t.Fatalf("the operator's controller secret = %d %s, want 409 naming controller: daemon", status, body)
-	}
-
-	sh := dialShim(t, record.address, launch.BootToken)
-	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
-		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
-	})
-	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register the controller with its boot token = %d; body %s", status, body)
-	}
-	var registration api.ControllerRegisterResponse
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&registration); err != nil {
-		t.Fatalf("decode %s as the controller's registration: %v", body, err)
-	}
-	if registration.ClaimToken != token || registration.Role != claim.RoleController || registration.Generation != launch.Generation || registration.Secret == "" {
-		t.Fatalf("the controller's registration = %+v, want %s, role controller, generation %d, a secret", registration, token, launch.Generation)
-	}
-	state := d.state()
-	if locator := state.ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
-		t.Fatalf("controllerLocator = %+v, want the daemon's controller's session", locator)
-	}
-	if view, listed := state.Issues[""]; listed {
-		t.Fatalf("the state lists the controller's claim as an issue keyed \"\": %+v", view)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: "ses_controller", Secret: registration.Secret}, false); status != http.StatusOK {
-		t.Fatalf("the controller's grant = %d; body %s", status, body)
-	}
-
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_controller", Secret: registration.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready = %d; body %s", status, body)
-	}
-	prompt := sh.prompt()
-	if prompt.Message != ControllerStartMessage {
-		t.Fatalf("the controller was prompted %q, want the start message %q", prompt.Message, ControllerStartMessage)
-	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{})
-	sh.send(shimwire.AgentEnd{})
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-	testwait.Eventually(t, "the start turn to end", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
-	})
-}
-
 func TestTheOperatorsDaemonLaunchesNoController(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	rt := fake.NewRuntime()
 	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
-	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true); status != http.StatusOK {
+	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true); status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
 	for _, call := range rt.CallsOf("Spawn") {
@@ -324,21 +249,14 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
 		return claimHeldIn(d.claim(token), supervise.StateLaunching, d.stored(token))
 	})
-	record.mu.Lock()
-	listener := record.conns.(*stream.Listener)
-	record.mu.Unlock()
-	drain := func() {
-		t.Helper()
-		testwait.Receive(t, "the controller's machine to decide every event posted to it", listener.Drain(token))
-	}
 	for range 5 {
 		awaitSweeps(t, rt, 1)
 		sendKeeperTick(t, ticks)
 	}
-	drain()
+	d.settles(token)
 	sendKeeperTick(t, ticks)
 	sendKeeperTick(t, ticks)
-	drain()
+	d.settles(token)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the restart, want once", spawns)
 	}
@@ -379,11 +297,11 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_pod", OmpSessionFile: "/sessions/pod.jsonl",
-		AgentID: "ses_pod", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_pod", PluginContract: api.DaemonAPIVersion,
 	}, false); status == http.StatusOK {
 		t.Fatalf("the stopped controller's launch registered = %d; body %s", status, body)
 	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true); status != http.StatusOK {
+	if status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true); status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
 }
@@ -403,16 +321,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}
 	token := claim.ControllerToken(project)
 	first := controllerLaunched(t, rt, token)
-	dialShim(t, record.address, first.BootToken)
-	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
-		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
-	})
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: first.BootToken, SessionID: "ses_first", OmpSessionFile: "/sessions/controller.jsonl",
-		AgentID: "ses_first", PluginContract: api.DaemonAPIVersion(),
-	}, false); status != http.StatusOK {
-		t.Fatalf("register the controller's first launch = %d; body %s", status, body)
-	}
+	d.registers(token, first.Generation, "ses_first")
 	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone, Detail: "pod gone"})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
 		c := d.claim(token)
@@ -431,7 +340,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	}
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: first.BootToken, SessionID: "ses_stale", OmpSessionFile: "/sessions/stale.jsonl",
-		AgentID: "ses_stale", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_stale", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != claim.InvalidBootToken.Status || !strings.Contains(string(body), claim.InvalidBootToken.Message) {
 		t.Fatalf("the first launch's boot token registered on the operator's daemon = %d %s, want %d %q",
@@ -526,7 +435,7 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusForbidden {
 		t.Errorf("the stopped controller's grant = %d %s, want 403", status, body)
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
@@ -536,7 +445,7 @@ func TestASwitchedBackDaemonEndsOnlyItsStoppedControllersRegistration(t *testing
 	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: secret.Secret, SessionID: "ses_operator", OmpSessionFile: "/sessions/operator.jsonl",
-		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion,
 	}, false); status != http.StatusOK {
 		t.Fatalf("register the operator's controller = %d; body %s", status, body)
 	}
@@ -571,7 +480,7 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) || c.Session != "" {
 		t.Fatalf("the never-registered controller's claim is %s with session %q, want queued with none", c.State, c.Session)
 	}
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the operator's controller secret = %d %s, want 200", status, body)
 	}
@@ -585,7 +494,7 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	d = startDaemon(t, cfg, o)
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: secret.Secret, SessionID: "ses_operator", OmpSessionFile: "/sessions/operator.jsonl",
-		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_operator", PluginContract: api.DaemonAPIVersion,
 	}, false); status != http.StatusOK {
 		t.Fatalf("the operator's controller registering with the capability minted before the restart = %d %s, want 200", status, body)
 	}

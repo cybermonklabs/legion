@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -22,7 +21,7 @@ func noRoleRig(t *testing.T) *idleRig {
 	implementer := supervise.Claim{Token: mustClaimToken(t, rig.issue.Key, claim.RoleImplementer), Project: "legion",
 		Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateQueued,
-		Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
+		Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}
 	if _, err := rig.st.PutClaim(ctx, implementer); err != nil {
 		t.Fatalf("seed the child's suspended implementer: %v", err)
 	}

@@ -80,41 +80,7 @@ printf '%s\\n' "$reply" >>"$LOG"`
   ]);
 });
 
-test("the automatic-upgrade driver gives its container a route through the bounded Docker runner", () => {
-  const dir = scene(`
-case " $* " in
-  *" ip route add "*)
-    [ "\${LEGION_CALL_OWNER:-}" = "$PPID" ] || exit 83
-    printf 'supervised route\\n' >>"$LOG" ;;
-esac
-case $1 in inspect) echo 172.17.0.2 ;; exec) printf '%s\\n' '--- PASS: TestRoute (0.00s)' ;; esac`);
-  const driver = scriptFunctions(path.join(import.meta.dir, "../automatic-upgrade-kind.sh"));
-  const ran = run(
-    dir,
-    `${driver("run_driver")}
-root=${shellQuote(path.resolve(import.meta.dir, "../../.."))}
-kind_busybox=route-fixture-image image=worker-fixture-image
-work=$STATE evidence=$STATE cluster=local-test test_name=TestRoute
-pod_range=10.0.0.0/24 kind_broker_node_ip=172.17.0.3
-kind_k() { :; }
-note() { :; }
-fail() { printf '%s\\n' "$*" >&2; exit 1; }
-go_tests_passed() { grep -q 'PASS: TestRoute' "$1"; }
-docker() { PATH="$FIXTURE_PATH" command docker "$@"; }
-run_driver positive`,
-    { FIXTURE_PATH: dockerTestPath(path.join(dir, "bin")) }
-  );
-  expect({
-    status: ran.code,
-    diagnostics: ran.stderr,
-    supervised: ran.lines.includes("supervised route"),
-  }).toEqual({ status: 0, diagnostics: "", supervised: true });
-  expect(ran.lines).toContain(
-    "docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network container:local-test-positive --cap-add NET_ADMIN route-fixture-image ip route add 10.0.0.0/24 via 172.17.0.3"
-  );
-});
-
-for (const driver of ["claude-backend-tmux", "multi-task-release", "single-node-acceptance"]) {
+for (const driver of ["multi-task-release", "single-node-acceptance"]) {
   test(`${driver} guards Docker in the driver and its scratch Dispatch child`, () => {
     const dir = scene("printf 'Docker stand-in reached\\n'");
     const state = path.join(dir, "state");
@@ -214,7 +180,6 @@ trap 'if [[ $BASH_COMMAND == "$startup_command" ]]; then at_startup; fi' DEBUG
 }
 
 for (const [driver, evidenceVar, args] of [
-  ["claude-backend-tmux", "CLAUDE_E2E_EVIDENCE_DIR", []],
   ["multi-task-release", "MULTI_TASK_EVIDENCE_DIR", []],
   ["single-node-acceptance", "SINGLE_NODE_EVIDENCE_DIR", ["--scenario", "counter-control"]],
 ] as const) {

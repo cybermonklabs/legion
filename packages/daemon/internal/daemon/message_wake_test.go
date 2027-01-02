@@ -53,11 +53,9 @@ func (r *priorityWakeRig) open() {
 	sup := newSupervisor(r.t.Context(), r.st, "legion", "LEGION", r.t.TempDir(), log)
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.st, Specs: outboxSpecs{}, Clock: r.clock, Log: log,
-		Limits:         supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 3},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
-		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), r.clock),
+		Limits:   supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 3},
+		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		WakePace: wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), r.clock),
 	}
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
@@ -88,7 +86,7 @@ func (r *priorityWakeRig) seedRole(state supervise.ClaimState, role claim.Role) 
 	if _, err := r.st.OpenTreeLifecycle(r.t.Context(), "legion", issue, "workflow"); err != nil {
 		r.t.Fatal(err)
 	}
-	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
+	c := liveClaim(r.issue, token)
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, role
 	c.State, c.ServingGeneration = state, 1
 	if state == supervise.StateQueued || state == supervise.StateLaunching {

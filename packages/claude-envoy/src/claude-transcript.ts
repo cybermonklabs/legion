@@ -33,7 +33,6 @@ import {
   type TimelineChain,
   timelineStep,
 } from "./claude-transcript-events"
-import { paneCardText } from "./legion-inbox"
 
 export const TRANSCRIPT_READ_FAILED =
   "the live view could not read this Claude session's transcript"
@@ -413,10 +412,6 @@ type NativeMessage = {
     }
 )
 
-function claimedCardText(content: readonly ModContentBlock[]): string | undefined {
-  return paneCardText(content) ?? writtenCardText(content)
-}
-
 function nativeAppend(
   data: JsonObject,
   type: AppendType,
@@ -569,7 +564,7 @@ function describeNativeRow(
   if (event.door !== "tool-result") {
     const tag = tagOf(uuid)
     const message = rowMessage(options.appendMessages(event, time, "metadata", undefined, tag))
-    const claimedCard = claimedCardText(event.message.content)
+    const claimedCard = writtenCardText(event.message.content)
     const card =
       claimedCard === undefined
         ? undefined
@@ -1051,7 +1046,7 @@ function indexedBodies(
     }
     const claimedCard =
       message.role !== "toolResult" && message.card === true
-        ? claimedCardText(event.message.content)
+        ? writtenCardText(event.message.content)
         : undefined
     for (const body of options.appendMessages(
       event,

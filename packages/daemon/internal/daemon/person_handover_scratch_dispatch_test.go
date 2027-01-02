@@ -755,7 +755,7 @@ func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string)
 
 func (r *personHandoverRig) approvedLatest(artifactID string) int {
 	r.t.Helper()
-	approval, err := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(scratchAgentToken, nil)).Approval(r.t.Context(), artifactID)
+	approval, err := dispatch.New(r.baseURL, dispatch.BearerTransport(scratchAgentToken, nil)).Approval(r.t.Context(), artifactID)
 	if err != nil {
 		r.t.Fatalf("read the approval of %s as the daemon's design gate reads it: %v", artifactID, err)
 	}
@@ -1073,7 +1073,7 @@ func registerGateFact(ctx context.Context, apply func(context.Context, string, s
 	if apply == nil {
 		return fmt.Errorf("the daemon gave the test no fact intake at its boot, so the registration of %s cannot apply", issue)
 	}
-	client := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	client := dispatch.New(base, dispatch.BearerTransport(token, nil))
 	shown, err := client.IssueRow(ctx, issue)
 	if err != nil {
 		return fmt.Errorf("read Dispatch's issue %s before the registration of %s: %w", issue, artifactID, err)

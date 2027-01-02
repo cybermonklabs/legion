@@ -12,7 +12,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +74,6 @@ func registryHasNoImage(w *corev1.ContainerStateWaiting, events []corev1.Event) 
 var digestHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type ImageProbe struct {
-	Contract           int
 	Budget             time.Duration
 	CommandBudget      time.Duration
 	commandReserve     time.Duration
@@ -117,8 +115,8 @@ func (p ImageProbe) startupBudgetDuration() time.Duration {
 // ProbeImage: the daemon retries if it cannot finish reading the returned stream within 1 MiB. It
 // keeps a separate, redacted tail for diagnostics.
 func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.ImageReport, error) {
-	if p.Contract < 1 || p.Budget <= 0 || p.Retry.Initial <= 0 || p.Retry.Max < p.Retry.Initial {
-		return bootprobe.ImageReport{}, errors.New("image probe: a contract, a positive budget, and a positive retry wait are required")
+	if p.Budget <= 0 || p.Retry.Initial <= 0 || p.Retry.Max < p.Retry.Initial {
+		return bootprobe.ImageReport{}, errors.New("image probe: a positive budget and a positive retry wait are required")
 	}
 	if p.Budget <= p.commandReserveDuration() {
 		return bootprobe.ImageReport{}, fmt.Errorf("image probe: budget %s must exceed command reserve %s", p.Budget, p.commandReserveDuration())
@@ -963,39 +961,20 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTr
 	switch {
 	case errors.Is(err, bootprobe.ErrMissingResult):
 		return imageRefusal(digest, "pod %s Succeeded without printing %s — log tail: %s", name, bootprobe.OKPrefix, logTail)
-	case errors.Is(err, bootprobe.ErrUnconfirmedContract):
-		return imageRefusal(digest, "pod %s Succeeded without confirming daemon API contract %d (its legion CLI predates the check) — log tail: %s", name, p.Contract, logTail)
 	case err != nil:
 		return imageRefusal(digest, "pod %s Succeeded with invalid probe evidence: %v — log tail: %s", name, err, logTail)
 	}
-	if result.Contract != p.Contract {
-		return imageRefusal(digest, "pod %s Succeeded but confirmed daemon API contract %d, this daemon requires %d — log tail: %s", name, result.Contract, p.Contract, logTail)
-	}
 	if mark := result.AgentModels; mark != bootprobe.AgentModelsResolved {
-		if mark == "" {
-			mark = "none"
-		}
 		return imageRefusal(digest, "pod %s Succeeded without resolving the prompt-named agents' models (its OK line's agent-models mark: %s, where the daemon's probe requires %s) — log tail: %s",
 			name, mark, bootprobe.AgentModelsResolved, logTail)
-	}
-	if !result.ExtensionsDiscovered {
-		return imageRefusal(digest, "pod %s Succeeded without the extensions=discovered mark: its legion CLI predates the discovery-on pod lane and its profile links the plugins a pod names explicitly, which a pod of this daemon would load twice — build the image from this daemon's commit — log tail: %s",
-			name, logTail)
 	}
 	if r.probeChecksVirtualWorkspace(p) && !result.VwsdRunnable {
 		return imageRefusal(digest, "pod %s Succeeded without the %s mark: its legion CLI did not confirm it can run %s, which a virtual workspace pod needs — build the image from this daemon's commit — log tail: %s",
 			name, bootprobe.VwsdRunnableMark, VWSDBinary, logTail)
 	}
-	switch mark := result.Capabilities; mark {
-	case bootprobe.CapabilitiesAll:
-	case "":
-		return imageRefusal(digest, "pod %s Succeeded without checking the capability list (its legion CLI predates the check): build the image from this daemon's commit — log tail: %s", name, logTail)
-	default:
+	if mark := result.Capabilities; mark != bootprobe.CapabilitiesAll {
 		return imageRefusal(digest, "pod %s Succeeded without checking the whole capability list (its OK line's capabilities mark: %s, where the daemon's probe requires %s) — log tail: %s",
 			name, mark, bootprobe.CapabilitiesAll, logTail)
-	}
-	if result.ModelFallback == "" {
-		return imageRefusal(digest, "pod %s Succeeded without reporting model-fallback — log tail: %s", name, logTail)
 	}
 	if r.natsUser != "" {
 		switch got := result.NATSUser; got {
@@ -1019,7 +998,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTr
 	}
 	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
-		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
+		"session-storage", result.SessionStorage,
 		"agent-models", result.AgentModels, "capabilities", result.Capabilities, "vwsd-runnable", result.VwsdRunnable, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
@@ -1036,11 +1015,6 @@ func ompFlagEvidence(version, mark, state, flag string) string {
 		return omp + " does not take " + flag + " (" + mark + "=absent: its help lists no such flag)"
 	case bootprobe.OmpFlagUnread:
 		return "the probe could not read whether " + omp + " takes " + flag + " (" + mark + "=unread: the log tail says why)"
-	case "":
-		if knownVersion {
-			return fmt.Sprintf("its legion CLI predates the %s mark: its OK line reports Oh My Pi %s and nothing that shows it takes %s", mark, version, flag)
-		}
-		return fmt.Sprintf("its legion CLI predates the %s mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes %s", mark, flag)
 	default:
 		return fmt.Sprintf("its OK line for %s says %s=%s, where the daemon's probe requires %s", omp, mark, state, bootprobe.OmpFlagTaken)
 	}
@@ -1111,7 +1085,7 @@ func (r *Runtime) probeOperatorEnv() []corev1.EnvVar {
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {
 	labels := map[string]string{labelProject: r.project, labelProbe: "image"}
 	providers, providersMounts := r.providers()
-	command := []string{r.tools.Legion, "probe-image", "--daemon-api-version", strconv.Itoa(p.Contract), "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin, "--pod-safety"}
+	command := []string{r.tools.Legion, "probe-image", "--pod-safety"}
 	if p.CommandBudget > 0 {
 		command = append(command, "--probe-budget", p.CommandBudget.String())
 	}

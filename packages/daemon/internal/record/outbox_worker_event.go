@@ -100,18 +100,6 @@ func BindSendBack(ctx context.Context, tx pgx.Tx, issue Issue, task string, role
 	return err
 }
 
-func TakeSendBack(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role, entry int64) (workerevent.Event, error) {
-	event := workerevent.Event{Kind: workerevent.SendBack, Issue: issue}
-	err := tx.QueryRow(ctx, `delete from worker_send_backs
-		where issue = $1 and generation = $2 and task = $3 and worker = $4 and entry = $5
-		returning sender, from_phase, to_phase, reason`, issue, generation, task, role, entry).
-		Scan(&event.Role, &event.From, &event.To, &event.Reason)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return workerevent.Event{}, nil
-	}
-	return event, err
-}
-
 func BindOwnerSendBack(ctx context.Context, tx pgx.Tx, issue Issue, task string, role claim.Role, run NoticeStep) error {
 	if _, err := tx.Exec(ctx, `delete from worker_send_backs where issue = $1 and generation = $2 and task = $3 and worker = $4`,
 		issue.Key, issue.Generation, run.Task, role); err != nil {

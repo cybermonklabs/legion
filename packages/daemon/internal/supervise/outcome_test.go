@@ -30,21 +30,19 @@ const unknownOutcome runtime.Outcome = "a word no release of the daemon has mint
 func TestChargesDecidesEveryOutcome(t *testing.T) {
 	t.Parallel()
 	want := map[runtime.Outcome]bool{
-		runtime.OutcomeUnrecognised:               false,
-		runtime.OutcomeAgentBusy:                  false,
-		runtime.OutcomePromptRefused:              false,
-		runtime.OutcomeWorkerEventUnavailable:     false,
-		runtime.OutcomeTransportLost:              false,
-		runtime.OutcomeNoTurnStarted:              true,
-		runtime.OutcomeNoTurnRun:                  false,
-		runtime.OutcomeProviderError:              false,
-		runtime.OutcomeProcessDied:                true,
-		runtime.OutcomePodFailed:                  false,
-		runtime.OutcomeLaunchFailed:               true,
-		runtime.OutcomeNeverRegistered:            true,
-		runtime.OutcomeStalePlugin:                true,
-		runtime.OutcomeEarlierReleaseProcessEnded: false,
-		runtime.OutcomeResumeByAgentUnregistered:  false,
+		runtime.OutcomeUnrecognised:              false,
+		runtime.OutcomeAgentBusy:                 false,
+		runtime.OutcomePromptRefused:             false,
+		runtime.OutcomeWorkerEventUnavailable:    false,
+		runtime.OutcomeTransportLost:             false,
+		runtime.OutcomeNoTurnStarted:             true,
+		runtime.OutcomeNoTurnRun:                 false,
+		runtime.OutcomeProviderError:             false,
+		runtime.OutcomeProcessDied:               true,
+		runtime.OutcomePodFailed:                 false,
+		runtime.OutcomeLaunchFailed:              true,
+		runtime.OutcomeNeverRegistered:           true,
+		runtime.OutcomeResumeByAgentUnregistered: false,
 	}
 	for _, o := range runtime.Outcomes() {
 		charges, decided := want[o]

@@ -539,6 +539,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "plugin_contract_floor_dropped",
+      "sha256": "ae784baaede08d3a64a8474a19376cffb842b13fdd432d2820ef62f05c902860",
+      "effect": ["outbox.refresh-held", "outbox.start-floor"]
     }
   ],
   "maps": {
@@ -832,7 +837,6 @@
     "parked-decision",
     "phase-finished",
     "plan-not-taken",
-    "plugin-refresh",
     "pod-wait-held",
     "pr-closed-others-open",
     "pr-closed-unmerged",
@@ -1203,6 +1207,34 @@
       "reason": "The start stays queued and loses only the mark that it came from a cancelled release. The new daemon runs it without that mark.",
       "verdict": "kept elsewhere",
       "basis": "rows"
+    },
+    {
+      "id": "outbox.start-floor",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": ["payload.minPluginContract"],
+      "match": {
+        "kind": "supervise"
+      },
+      "after": "old->'payload' ?| array['minPluginContract'] and not new->'payload' ?| array['minPluginContract']",
+      "migration": "plugin_contract_floor_dropped",
+      "reason": "The start stays queued and loses only the least plugin contract of the process that takes it. The new daemon compares the plugin contract of no process.",
+      "verdict": "kept elsewhere",
+      "basis": "rows"
+    },
+    {
+      "id": "outbox.refresh-held",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "refresh-held"
+      },
+      "migration": "plugin_contract_floor_dropped",
+      "reason": "It tells the architect that an agent keeps an older plugin until the end of its turn. The new daemon starts no agent again for its plugin.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 993265ea, packages/daemon/internal/daemon/refresh_held_notice.go, noticeHeldRefresh: it only reports that a refresh waits, and it asks for nothing."
     },
     {
       "id": "outbox.exit-unmarked",

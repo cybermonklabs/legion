@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/answerloop"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -39,7 +38,7 @@ func newEarlierRelease(t *testing.T) *earlierRelease {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	createScratchDispatchIssue(t, board.base)
 	signed := signedScratchDaemonTransport(t, "LEGION", nil)
-	return &earlierRelease{board: board, signed: signed, client: dispatch.New(board.base, api.DaemonAPIVersion(), signed)}
+	return &earlierRelease{board: board, signed: signed, client: dispatch.New(board.base, signed)}
 }
 
 func (r *earlierRelease) issue(t *testing.T, title, status string) dispatch.Issue {
@@ -235,7 +234,7 @@ func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatc
 				earlier()
 			}
 			var writes []string
-			client := dispatch.New(r.board.base, api.DaemonAPIVersion(), roundtrip.Func(func(request *http.Request) (*http.Response, error) {
+			client := dispatch.New(r.board.base, roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				if request.Method != http.MethodPatch {
 					return r.signed.RoundTrip(request)
 				}
@@ -293,7 +292,7 @@ func TestAPostThatTheEarlierReleaseLandedIsNotPostedAgainAgainstScratchDispatch(
 		payload := record.MessagePost{Body: "The architect waits for the lock gates."}
 		postAs(t, r.board, issue.Key, "comments", payload.RawPost(row.ID), messageKey("LEGION", row.ID))
 		requests := &requestLog{base: r.signed}
-		runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(r.board.base, api.DaemonAPIVersion(), requests), log: quietLogger()}
+		runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(r.board.base, requests), log: quietLogger()}
 		if err := runner.message(t.Context(), row, payload); err != nil {
 			t.Fatal(err)
 		}
@@ -381,7 +380,7 @@ func TestAPostThatTheEarlierReleaseLandedIsNotPostedAgainAgainstScratchDispatch(
 			body["body"], body["actor"] = tc.own+"\n\n"+intake.AnswerMarker+landed.ID+" -->", map[string]string{"kind": "session", "id": scratchSession}
 			dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", body, nil, asSession)
 
-			client := dispatch.New(r.board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.board.token, nil))
+			client := dispatch.New(r.board.base, dispatch.BearerTransport(r.board.token, nil))
 			loop, err := answerloop.New(answerloop.Config{Project: "LEGION", Store: questions, Dispatch: client, Now: time.Now, Log: quietLogger(),
 				Answers: config.Answers{Bounds: config.AnswerBounds{Concurrent: 1}}})
 			if err != nil {

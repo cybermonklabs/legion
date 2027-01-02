@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -37,7 +36,7 @@ func TestDeliveredEndRecoveryCountsTheLastIssueAfterThreeHTTPTimeouts(t *testing
 	var healthyPath string
 	heldReads := make(map[string]chan deliveredEndHTTPRead)
 	r := deliveredRecoveryRig(t, len(fixtures)+1, func(_ http.ResponseWriter, req *http.Request) bool {
-		if !outage.Load() || req.Method != http.MethodGet || req.Header.Get(dispatch.DaemonContractHeader) == "" ||
+		if !outage.Load() || req.Method != http.MethodGet || !strings.HasPrefix(req.Header.Get("User-Agent"), "legion-daemon/") ||
 			!strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ") || req.Header.Get("DPoP") == "" {
 			return false
 		}

@@ -8,7 +8,6 @@ import {
 } from "@legion/envoy-client/stale-asks";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { PiApi, SessionContext, SessionStopEventResult } from "@legion/pi-shared/pi-types";
-import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 
 export const STALE_ASKS_PROMPTED_ENTRY = "envoy-stale-asks-prompted";
 
@@ -147,7 +146,7 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     }
     if (!settledNormally(event.last_assistant_message)) return undefined;
     const sessionID = context.sessionManager.getSessionId();
-    if (sessionID === "" || hasUpdateAnswered(sessionID)) return undefined;
+    if (sessionID === "") return undefined;
     const thresholdSeconds = staleAskThresholdSeconds(deps.env);
     if (thresholdSeconds === 0) return undefined;
     const due = (read: StaleAsksRead | null): Reminder | undefined => {
@@ -232,7 +231,6 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
   pi.on("agent_start", async (event, context) => {
     if (context.agent?.kind === "sub") return;
     const sessionID = context.sessionManager.getSessionId();
-    clearUpdateAnswered(sessionID);
     startTurnRead(event, context, sessionID);
     const state = sharedState();
     const pending = settlePending(state, sessionID);

@@ -63,11 +63,6 @@ func refuses(effects []composed.WorkflowEffect) bool {
 	return AnswerOf(corerun.Result[composed.WorkflowEffect]{Effects: effects}).Refusal != nil
 }
 
-func SpentOnRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (bool, error) {
-	refusal, err := CompletionRefusal(ctx, tx, issue, key)
-	return refusal != nil, err
-}
-
 func CompletionRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (*intake.Refusal, error) {
 	var stored []byte
 	err := tx.QueryRow(ctx, `select effects from core_events where core = $1 and subject = $2 and key = $3`, Name, issue, key).Scan(&stored)

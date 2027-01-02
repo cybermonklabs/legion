@@ -297,7 +297,6 @@ requested_image=$(jq -r '.spec.containers[] | select(.name == "roles") | .image'
   fail "pod roles image is $requested_image / $actual_image, expected $image"
 printf '%s\n' "$actual_image" >"$pod_evidence/actual-image-id"
 in_pod legion version >"$pod_evidence/legion-version"
-in_pod legion version --contracts >"$pod_evidence/pod-contracts"
 pass
 
 begin launcher-namespace-regressions

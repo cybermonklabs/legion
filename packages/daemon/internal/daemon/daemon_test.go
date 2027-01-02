@@ -336,7 +336,6 @@ func (stopped) Stop() bool { return true }
 
 type built struct {
 	mu         sync.Mutex
-	conns      runtime.Conns
 	address    string
 	apps       appauth.Source
 	roleApps   appauth.RoleApps
@@ -345,22 +344,14 @@ type built struct {
 	cached     func() []ghrepo.Repository
 }
 
-func (b *built) connected(token claim.Token) bool {
-	b.mu.Lock()
-	conns := b.conns
-	b.mu.Unlock()
-	_, ok := conns.Conn(token)
-	return ok
-}
-
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
+		runtime: func(_ context.Context, _ *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 			_ func() bool) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
+			record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = address, apps, roleApps, repository, st, cached
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -1040,7 +1031,7 @@ func TestTheStateNamesTheWakeThePacingHoldsUntilItRuns(t *testing.T) {
 		}
 		putClaim(t, cfg, supervise.Claim{
 			Token: token, Project: project, Tree: issue, Issue: issue, Role: role,
-			Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(),
+			Generation: 1, State: supervise.StateLaunching,
 		})
 		writePrompt(t, cfg, token)
 		unfinished[token] = role
@@ -1101,7 +1092,7 @@ func TestTheStateNamesALaunchHeldForItsFailedLaunchesOnItsClaimAndNotAmongTheWak
 	failures := []time.Time{now.Add(-50 * time.Minute), now.Add(-40 * time.Minute), now.Add(-30 * time.Minute)}
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: issue, Issue: issue, Role: claim.RolePlanner,
-		Generation: 1, State: supervise.StateLaunching, PluginContract: api.DaemonAPIVersion(), LaunchFailureTimes: failures,
+		Generation: 1, State: supervise.StateLaunching, LaunchFailureTimes: failures,
 	})
 	writePrompt(t, cfg, token)
 	rt := fake.NewRuntime()
@@ -1180,7 +1171,7 @@ func TestAControllerRegistrationIsInTheStateAndSurvivesARestart(t *testing.T) {
 		t.Fatalf("controllerLocator before any controller = %+v, want none", state.ControllerLocator)
 	}
 
-	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		t.Fatalf("controller secret = %d; body %s", status, body)
 	}
@@ -1190,7 +1181,7 @@ func TestAControllerRegistrationIsInTheStateAndSurvivesARestart(t *testing.T) {
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability.Secret, SessionID: "ses_controller", OmpSessionFile: "/sessions/ses_controller.jsonl",
-		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "ses_controller", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d; body %s", status, body)
@@ -1233,6 +1224,7 @@ type daemon struct {
 	stopped   atomic.Bool
 	storeOnce sync.Once
 	st        *store.Store
+	sup       atomic.Pointer[supervisor]
 }
 
 const testOwedPassRest = 10 * time.Millisecond
@@ -1277,6 +1269,13 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 		client: &http.Client{Transport: transport},
 		logs:   kept,
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
+	}
+	booted := o.bootSupervisor
+	o.bootSupervisor = func(sup *supervisor) {
+		d.sup.Store(sup)
+		if booted != nil {
+			booted(sup)
+		}
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1425,7 +1424,6 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	if strings.HasPrefix(path, "/legion/v1/operator/") {
-		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	}
 	response, err := d.client.Do(req)
 	if err != nil {
@@ -1452,40 +1450,6 @@ func operatorStateRequest(target string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	return request
-}
-
-func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
-	encoded, err := json.Marshal(claim.ActivityRequest{
-		ClaimToken: token,
-		SessionID:  session,
-		Secret:     secret,
-		Activity:   claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background},
-	})
-	if err != nil {
-		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
-	}
-	replies, cancel := replyContext(d.t)
-	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
-	if err != nil {
-		return fmt.Errorf("build the turn's report of %s: %w", token, err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := d.client.Do(request)
-	if err != nil {
-		return fmt.Errorf("post the turn's report of %s: %w", token, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		body, _ := io.ReadAll(response.Body)
-		var refusal api.Failure
-		if response.StatusCode == http.StatusConflict && json.Unmarshal(body, &refusal) == nil &&
-			refusal.Code == "CLAIM_RETIRED" && refusal.Error != "" {
-			return nil
-		}
-		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
-	}
-	return nil
 }
 
 func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
@@ -1910,15 +1874,6 @@ func (s *shim) closed() {
 	if line, err := s.lines.ReadBytes('\n'); err == nil {
 		s.t.Fatalf("the daemon sent %q where the connection should have closed", line)
 	}
-}
-
-func (s *shim) answerState(id string, streaming bool) {
-	s.t.Helper()
-	data, err := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
-	if err != nil {
-		s.t.Fatalf("encode the agent's state: %v", err)
-	}
-	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
 func (s *shim) prompt() shimwire.Prompt {

@@ -129,7 +129,7 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 
 func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
 	t.Run("a stop of a claim holding an update round's ask", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract)
+		h := updateHarness(t)
 		h.reach(StateIdle)
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)

@@ -37,7 +37,7 @@ func keeperOnDisk(t *testing.T, old *keeperRig, dsnFile string, generation uint6
 	t.Helper()
 	env := []string{"CLAUDE_CONFIG_DIR=" + old.k.configDir, claudelaunch.SessionVariable + "=" + old.k.session,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	k, err := newClaudeKeeper(env, old.transcript, "", old.log)
+	k, err := newKeeper(claudeProgram, env, "", old.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -727,7 +727,7 @@ func TestClaudeKeeperMissingResumeRemainsGoneAfterReservation(t *testing.T) {
 		t.Run(fmt.Sprintf("owned %t", owned), func(t *testing.T) {
 			c := keeperRigWithOwnership(t, dsnFile, owned)
 			for _, generation := range []uint64{2, 3} {
-				k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+				k, err := newKeeper(claudeProgram, c.env, "", c.log)
 				if err != nil {
 					t.Fatal(err)
 				}

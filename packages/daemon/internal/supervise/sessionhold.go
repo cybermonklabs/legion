@@ -141,9 +141,6 @@ func (m *Machine) ReleaseNames(ctx context.Context) (ReleasedNames, error) {
 			return ReleasedNames{}, err
 		}
 	}
-	if err := m.writeCarried(ctx); err != nil {
-		return ReleasedNames{}, err
-	}
 	c := m.stored()
 	if mark {
 		c.Abandoned.Released, released.Abandoned = m.deps.Clock.Now(), a.Session
