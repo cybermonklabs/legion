@@ -81,6 +81,7 @@ type Publisher interface {
 }
 
 type Deps struct {
+	RecordProbe func(string, int64)
 	// Store is what the outbox reads and records events through, and its pool is the one the
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
@@ -260,6 +261,19 @@ func (d Deps) intentStore() *store.Store {
 		return d.IntentStore
 	}
 	return d.Store
+}
+
+func (d Deps) probe(phase string, value int64) {
+	if d.RecordProbe != nil {
+		d.RecordProbe(phase, value)
+	}
+}
+
+func (d Deps) probeAcquire(ctx context.Context, phase string) context.Context {
+	if d.RecordProbe == nil {
+		return ctx
+	}
+	return store.WithQueryAcquireObserver(ctx, func(pid uint32) { d.probe(phase, int64(pid)) })
 }
 
 func (d Deps) queryer() store.Queryer {
@@ -824,8 +838,10 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			rest = append(rest, event)
 		}
 	}
+	deps.probe("batch-record-begin", int64(len(rest)))
 	done, err := settleAndRecord(rest, releaseUnacknowledged)
 	result.published += done.published
+	deps.probe("batch-record-end", int64(result.published))
 	// The pass is woken by every batch that got as far as its record: the events this one
 	// recorded may be intents of its own the batch left to the pass (an event with no owner,
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
@@ -835,6 +851,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
 	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
+		deps.probe("batch-wake", 0)
 		deps.wakeIntents()
 	}
 	if err != nil {
@@ -1520,8 +1537,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	`, args...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &leftOpen, &events.updated)
 	})
+	deps.probe("publish-write", int64(len(outcomes)))
 	if err := deps.lanes.statement(func() error { return deps.Store.Pool.SendBatch(ctx, batch).Close() }); err != nil {
+		deps.probe("publish-write-end", -1)
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
+	}
+	deps.probe("publish-write-end", int64(len(events.closed.ids)))
+	if deps.RecordProbe != nil {
+		for _, id := range events.closed.ids {
+			deps.probe("publish-event", id)
+		}
 	}
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
 	for index := range outcomes {

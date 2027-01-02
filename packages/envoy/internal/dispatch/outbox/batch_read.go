@@ -207,18 +207,23 @@ func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
 }
 
 func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pendingEvent, stopped, excluded bool, err error) {
+	deps.probe("batch-reserve", 0)
 	return deps.lanes.reserve(func(inFlight []string) ([]pendingEvent, bool, error) {
 		return readRows(ctx, deps, holder, inFlight)
 	})
 }
 
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
+	deps.probe("batch-gate", 0)
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
 	readAt := deps.now()
+	ctx = deps.probeAcquire(ctx, "batch-connection")
+	deps.probe("batch-query", 0)
 	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
 		publisherHold, holder, deps.take)
 	if err != nil {
+		deps.probe("batch-rows", -1)
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
 	defer rows.Close()
@@ -236,6 +241,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 		pending = append(pending, item)
 	}
 	rows.Close()
+	deps.probe("batch-rows", int64(len(pending)))
 	if err := rows.Err(); err != nil && !stopped {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}

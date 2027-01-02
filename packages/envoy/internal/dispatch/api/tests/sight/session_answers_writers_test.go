@@ -679,20 +679,92 @@ func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
 
 func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher outbox.Publisher, quiet bool, done func() (string, bool)) {
 	t.Helper()
+	started := time.Now()
+	limit, bounded := testwait.GiveUpAt(t)
+	settled, joined := false, false
+	instance := uuid.New()
+	type phase struct {
+		name string
+		at   time.Duration
+		n    int64
+	}
+	var phaseMu sync.Mutex
+	phases := make([]phase, 0, 64)
+	record := func(name string, value int64) {
+		phaseMu.Lock()
+		phases = append(phases, phase{name, time.Since(started), value})
+		phaseMu.Unlock()
+	}
+	defer func() {
+		phaseMu.Lock()
+		snapshot := slices.Clone(phases)
+		phaseMu.Unlock()
+		var trace strings.Builder
+		fmt.Fprintf(&trace, "answer-relay instance=%s start_unix_ns=%d cutoff_ns=%d what=%q\n",
+			instance, started.UnixNano(), limit.Sub(started).Nanoseconds(), what)
+		for _, point := range snapshot {
+			fmt.Fprintf(&trace, "answer-relay instance=%s phase=%s at_ns=%d value=%d\n",
+				instance, point.name, point.at.Nanoseconds(), point.n)
+		}
+		fmt.Fprintf(&trace, "answer-relay instance=%s end events=%d settled=%t joined=%t",
+			instance, len(snapshot), settled, joined)
+		t.Log(trace.String())
+	}()
+	var polls int
+	var polling time.Duration
+	var stop time.Duration
+	defer func() {
+		t.Logf("answer-load-outbox settled=%t joined=%t bounded=%t initial_slack_ns=%d",
+			settled, joined, bounded, limit.Sub(started).Nanoseconds())
+		t.Logf("answer-fixture-outbox polls=%d poll_ns=%d stop_ns=%d total_ns=%d",
+			polls, polling.Nanoseconds(), stop.Nanoseconds(), time.Since(started).Nanoseconds())
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
+		record("run", 0)
+		defer record("run-end", 0)
+		relay := api.ServerBackgroundForTest(rig.Served).RelayIntent
+		probedRelay := relay
+		if relay != nil {
+			probedRelay = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+				var event int64
+				if intent.EventID != nil {
+					event = *intent.EventID
+				}
+				record("relay-start", event)
+				outcome, err := relay(ctx, intent, turn, fence)
+				if outcome.Settled && err == nil {
+					record("relay-settled", event)
+				} else {
+					record("relay-return", event)
+				}
+				return outcome, err
+			}
+		}
 		outbox.New(outbox.Deps{
+			Instance: instance, RecordProbe: record,
 			Store: rig.Database, Publisher: publisher, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener,
-			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{}, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
+			RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{}, Intents: probedRelay,
 		}).Run(ctx)
 	}()
 	defer func() {
+		stopping := time.Now()
+		record("cancel", 0)
 		cancel()
 		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
+		stop = time.Since(stopping)
+		joined = true
 	}()
+	record("wait", 0)
 	testwait.Until(t, what, func() (string, bool) {
+		if polls == 0 {
+			record("first-poll", 0)
+		}
+		polls++
+		begin := time.Now()
+		defer func() { polling += time.Since(begin) }()
 		reading, finished := done()
 		if !quiet {
 			return reading, finished
@@ -700,6 +772,8 @@ func (rig *writersRig) runOutboxThrough(t *testing.T, what string, publisher out
 		left, settled := rig.Quiet(t)
 		return reading + "; " + left, finished && settled
 	})
+	record("wait-end", 0)
+	settled = true
 }
 
 type failingPublisher struct{ apitest.AcceptingPublisher }

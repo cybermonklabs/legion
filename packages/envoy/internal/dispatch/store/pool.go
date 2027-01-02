@@ -223,8 +223,23 @@ func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	return queryOn(ctx, target.pgxFor(ctx), sql, args...)
 }
 
+type queryAcquireObserverKey struct{}
+
+// WithQueryAcquireObserver reports the backend PID when a basic pooled query acquires its connection.
+// Zero reports a failed acquire. The observer does not run for queries inside an open transaction.
+func WithQueryAcquireObserver(ctx context.Context, observe func(uint32)) context.Context {
+	return context.WithValue(ctx, queryAcquireObserverKey{}, observe)
+}
+
 func queryOn(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
 	conn, err := checkedConn(ctx, pool)
+	if observe, ok := ctx.Value(queryAcquireObserverKey{}).(func(uint32)); ok {
+		if err != nil {
+			observe(0)
+		} else {
+			observe(conn.Conn().PgConn().PID())
+		}
+	}
 	if err != nil {
 		return failedRows(err), err
 	}
