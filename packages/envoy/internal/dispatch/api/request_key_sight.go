@@ -11,8 +11,37 @@ import (
 func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == routing.KeptUnstated {
+		unjudged := !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == routing.KeptUnstated
+		if usecases.KeyedMethod(route) && (unjudged || usecases.LeavesOutRowsKeptAnswer(route)) {
 			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
+}
+
+func (s *server) rowRulesNoOperationStates() []string {
+	if len(s.operations) == 0 {
+		return nil
+	}
+	var refused []string
+	for _, row := range s.tableRoutes() {
+		name := row.Method + " " + row.Pattern
+		if _, replaced := s.operations[name]; !replaced {
+			continue
+		}
+		for _, rule := range []struct {
+			field  string
+			stated bool
+		}{
+			{"Recovery", row.Recovery.Handler != nil},
+			{"KeyedFor", row.KeyedFor != nil},
+			{"Reread", row.Reread != nil},
+			{"WithholdsStoredSuccess", row.WithholdsStoredSuccess != nil},
+			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
+		} {
+			if rule.stated {
+				refused = append(refused, name+" ("+rule.field+")")
+			}
 		}
 	}
 	return refused
