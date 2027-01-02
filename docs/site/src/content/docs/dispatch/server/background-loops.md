@@ -153,10 +153,9 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
 - **Handed back to NATS:** a part with any other failure.
   After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Three parts are not kept.
+Two failures have special rules.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
 The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
-A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
 A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
@@ -170,6 +169,35 @@ A failure is only logged where other work makes the same thing again:
 - the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
 
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
+
+`delivery-authority` receives the GitHub notifications that grant or end access.
+The shared consumer acknowledges its copy without doing access work once the authority consumer covers its repository scope and stream position.
+The consumers have separate delivery slots and fenced holds, so a blocked access write leaves the shared consumer free to handle later events.
+The authority intake tries to apply the access change and saves the envelope in `delivery_owed_envelopes` if the write fails.
+The intake acknowledges the notification after the effect or its saved envelope commits.
+The holder retries failed effects after 10 seconds without using delivery slots or sending requests to GitHub.
+The limit of 30 attempts includes the first write.
+A permanently invalid or exhausted write keeps its payload and last error with `next_attempt_at` set to `infinity`.
+The `gave_up` outcome and its error log identify the stopped write.
+If the authority consumer is lost after a holder has run, the next holder reads retained notifications from the start of the stream.
+The existing delivery claims prevent a second application of a committed effect.
+
+To recover with a database role that can update `delivery_owed_envelopes`, look up the delivery by `delivery_guid`.
+Stopped rows have `next_attempt_at = 'infinity'`. Their `last_error` gives the cause.
+After repairing the cause, set the row's `attempts` to `0` and `next_attempt_at` to `now()`.
+In the same transaction, call `pg_notify('dispatch_delivery_authority_retry', '')` to wake the holder.
+When PostgreSQL temporarily refuses to save an envelope, the intake hands it back for 10 seconds, up to the same 30-delivery limit.
+If PostgreSQL refuses the saved values or the limit expires before the save succeeds, the give-up log includes the payload, subject, and delivery ID for reconstructing the row.
+Provision the authority consumer's NATS grant and the larger lease pool before starting Dispatch with this consumer.
+For a staged rollout, set `DISPATCH_AUTHORITY_ON_SHARED=1` until the authority consumer has bound and caught up.
+This setting keeps the shared consumer applying access events while the authority consumer runs, with the delivery's effect recorded once.
+An older NATS grant also leaves shared handling active while the authority holder retries saved access writes.
+A failed write on the shared consumer is retried for at most 30 deliveries and logs the original payload if it gives up.
+To roll back to a build that has the authority consumer, set `DISPATCH_AUTHORITY_ON_SHARED=1` and keep that consumer running while the shared consumer resumes access handling.
+Before a further downgrade to a build without the authority consumer, pause publication of new GitHub notifications.
+Wait for `delivery-authority` to have zero pending and unacknowledged deliveries, and for `delivery_owed_envelopes` to have no access rows scheduled for retry.
+Resume publication after the older build is handling access events on the shared consumer.
+Keep a copy of stopped access rows before running a build that expires them.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.

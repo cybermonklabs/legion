@@ -43,9 +43,9 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a value of a head row that PostgreSQL cannot store", partPullRequest, refusal(pgerrcode.UntranslatableCharacter), giveUp, giveUp},
 		{"a repository without the App", partPullRequest, githubapp.ErrNoInstallation, giveUp, giveUp},
 
-		{"an authority event that was not stored", partAuthority, context.DeadlineExceeded, handBack, handBack},
-		{"an authority event that met a rate limit", partAuthority, &githubapp.RateLimitError{Status: 429}, handBack, handBack},
-		{"an architecture grant whose mark failed", partAuthority, fmt.Errorf("%w: %w", errGrantNotMarked, context.DeadlineExceeded), handBack, giveUp},
+		{"an authority event that was not stored", partAuthority, context.DeadlineExceeded, keep, giveUp},
+		{"an authority event that met a rate limit", partAuthority, &githubapp.RateLimitError{Status: 429}, keep, giveUp},
+		{"an architecture grant whose mark failed", partAuthority, fmt.Errorf("%w: %w", errGrantNotMarked, context.DeadlineExceeded), keep, giveUp},
 
 		{"a rate limit", partPullRequest, &githubapp.RateLimitError{Status: 403}, keep, keep},
 		{"a repository that the App cannot read", partPullRequest, githubapp.ErrRepositoryUnreadable, keep, keep},
