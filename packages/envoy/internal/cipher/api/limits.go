@@ -64,8 +64,9 @@ var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
 // DefaultSessionPathLimit bounds the routes of a session's mail path, independently of
 // DefaultAccountLimit: 500 requests a second, burst 1,000, per source address and process.
 // A request spends once before caller verification, even with a forged token.
-// After a restore of the paths' database no session signs in until one command has set the path
-// of each: 21,700 sessions have to fit into five minutes, each with a read and a change.
+// After the loss of the paths' database one command sets the path of each session that a record names,
+// and until then no session signs in. At this rate a read and a change for each of 21,700 sessions are
+// let through in a minute and a half.
 var DefaultSessionPathLimit = ratelimit.PerSecond(500, 1000)
 
 const DefaultRereadBurst = 30
