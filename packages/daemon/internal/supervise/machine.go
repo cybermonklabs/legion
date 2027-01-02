@@ -1103,6 +1103,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		return err
 	}
+	if decided, err := m.retryEndedProcess(ctx, ev); decided {
+		if m.refusal == nil {
+			err = errors.Join(err, m.settle(ctx))
+		}
+		return err
+	}
 	k := key{m.claim.State, kindOf(ev)}
 	r, ok := table[k]
 	if !ok {
@@ -3837,6 +3843,9 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
 	if err := m.checkProcessStart(ctx); err != nil {
+		if wait.OnlyRoutine(err) && !errors.Is(err, ErrLaunchWaits) {
+			return wait.Routine(fmt.Errorf("%w: %w", err, ErrLaunchWaits))
+		}
 		return err
 	}
 	issueArchitect := !spec.TaskScope && spec.Role == claim.RoleArchitect
@@ -4004,12 +4013,57 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	relaunching()
-	if outside {
-		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
+	return m.raiseEndedRelaunch(ctx, recorded.Place)
+}
+
+func (m *Machine) raiseEndedRelaunch(ctx context.Context, place *wakepace.Place) error {
+	if m.claim.decidedFromOutside() {
+		return m.launchAfter(ctx, false, false, false, place, endFromOutside)
 	}
 	return m.relaunchDeath(func() error {
-		return m.relaunchAfterFailure(ctx, m.deathOutcome(m.claim.EndedWork.Death), noEnd, recorded.Place)
+		return m.relaunchAfterFailure(ctx, m.deathOutcome(m.claim.EndedWork.Death), noEnd, place)
 	})
+}
+
+func (c Claim) endedWithRelaunchOwed() bool {
+	return slices.Contains(live, c.State) && c.DeathCharged && !c.ProcessEndedAt().IsZero()
+}
+
+func relaunchAfterTriesGoOn(m *Machine, ctx context.Context, _ Event) error {
+	if !m.endedRelaunchOwed() {
+		return nil
+	}
+	m.log.Info("supervise: the tries to start the issue's pod go on; the relaunch of the process that ended while they were stopped goes now",
+		"incarnation", m.claim.Locator.Incarnation, "generation", m.claim.Generation, "processEndedAt", m.claim.ProcessEndedAt(),
+		"relaunchWaited", m.relaunch != nil)
+	return m.relaunchEndedNow(ctx)
+}
+
+func (m *Machine) retryEndedProcess(ctx context.Context, ev Event) (bool, error) {
+	asked, ok := ev.(RequestAskedRetry)
+	if !ok || asked.FreshSession || !askedByHolder(ev) || m.claim.Role == claim.RoleController || !m.endedRelaunchOwed() {
+		return false, nil
+	}
+	m.log.Info("supervise: a retry reached an agent whose process ended and whose relaunch the launch check held; the retry starts its budgets over and relaunches it now",
+		"by", string(asked.By), "state", string(m.claim.State), "incarnation", m.claim.Locator.Incarnation,
+		"processEndedAt", m.claim.ProcessEndedAt(), "relaunchWaited", m.relaunch != nil)
+	m.claim.Budgets = Budgets{}
+	m.clearLaunchFailures()
+	return true, m.relaunchEndedNow(ctx)
+}
+
+func (m *Machine) endedRelaunchOwed() bool {
+	return m.claim.endedWithRelaunchOwed() && m.wake == nil && (m.relaunch == nil || m.relaunchWaitsOnCheck())
+}
+
+func (m *Machine) relaunchEndedNow(ctx context.Context) error {
+	if m.relaunch != nil {
+		return m.relaunchWaitedNow(ctx)
+	}
+	if ended, err := m.endWhileChildrenWait(ctx); ended {
+		return err
+	}
+	return m.raiseEndedRelaunch(ctx, nil)
 }
 
 func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
@@ -4961,6 +5015,8 @@ func claimOf(ev Event) claim.Token {
 	case StalePlugin:
 		return ev.Claim
 	case RecordedDeath:
+		return ev.Claim
+	case TriesGoOn:
 		return ev.Claim
 	case ReportSettled:
 		return ev.Claim

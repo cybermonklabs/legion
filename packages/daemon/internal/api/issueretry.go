@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -50,7 +51,7 @@ func (s *server) retryIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", "a retry of an issue requires a controller grant")
 		return
 	}
-	issues, err := s.letPodTriesGoOn(r.Context(), req.Issue, supervise.AskedByController)
+	issues, err := s.letPodTriesGoOn(r, req.Issue, supervise.AskedByController, "")
 	if err != nil {
 		s.logRequestFailure(r, err, "api: let the tries to start the pods of stopped issues go on", "issue", req.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RETRY_FAILED", err.Error())
@@ -59,7 +60,8 @@ func (s *server) retryIssues(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerIssueRetry, http.StatusOK, IssueRetryResponse{Issues: issues})
 }
 
-func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise.Asker) ([]string, error) {
+func (s *server) letPodTriesGoOn(r *http.Request, issue string, by supervise.Asker, except claim.Token) ([]string, error) {
+	ctx := r.Context()
 	issues := []string{}
 	if s.pool == nil {
 		return issues, nil
@@ -86,6 +88,7 @@ func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise
 		}
 		issues = append(issues, key)
 		s.log.Info("api: "+callerName(by)+" let the tries to start the pod of an issue go on", "issue", key)
+		s.relaunchEndedAgents(r, key, except)
 		if s.wakeTaskIssue == nil {
 			continue
 		}
@@ -94,4 +97,33 @@ func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise
 		}
 	}
 	return issues, nil
+}
+
+func (s *server) relaunchEndedAgents(r *http.Request, issue string, except claim.Token) {
+	if s.supervisor == nil {
+		return
+	}
+	claims, err := s.supervisor.IssueClaims(r.Context(), issue)
+	if err != nil {
+		s.log.Warn("api: the agents of an issue whose tries go on were not read; an agent whose process ended while they were stopped starts at its next relaunch check",
+			"issue", issue, "error", err)
+		return
+	}
+	for _, c := range claims {
+		if c.Token == except || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) {
+			continue
+		}
+		m, release, found, err := s.supervisor.MachineOf(r.Context(), c.Token)
+		if err != nil || !found {
+			s.log.Warn("api: the machine of an agent of an issue whose tries go on was not loaded; it starts at its next relaunch check",
+				"issue", issue, "claim", c.Token, "found", found, "error", err)
+			continue
+		}
+		_, stopping, err := s.startUnderWay(r, m, c.Token, "relaunch", supervise.TriesGoOn{Claim: c.Token})
+		release()
+		if stopping != "" || err != nil {
+			s.logFailureAt(supervise.DecisionErrorLevel(err), "api: the relaunch of an agent of an issue whose tries go on did not start; it starts at its next relaunch check",
+				"issue", issue, "claim", c.Token, "stopping", stopping, "error", err)
+		}
+	}
 }

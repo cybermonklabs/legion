@@ -630,3 +630,150 @@ func TestAPromptRetirementTheTreeLifecycleRefusesIsTriedAgainAtTheNextPromptFail
 		t.Errorf("after the retirement the pending task is %+v, want the phase's task kept", p)
 	}
 }
+
+func endedWhileHeld(t *testing.T) (*harness, *heldCheckStore, int) {
+	t.Helper()
+	h := newHarness(t)
+	h.reach(StateReady)
+	store := &heldCheckStore{memStore: h.store, refusal: errReleaseHolds}
+	h.m.deps.Store = store
+	starts := h.starts(h.token)
+	h.observe(runtime.Gone)
+	c := h.claim()
+	if c.State != StateLaunching || c.Locator == nil || !c.DeathCharged || c.ProcessEndedAt().IsZero() || !h.armed(TimerRelaunch) {
+		t.Fatalf("the death the launch check held left the claim %s with locator %+v, DeathCharged %v, process end %v and the relaunch timer armed %v; "+
+			"want it starting over its ended process with its relaunch waiting on the check",
+			c.State, c.Locator, c.DeathCharged, c.ProcessEndedAt(), h.armed(TimerRelaunch))
+	}
+	h.advance(testProbe)
+	h.wantStarts(h.token, starts)
+	return h, store, starts
+}
+
+func TestARelaunchTheLaunchCheckHoldsAfterTheProcessEndedWaitsAndGoesOnceWhenTheTriesGoOn(t *testing.T) {
+	t.Parallel()
+	h, store, starts := endedWhileHeld(t)
+	ended := h.claim().Generation
+
+	store.refusal = nil
+	h.must(TriesGoOn{Claim: h.token})
+
+	h.wantStarts(h.token, starts+1)
+	if c := h.claim(); c.Generation <= ended || h.armed(TimerRelaunch) {
+		t.Fatalf("the claim is at generation %d with the relaunch timer armed %v, want a generation past %d and no relaunch left waiting",
+			c.Generation, h.armed(TimerRelaunch), ended)
+	}
+	h.advance(testProbe)
+	h.must(TriesGoOn{Claim: h.token})
+	h.wantStarts(h.token, starts+1)
+}
+
+func TestTheTriesGoingOnStartNothingWhileTheLaunchCheckStillHolds(t *testing.T) {
+	t.Parallel()
+	h, _, starts := endedWhileHeld(t)
+
+	if err := h.handle(TriesGoOn{Claim: h.token}); err != nil && !wait.OnlyRoutine(err) {
+		t.Fatalf("the tries going on under a launch check that still holds returned %v, want nothing or the check's wait", err)
+	}
+
+	h.wantStarts(h.token, starts)
+	if c := h.claim(); c.State != StateLaunching || !h.armed(TimerRelaunch) {
+		t.Fatalf("the claim is %s with the relaunch timer armed %v, want its relaunch still waiting on the check", c.State, h.armed(TimerRelaunch))
+	}
+}
+
+func TestAProcessStartRefusedAfterTheTriesGoOnIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	h, store, starts := endedWhileHeld(t)
+	store.refusal = nil
+	holding, asked := true, 0
+	h.m.deps.CheckProcessStart = func(context.Context, Claim) error {
+		asked++
+		if holding {
+			return errReleaseHolds
+		}
+		return nil
+	}
+
+	if err := h.handle(TriesGoOn{Claim: h.token}); err != nil && !wait.OnlyRoutine(err) {
+		t.Fatalf("the tries going on returned %v, want nothing or the process start check's wait", err)
+	}
+	h.advance(testProbe)
+	h.wantStarts(h.token, starts)
+	if asked == 0 {
+		t.Fatal("the process start check was never asked")
+	}
+	holding = false
+	if !h.m.RetryWaitingLaunch() {
+		t.Fatal("no launch waits after the refused process start, want the relaunch kept for the admission that lets it go")
+	}
+	waitForLines(t, h, func() bool { return h.starts(h.token) > starts })
+	h.settle(h.m)
+
+	h.wantStarts(h.token, starts+1)
+	h.advance(testProbe)
+	h.wantStarts(h.token, starts+1)
+}
+
+func TestTheTriesGoingOnLeaveARunningClaimAlone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	starts, generation := h.starts(h.token), h.claim().Generation
+
+	h.must(TriesGoOn{Claim: h.token})
+
+	h.wantStarts(h.token, starts)
+	h.wantState(StateReady)
+	if got := h.claim().Generation; got != generation {
+		t.Fatalf("the tries going on moved a running claim from generation %d to %d", generation, got)
+	}
+}
+
+func TestARetryOfAnAgentWhoseProcessEndedUnderTheLaunchCheckRelaunchesItOnce(t *testing.T) {
+	t.Parallel()
+	h, store, starts := endedWhileHeld(t)
+	store.refusal = nil
+
+	h.must(RequestAskedRetry{Claim: h.token, By: AskedByController})
+
+	h.wantStarts(h.token, starts+1)
+	if h.armed(TimerRelaunch) {
+		t.Fatal("the retry left the relaunch timer armed, want the relaunch taken")
+	}
+	h.advance(testProbe)
+	h.wantStarts(h.token, starts+1)
+}
+
+func TestARetryOfARunningAgentIsStillRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	starts := h.starts(h.token)
+
+	err := h.handle(RequestAskedRetry{Claim: h.token, By: AskedByController})
+
+	var refused *RefusedError
+	if !errors.As(err, &refused) || refused.Reason != "the claim has not failed" {
+		t.Fatalf("the retry of a running agent returned %v, want the refusal that the claim has not failed", err)
+	}
+	h.wantStarts(h.token, starts)
+}
+
+func TestAStopEndsTheRelaunchThatWaitsOnTheLaunchCheck(t *testing.T) {
+	t.Parallel()
+	h, store, starts := endedWhileHeld(t)
+
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
+
+	h.wantState(StateQueued)
+	if h.armed(TimerRelaunch) {
+		t.Fatal("the stop left the relaunch timer armed, want the waiting relaunch ended")
+	}
+	store.refusal = nil
+	h.must(TriesGoOn{Claim: h.token})
+	h.advance(testProbe)
+	h.advance(testProbe)
+	h.wantStarts(h.token, starts)
+	h.wantState(StateQueued)
+}
