@@ -75,10 +75,12 @@ type wavesCommit struct{ all, write, beside time.Duration }
 // for their write is longer by all of it. Few do, so the middle one of the rests leaves that out.
 func wavesCommitOf(took, writes []time.Duration) wavesCommit {
 	var written, beside []time.Duration
-	for i, write := range writes {
-		if write > 0 {
-			written, beside = append(written, write), append(beside, took[i]-write)
+	for i := 0; i+20 <= len(took); i += 20 {
+		var all, own time.Duration
+		for k := i; k < i+20; k++ {
+			all, own = all+took[k], own+writes[k]
 		}
+		written, beside = append(written, own/20), append(beside, (all-own)/20)
 	}
 	middle := func(all []time.Duration) time.Duration {
 		if len(all) == 0 {
