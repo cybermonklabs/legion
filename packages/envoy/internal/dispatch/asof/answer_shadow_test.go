@@ -50,18 +50,17 @@ func TestTheAnswerAndTheResolutionAtACutAreThoseOfTheNewestEventBeforeIt(t *test
 		{"2026-11-10T09:35:00Z", held{answer: &second}, held{resolution: &declined}},
 	} {
 		rows, err := w.database.Pool.Query(atCut(t, at.cut), `
-			select held.ask_id::text, held.answer::text, held.resolution::text, a.answer::text as row_answer, a.resolution::text as row_resolution
-			from ask_answers held join asks a on a.id = held.ask_id order by held.ask_id`)
+			select ask_id::text, answer::text, resolution::text from ask_answers order by ask_id`)
 		read := scanAll(t, rows, err)
 		if len(read) != 2 {
 			t.Fatalf("at %s ask_answers gives %v, want the two questions", at.cut, read)
 		}
 		for index, want := range []held{at.answered, at.resolved} {
-			if answer := textOf(read[index]["answer"]); canonicalJSON(t, answer) != canonicalJSON(t, jsonOrNull(t, want.answer)) || answer != textOf(read[index]["row_answer"]) {
-				t.Errorf("at %s question %v has the answer %s, want %s, and its row says %v", at.cut, read[index]["ask_id"], answer, jsonOrNull(t, want.answer), read[index]["row_answer"])
+			if answer := textOf(read[index]["answer"]); canonicalJSON(t, answer) != canonicalJSON(t, jsonOrNull(t, want.answer)) {
+				t.Errorf("at %s question %v has the answer %s, want %s", at.cut, read[index]["ask_id"], answer, jsonOrNull(t, want.answer))
 			}
-			if resolution := textOf(read[index]["resolution"]); canonicalJSON(t, resolution) != canonicalJSON(t, jsonOrNull(t, want.resolution)) || resolution != textOf(read[index]["row_resolution"]) {
-				t.Errorf("at %s question %v has the resolution %s, want %s, and its row says %v", at.cut, read[index]["ask_id"], resolution, jsonOrNull(t, want.resolution), read[index]["row_resolution"])
+			if resolution := textOf(read[index]["resolution"]); canonicalJSON(t, resolution) != canonicalJSON(t, jsonOrNull(t, want.resolution)) {
+				t.Errorf("at %s question %v has the resolution %s, want %s", at.cut, read[index]["ask_id"], resolution, jsonOrNull(t, want.resolution))
 			}
 		}
 	}

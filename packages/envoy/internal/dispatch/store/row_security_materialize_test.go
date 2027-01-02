@@ -32,6 +32,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		replyPreviewKeysMigration:                 RowSecurityReplyPreviewsSQL,
 		"20270102002800_comment_act_tables":       RowSecurityCommentActTablesSQL,
 		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+		"20270102100100_drop_short_answer_copies": RowSecurityDroppedShortAnswersSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -52,7 +53,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
-		{RowSecurityClasses["ask_followers"].Leaving, func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["ask_followers"].Leaving) }, RowSecurityFollowersAndFramesReturnSQL},
+		{followersAndFramesLeave, func() (string, error) { return RowSecurityLeavingSQL(followersAndFramesLeave) }, RowSecurityFollowersAndFramesReturnSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

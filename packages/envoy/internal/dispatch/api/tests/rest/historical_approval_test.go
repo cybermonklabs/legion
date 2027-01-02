@@ -395,7 +395,7 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 		}, "alice")
 	check("answered", handedBack, "", handedBack.Approval.Documents, false)
 	facts.LetRowsDiffer(t, database.Pool)
-	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, opened.ID); err != nil || tag.RowsAffected() != 1 {
+	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open' where id = $1`, opened.ID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen only the request row: affected=%d error=%v", tag.RowsAffected(), err)
 	}
 	check("row open but node answered", handedBack, "", handedBack.Approval.Documents, false)

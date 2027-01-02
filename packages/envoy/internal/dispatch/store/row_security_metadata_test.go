@@ -202,8 +202,9 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	classes := contentFinalRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
+	installed := slices.DeleteFunc(contentSQLTables(), isDroppedCopy)
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
-		statement, err := classes.propagateSQL(parent, contentSQLTables())
+		statement, err := classes.propagateSQL(parent, installed)
 		if err != nil {
 			t.Fatal(err)
 		}

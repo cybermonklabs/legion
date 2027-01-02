@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  Dispatch's database no longer repeats the answer, the resolution and the followers of a question, and
+  the words, the times and the parts of a short answer of the command bar. Only the graph holds them.
+  The columns `asks.answer` and `asks.resolution`, the columns `words`, `created_at`, `ends_at` and
+  `card_person` of `going_requests`, and the tables `ask_followers` and `going_events` are gone. A query
+  of your own reads the views `ask_answers`, `ask_follows`, `going_request_facts` and
+  `going_request_parts` instead.
+  Every server must run the release before this one when the migrations start, because an older server
+  still writes these columns. The first migration, `deleted_copies_stand_in_the_graph`, deletes nothing:
+  it looks for each value in the graph and stops with the kind and the id of the rows that lack one.
+  Nothing is deleted then, and the release before serves on.
+  Nothing brings the deleted columns and tables back but a backup. A return to the release before needs
+  none.
+time: 2027-01-02T10:00:00Z
+custom:
+    Issue: INFRA-10253

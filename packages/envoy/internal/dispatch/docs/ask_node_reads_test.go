@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -66,20 +65,16 @@ func TestTheTextsAsksReadTheAnswerOffTheAsksNodeNotItsRow(t *testing.T) {
 	seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	ask := blockAskOn(t, service, artifactID, "ship")
-	rowAnswer, err := json.Marshal(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)})
-	if err != nil {
-		t.Fatalf("encode the row's answer: %v", err)
-	}
 	facts.LetRowsDiffer(t, service.store.Pool)
-	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, ask.ID, rowAnswer); err != nil {
-		t.Fatalf("answer the ask's row alone, as the release before writes it: %v", err)
+	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'answered' where id = $1`, ask.ID); err != nil {
+		t.Fatalf("say in the ask's row alone that it is answered: %v", err)
 	}
 	read, err := service.TextWithAsks(ctx, artifactID, false)
 	if err != nil {
 		t.Fatalf("read the text: %v", err)
 	}
 	if len(read.Asks) != 1 || read.Asks[0].State != asks.StateOpen || read.Asks[0].AnsweredBy != "" {
-		t.Fatalf("the text's asks with the row answered by bob and the node open = %s, want ship open with no answerer, as its node holds it", askLines(read.Asks))
+		t.Fatalf("the text's asks with the row answered and the node open = %s, want ship open with no answerer, as its node holds it", askLines(read.Asks))
 	}
 
 	answerAskOnItsNode(t, service, ask.ID, model.AskAnswer{User: "alice", Selected: []string{"No"}, At: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)})

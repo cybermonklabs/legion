@@ -17,15 +17,11 @@ const (
 	columnOnlyHere  = "only here"
 	columnRowAccess = "row access"
 	columnGiven     = "given"
-	columnGoes      = "goes"
-	columnLater     = "later"
 )
 
 const columnClassMeanings = `
 "derived": it repeats a fact of the graph, and the database fills and checks it, so its derivation returns it.
 "given": it repeats a fact of the graph and its derivation returns it, but the database does not check it yet.
-"goes": it repeats a fact of the graph, no read needs it, and a later release drops it.
-"later": it repeats a fact of the graph, and no change has decided it yet.
 "row access": the row's protection computes it.
 "only here": the graph does not have it.`
 
@@ -39,7 +35,6 @@ func statedColumns() map[string]columnsOfTable {
 		"asks": {derivation: "ask_copies", columns: map[string]string{
 			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
 			columnDerived:   "author created_at state artifact_id block_artifact_id anchor",
-			columnLater:     "answer resolution",
 			columnRowAccess: "project_key",
 		}},
 		"comments": {derivation: "comment_copies", columns: map[string]string{
@@ -49,21 +44,11 @@ func statedColumns() map[string]columnsOfTable {
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +
 				"writer_project writer_person writer_recorded writer_decides writer_project_known writer_origin recipient_project recipient_person recipient_decided",
 		}},
-		"ask_followers": {columns: map[string]string{
-			columnOnlyHere:  "node_kind node_address",
-			columnLater:     "ask_id session_id since",
-			columnRowAccess: "project_key",
-		}},
 		"going_requests": {derivation: "going_request_copies", columns: map[string]string{
 			columnOnlyHere: "id cancelled_at asked_by",
 			columnDerived:  "author project",
-			columnGoes:     "words created_at ends_at card_person",
 			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties " +
 				"writer_project writer_person writer_recorded writer_decides writer_project_known writer_origin recipient_project",
-		}},
-		"going_events": {columns: map[string]string{
-			columnGoes:      "request_id sequence name data created_at",
-			columnRowAccess: "project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties",
 		}},
 		"going_runs": {derivation: "going_run_copies", columns: map[string]string{
 			columnOnlyHere: "id words context issues finished_at continues level mode state stop_reason shape lease_token lease_owner lease_ends_at budget_used kills kind line client " +
@@ -145,8 +130,8 @@ func TestEachCopiedColumn(t *testing.T) {
 	for _, control := range []struct {
 		name, table, class, columns, want string
 	}{
-		{"a new column", "asks", columnLater, "answer", "asks.resolution has no class"},
-		{"a column that is gone", "ask_followers", columnOnlyHere, "node_kind node_address note", "names ask_followers.note, which the table does not have"},
+		{"a new column", "going_requests", columnOnlyHere, "id cancelled_at", "going_requests.asked_by has no class"},
+		{"a column that is gone", "going_requests", columnOnlyHere, "id cancelled_at asked_by words", "names going_requests.words, which the table does not have"},
 		{"a copy that no derivation returns", "going_requests", columnDerived, "author project cancelled_at", "its derivation returns [author project]"},
 		{"a protection column of another class", "asks", columnRowAccess, "", "its zz_row_security_stamp sets [project_key]"},
 	} {

@@ -270,7 +270,7 @@ async function retractSecondAnswer(ask: string): Promise<string> {
          'at', now()))
        from asks where id = '${ask}' and state = 'answered';
      with retracted as (
-       select resolution from asks where id = '${ask}' and resolution ->> 'kind' = 'retracted'
+       select resolution from ask_answers where ask_id = '${ask}' and resolution ->> 'kind' = 'retracted'
      ), answered as (
        select e.payload from events e
        where e.type = 'ask.answered' and e.payload ->> 'id' = '${ask}' order by e.id desc limit 1

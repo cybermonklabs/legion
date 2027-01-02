@@ -94,14 +94,15 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 		`insert into comments (issue_key, author, body) values ('TEST-1', `+author+`, '`+commentBody+`')`,
 		`insert into messages (issue_key, author, body) values ('TEST-1', `+author+`, '`+messageBody+`')`,
 		`insert into broadcasts (author, body, delivery) values (`+author+`, '`+broadcastBody+`', 'all')`,
-		`insert into asks (issue_key, author, question, options, state, answer) values (
+		`insert into asks (issue_key, author, question, options) values (
 			'TEST-1', `+author+`, '`+askQuestion+`',
-			'[{"id":"o1","label":"`+askOptionLabel+`","description":"`+askOptionDetail+`"}]',
-			'answered',
-			'{"user":"alice","selected":["o1"],"text":"`+askAnswerText+`","at":"2026-11-01T00:00:00Z"}')`,
-		`insert into asks (issue_key, author, question, state, resolution) values (
-			'TEST-1', `+author+`, '`+withdrawnQuestion+`', 'resolved',
-			'{"kind":"withdrawn","reason":"`+resolutionReason+`","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')`,
+			'[{"id":"o1","label":"`+askOptionLabel+`","description":"`+askOptionDetail+`"}]')`,
+		`select by_hand.settle(id, 'answered', '{"user":"alice","selected":["o1"],"text":"`+askAnswerText+`","at":"2026-11-01T00:00:00Z"}')
+			from asks where question = '`+askQuestion+`'`,
+		`insert into asks (issue_key, author, question) values ('TEST-1', `+author+`, '`+withdrawnQuestion+`')`,
+		`select by_hand.settle(id, 'resolved', null,
+			'{"kind":"withdrawn","reason":"`+resolutionReason+`","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')
+			from asks where question = '`+withdrawnQuestion+`'`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
 			values ('`+artifactID+`', 'TEST-1', 'TEST', 'plan', 'Plan', 'doc', `+author+`)`,
 		`insert into artifact_versions (artifact_id, number, markdown)

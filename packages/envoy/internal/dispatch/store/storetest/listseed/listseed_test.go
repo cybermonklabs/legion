@@ -27,9 +27,9 @@ func TestEveryQuestionAndCommentOfTheSeedFollowsTheGraph(t *testing.T) {
 	storetest.RequireItemsFollowTheGraph(t, database)
 	for _, kind := range []struct{ name, count string }{
 		{"open questions", `select count(*) from asks where state = 'open'`},
-		{"answered questions", `select count(*) from asks where answer is not null`},
-		{"resolved questions", `select count(*) from asks where resolution ->> 'kind' = 'resolved'`},
-		{"withdrawn questions", `select count(*) from asks where resolution ->> 'kind' = 'withdrawn'`},
+		{"answered questions", `select count(*) from ask_answers where answer is not null`},
+		{"resolved questions", `select count(*) from ask_answers where resolution ->> 'kind' = 'resolved'`},
+		{"withdrawn questions", `select count(*) from ask_answers where resolution ->> 'kind' = 'withdrawn'`},
 		{"questions of a person", `select count(*) from asks where author ->> 'kind' = 'user'`},
 		{"questions of a session", `select count(*) from asks where author ->> 'kind' = 'session'`},
 		{"questions on a document", `select count(*) from asks where artifact_id is not null`},

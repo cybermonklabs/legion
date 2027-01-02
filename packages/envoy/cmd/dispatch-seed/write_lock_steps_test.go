@@ -333,9 +333,10 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 	return &seedLockFixture{
 		database: database,
 		run: &seedRun{
-			database: storetest.SingleConnection(t, database),
-			out:      io.Discard,
-			form:     versionstest.HeadForm,
+			database:     storetest.SingleConnection(t, database),
+			out:          io.Discard,
+			form:         versionstest.HeadForm,
+			askStateFill: true,
 			plan: &seedPlan{
 				vocabulary: newVocabulary(),
 				random:     newRandom(),

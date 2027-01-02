@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAnswerFromTheGraph(t *testing.T) {
@@ -56,7 +55,6 @@ func TestAnswerFromTheGraph(t *testing.T) {
 		}
 		ids, want[id] = append(ids, id), each
 	}
-	facts.EmptyAnswers(t, database.Pool)
 
 	reads := NewReads(database.Pool, Settings{})
 	listed := func(state string) func() ([]Ask, error) {

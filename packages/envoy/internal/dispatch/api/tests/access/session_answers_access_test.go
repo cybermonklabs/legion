@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
@@ -442,32 +444,34 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	makeAnswersProjectPrivate(t, f)
 	cursor := f.List(t, apitest.ConversationSession, "").Cursor
-	apitest.SeedExec(t, f.Database, "delivered history of two legacy conversation-file asks", `
-		with first_ask as (
-			insert into asks (artifact_id, author, question, state, answer)
-			select artifact_id, jsonb_build_object('kind', 'session', 'id', $2::text), 'Where is the spare key?',
-				'answered', jsonb_build_object('user', 'alice', 'text', 'In the shed.', 'at', now())
-			from comments where id = $1 returning *
-		), declined_ask as (
-			insert into asks (artifact_id, author, question, state, resolution)
-			select artifact_id, author, 'Should we move it?', 'resolved',
-				jsonb_build_object('kind', 'declined', 'reason', 'Keep it there.', 'actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', now())
-			from first_ask returning *
+	answered, declined := uuid.NewString(), uuid.NewString()
+	apitest.SeedExec(t, f.Database, "two legacy conversation-file asks", `
+		insert into asks (id, artifact_id, author, question)
+		select ask.id::uuid, artifact_id, jsonb_build_object('kind', 'session', 'id', $2::text), ask.question
+		from comments, (values ($3, 'Where is the spare key?'), ($4, 'Should we move it?')) ask (id, question) where comments.id = $1
+	`, comment, apitest.ConversationSession, answered, declined)
+	facts.Settle(t, f.Database.Pool, answered, "answered", map[string]any{"user": "alice", "text": "In the shed.", "at": time.Now()}, nil)
+	facts.Settle(t, f.Database.Pool, declined, "resolved", nil,
+		map[string]any{"kind": "declined", "reason": "Keep it there.", "actor": model.Actor{Kind: "user", ID: "alice"}, "at": time.Now()})
+	apitest.SeedExec(t, f.Database, "their delivered history", `
+		with asked as (
+			select a.artifact_id, a.id, to_jsonb(a) || jsonb_build_object('answer', given.answer, 'resolution', given.resolution) as payload
+			from asks a join ask_answers given on given.ask_id = a.id
 		), reply as (
-			update comments c set ask_id = first_ask.id from first_ask where c.id = $1 returning c.*
+			update comments c set ask_id = $2::uuid where c.id = $1 returning c.*
 		), written as (
 			insert into events (artifact_id, seq, type, actor, payload, notify)
 			select artifact_id, seq, kind, '{"kind":"user","id":"alice"}', payload, true
 			from (
-				select artifact_id, 1 as seq, 'ask.answered' as kind, to_jsonb(first_ask) as payload from first_ask
+				select artifact_id, 1 as seq, 'ask.answered' as kind, payload from asked where id = $2::uuid
 				union all
-				select artifact_id, 2, 'ask.resolved', to_jsonb(declined_ask) from declined_ask
+				select artifact_id, 2, 'ask.resolved', payload from asked where id = $3::uuid
 				union all
 				select artifact_id, 3, 'comment.created', to_jsonb(reply) from reply
 			) written
 			returning id
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written`, comment, apitest.ConversationSession, contracts.LegacyAgentSubject(apitest.ConversationSession))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$4::text] from written`, comment, answered, declined, contracts.LegacyAgentSubject(apitest.ConversationSession))
 	f.CatchUpAnswers(t)
 
 	checkAnswerAccessReads(t, apitest.ConversationSession, cursor, func(t *testing.T, path string) *httptest.ResponseRecorder {

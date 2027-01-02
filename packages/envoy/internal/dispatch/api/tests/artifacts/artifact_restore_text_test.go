@@ -34,10 +34,14 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 		values ($1::uuid, '2026-12-10T00:00:00Z', '{"kind":"user","id":"bob"}', 1)
 	`, marked.ID)
 	apitest.SeedExec(t, database, "an ask the delete withdrew", `
-		insert into asks (issue_key, author, question, block_artifact_id, block_id, state, resolution)
-		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1', 'resolved',
-			'{"kind":"document_deleted","reason":"Withdrawn by the delete of Marked notes.","actor":{"kind":"user","id":"bob"},"at":"2026-12-10T00:00:00Z"}')
+		insert into asks (issue_key, author, question, block_artifact_id, block_id)
+		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1')
 	`, issue.Key, marked.ID)
+	apitest.SeedExec(t, database, "its withdrawal", `
+		select by_hand.settle(id, 'resolved', null,
+			'{"kind":"document_deleted","reason":"Withdrawn by the delete of Marked notes.","actor":{"kind":"user","id":"bob"},"at":"2026-12-10T00:00:00Z"}')
+		from asks where block_artifact_id = $1::uuid and block_id = 'q1'
+	`, marked.ID)
 	state := func() string {
 		var read string
 		if err := database.Pool.QueryRow(context.Background(), `

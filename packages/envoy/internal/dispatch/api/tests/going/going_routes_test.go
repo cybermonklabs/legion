@@ -258,8 +258,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	facts.Exec(t, base.Pool, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
-		run.ID, apitest.PastTheRun.Seconds())
+	facts.EndRequest(t, base.Pool, run.ID, time.Now().Add(apitest.PastTheRun))
 	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
 		if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
@@ -296,10 +295,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if _, err := ending.Exec(ctx, `lock table graph_nodes in access exclusive mode`); err != nil {
 		t.Fatalf("lock graph_nodes: %v", err)
 	}
-	facts.Exec(t, ending, `
-		insert into going_events (request_id, sequence, name, data)
-		values ($1::uuid, 3, $2, '{"items":0,"words":2}'::jsonb)
-	`, run.ID, contracts.GoingEventEnd)
+	facts.AddPart(t, ending, run.ID, 3, contracts.GoingEventEnd, `{"items":0,"words":2}`)
 	polls.Advance(apigoing.GoingStreamPollForTest)
 	testwait.Until(t, "the stream's state read waiting on graph_nodes (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
@@ -403,13 +399,9 @@ func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
-	var id string
-	facts.Row(t, rig.Database.Pool, &id, `
-		insert into going_requests (author, project, words, created_at, ends_at)
-		values ('{"kind":"user","id":"alice"}'::jsonb, '', 'what happened to the pod?',
-		        now() - interval '2 minutes', now() - interval '90 seconds')
-		returning id::text
-	`)
+	id := facts.AddRequest(t, rig.Database.Pool, facts.Request{
+		Author: `{"kind":"user","id":"alice"}`, Words: "what happened to the pod?", CreatedAt: time.Now().Add(-2 * time.Minute), EndsAt: time.Now().Add(-90 * time.Second),
+	})
 
 	response := rig.Stream(t, id, "alice", "")
 	if response.Code != http.StatusOK {

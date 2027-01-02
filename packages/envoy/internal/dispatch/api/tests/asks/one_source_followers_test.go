@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
@@ -32,10 +31,12 @@ func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
 	if followed := follow(http.MethodPut, reader); followed != http.StatusOK {
 		t.Fatalf("follow: status=%d, want 200", followed)
 	}
-	facts.LetRowsDiffer(t, database.Pool)
-	apitest.SeedExec(t, database, "a follow without its row", `delete from ask_followers where ask_id = $1 and session_id = $2`, ask, reader)
-	apitest.SeedExec(t, database, "a row without its follow",
-		`insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::text::uuid, $2, 'ask', $1::text)`, ask, left)
+	if followed := follow(http.MethodPut, left); followed != http.StatusOK {
+		t.Fatalf("follow: status=%d, want 200", followed)
+	}
+	if unfollowed := follow(http.MethodDelete, left); unfollowed != http.StatusNoContent {
+		t.Fatalf("unfollow: status=%d, want 204", unfollowed)
+	}
 
 	want := []string{asker, reader}
 	read := func(path string) []byte {
@@ -103,10 +104,10 @@ func TestEachListOfFollowersReadsTheGraph(t *testing.T) {
 	}
 
 	if unfollowed := follow(http.MethodDelete, left); unfollowed != http.StatusNotFound {
-		t.Errorf("unfollow of a session that has only a row: status=%d, want 404", unfollowed)
+		t.Errorf("unfollow of a session that follows no more: status=%d, want 404", unfollowed)
 	}
 	if unfollowed := follow(http.MethodDelete, reader); unfollowed != http.StatusNoContent {
-		t.Errorf("unfollow of a session whose row is gone: status=%d, want 204", unfollowed)
+		t.Errorf("unfollow of a follower: status=%d, want 204", unfollowed)
 	}
 }
 
@@ -125,17 +126,16 @@ func TestAFollowOfAFollowerWritesNothing(t *testing.T) {
 		return response
 	}
 	follow("v2", "first")
-	read := func() (since string, written, rows int64) {
+	read := func() (since string, written int64) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), `
 			select coalesce((select since::text from ask_follows where ask_id = $1 and session_id = $2), ''),
-			       (select count(*) from events) + (select count(*) from graph_tuples where kind = 'followed_by'),
-			       (select count(*) from ask_followers)`, ask, reader).Scan(&since, &written, &rows); err != nil {
+			       (select count(*) from events) + (select count(*) from graph_tuples where kind = 'followed_by')`, ask, reader).Scan(&since, &written); err != nil {
 			t.Fatal(err)
 		}
-		return since, written, rows
+		return since, written
 	}
-	held, before, _ := read()
+	held, before := read()
 	for _, version := range []string{"v1", "v2"} {
 		answered := follow(version, "again-"+version)
 		if version == "v2" {
@@ -143,8 +143,8 @@ func TestAFollowOfAFollowerWritesNothing(t *testing.T) {
 				t.Errorf("the follow answers %+v, want %s since %s", follower, reader, held)
 			}
 		}
-		if since, written, rows := read(); since != held || written != before || rows != 0 {
-			t.Errorf("after a %s follow of a follower: since %q, %d events and facts, %d rows in ask_followers; want %q, %d and none", version, since, written, rows, held, before)
+		if since, written := read(); since != held || written != before {
+			t.Errorf("after a %s follow of a follower: since %q, %d events and facts; want %q and %d", version, since, written, held, before)
 		}
 	}
 }
@@ -167,7 +167,6 @@ func TestFollowersAtAPastTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	change(http.MethodDelete)
-	apitest.SeedExec(t, database, "no follower row", `delete from ask_followers`)
 
 	for _, path := range []string{
 		"/api/v1/asks/" + ask + "?", "/api/v1/issues/" + issue.Key + "/asks?thread=1&",

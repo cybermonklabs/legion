@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -151,12 +152,13 @@ func seedItems(t *testing.T, q querier, project string) seededItems {
 		t.Fatalf("seed unanswered ask: %v", err)
 	}
 	if err := q.QueryRow(ctx, `
-		insert into asks (issue_key, author, question, options, state, answer)
-		values ($1, '{"kind":"session","id":"asker"}', 'Which region?', '[{"label":"us"},{"label":"eu"}]', 'answered', '{"text":"eu, for latency","option":"eu"}')
+		insert into asks (issue_key, author, question, options)
+		values ($1, '{"kind":"session","id":"asker"}', 'Which region?', '[{"label":"us"},{"label":"eu"}]')
 		returning id::text
 	`, items.issueKey).Scan(&items.answered); err != nil {
 		t.Fatalf("seed answered ask: %v", err)
 	}
+	facts.Settle(t, q, items.answered, "answered", `{"text":"eu, for latency","selected":["eu"]}`, nil)
 	if err := q.QueryRow(ctx, `
 		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Message — ✉') returning id::text
 	`, items.issueKey).Scan(&items.message); err != nil {
@@ -327,7 +329,7 @@ func TestCoverChangesNothingTheTriggersAlreadyEnqueued(t *testing.T) {
 	cover(t, deps)
 	mustExec(t, database.Pool, `update issues set title = title, status = 'backlog' where key = 'PARI-1'`)
 	mustExec(t, database.Pool, `update comments set body = body, resolved = true`)
-	mustExec(t, database.Pool, `update asks set question = question, answer = answer, urgency = 'high'`)
+	mustExec(t, database.Pool, `update asks set question = question, urgency = 'high'`)
 	mustExec(t, database.Pool, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		select artifact_id, number + 1, markdown, authors from artifact_versions where number = 2`)

@@ -73,9 +73,10 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 			rig := testserver.SweepRig{T: t, Database: database}
 			rig.Exec(apitest.SeedExpiredSweepKeys, 1)
 			rig.Exec(`insert into dpop_proofs values ('gone', 'https://dispatch.test/', now() - interval '1 hour')`)
-			facts.Exec(t, database.Pool, `insert into going_requests (author, project, words, ends_at)
-				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - interval '1 second')`)
-			facts.Exec(t, database.Pool, seedGoingRunsPastTheHour, 1)
+			facts.AddRequest(t, database.Pool, facts.Request{
+				Author: `{"kind":"user","id":"alice"}`, Project: "OPEN", Words: "answer this", CreatedAt: time.Now(), EndsAt: time.Now().Add(-time.Second),
+			})
+			seedGoingRunsPastTheHour(t, database, 1)
 			record := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"})[0]
 			apitest.AgeSearchRecord(t, database, record, "91 days")
 			ticks := clocktest.New(time.Now())
@@ -268,20 +269,23 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 	}
 }
 
-const seedGoingRunsPastTheHour = `
-	with made as (
-		insert into going_requests (author, project, words, created_at, ends_at)
-		select '{"kind":"user","id":"alice"}', 'OPEN', 'answer this',
-		       now() - interval '2 days', now() - interval '2 days'
-		from generate_series(1, $1) returning id
-	) insert into going_events (request_id, sequence, name, data) select id, 1, 'end', '{}' from made`
+func seedGoingRunsPastTheHour(t *testing.T, database *store.Store, count int) {
+	t.Helper()
+	past := time.Now().Add(-48 * time.Hour)
+	for range count {
+		id := facts.AddRequest(t, database.Pool, facts.Request{
+			Author: `{"kind":"user","id":"alice"}`, Project: "OPEN", Words: "answer this", CreatedAt: past, EndsAt: past,
+		})
+		facts.AddPart(t, database.Pool, id, 1, "end", `{}`)
+	}
+}
 
 func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) {
 	t.Parallel()
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.SweepRig{T: t, Database: database}
 	const backlog = going.GoingGoneBatchForTest + 50
-	facts.Exec(t, database.Pool, seedGoingRunsPastTheHour, backlog)
+	seedGoingRunsPastTheHour(t, database, backlog)
 	var batches []int64
 	trace := &apitest.SweepQueryTrace{
 		Match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from going_requests ") },

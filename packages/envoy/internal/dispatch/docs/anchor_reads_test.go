@@ -112,9 +112,8 @@ func newAnchorFixture(t *testing.T) anchorFixture {
 			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Open ask', $2::jsonb, 'open')
 		`, []any{"00000000-0000-4000-8000-0000000000a1", anchor(document, "mark-ask")}},
 		{"the answered anchored ask", `
-			insert into asks (id, issue_key, author, question, anchor, state, answer)
-			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2::jsonb, 'answered',
-				'{"text":"Yes."}')
+			insert into asks (id, issue_key, author, question, anchor, state)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2::jsonb, 'answered')
 		`, []any{"00000000-0000-4000-8000-0000000000a2", anchor(document, "mark-comment")}},
 		{"the ask anchored on another document", `
 			insert into asks (id, issue_key, author, question, anchor, state)

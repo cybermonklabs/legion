@@ -297,13 +297,13 @@ One that locks several waits for none of them, except in the form for a busy tab
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
 A table that the migration drops does not count as busy.
-Such a migration may also drop tables that point to the busy one, because that drop locks both.
-It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+It may drop tables that point to the busy one, or a foreign key to it from a table that stays, because each such drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes those other tables with `nowait`, with no other command before or between:
 
 ```sql
 set local lock_timeout = '500ms';
 lock table public.<busy> in access exclusive mode;
-lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+lock table public.<dropped>, public.<loses its key> in access exclusive mode nowait;
 ```
 
 Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
@@ -399,6 +399,7 @@ The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHo
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+A table that goes together with a column of a table that stays gets a stage of its own instead, as `beforeDroppedCopies` (`row_security_dropped_copies_migrations.go`) is one: `droppedTables` holds whole tables, and the files before the deletion also read the column.
 
 **Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
 Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
@@ -888,6 +889,10 @@ To add such a column, in two migrations:
    Repair nothing there: a row that differs is a defect of a writer.
 
 5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
+
+To take such a column or table away again, first release code that neither reads nor writes it.
+The migrations of the next release begin with a file that looks for each value in the graph, as a present or an ended fact, and stops where one is missing, as `20270102095900_deleted_copies_stand_in_the_graph` does.
+It is a file of its own, because it reads every row, and the files that delete stop the reads of a busy table.
 
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.

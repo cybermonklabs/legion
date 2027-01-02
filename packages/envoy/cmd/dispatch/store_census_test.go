@@ -318,7 +318,7 @@ func readSessionInventory(t *testing.T, ctx context.Context, databaseURL string)
 	conn := censusConnect(t, ctx, databaseURL)
 	rows, err := conn.Query(ctx, `
 		select a.author->>'id' from asks a where a.author->>'kind' = 'session'
-		union select f.session_id from ask_followers f
+		union select f.session_id from ask_follows f
 		union select d.session_id from comment_deliveries d where d.state = 'sent' and d.session_id is not null
 		order by 1
 	`)

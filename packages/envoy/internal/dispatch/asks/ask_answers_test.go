@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const leftByTheReleaseBefore = `
-	update asks set answer = '{"left": "answer"}', resolution = '{"left": "resolution"}' where id = $1::text::uuid`
-
 type answerTexts struct{ answer, resolution string }
 
 func answerOfGraph(t *testing.T, q store.Queryer, id string) answerTexts {
@@ -134,14 +131,9 @@ func TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers(t *testing.T) 
 		User: alice.ID, Selected: []string{"Yes"}, Text: new("The crew."), At: followLockAt, Act: &model.ActorAct{Session: "ses_helper"},
 	}, alice, nil))
 	settleAsk(t, database, resolvedAsk, withdrawn())
-	for _, id := range []string{answeredAsk, resolvedAsk} {
-		if _, err := database.Pool.Exec(ctx, leftByTheReleaseBefore, id); err != nil {
-			t.Fatal(err)
-		}
-	}
 	const (
 		withoutNode = "00000000-0000-4000-8000-000000000001"
-		insert      = `insert into asks (id, issue_key, author, question, state, answer) values ($1::text::uuid, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'Who?', 'answered', '{"user":"alice","selected":[],"text":null,"at":"2026-11-15T00:00:00Z"}')`
+		insert      = `insert into asks (id, issue_key, author, question, state) values ($1::text::uuid, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'Who?', 'answered')`
 		deleteNode  = `
 			with unnamed as (update asks set node_kind = null, node_address = null where id = $1::text::uuid)
 			delete from graph_nodes where kind = 'ask' and id = $1::text`
@@ -222,10 +214,9 @@ func TestOneSourceFactsAskAnswersReadTheGraphByTheQuestion(t *testing.T) {
 		`alter table asks set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
-		`insert into asks (issue_key, author, question, state, answer)
-		 select 'FLOCK-1', '{"kind":"user","id":"alice"}', 'question ' || n, 'answered',
-		        '{"user":"alice","selected":[],"text":"The crew.","at":"2026-12-30T10:11:12Z"}'
-		 from generate_series(1, 500) n`,
+		`insert into asks (issue_key, author, question)
+		 select 'FLOCK-1', '{"kind":"user","id":"alice"}', 'question ' || n from generate_series(1, 500) n`,
+		`select by_hand.settle(id, 'answered', '{"user":"alice","selected":[],"text":"The crew.","at":"2026-12-30T10:11:12Z"}') from asks`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)

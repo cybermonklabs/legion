@@ -31,9 +31,6 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 	}
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, tables)
-	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		select id, 9000 + ordinal, name, '{"kind":"issue","id":"KEYCASE-1"}'
-		from (select id from going_requests order by id limit 1) run, (values (1, 'item'), (2, 'run')) event(ordinal, name)`)
 
 	tx := rankReadersTx(t, database)
 	rankReadersExec(t, tx, `create role dispatch_dump_reader nologin`)
@@ -115,10 +112,6 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 				t.Errorf("%s: %s holds no row, so its count shows nothing", state.name, table)
 			}
 		}
-		var others int
-		if err := tx.QueryRow(t.Context(), `select count(*) from going_events where name <> 'item'`).Scan(&others); err != nil || others == 0 || others == held["going_events"] {
-			t.Fatalf("%s: %d of %d rows of going_events name no item (%v), want some of both", state.name, others, held["going_events"], err)
-		}
 		for _, name := range slices.Sorted(maps.Keys(logins)) {
 			var lost, want []string
 			for table, number := range count(name) {
@@ -128,8 +121,7 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 			}
 			slices.Sort(lost)
 			if state.private && len(logins[name]) == 1 {
-				want = []string{fmt.Sprintf("going_events %d of %d", others, held["going_events"]),
-					fmt.Sprintf("going_request_posts 0 of %d", held["going_request_posts"]),
+				want = []string{fmt.Sprintf("going_request_posts 0 of %d", held["going_request_posts"]),
 					fmt.Sprintf("going_request_sources 0 of %d", held["going_request_sources"])}
 			}
 			if !slices.Equal(lost, want) {

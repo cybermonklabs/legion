@@ -375,12 +375,14 @@ func (r *workerAloneRig) seedDisplayTrees() {
 			where snapshot.project_key = 'ACME' and source.repo = 'acme/display-tree'`,
 		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
-		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
-			'Display tree question?', '[{"id":"o1","label":"Display tree option","description":"Display tree option detail."}]',
-			'answered', '{"user":"alice","selected":["o1"],"text":"Display tree answer.","at":"2026-11-01T00:00:00Z"}')`,
-		`insert into asks (issue_key, author, question, state, resolution) values ('ACME-1', ` + workerAloneActor + `,
-			'Display tree withdrawn question?', 'resolved',
-			'{"kind":"withdrawn","reason":"Display tree resolution.","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')`,
+		`insert into asks (issue_key, author, question, options) values ('ACME-1', ` + workerAloneActor + `,
+			'Display tree question?', '[{"id":"o1","label":"Display tree option","description":"Display tree option detail."}]')`,
+		`select by_hand.settle(id, 'answered', '{"user":"alice","selected":["o1"],"text":"Display tree answer.","at":"2026-11-01T00:00:00Z"}')
+			from asks where question = 'Display tree question?'`,
+		`insert into asks (issue_key, author, question) values ('ACME-1', ` + workerAloneActor + `, 'Display tree withdrawn question?')`,
+		`select by_hand.settle(id, 'resolved', null,
+			'{"kind":"withdrawn","reason":"Display tree resolution.","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')
+			from asks where question = 'Display tree withdrawn question?'`,
 	} {
 		r.exec(stmt)
 	}

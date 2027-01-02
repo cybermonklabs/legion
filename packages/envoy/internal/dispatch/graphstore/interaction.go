@@ -18,7 +18,6 @@ import (
 // (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
 // run's own uuid. Its `going_requests` row repeats only the author and the project of the node, which
 // the row's protection needs. Each frame of its stream is a frame value of the node, and has no row.
-// The server of the release before also writes the other columns, and a `going_events` row per frame.
 // These are the facts of one run in the shape in which the going POST's record states them.
 
 // The attributes of an interaction beside its words (AttributeWords), as the tuple that states
@@ -57,7 +56,7 @@ var RowlessRunSQL = `n.kind = '` + KindInteraction + `' and n.state <> '` + Stat
 // RunRowGoneSQL is true of the run whose uuid is the SQL expression run once its going_requests
 // row is no longer there. The sweep removes that row an hour after the run was asked, in the
 // transaction that states its node gone (api's goRunGone). A process of the release before
-// removes it too, and leaves the node live. The run's going_request_posts and going_events rows
+// removes it too, and leaves the node live. The run's going_request_posts rows
 // go with the row. It is the one test of a run with no row. RowlessRunSQL reads it of a node, and
 // the graph read of the run's own address reads it to answer no frame of such a run (refs'
 // interactionFrames). Where run is null, no row answers it, and the test is true.

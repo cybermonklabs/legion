@@ -50,7 +50,7 @@ var (
 	placesResolved    = placesKind{name: "a resolved comment", row: "comment", mark: MarkComment,
 		close: `update comments set resolved = true, resolved_by = '{"kind":"user","id":"alice"}', resolved_at = now() where id = $1`}
 	placesAnswered = placesKind{name: "an answered ask", row: "ask", mark: MarkAsk,
-		close: `update asks set state = 'answered', answer = '{"text":"Yes."}' where id = $1`}
+		close: `update asks set state = 'answered' where id = $1`}
 	placesOpen   = []placesKind{placesOpenComment, placesOpenAsk, placesSuggestion}
 	placesClosed = []placesKind{placesResolved, placesAnswered}
 )

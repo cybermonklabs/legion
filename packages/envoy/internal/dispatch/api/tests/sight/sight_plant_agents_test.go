@@ -356,9 +356,11 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 	if asked {
 		p.keep("run", request.ID)
 		p.delivered()
-		p.exec("the rows that the release before keeps of the answer's parts", `insert into going_events (request_id, sequence, name, data)
-			select $1::uuid, sequence, name, data from going_request_parts where request_id = $1::uuid::text`, request.ID)
-		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
+		p.exec("a word of the answer", `with moved as (delete from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame' returning *)
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select from_kind, from_id, kind, to_kind, jsonb_set(to_id::jsonb, '{sequence}', to_jsonb((to_id::jsonb->>'sequence')::int + 1000))::text, at, who, source_event from moved
+			union all select 'interaction', $1, 'frame', 'value', jsonb_build_object('sequence', 1, 'name', 'text', 'data', jsonb_build_object('text', $2::text))::text,
+				now(), '{"kind":"system","id":"going"}', 0`, request.ID, p.f.Plant("planted92answer", "a word of the answer to that question", "graph_tuples"))
 		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
 		p.call("GET /api/v2/going-runs/{id}", "/api/v2/going-runs/"+request.ID, nil)
 	}
@@ -373,9 +375,6 @@ func (p sightPlanter) say(table, column, run, word, what string) {
 			if _, err := tx.Exec(ctx, `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
 				insert into `+table+` (`+column+`, sequence, name, data)
 				select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame'`, run); err != nil {
 				return err
 			}
 			return facts.Follow(ctx, tx)

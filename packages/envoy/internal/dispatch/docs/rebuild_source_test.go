@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -634,11 +633,7 @@ func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Se
 	withdrawn := withdrawnAsk(blockAskOn(t, service, artifactID, "closed-ask"), model.Actor{Kind: "user", ID: "alice"})
 	closeTestIssue(t, service)
 	breakHistory(t, service, held, artifactID)
-	resolution, err := json.Marshal(withdrawn.Resolution)
-	if err != nil {
-		t.Fatalf("encode the withdrawal: %v", err)
-	}
-	facts.ExecItems(t, database.Pool, `update asks set state = 'resolved', resolution = $2 where id = $1`, withdrawn.ID, resolution)
+	facts.Settle(t, database.Pool, withdrawn.ID, "resolved", nil, withdrawn.Resolution)
 	beforeRebuild(service)
 
 	report, _, err := rebuildDocument(t, service, artifactID, nil)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -338,11 +339,29 @@ func (w *shapeWriter) id(what, sql string, args ...any) string {
 
 func (w *shapeWriter) goingRequest() string {
 	w.t.Helper()
+	var project string
+	var rowHoldsWords bool
+	if err := w.database.Pool.QueryRow(w.ctx, `
+		select project_key, exists (
+			select from pg_attribute where attrelid = 'going_requests'::regclass and attname = 'words' and not attisdropped)
+		from issues where key = $1`, w.on.IssueKey).Scan(&project, &rowHoldsWords); err != nil {
+		w.t.Fatalf("read the project of the going request: %v", err)
+	}
+	const words = "seed words"
+	ends := time.Now().Add(24 * time.Hour).Truncate(time.Microsecond)
+	if !rowHoldsWords {
+		return facts.AddRequest(w.t, w.database.Pool, facts.Request{
+			Author: w.person, Project: project, Words: words, CreatedAt: time.Now(), EndsAt: ends,
+		})
+	}
+	// A caller that then migrates over the messages starts from a schema that requires both in the row.
 	var request string
 	facts.Row(w.t, w.database.Pool, &request, `
-		insert into going_requests (author, project, words, ends_at)
-		values ($1::jsonb, (select project_key from issues where key = $2), 'seed words', now() + interval '1 day') returning id::text`,
-		w.person, w.on.IssueKey)
+		insert into going_requests (author, project, words, ends_at) values ($1::jsonb, $2, $3, $4) returning id::text`,
+		w.person, project, words, ends)
+	w.exec("the words of the going request", `
+		update graph_nodes set attributes = attributes || jsonb_build_object('words', $2::text) where kind = 'interaction' and id = $1`, request, words)
+	facts.EndRequest(w.t, w.database.Pool, request, ends)
 	return request
 }
 

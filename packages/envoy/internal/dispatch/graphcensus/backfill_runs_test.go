@@ -155,45 +155,33 @@ func requireTheGoneRunLockOrder(t *testing.T) {
 	}
 }
 
-// TestTheCensusComparesNoShortAnswerWithItsRow has one answer with the row of this release, which
-// repeats neither the words nor the times, and one whose row and part differ from the graph.
 func TestTheCensusComparesNoShortAnswerWithItsRow(t *testing.T) {
 	database := storetest.Open(t)
 	seedAgreeingStore(t, database)
 	ctx := t.Context()
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	now := graphstore.Interaction{ID: "70000000-0000-4000-8000-000000000001", Author: model.Actor{Kind: "user", ID: "alice"},
+	answer := graphstore.Interaction{ID: "70000000-0000-4000-8000-000000000001", Author: model.Actor{Kind: "user", ID: "alice"},
 		Words: "What does this release store?", At: at, EndsAt: at.Add(time.Minute)}
-	before := now
-	before.ID = "70000000-0000-4000-8000-000000000002"
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		for _, run := range []graphstore.Interaction{now, before} {
-			nodes, tuples := graphstore.InteractionFacts(run)
-			tuples = append(tuples, graphstore.FrameTuple(run.ID, `{"data": {}, "name": "end", "sequence": 1}`, at))
-			if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `insert into going_requests (id) values ($1::uuid)`, now.ID); err != nil {
+		nodes, tuples := graphstore.InteractionFacts(answer)
+		tuples = append(tuples, graphstore.FrameTuple(answer.ID, `{"data": {}, "name": "end", "sequence": 1}`, at))
+		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into going_requests (id, words, created_at, ends_at) values ($1::uuid, 'other words', 'epoch', 'epoch')`, before.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values ($1::uuid, 2, 'text', '{}')`, before.ID)
+		_, err := tx.Exec(ctx, `insert into going_requests (id) values ($1::uuid)`, answer.ID)
 		return err
 	}); err != nil {
-		t.Fatalf("store the two answers: %v", err)
+		t.Fatalf("store the short answer: %v", err)
 	}
 
 	report := storeCensusOf(t, database)
-	requireTheCensusAgrees(t, "the census over two short answers", report)
+	requireTheCensusAgrees(t, "the census over a short answer", report)
 	for _, kind := range report.Kinds {
 		if kind.Kind == graphstore.KindInteraction || kind.Kind == graphstore.AttributeFrame {
 			t.Errorf("the census compares the %s of a short answer with a row", kind.Kind)
 		}
 	}
-	if runs := censusKind(t, report, graphstore.KindInteraction+"_visibility_state"); runs.Nodes != 2 {
-		t.Errorf("the census checked the visibility and state of %d runs, want the 2 answers", runs.Nodes)
+	if runs := censusKind(t, report, graphstore.KindInteraction+"_visibility_state"); runs.Nodes != 1 {
+		t.Errorf("the census checked the visibility and state of %d runs, want the one answer", runs.Nodes)
 	}
 }

@@ -112,12 +112,5 @@ func TestOpenAskCandidatesAreThoseTheFactsOfTheirStateGive(t *testing.T) {
 			t.Errorf("%s chooses a question twice: %q", filter, got)
 		}
 	}
-	require("the filter by the rows", `
-		select a.id from public.asks a join public.issues i on i.key = a.issue_key
-		where i.project_key = 'ASOF' and a.created_at <= `+literal+` + interval '1 hour' and (a.state = 'open'
-			or greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz) >= `+literal+` - interval '1 hour')`)
 	require("OpenAskCandidates", asof.OpenAskCandidates(literal, inProject))
-
-	facts.EmptyAnswers(t, w.database.Pool)
-	require("OpenAskCandidates, with no answer and no resolution in the rows,", asof.OpenAskCandidates(literal, inProject))
 }

@@ -34,8 +34,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, askID, change)
 	facts.LetRowsDiffer(t, database.Pool)
-	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
+	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open' where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reopen the row of ask %s alone: %v", askID, err)
 	}
 	if state, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswerState); err != nil || !held || state != asks.StateAnswered {
 		t.Fatalf("the node of ask %s holds answer_state %q (held %t, %v), want answered: the readers below would prove nothing", askID, state, held, err)
@@ -234,8 +234,8 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+answer.id+"/state", answer.body, answer.by); answered.Code != http.StatusOK {
 			t.Fatalf("%s's answer to ask %s: status=%d body=%s", answer.by, answer.id, answered.Code, answered.Body.String())
 		}
-		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, answer.id); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", answer.id, err)
+		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open' where id = $1`, answer.id); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("reopen the row of ask %s alone: %v", answer.id, err)
 		}
 	}
 
@@ -337,8 +337,8 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
 	apitest.ProcessAllPending(t, database, embedder)
 	facts.LetRowsDiffer(t, database.Pool)
-	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)
+	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open' where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reopen the row of ask %s alone: %v", offered, err)
 	}
 
 	const leg = "the answered questions of other projects (relatedOtherProjects)"

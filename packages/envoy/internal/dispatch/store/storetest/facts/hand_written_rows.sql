@@ -1,7 +1,8 @@
--- Gives each comment, question and follower that a statement inserts by hand its node and its facts,
--- as the server writes them: graphstore.CommentFacts, graphstore.AskFacts, asks.AnswerFacts and
--- asks.FollowedBy. It is for a database of tests or of a seed, and never for a test of what the
--- server or a migration writes. To load it again replaces it.
+-- Gives each comment and question that a statement inserts by hand its node and its facts, as the
+-- server writes them: graphstore.CommentFacts, graphstore.AskFacts and asks.AnswerFacts. An answer, a
+-- resolution and a follower are in the graph alone, and the functions below write them. It is for a
+-- database of tests or of a seed, and never for a test of what the server or a migration writes. To
+-- load it again replaces it.
 --
 -- A statement that names the column node_kind says itself which node its row has, and each insert of the
 -- server does. Its rows stay as they are, so a server that forgets a node is not hidden.
@@ -200,24 +201,8 @@ declare
   item text := case tg_table_name when 'comments' then 'comment' else 'ask' end;
   block uuid;
   parties text[];
-  asker jsonb;
 begin
   if current_setting('by_hand.statement_names_node_kind')::boolean then return new; end if;
-  if tg_table_name = 'ask_followers' then
-    select node.made_by into asker from public.graph_nodes node where node.kind = 'ask' and node.id = new.ask_id::text;
-    if not found or octet_length(new.session_id) > 1024
-      or exists (select from public.ask_followers held where held.ask_id = new.ask_id and held.session_id = new.session_id) then
-      return new;
-    end if;
-    if asker ->> 'kind' is distinct from 'session' or asker ->> 'id' is distinct from new.session_id then
-      asker := jsonb_build_object('kind', 'session', 'id', new.session_id);
-    end if;
-    perform by_hand.write('ask', new.ask_id::text, new.since, asker, array[('session', new.session_id, null, null)::by_hand.node],
-      array[('followed_by', 'session', new.session_id)::by_hand.fact]);
-    new.node_kind := 'ask';
-    new.node_address := new.ask_id::text;
-    return new;
-  end if;
   if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then
     new.node_kind := item;
     new.node_address := new.id::text;
@@ -232,7 +217,7 @@ begin
   if not by_hand.write_item(item, new.id::text, new.created_at, new.author, new.issue_key, new.anchor, new.artifact_id, block, parties) then return new; end if;
   if item = 'ask' then
     if new.state <> 'open' then
-      perform by_hand.write_answer(new.id::text, new.state, new.answer, new.resolution);
+      perform by_hand.write_answer(new.id::text, new.state, null, null);
     end if;
   end if;
   new.node_kind := item;
@@ -242,21 +227,14 @@ end $$;
 
 create trigger hand_written_statement before insert on public.comments for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.asks for each statement execute function by_hand.read_statement();
-create trigger hand_written_statement before insert on public.ask_followers for each statement execute function by_hand.read_statement();
 -- The facts come before asks_search, which reads the answer from them. Triggers run in the order of their names.
 create trigger a_hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
 create trigger a_hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger a_hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
 
--- What a test or a seed calls to change a row that has its facts. Each writes the facts and the row.
+-- What a test or a seed calls to change what the graph says of a question or a comment.
 create function by_hand.settle(p_ask uuid, p_state text, p_answer jsonb default null, p_resolution jsonb default null) returns void language plpgsql as $$
 begin
-  -- A trigger on the column answer marks the question for work even when the answer stays the same.
-  update public.asks set state = p_state, resolution = p_resolution where id = p_ask and answer is not distinct from p_answer;
-  if not found then
-    update public.asks set state = p_state, answer = p_answer, resolution = p_resolution where id = p_ask;
-    if not found then raise exception 'there is no question %', p_ask; end if;
-  end if;
+  if not exists (select from public.asks where id = p_ask) then raise exception 'there is no question %', p_ask; end if;
   perform by_hand.write_answer(p_ask::text, p_state, p_answer, p_resolution);
 end $$;
 
@@ -275,21 +253,29 @@ begin
   else update public.asks set author = p_author where id = p_id; end if;
 end $$;
 
-create function by_hand.follow(p_ask uuid, p_session text, p_since timestamptz default now()) returns void language sql as $$
-  insert into public.ask_followers (ask_id, session_id, since) values (p_ask, p_session, p_since) on conflict (ask_id, session_id) do nothing
-$$;
-
-create function by_hand.unfollow(p_ask uuid, p_session text) returns void language plpgsql as $$
+create function by_hand.follow(p_ask uuid, p_session text, p_since timestamptz default now()) returns void language plpgsql as $$
+declare
+  asker jsonb;
 begin
-  delete from public.ask_followers where ask_id = p_ask and session_id = p_session;
-  insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-  select 'ask', p_ask::text, held.kind, held.to_kind, held.to_id, clock_timestamp(), jsonb_build_object('kind', 'session', 'id', p_session), 0, false
-  from by_hand.held_of('ask', p_ask::text, array['followed_by']) held where held.to_id = p_session;
+  select node.made_by into asker from public.graph_nodes node where node.kind = 'ask' and node.id = p_ask::text;
+  if not found then raise exception 'there is no node of the question %', p_ask; end if;
+  if exists (select from by_hand.held_of('ask', p_ask::text, array['followed_by']) held where held.to_id = p_session) then return; end if;
+  if asker ->> 'kind' is distinct from 'session' or asker ->> 'id' is distinct from p_session then
+    asker := jsonb_build_object('kind', 'session', 'id', p_session);
+  end if;
+  perform by_hand.write('ask', p_ask::text, p_since, asker, array[('session', p_session, null, null)::by_hand.node],
+    array[('followed_by', 'session', p_session)::by_hand.fact]);
 end $$;
 
+create function by_hand.unfollow(p_ask uuid, p_session text) returns void language sql as $$
+  insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+  select 'ask', p_ask::text, held.kind, held.to_kind, held.to_id, clock_timestamp(), jsonb_build_object('kind', 'session', 'id', p_session), 0, false
+  from by_hand.held_of('ask', p_ask::text, array['followed_by']) held where held.to_id = p_session
+$$;
+
 -- Makes the graph say of each comment and question what its row says of the author, the time, the
--- documents, the project and the answer, as if the server had written the row so. The server writes an
--- answer to the graph alone, so an ended question whose row holds none keeps the one of the graph.
+-- documents, the project and the state, as if the server had written the row so. A question that gets
+-- another state loses its answer.
 create function by_hand.follow_rows() returns void language plpgsql as $$
 declare
   held record;
@@ -298,13 +284,13 @@ begin
     select item.*, node.made_by, node.made_at, node.project_key as node_project, node.parties, owned.project, coalesce(item.direct, owned.members) as members,
       by_hand.documents_of(item.anchor, item.artifact_id, item.block)
         <> array(select fact from by_hand.held_of(item.kind, item.id, array['anchored_to', 'owned_by', 'part_of']) fact where fact.to_kind = 'artifact' order by fact.kind) as moved,
-      case when item.kind = 'ask' then array(select fact from by_hand.held_of('ask', item.id, by_hand.answer_relations()) fact order by fact) end as answered
+      coalesce((select fact.to_id from by_hand.held_of('ask', item.id, array['answer_state']) fact where item.kind = 'ask'), 'open') as stated
     from (select 'comment' as kind, id::text as id, author, created_at, anchor, artifact_id, null::uuid as block, issue_key,
-        null as state, null::jsonb as answer, null::jsonb as resolution,
+        null as state,
         by_hand.parties_of(to_jsonb(comments) ->> 'direct_session_id',
           coalesce((select head.author from public.comments head where head.id = comments.reply_to), comments.author)) as direct
         from public.comments where node_kind is not null
-      union all select 'ask', id::text, author, created_at, anchor, artifact_id, block_artifact_id, issue_key, state, answer, resolution, null
+      union all select 'ask', id::text, author, created_at, anchor, artifact_id, block_artifact_id, issue_key, state, null
         from public.asks where node_kind is not null) item
     join public.graph_nodes node on node.kind = item.kind and node.id = item.id
     cross join lateral by_hand.owner_of(item.issue_key, item.artifact_id, item.block) owned
@@ -324,9 +310,8 @@ begin
       perform by_hand.write(held.kind, held.id, held.created_at, held.author, '{}',
         array[('project', 'value', held.project)::by_hand.fact, ('parties', 'value', array_to_string(held.members, ' '))::by_hand.fact]);
     end if;
-    if held.kind = 'ask' and (held.answer is not null or held.resolution is not null or held.state = 'open' and held.answered <> '{}')
-      and held.answered <> array(select fact from by_hand.answer_of(held.state, held.answer, held.resolution) fact order by fact) then
-      perform by_hand.write_answer(held.id, held.state, held.answer, held.resolution);
+    if held.kind = 'ask' and held.stated <> held.state then
+      perform by_hand.write_answer(held.id, held.state, null, null);
     end if;
   end loop;
 end $$;
