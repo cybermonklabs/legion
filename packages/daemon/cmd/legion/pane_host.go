@@ -157,7 +157,7 @@ func (s *hostSession) say(v any) error {
 	if err != nil {
 		return fmt.Errorf("the answer: %w", err)
 	}
-	if _, err := s.out.Write(append(line, '\n')); err != nil {
+	if _, err := s.out.Write(append(line[1:], '\n')); err != nil {
 		return fmt.Errorf("write the answer: %w", err)
 	}
 	return nil
