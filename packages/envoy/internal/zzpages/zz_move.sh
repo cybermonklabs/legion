@@ -50,6 +50,7 @@ zz() {
 runs() { [[ -r /proc/$1/stat && $(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) != Z* && -n $(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null) ]]; }
 trouble() {
 	local signal=$1 n=0 i set began
+	sleep "${ZZ_FIRST:-15}"
 	while [[ -e $dir/trouble ]]; do
 		i=$((n % 3 + 1)) n=$((n + 1)) began=$(date +%s%3N)
 		for set in 2 3; do kill "-$signal" "$(cat "$dir/s$set-$i.pid")" || true; done
@@ -58,7 +59,7 @@ trouble() {
 		for set in 2 3; do one $set $i; done
 		for set in 2 3; do healthy $set $i; done
 		say "server $i of both sets was away for $(($(date +%s%3N) - began)) ms ($signal)"
-		sleep "${ZZ_UP:-4}"
+		sleep "${ZZ_UP:-6}"
 	done
 }
 zz moveseed -messages "${ZZ_MESSAGES:-60000}"

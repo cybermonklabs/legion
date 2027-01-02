@@ -30,6 +30,7 @@ const (
 	moveRoles     = 2000
 	movedHeader   = "Zz-Role"
 	beatsBucket   = "zz_beats"
+	readWait      = 250 * time.Millisecond
 	holdersBucket = "envoy_roles"
 	logCut        = "notifications.envoy.kept.cutoff." + moveGroup + "-"
 )
@@ -158,7 +159,7 @@ func (s side) write(ctx context.Context, stream string, m *nats.Msg, answerIn ti
 }
 
 func (s side) newest(stream, subject string) (*nats.RawStreamMsg, error) {
-	return s.js.GetLastMsg(stream, subject, nats.MaxWait(time.Second))
+	return s.js.GetLastMsg(stream, subject, nats.MaxWait(readWait))
 }
 
 func (s side) lastOn(ctx context.Context, stream, subject string) (uint64, error) {
@@ -555,7 +556,7 @@ func (m *mover) settle(ctx context.Context) error {
 	}
 	for stream, of := range streams {
 		for {
-			_, err := of.js.StreamInfo(stream, nats.MaxWait(time.Second))
+			_, err := of.js.StreamInfo(stream, nats.MaxWait(readWait))
 			if err == nil {
 				break
 			}
@@ -738,7 +739,7 @@ func (s side) tail(ctx context.Context, how, stream string, from, to uint64) ([]
 	}
 	one := func(seq uint64) error {
 		for {
-			got, err := s.js.GetMsg(stream, seq, nats.MaxWait(time.Second))
+			got, err := s.js.GetMsg(stream, seq, nats.MaxWait(readWait))
 			if err == nil {
 				all[seq-from] = found{seq, got.Header, got.Data}
 				return nil
@@ -787,7 +788,7 @@ func (s side) many(ctx context.Context, stream string, from, to uint64) ([]found
 			continue
 		}
 		for {
-			got, err := answers.NextMsg(time.Second)
+			got, err := answers.NextMsg(readWait)
 			if err != nil {
 				break
 			}
@@ -984,7 +985,7 @@ func (m *mover) once(back bool, how string, count, changed int) (t try) {
 		for session := range sessions {
 			ask.Go(func() error {
 				for {
-					_, err := leaving.js.ConsumerInfo(bus.Stream, "session_"+session, nats.MaxWait(time.Second))
+					_, err := leaving.js.ConsumerInfo(bus.Stream, "session_"+session, nats.MaxWait(readWait))
 					if err == nil || ctx.Err() != nil {
 						return err
 					}
@@ -1092,7 +1093,7 @@ func (m *mover) once(back bool, how string, count, changed int) (t try) {
 			for _, filter := range filters {
 				asked.Go(func() error {
 					for {
-						_, err := leaving.js.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.MaxWait(time.Second))
+						_, err := leaving.js.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.MaxWait(readWait))
 						if err == nil || ctx.Err() != nil {
 							return err
 						}
