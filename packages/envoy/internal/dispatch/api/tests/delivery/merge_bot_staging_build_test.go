@@ -135,6 +135,13 @@ func TestMergeBotStagingShowsADeletedJobAsLost(t *testing.T) {
 		{"deleted", "lost", "the bot deleted the Job", []mergebot.BuildEvent{{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}}},
 		{"result_of_none", "lost", limit, []mergebot.BuildEvent{{Kind: mergebot.BuildResult, Result: "none", Reason: limit}}},
 		{"result_of_none_with_no_reason", "lost", "the run had no result", []mergebot.BuildEvent{{Kind: mergebot.BuildResult, Result: "none"}}},
+		{"deleted_then_lost_keeps_the_loss_reason", "lost", "the Job was not admitted within its limit", []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"},
+			{Kind: mergebot.BuildJobLost, Job: "plan", Reason: "the Job was not admitted within its limit"}}},
+		{"deleted_then_complete", "complete", "", []mergebot.BuildEvent{{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}, complete}},
+		{"deleted_in_a_run_whose_result_is_none", "lost", limit, []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"},
+			{Kind: mergebot.BuildResult, Result: "none", Reason: limit}}},
 		{"control_complete_then_deleted", "complete", "", []mergebot.BuildEvent{complete, {Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}}},
 		{"control_complete_then_result_of_none", "complete", "", []mergebot.BuildEvent{complete, {Kind: mergebot.BuildResult, Result: "none", Reason: limit}}},
 		{"control_running_with_no_result", "running", "", nil},

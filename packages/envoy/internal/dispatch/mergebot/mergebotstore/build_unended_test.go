@@ -82,18 +82,18 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 				t.Fatalf("EndStaging = %v, %v", ok, err)
 			}
 		}},
-		{name: "a result written now whose payload is 31 minutes old", write: func(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) {
+		{name: "a result of none written now whose payload is 31 minutes old", write: func(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) {
 			t.Helper()
 			if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult,
-				Result: "passed", At: dbTimeAgo(t, p, "31 minutes")}); err != nil {
+				Result: "none", At: dbTimeAgo(t, p, "31 minutes")}); err != nil {
 				t.Fatal(err)
 			}
-		}, results: []string{"passed"}},
-		{name: "a result written 31 minutes ago and a good read since", write: func(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) {
+		}, results: []string{"none"}},
+		{name: "a result of none written 31 minutes ago and a good read since", write: func(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) {
 			t.Helper()
-			passed("31 minutes")(t, s, p, g)
+			result("none", "31 minutes")(t, s, p, g)
 			read(t, s, p, g)
-		}, results: []string{"passed"}},
+		}, results: []string{"none"}},
 		{name: "a pass written 31 minutes ago", write: passed("31 minutes"), results: []string{"passed"}},
 		{name: "a failure written 31 minutes ago", write: result("failed", "31 minutes"), results: []string{"failed"}},
 		{name: "a result of none written 31 minutes ago", write: result("none", "31 minutes"), lost: true, results: []string{"none"}},
@@ -151,7 +151,7 @@ func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 			return s, g, push
 		}
 	}
-	landed := func(main bool) func(*testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
+	landing := func(main, finish bool) func(*testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
 		return func(t *testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
 			t.Helper()
 			s, _ := openStore(t)
@@ -160,8 +160,10 @@ func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("NextMainBuild = %+v, %t, %v; want the landed staging's main build", run, found, err)
 			}
-			if ok, err := s.FinishLanding(t.Context(), g.Repo, g.ID); !ok || err != nil {
-				t.Fatalf("FinishLanding = %t, %v", ok, err)
+			if finish {
+				if ok, err := s.FinishLanding(t.Context(), g.Repo, g.ID); !ok || err != nil {
+					t.Fatalf("FinishLanding = %t, %v", ok, err)
+				}
 			}
 			if main {
 				return s, g, run.Push
@@ -208,8 +210,10 @@ func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 				t.Fatalf("EndStaging = %v, %v", ok, err)
 			}
 		}, 1), refused: true},
-		{name: "the last push of a staging that landed", start: landed(false), refused: true},
-		{name: "the main build of a staging that landed", start: landed(true)},
+		{name: "the main build of a staging that lands, with its landing confirmed", start: landing(true, false)},
+		{name: "the last push of a staging that lands, with its landing confirmed", start: landing(false, false), refused: true},
+		{name: "the last push of a staging that landed", start: landing(false, true), refused: true},
+		{name: "the main build of a staging that landed", start: landing(true, true)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -241,6 +245,40 @@ func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 				t.Fatalf("the push's journal holds %q of the part's Job; want %q", kinds, want)
 			}
 		})
+	}
+}
+
+// A Job whose intent a bot wrote before another bot gave the staging its verdict has its delayed
+// create refused after the verdict (mergebot.ErrBuildRunEnded): the journal keeps the intent alone,
+// so the bot deletes the Job it created and no Job of the decided push runs.
+func TestTheJournalRefusesTheCreateOfAJobWhoseIntentCameBeforeTheVerdict(t *testing.T) {
+	t.Parallel()
+	s, _, g := sentBuildStaging(t)
+	intent := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildJobIntent, Job: "part-1", Role: mergebot.BuildRolePart, Part: 1,
+		Token: "part-token", At: time.Now().UTC()}
+	if err := s.AppendBuildEvent(t.Context(), intent); err != nil {
+		t.Fatalf("the intent before the verdict: %v", err)
+	}
+	if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+		t.Fatalf("EndStaging = %v, %v", ok, err)
+	}
+	created := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildJobCreated, Job: "part-1", Name: "part-1-x0001", UID: "uid-1",
+		At: time.Now().UTC()}
+	if err := s.AppendBuildEvent(t.Context(), created); !errors.Is(err, mergebot.ErrBuildRunEnded) {
+		t.Fatalf("the create after the verdict gave %v; want ErrBuildRunEnded", err)
+	}
+	events, err := s.BuildEvents(t.Context(), g.Repo, g.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, e := range events {
+		if e.Job == "part-1" {
+			kinds = append(kinds, e.Kind)
+		}
+	}
+	if !slices.Equal(kinds, []string{mergebot.BuildJobIntent}) {
+		t.Fatalf("the push's journal holds %q of the part's Job; want the intent alone", kinds)
 	}
 }
 
