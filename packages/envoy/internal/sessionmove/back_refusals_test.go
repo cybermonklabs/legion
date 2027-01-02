@@ -81,6 +81,64 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 	}
 }
 
+func TestAWayBackWaitsForTheMailThatFanoutStillBringsANewSession(t *testing.T) {
+	t.Parallel()
+	const at = 650
+	marked := func(n *nativeSide, stay uint64) {
+		n.mark = &sessionmove.Mark{LogID: logID, Seq: at, Stay: stay, NewSessionAt: morning.Add(-5 * time.Minute)}
+	}
+	goesBack := func(what string, n *nativeSide, command sessionmove.Command) {
+		t.Helper()
+		command.To, command.Check = native.SideLegacy, true
+		raw := string(n.raw)
+		if out := n.run(context.Background(), command); out.Code != sessionmove.ExitDone || strings.Contains(out.Text, "mail_on_the_way") || string(n.raw) != raw {
+			t.Errorf("%s: the dry run ended with %d and\n%s", what, out.Code, out.Text)
+		}
+		command.Check = false
+		if out := n.run(context.Background(), command); out.Code != sessionmove.ExitDone || n.start().Seq != at {
+			t.Errorf("%s: the way back ended with %d and\n%sand legacy starts at %+v", what, out.Code, out.Text, n.start())
+		}
+	}
+
+	n := begunOnNative(t)
+	n.finished = 4
+	marked(n, 0)
+	for _, check := range []bool{true, false} {
+		out := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, Check: check})
+		requireText(t, fmt.Sprintf("five minutes after the mark, dry run %t", check), out.Text, "refused: native serves ses_moved. Nothing was written.\n"+
+			"  mail_on_the_way: fan-out can still bring the mail that waited for this new session. Run the command again at 10:12:11Z. To go back all the same, use --without-stores\n")
+		if out.Code != sessionmove.ExitRefused || n.raw != nil || n.Requests != 0 || n.ends != 0 || out.progress != "" {
+			t.Errorf("dry run %t: it ended with %d after %d requests and %d ends, the record is %q, and the progress %q", check, out.Code, n.Requests, n.ends, n.raw, out.progress)
+		}
+	}
+	n.clock.Advance(10*time.Minute - time.Second)
+	if out := n.goBack(); out.Code != sessionmove.ExitRefused {
+		t.Errorf("a second before its time the way back ended with %d and\n%s", out.Code, out.Text)
+	}
+	n.clock.Advance(time.Second)
+	goesBack("fifteen minutes after the mark", n, sessionmove.Command{})
+
+	n = begunOnNative(t)
+	n.finished = 4
+	marked(n, 0)
+	goesBack("without the stores", n, sessionmove.Command{WithoutStores: true})
+
+	n = onNative(t)
+	n.finished = 4
+	n.Move(strings.Repeat("d", 32), native.SideLegacy)
+	marked(n, 1)
+	goesBack("where another request has set the path to legacy", n, sessionmove.Command{})
+
+	n = onNative(t)
+	n.finished = 4
+	n.on(n.step(native.TransferStepLogins), func() { panic(died{}) })
+	n.goBack()
+	marked(n, 1)
+	if out := n.goBack(); out.Code != sessionmove.ExitDone || n.start().Seq != at {
+		t.Errorf("the open way back ended with %d and\n%sand legacy starts at %+v", out.Code, out.Text, n.start())
+	}
+}
+
 func TestASessionWhoseIDTheOldPathCannotCarryStays(t *testing.T) {
 	t.Parallel()
 	for id, why := range map[string]string{

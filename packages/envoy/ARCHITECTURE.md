@@ -565,6 +565,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
   Of the losses of the log's end only the last one is known, so a number that stands without the log's full name counts only if the log has lost nothing since: else the place is unknown.
   If fan-out's store does not answer at the close, the message at the place must still have the time of before the last step.
+  While fan-out can still bring a new session the mail that waited for it, no way back begins, since the old path would start at fan-out's mark and bring that mail again.
+  That ends 15 minutes after the mark was stored, so a fan-out that is down holds no session on the native path.
   When all else is done, and at each later run, the command looks whether the list has still ended: a log that has lost the end would give the session's mail to another session again, beside the old side.
 
 - A session that has gone back can move to the native path again, as often as the operator wants.

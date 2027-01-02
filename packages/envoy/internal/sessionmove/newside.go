@@ -193,12 +193,14 @@ type LookSum interface {
 
 // Mark is fan-out's note that it has copied for the session only up to Seq. Stay is the number of the change by
 // which the session came to the native path, as in each fact of this side, and 0 where it began there. OwesSince is
-// the beginning of a gap that the session's mailbox had no room for, and zero where there is none.
+// the beginning of a gap that the session's mailbox had no room for, and zero where there is none. NewSessionAt is when
+// the store took the mark of a new session whose mail from before its first list still comes, and zero for any other.
 type Mark struct {
-	LogID     string
-	Seq       uint64
-	Stay      uint64
-	OwesSince time.Time
+	LogID        string
+	Seq          uint64
+	Stay         uint64
+	OwesSince    time.Time
+	NewSessionAt time.Time
 }
 
 // NewestCopy is the newest copy for the session: its number in the mailbox, and the identity of the log that holds its
