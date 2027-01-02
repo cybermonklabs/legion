@@ -366,14 +366,13 @@ type HoldRead struct {
 // merge window's Git store. It asks GitHub nothing and writes nothing.
 func ReadStoredHold(ctx context.Context, pool *store.Pool, reads *StoreReads, repoFull, commit, merge string) *HoldRead {
 	read := &HoldRead{repo: repoFull, commit: commit, merge: merge}
-	err := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&read.holds)
-	if err == nil {
-		read.known, read.stored = true, true
+	key := [3]string{repoFull, commit, merge}
+	stored, err := StoredHolds(ctx, pool, [][3]string{key})
+	if answer, found := stored[key]; found {
+		read.holds, read.known, read.stored = answer == Holds, true, true
 		return read
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		read.storeErr = err
 		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
 	}

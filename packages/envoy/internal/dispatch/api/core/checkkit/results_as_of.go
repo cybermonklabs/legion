@@ -21,6 +21,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+const (
+	// VersionAtACutText names the version of the Verification document whose checks a read at a past time gives
+	// (inboxsql.VerificationApprovalApplies).
+	VersionAtACutText = "the version of the Verification document that was approved by the cut, or of its newest version at the cut where none was " +
+		"or where an approval does not count (it counts where the issue has a parent in its own project, or where its project gates a step)"
+
+	// TypelessVersionAtACutText follows a sentence that names a version as VersionAtACutText does.
+	TypelessVersionAtACutText = "A version so read that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+		"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
+)
+
 // RefuseCommitAtCut answers a read of an issue's checks at a past time that names a commit in at with its refusal, and says
 // whether it did.
 func RefuseCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
@@ -35,12 +46,12 @@ type checkWordsAtTheCut struct {
 }
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
-func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, *checkWordsAtTheCut, error) {
-	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
+func (s *Server) checkBlocksAtTheCut(ctx context.Context, q core.Queryer, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, *checkWordsAtTheCut, error) {
+	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
+	stored, _, texts, err := documentkit.Of(s.Server).VersionAtTheCut(ctx, q, artifact.ID, version, documentkit.CheckTextsAtTheCutStatement)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
@@ -77,6 +88,31 @@ func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Quer
 		return false, err
 	}
 	return HasOrdinaryResult(words.Results), nil
+}
+
+// provedByCI says of each of checks, the checks of document at the cut, whether CI proves it.
+func (w *checkWordsAtTheCut) provedByCI(ctx context.Context, q store.Queryer, document string, checks []displaymodel.CheckBlock) ([]bool, error) {
+	proved := make([]bool, len(checks))
+	naming := slices.DeleteFunc(slices.Clone(checks), func(check displaymodel.CheckBlock) bool {
+		return !docs.CarriesCICheck(docs.CheckAttributesOfBlock(check))
+	})
+	if w == nil || len(naming) == 0 {
+		return proved, nil
+	}
+	if err := w.memo.wordsAhead(ctx, q, document, naming); err != nil {
+		return nil, err
+	}
+	for index := range checks {
+		if !docs.CarriesCICheck(docs.CheckAttributesOfBlock(checks[index])) {
+			continue
+		}
+		ordinary, err := w.hasOrdinaryResult(ctx, q, &checks[index])
+		if err != nil {
+			return nil, err
+		}
+		proved[index] = ValidCICheck(checks[index], ordinary)
+	}
+	return proved, nil
 }
 
 func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place string, ci bool) {

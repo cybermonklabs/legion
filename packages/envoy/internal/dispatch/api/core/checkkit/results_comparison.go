@@ -112,6 +112,7 @@ type ComparisonReader struct {
 	storedPulls       delivery.StoredCommitPulls
 	recordedAnswer    bool
 	mergesCompared    bool
+	storedAnswersAhead
 }
 
 type applyKey struct {
@@ -265,6 +266,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
 	c.settleComparisons(ctx, checks, c.chosenFor)
 	running := c.runningCommits(ctx, checks)
+	c.branchesAhead(ctx, slices.Concat(running, recordedCommits(checks)))
 	c.prefetchBranchComparisons(ctx, slices.Concat(running, recordedCommits(checks)))
 	c.answersFor(running)
 	c.forgetMergeChoices()

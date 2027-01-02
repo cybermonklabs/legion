@@ -34,6 +34,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		DocumentOwner: routing.DocumentOwnerIssue,
 		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
-		Refusals:      documentAtACutRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal)...),
+		Refusals:      documentkit.VersionAtTheCutRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, core.FormNotServedAtACutRefusal)...),
 	}
 })

@@ -62,12 +62,6 @@ const documentListAtACut = "Each artifact has its name, its versions made by the
 	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + AsOfRemovedDocumentNotListed +
 	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
-func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return core.DocumentRefusals(append(more,
-		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
-		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
-}
-
 const fileUploadPreconditionText = FileReplacementText + " " + UploadPreconditionRefusalText
 
 const artifactUploadRoleText = "An issue's plan and Verification document are always documents: " +
