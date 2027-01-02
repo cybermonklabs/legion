@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"reflect"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -383,6 +386,22 @@ type genBoard struct {
 	fired   bool
 	reads   int
 	hidden  int64
+	refused bool
+}
+
+var errGenRefused = &dispatch.Error{Status: 403, Message: "the event range is unavailable"}
+
+// refuse lets every read of a range of the root's log fail from now on, while one event by its id is still answered.
+func (b *genBoard) refuse() {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	b.refused = true
+}
+
+func (b *genBoard) refuses(key string) bool {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	return b.refused && key == xpRoot
 }
 
 // hide takes one revision of the root out of every read of its log, as a history that Dispatch no longer holds whole.
@@ -450,6 +469,9 @@ func (b *genBoard) EventsPage(ctx context.Context, key string, after int64) (dis
 	if err := b.fails('p', key); err != nil {
 		return dispatch.EventPage{}, err
 	}
+	if b.refuses(key) {
+		return dispatch.EventPage{}, errGenRefused
+	}
 	page, err := b.xpBoard.EventsPage(ctx, key, after)
 	page.Events = b.shown(key, page.Events)
 	return page, err
@@ -458,6 +480,9 @@ func (b *genBoard) EventsPage(ctx context.Context, key string, after int64) (dis
 func (b *genBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	if err := b.fails('a', key); err != nil {
 		return nil, err
+	}
+	if b.refuses(key) {
+		return nil, errGenRefused
 	}
 	events, err := b.xpBoard.EventsAfter(ctx, key, after)
 	return b.shown(key, events), err
@@ -586,10 +611,12 @@ func newGenRig(t *testing.T, start genStart) *genRig {
 	case "held":
 		g.run(`update issues set phase = 'held', held_from = 'implementing', hold_reason = 'escalated' where key = $1`, xpRoot)
 	case "retro":
-		g.startRetro()
+		g.startRetro(true)
+	case "retrowaits":
+		g.startRetro(false)
 	case "verifyingretro":
 		g.run(`update issues set phase = 'verifying' where key = $1`, xpRoot)
-		g.startRetro()
+		g.startRetro(true)
 	default:
 		g.run(`update issues set phase = $2 where key = $1`, xpRoot, start.row)
 	}
@@ -597,10 +624,14 @@ func newGenRig(t *testing.T, start genStart) *genRig {
 }
 
 // startRetro gives the root a retro whose agent runs: its claim, its launch and the same launch in Dispatch's read.
-func (g *genRig) startRetro() {
+func (g *genRig) startRetro(runs bool) {
 	g.t.Helper()
 	const task, attempt, session = "generated/retro/1/default/build", "6f1f6a52-0d43-4a39-9b0c-2f5b8c1d0a02", "ses-retro"
 	g.retro = mustClaimToken(g.t, xpRoot, claim.RoleRetro)
+	if !runs {
+		g.waitingRetro(task, attempt)
+		return
+	}
 	g.run(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, locator)
 		values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/retro.jsonl', 'idle', 0, 0, 0, 0, $5::jsonb)`, string(g.retro), xpRoot, string(claim.RoleRetro), session,
 		fmt.Sprintf(`{"runtime":"tmux","claim":%q,"incarnation":"1:2"}`, string(g.retro)))
@@ -618,6 +649,70 @@ func (g *genRig) startRetro() {
 	g.board.attempts = []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, TeamRun: team, Current: true,
 		Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(claim.RoleRetro), Repository: gcRepo},
 		Launches:   []dispatch.WorkflowLaunch{{Number: 1, BindingID: binding, Session: session}}}}
+}
+
+// waitingRetro gives the root a retro that no agent has started: its task stands in Dispatch's read with no launch, and
+// the root's implementer is the one claim, retired.
+func (g *genRig) waitingRetro(task, attempt string) {
+	g.t.Helper()
+	g.run(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses-implementer', '/sessions/implementer.jsonl', 'failed', 0, 0, 0, 0)
+		on conflict (token) do update set state = 'failed', session = excluded.session, session_file = excluded.session_file`,
+		string(mustClaimToken(g.t, xpRoot, claim.RoleImplementer)), xpRoot, string(claim.RoleImplementer))
+	g.run(`insert into task_issue_custody (issue) values ($1) on conflict do nothing`, xpRoot)
+	var team string
+	if err := g.pool.QueryRow(g.t.Context(), `select team_run::text from task_issue_custody where issue = $1`, xpRoot).Scan(&team); err != nil {
+		g.t.Fatal(err)
+	}
+	g.board.mu.Lock()
+	defer g.board.mu.Unlock()
+	g.board.tasks = []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: string(claim.RoleRetro), Attempt: attempt, TeamRun: team, LaunchReady: true, ReadinessRevision: 1}}
+	g.board.attempts = []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, TeamRun: team, Current: true,
+		Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(claim.RoleRetro), Repository: gcRepo}}}
+}
+
+// podEnd runs the pass over left pods two times on the root at its end, with every agent of it idle and every queued stop
+// taken: while its retro stands in Dispatch's read, and again once it does not.
+func (g *genRig) podEnd(retro string) string {
+	g.t.Helper()
+	if retro != "kept" {
+		return "-"
+	}
+	var said bytes.Buffer
+	log := g.w.log
+	g.w.log = slog.New(slog.NewTextHandler(&said, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	defer func() { g.w.log = log }()
+	pods := &releaseRuntime{Runtime: fake.NewRuntime(), sandboxName: "pod-of-the-root"}
+	pods.ScriptIssuePod(xpRoot, releasedPodUID)
+	g.w.idleStore, g.w.idleRuntime = g.w.bootStore, pods
+	pass := func() string {
+		g.run(`delete from outbox where issue = $1`, xpRoot)
+		g.run(`update claims set activity_at = now(), activity_background = false, activity_kinds = '', state = case when state in ('queued', 'failed', 'exhausted') then state else 'idle' end where issue = $1`, xpRoot)
+		g.w.closeLeftPods(g.t.Context())
+		var suspends int
+		if err := g.pool.QueryRow(g.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'issue_suspend'`, xpRoot).Scan(&suspends); err != nil {
+			g.t.Fatal(err)
+		}
+		if suspends > 0 {
+			return "closed"
+		}
+		return "kept"
+	}
+	during := pass()
+	g.board.mu.Lock()
+	g.board.tasks, g.board.attempts = nil, nil
+	g.board.mu.Unlock()
+	said.Reset()
+	after := pass()
+	if after == "kept" {
+		var phase, status string
+		var lingers bool
+		if err := g.pool.QueryRow(g.t.Context(), `select phase, status, linger_until is not null from issues where key = $1`, xpRoot).Scan(&phase, &status, &lingers); err != nil {
+			g.t.Fatal(err)
+		}
+		after += fmt.Sprintf("(%s/%s/%t:%s)", phase, status, lingers, strings.Join(strings.Fields(said.String()), "_"))
+	}
+	return during + "+" + after
 }
 
 // retroEnd says what the root's stops sent the retro's agent and its pod: nothing means that both are kept.
@@ -689,7 +784,7 @@ end $$`, key))
 func (g *genRig) run(query string, args ...any) {
 	g.t.Helper()
 	if _, err := g.pool.Exec(g.t.Context(), query, args...); err != nil {
-		g.t.Fatalf("%s: %v", query, err)
+		g.t.Fatalf("%v: %s", err, strings.Join(strings.Fields(query), " "))
 	}
 }
 
@@ -901,7 +996,7 @@ type genEnd struct {
 	ReadmittedSeq, StopSeq, Cursor                                     int64
 	ClosedOnChecks, Lingers, Slotted, Fired                            bool
 	Kept, Carried, Starts, AboveStarts, AboveNotices                   int
-	Retro, Gate, Above, Failing                                        string
+	Retro, Pod, Gate, Above, Failing                                   string
 }
 
 // writesInProgress says that the daemon queued its own move of the root from todo to in_progress and none
@@ -1072,11 +1167,14 @@ func (g *genRig) read(order string, steps [][]genEvent) {
 	case "twice":
 		hints := all()
 		g.deliver(append(slices.Clone(hints), hints...)...)
-	case "mode", "gap", "lost":
+	case "mode", "gap", "lost", "refuse", "hide0", "hide1", "hide2":
+		if kind == "refuse" {
+			g.served.refuse()
+		}
 		var late []intake.IssueHint
 		for i, step := range steps {
 			late = append(late, g.play(which[min(i, len(which)-1)], step)...)
-			if kind == "gap" && i == 1 || kind == "lost" && i == 0 {
+			if kind == "gap" && i == 1 || kind == "lost" && i == 0 || kind == fmt.Sprintf("hide%d", i) {
 				g.served.hide(g.board.revision(xpRoot))
 			}
 		}
@@ -1160,7 +1258,7 @@ func genCases() []genCase {
 		}
 		for _, order := range orders {
 			key := start + " " + strings.Join(codes, ".") + " " + order
-			if slices.Contains([]string{"heldrule", "queuedchild", "sessiontodo", "firstlabel", "labelfirst", "rootnotice", "listedtodo", "listedfree", "gap", "gaplink", "gapagain", "gapverify", "gaptodo", "gapstop", "gapback", "plain", "gapasked", "gapclosed", "gapguard", "gapguard2", "boundplain", "retrokept", "ownsession"}, set) {
+			if slices.Contains([]string{"heldrule", "queuedchild", "sessiontodo", "firstlabel", "labelfirst", "rootnotice", "listedtodo", "listedfree", "gap", "gaplink", "gapagain", "gapverify", "gaptodo", "gapstop", "gapback", "plain", "gapasked", "gapclosed", "gapguard", "gapguard2", "boundplain", "retrokept", "relabel", "hiddenclose", "hiddenread", "refused", "ownsession"}, set) {
 				key = set + " " + key
 			}
 			if !seen[key] {
@@ -1969,9 +2067,32 @@ func genCases() []genCase {
 		}
 		return orders
 	}
+	refusedDice := rand.New(rand.NewPCG(8526, 66))
+	for _, start := range []string{"free", "own", "own/verifying", "linked", "linked/verifying", "foreign", "bound"} {
+		for _, codes := range [][]string{{"V", "T"}, {"V", "C", "T"}, {"V", "P", "T"}, {"V", "T", "P"}, {"V", "T", "P", "T"}, {"V", "T", "I", "T"}, {"V", "C", "T", "P"}, {"V", "C", "T", "I", "T"}, {"V", "T", "C"}, {"O", "T"}, {"O", "C", "T"}, {"X", "T"},
+			{"P", "T"}, {"T", "P"}, {"C", "P"}, {"C", "P", "T"}, {"P", "T", "P"}, {"U", "L", "T"}, {"V", "Ta"}, {"V", "C", "Ta"}, {"V", "Ts"}, {"P", "Ta"}, {"C", "P", "Ta"}, {"V"}, {"P"}, {"O"}, {"U"}, {"Nb"}, {"Nx"},
+			{"Nb", "T"}, {"Nx", "T"}, {"Nb", "Ta"}, {"Nx", "Ta"}, {"C", "Nb", "T"}, {"C", "Nx", "T"}, {"Nb", "Nt"}, {"C", "Nb", "Ta"}, {"Ll", "Nb", "T"}, {"Ll", "V", "T"}, {"T", "Nb"}, {"T", "Nx"}, {"Nb", "T", "P"}, {"Nb", "T", "P", "T"}} {
+			if _, ok := genRuns(genBegins(start), codes); !ok {
+				fmt.Printf("GENSKIP|%s %s\n", start, strings.Join(codes, "."))
+				continue
+			}
+			all := spread("", "DxLr", "DLlr", len(codes))
+			refusedDice.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+			all = all[:min(len(all), 64)]
+			var orders []string
+			for _, letters := range all {
+				orders = append(orders, "refuse:"+letters)
+				if len(codes) > 1 && !strings.HasPrefix(start, "linked") && start != "foreign" && start != "bound" {
+					orders = append(orders, "gap:"+letters, "lost:"+letters)
+				}
+			}
+			add("refused", start, orders, codes...)
+		}
+	}
 	for _, base := range []string{"free", "own", "linked", "foreign", "bound"} {
-		for _, row := range []string{"retro", "verifyingretro"} {
-			for _, codes := range [][]string{{"V"}, {"V", "U"}, {"U", "V"}, {"V", "C"}, {"C", "V"}, {"V", "Nb"}, {"V", "Nx"}, {"V", "Ll"}, {"V", "Lx"}, {"V", "Ln"}, {"V", "P"}, {"V", "Ts"},
+		for _, row := range []string{"retro", "verifyingretro", "retrowaits"} {
+			for _, codes := range [][]string{{"V"}, {"V", "U"}, {"U", "V"}, {"V", "C"}, {"C", "V"}, {"V", "Nb"}, {"V", "Nx"}, {"V", "Ll"}, {"V", "Lx"}, {"V", "Ln"}, {"V", "P"}, {"V", "Ts"}, {"V", "T"}, {"V", "Tc"}, {"V", "Ta"}, {"V", "C", "Ts"}, {"V", "Ts", "U"}, {"V", "P", "Ts"}, {"V", "P", "U"},
+				{"O"}, {"O", "U"}, {"U", "O"}, {"O", "Ts"}, {"C", "O", "U"}, {"O", "C", "U"}, {"V", "T", "O"}, {"V", "Ts", "O"}, {"C", "O"}, {"O", "P"},
 				{"V", "U", "L"}, {"V", "C", "U"}, {"C", "V", "U"}, {"C", "U", "V"}, {"V", "Nb", "U"}, {"V", "Nx", "U"}} {
 				start := base + "/" + row
 				if _, ok := genRuns(genBegins(start), codes); !ok {
@@ -1986,6 +2107,61 @@ func genCases() []genCase {
 					}
 				}
 				add("retrokept", start, orders, codes...)
+			}
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "foreign", "bound"} {
+		for _, todo := range []string{"T", "Ts"} {
+			var after, hidden []string
+			for _, close := range "DLx" {
+				for _, off := range "DLx" {
+					for _, on := range "DLx" {
+						for _, last := range "DL" {
+							letters := string(close) + string(off) + string(on) + string(last)
+							after, hidden = append(after, "mode:"+letters), append(hidden, "lost:x"+letters)
+						}
+					}
+				}
+			}
+			add("relabel", start, after, "V", "U", "L", todo)
+			add("relabel", start, hidden, "C", "V", "U", "L", todo)
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "foreign", "bound"} {
+		for _, before := range []string{"C", "T", "Nb", "Ll", "Lx", "Ln", "Lb"} {
+			for _, after := range [][]string{{"T"}, {"Tc"}, {"Ta"}, {"C", "T"}, {"P", "T"}} {
+				orders := spread("gap:", map[int]string{1: "DLxr", 2: "DLx"}[len(after)], map[int]string{1: "DLr", 2: "DL"}[len(after)], len(after)+2)
+				add("hiddenclose", start, orders, append([]string{before, "V"}, after...)...)
+				if len(after) == 1 {
+					add("hiddenclose", start, orders, append([]string{before, "O"}, after...)...)
+				}
+			}
+		}
+		for _, after := range [][]string{{"T"}, {"Ta"}, {"Ll", "T"}, {"Lx", "T"}, {"Ln", "T"}, {"C", "T"}} {
+			add("hiddenclose", start, spread("lost:", "DLxr", "DLr", len(after)+1), append([]string{"V"}, after...)...)
+		}
+	}
+	hides := func(start, letters string, codes ...string) {
+		for step := range len(codes) - 1 {
+			add("hiddenread", start, spread(fmt.Sprintf("hide%d:", step), letters, letters, len(codes)), codes...)
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "foreign", "bound"} {
+		for _, other := range []string{"C", "T", "Nb", "Ll", "Lx", "Ln", "Lb", "P"} {
+			for _, last := range []string{"T", "Ta", "Tc", "P"} {
+				hides(start, "DLr", other, "V", last)
+				hides(start, "DLr", "V", other, last)
+			}
+			hides(start, "DLr", other, "O", "T")
+			hides(start, "DLr", "O", other, "T")
+			hides(start, "DLr", "T", other, "P")
+			hides(start, "DLr", "P", other, "T")
+		}
+		for _, before := range []string{"C", "Ll", "Ln"} {
+			for _, between := range []string{"C", "P", "T", "Ln", "Ts"} {
+				for _, last := range []string{"T", "P"} {
+					hides(start, "DL", before, "V", between, last)
+				}
 			}
 		}
 	}
@@ -2144,6 +2320,7 @@ func TestGeneratedRootHistories(t *testing.T) {
 			if later := g.heldAtEnd(); later != "" {
 				t.Errorf("GENHELD|%s|%s|%s|%s|holds a slot though %s|before the last pass %s", c.set, c.start, strings.Join(c.codes, "."), c.order, later, held)
 			}
+			got.Pod = g.podEnd(got.Retro)
 			t.Logf("GEN|%s|%s|%s|%s|%+v", c.set, c.start, strings.Join(c.codes, "."), c.order, got)
 			if again.Ends != got.Ends || again.Generation != got.Generation || again.Starts != got.Starts {
 				t.Logf("GENMOVES|%s|%s|%s|%s|%+v|first %+v", c.set, c.start, strings.Join(c.codes, "."), c.order, again, first)
@@ -2155,7 +2332,7 @@ func TestGeneratedRootHistories(t *testing.T) {
 			if g.unread {
 				t.Logf("GENTOUCH|%s|%s|%s|%s", c.set, c.start, strings.Join(c.codes, "."), c.order)
 			}
-			if reads, left := g.served.snapshotReads()-before, g.untaken(); reads > 0 || left > 0 || c.set == "rootnotice" || c.set == "listedtodo" || c.set == "listedfree" || c.set == "gap" || c.set == "gaplink" || c.set == "gapagain" || c.set == "gapverify" || c.set == "gaptodo" || c.set == "gapstop" || c.set == "gapback" || c.set == "gapasked" || c.set == "gapclosed" || c.set == "gapguard" || c.set == "gapguard2" || c.set == "boundplain" || c.set == "retrokept" {
+			if reads, left := g.served.snapshotReads()-before, g.untaken(); reads > 0 || left > 0 || c.set == "rootnotice" || c.set == "listedtodo" || c.set == "listedfree" || c.set == "gap" || c.set == "gaplink" || c.set == "gapagain" || c.set == "gapverify" || c.set == "gaptodo" || c.set == "gapstop" || c.set == "gapback" || c.set == "gapasked" || c.set == "gapclosed" || c.set == "gapguard" || c.set == "gapguard2" || c.set == "boundplain" || c.set == "retrokept" || c.set == "refused" {
 				at, labelled, stop, listed := int64(-1), false, int64(0), g.board.revision(xpRoot)
 				if recorded := readIssue(g.t, g.pool, xpRoot); recorded != nil {
 					at, labelled, stop = recorded.LastDispatchSeq, recorded.HandedOver, recorded.StopSeq
