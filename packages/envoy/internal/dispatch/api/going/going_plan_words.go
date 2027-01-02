@@ -68,7 +68,7 @@ const (
 
 var (
 	goingWordsKey     = regexp.MustCompile(keyshape.IssueKeyShape)
-	goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
+	goingWordsProject = regexp.MustCompile(`\b` + keyshape.ProjectKeyShape + `\b`)
 )
 
 // GoingSaid is one text that a run shows its reader. In Words only an issue key names anything: a word shaped as
@@ -239,13 +239,13 @@ const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), 
 	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
 	join going_run_steps s on s.run_id = r.id and (s.kind = $2 or s.body->>'` + goingReadNames + `' is not null)
 	cross join lateral regexp_matches(coalesce(s.body->>'` + goingReadNames + `', coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', '')),
-		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
+		'(\m` + keyshape.ProjectKeyShape + `(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
 
 const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
 	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
 	join going_run_steps s on s.run_id = r.id and s.body->>'` + goingMentionedNames + `' is not null
-	cross join lateral regexp_matches(s.body->>'` + goingMentionedNames + `', '(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
+	cross join lateral regexp_matches(s.body->>'` + goingMentionedNames + `', '(\m` + keyshape.ProjectKeyShape + `(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
 
 func goingNamesIn(text string) []string {
