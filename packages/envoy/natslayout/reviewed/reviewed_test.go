@@ -335,6 +335,12 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"notifications.envoy.mailbox.>":      "the deny covers the barrier too, which the held operator writes",
 		"notifications.envoy.mailbox.role.>": "the deny covers the barriers too, which the held operator writes",
 	}
+	// In natsgrant these families deny every subject under their prefix, as this table's pattern does, and
+	// name a capture of one token, narrower than their deny (natsgrant's captured rows).
+	capturedNarrower := map[string]string{
+		"notifications.envoy.retire.>":              "notifications.envoy.retire.*",
+		"notifications.envoy.refused_message_end.>": "notifications.envoy.refused_message_end.*",
+	}
 	wantReviewedAlone := []string{
 		"$KV.envoy_fanout.sign.*", "$O.envoy_intake_bodies.>", "envoy.intake.deliveries.>", "envoy.intake.deliveries.fence",
 	}
@@ -343,6 +349,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"$KV.envoy_presence._listeners", "$KV.envoy_presence._read_service", "$KV.envoy_privacy_answer", "$KV.envoy_role_leases.cutoff", "$KV.envoy_roles.cutoff", "$KV.envoy_waiting_items",
 		"envoy.controller-feed.intake-answers", "envoy.controller-feed.intake.*", "envoy.controller-feed.receipt",
 		"envoy.dispatch.controller-delivery", "envoy.dispatch.controller-delivery-reply", "envoy.dispatch.controller-projection",
+		"envoy.dispatch.controller-projection-reply",
 		"envoy.dispatch.edge-controller-claim-reply", "envoy.dispatch.edge-controller-claim.*",
 		"envoy.dispatch.historical-mail-floor-reply", "envoy.dispatch.historical-mail-floor.v1", "envoy.dispatch.marked-expiry.v1",
 		"notifications.envoy.control", "notifications.envoy.control.catchup", "notifications.envoy.control.fanout", "notifications.envoy.kept.cutoff",
@@ -363,6 +370,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
 	released := map[string][]string{}
+	capturedAs := map[string]string{}
 	for _, family := range natsgrant.ProtectedFamilies() {
 		if strings.HasPrefix(family.Capture, "$KV.") && strings.HasSuffix(stem(family.Capture), ".hold.barrier") {
 			continue
@@ -385,6 +393,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		}
 		slices.Sort(writers)
 		released[stem(family.Capture)] = slices.Compact(writers)
+		capturedAs[stem(family.Capture)] = family.Capture
 	}
 	var alone []string
 	for _, family := range Families() {
@@ -403,6 +412,9 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		if !both {
 			alone = append(alone, family.Pattern)
 			continue
+		}
+		if natsgrantCapture := capturedAs[stem(capture)]; natsgrantCapture != cmp.Or(capturedNarrower[family.Pattern], capture) {
+			t.Errorf("%s is the family %s here and %s in natsgrant: each subject that one takes and the other does not has writers in one table alone", family.Pattern, capture, natsgrantCapture)
 		}
 		if _, named := wanted[family.Pattern]; named == slices.Equal(writers, denied) {
 			t.Errorf("%s has the writers %q here and %q in natsgrant, and this test names it as a difference: %t", family.Pattern, writers, denied, named)
