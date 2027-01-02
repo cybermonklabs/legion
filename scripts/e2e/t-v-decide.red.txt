@@ -70,8 +70,8 @@ bun packages/envoy-client the\sDispatch\scommand\ssurface\srefuses\seach\srefusa
 go packages/envoy/infra/provider ^TestSchemaServesTheDispatchComponentWithItsSecrets$ packages/envoy/infra/provider/provider_test.go
 go packages/envoy/cmd/dispatch ^TestTheProductionSettingsNameEveryGitHubLoopSetting$ packages/envoy/cmd/dispatch/production_settings_test.go
 go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go
-go packages/envoy/internal/dispatch/api/tests/routes ^(TestV2RouteTourRefusalsAreListedOnTheirOperations|TestEveryV2RowsHandlerIsHeldToItsRefusals)$ packages/envoy/internal/dispatch/api/tests/routes/routes_v2_tour_refusals_test.go
-go packages/envoy/internal/dispatch/api/tests/routes ^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit packages/envoy/internal/dispatch/api/tests/routes/route_callers_world_test.go
+go packages/envoy/internal/dispatch/api/tests/routes ^(TestV2RouteTourRefusalsAreListedOnTheirOperations[0-9]+|TestEveryV2RowsHandlerIsHeldToItsRefusals[0-9]+)$ packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
+go packages/envoy/internal/dispatch/api/tests/routes ^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit packages/envoy/internal/dispatch/api/testdata/caller_answers/delivery.json
 go packages/envoy/cmd/dispatch ^TestSettingsReachTheirReaders$ packages/envoy/cmd/dispatch/settings_merge_window_test.go
 bun packages/contracts builds\severy\sdispatch\stool\son\sreal\sZod\sand\saccepts\sits\svalid\sinvocation$ packages/contracts/src/dispatch-tools.test.ts
 bun packages/envoy-client ^every\sDispatchClient\smethod\sreaches\sDispatch\sthrough\sits\sone\srequest\sfunction packages/envoy-client/src/__tests__/dispatch-client-census.test.ts packages/envoy-client/src/__tests__/dispatch-client-calls.ts
