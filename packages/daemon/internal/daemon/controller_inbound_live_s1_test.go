@@ -4,10 +4,12 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +46,11 @@ func (r *controllerInboundRig) keepAddressedContact() {
 	}
 	r.awaitInboundIdle(r.controller)
 	before := observer.snapshot(t)
+	var inboxAfter uint64
+	if stored := r.storedFor(session); len(stored) != 0 {
+		inboxAfter = stored[len(stored)-1].seq
+	}
+	var witnessID string
 
 	r.person.request(t, http.MethodPost, direct,
 		map[string]string{"body": wrong, "delivery": "not-a-mode"}, http.StatusBadRequest, nil)
@@ -53,9 +60,14 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		}, http.StatusCreated, nil)
 	}
 	reply := func(t *testing.T, client controllerInboundClient, marker string) {
+		var posted struct{ ID string }
 		client.request(t, http.MethodPost, comments, map[string]string{
 			"body": marker, "reply_to": thread.ID,
-		}, http.StatusCreated, nil)
+		}, http.StatusCreated, &posted)
+		if posted.ID == "" {
+			t.Fatal("Dispatch returned no ID for the addressed reply")
+		}
+		t.Cleanup(func() { r.logAddressedReply(t, session, thread.ID, posted.ID, marker) })
 	}
 	var markers []string
 	deliver := func(name string, send func(*testing.T, string)) bool {
@@ -72,7 +84,7 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		send func(*testing.T, string)
 	}{
 		{"listener-send", func(t *testing.T, marker string) {
-			r.sendInboundAgentMessage(t, architect, "/v1/messages/send", "target_session", session, marker)
+			witnessID = r.sendInboundAgentMessage(t, architect, "/v1/messages/send", "target_session", session, marker)
 		}},
 		{"listener-publish", func(t *testing.T, marker string) {
 			r.sendInboundAgentMessage(t, architect, "/v1/messages/publish", "topic", roleTopic, marker)
@@ -125,7 +137,11 @@ func (r *controllerInboundRig) keepAddressedContact() {
 	r.step("keep-copies-are-not-repeated", func() {
 		const want = 8
 		r.awaitInboundIdle(r.controller)
+		if os.Getenv("CONTROLLER_INBOUND_CONTROL") == "inbox-only" {
+			r.injectInboxOnlyReceipt(r.t, session, witnessID)
+		}
 		var assertion, detail string
+		var addressedInputs []controllerInboundInput
 		if testwait.Holds(6*time.Second, 100*time.Millisecond, func() bool {
 			inputs := observer.snapshot(r.t)
 			if len(inputs) < len(before) || !slices.Equal(inputs[:len(before)], before) {
@@ -163,11 +179,22 @@ func (r *controllerInboundRig) keepAddressedContact() {
 					session, len(inputs), totalTurns, want, inputs)
 				return true
 			}
+			addressedInputs = inputs
 			return false
 		}) {
 			r.fails(assertion, "%s", detail)
 		}
 		r.t.Logf("%s received exactly %d addressed inputs and started one turn for each", session, want)
+		if os.Getenv("CONTROLLER_INBOUND_CONTROL") == "inbox-only" {
+			r.t.Logf("inbox-only control left the eight transcript inputs and turns unchanged in %s", session)
+		}
+		if holder := r.controllerSession(); holder != session {
+			r.t.Fatalf("controller changed sessions during silence check: got %s, want %s", holder, session)
+		}
+		if err := controllerInboundInboxDelta(inboxAfter, r.storedFor(session), addressedInputs, witnessID); err != nil {
+			r.fails("inbox-delta", "controller inbox %s: %v", session, err)
+		}
+		r.t.Logf("controller inbox %s: addressed receipt %s and no unexpected receipt after sequence %d", session, witnessID, inboxAfter)
 	})
 }
 
@@ -278,6 +305,41 @@ func (r *controllerInboundRig) searchIntakeSendTime() {
 	r.checkDispatchCopySilence(t, observer, session, ignored)
 }
 
+func (r *controllerInboundRig) logAddressedReply(t *testing.T, session, thread, reply, marker string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
+	defer cancel()
+	db, err := pgxpool.New(ctx, r.scratch.database)
+	if err != nil {
+		t.Logf("Dispatch reply %s: published destinations UNKNOWN: %v", reply, err)
+	} else {
+		defer db.Close()
+		var event int64
+		var notify, published bool
+		var destinations []string
+		var refused string
+		err := db.QueryRow(ctx, `
+			select id, notify, published_at is not null, coalesce(published_destinations, '{}'),
+				coalesce(refused_destinations::text, '{}')
+			from events where issue_key = $1 and type = 'comment.created'
+				and payload->>'id' = $2 and payload->>'reply_to' = $3 and payload->>'body' = $4
+		`, r.rootIssue, reply, thread, marker).Scan(&event, &notify, &published, &destinations, &refused)
+		if err != nil {
+			t.Logf("Dispatch reply %s: matching event and published destinations UNKNOWN: %v", reply, err)
+		} else {
+			t.Logf("Dispatch reply %s event=%d notify=%t published=%t destinations=%q refused=%s",
+				reply, event, notify, published, destinations, refused)
+		}
+	}
+	var sequences []uint64
+	for _, receipt := range r.storedFor(session) {
+		if bytes.Contains(receipt.data, []byte(reply)) && bytes.Contains(receipt.data, []byte(marker)) {
+			sequences = append(sequences, receipt.seq)
+		}
+	}
+	t.Logf("Dispatch reply %s controller inbox %s matching sequences=%v", reply, session, sequences)
+}
+
 func (r *controllerInboundRig) stageDispatchCopyProbes(t *testing.T, session string, agent controllerInboundClient, prefix string) [2]string {
 	t.Helper()
 	db, err := pgxpool.New(t.Context(), r.scratch.database)
@@ -345,7 +407,66 @@ func (r *controllerInboundRig) checkDispatchCopySilence(t *testing.T, observer c
 	}
 }
 
-func (r *controllerInboundRig) sendInboundAgentMessage(t *testing.T, source, path, field, address, marker string) {
+func controllerInboundInboxDelta(after uint64, stored []storedMessage, addressed []controllerInboundInput, witnessID string) error {
+	allowed := make(map[string]bool, len(addressed))
+	for _, input := range addressed {
+		if input.Card && input.EventID != "" {
+			allowed[input.EventID] = true
+		}
+	}
+	if !allowed[witnessID] {
+		return fmt.Errorf("addressed listener send %q has no matching transcript card", witnessID)
+	}
+	seen := make(map[string]bool, len(allowed))
+	for _, message := range stored {
+		if message.seq <= after {
+			continue
+		}
+		id := rigEventID(message.data)
+		if !allowed[id] {
+			return fmt.Errorf("unexpected receipt event=%q seq=%d: %s", id, message.seq, message.data)
+		}
+		if seen[id] {
+			return fmt.Errorf("unexpected duplicate receipt event=%q seq=%d", id, message.seq)
+		}
+		seen[id] = true
+	}
+	if !seen[witnessID] {
+		return fmt.Errorf("no receipt for addressed listener send %q after sequence %d", witnessID, after)
+	}
+	return nil
+}
+
+func (r *controllerInboundRig) injectInboxOnlyReceipt(t *testing.T, session, witnessID string) {
+	t.Helper()
+	if witnessID == "" {
+		t.Fatal("inbox-only control requires the event ID of the addressed listener send")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	stream, err := r.nats.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range r.storedFor(session) {
+		if rigEventID(message.data) != witnessID {
+			continue
+		}
+		original, err := stream.GetMsg(ctx, message.seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := r.nats.js.Publish(ctx, original.Subject, original.Data)
+		if err != nil || ack.Duplicate {
+			t.Fatalf("inbox-only control not stored for %s: ack=%+v, err=%v", session, ack, err)
+		}
+		t.Logf("inbox-only control stored for %s: event=%s seq=%d", session, witnessID, ack.Sequence)
+		return
+	}
+	t.Fatalf("inbox-only control: witness %s absent from inbox of %s", witnessID, session)
+}
+
+func (r *controllerInboundRig) sendInboundAgentMessage(t *testing.T, source, path, field, address, marker string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]string{
 		field: address, "source": "agent", "source_session": source, "message": marker,
@@ -368,6 +489,13 @@ func (r *controllerInboundRig) sendInboundAgentMessage(t *testing.T, source, pat
 		detail, _ := io.ReadAll(response.Body)
 		t.Fatalf("%s to controller returned %d: %s", path, response.StatusCode, detail)
 	}
+	var receipt struct {
+		EventID string `json:"event_id"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&receipt); err != nil || receipt.EventID == "" {
+		t.Fatalf("%s returned no event ID: %v", path, err)
+	}
+	return receipt.EventID
 }
 
 func controllerInboundTurnWith(marker string) func(controllerInboundInput) bool {

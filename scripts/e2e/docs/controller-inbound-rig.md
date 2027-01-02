@@ -27,6 +27,17 @@ An agent sends a role message and a session message, mentions the controller in 
 The daemon operator sends a task.
 A person sends a direct Dispatch message, mentions the controller role in a comment, and replies to its Dispatch thread.
 The proof looks for one transcript input and a model reply on the same branch for each of these eight sends.
+It also reads every new receipt in that controller session's inbox.
+The listener's direct send must have a stored receipt and a transcript card with the same event ID.
+Every new receipt must match one of the eight inputs, at most once per input.
+
+```sh
+bash scripts/e2e/controller-inbound-rig.sh --control inbox-only
+```
+
+The control stores a second copy of the direct send in the real inbox.
+It requires the transcript to retain exactly eight inputs and turns and the inbox assertion to reject that copy.
+Use a fresh evidence directory and leave `LIVE_RIG_PREBUILT` unset.
 
 The proof also checks Dispatch's ordinary comment and question-answer copies, an invalid direct-message mode, and the automatic Search intake route.
 The Search intake case uses the Dispatch API, with a separate addressed send to the same session after that session becomes the controller.
