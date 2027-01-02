@@ -1,0 +1,3 @@
+Two controls.
+1. At this head, in TestAnEarlierReleasesKeyFillPassesOverTheDroppedMarks: the row of key_fills gets done_at alone, as an earlier head of this change wrote it. The earlier release's fill then misses the dropped table, and the fill stays stopped with SQLSTATE 42P01.
+2. The test of the released servers beside v71.0.0, which still uses doc_conditional_edit_queue, at commits that dropped that table too: its edit gets HTTP 500, and its log says that the table does not exist. So the test sees a server that misses a dropped table. Records: gs://theorem-build-io/out/legion/20270101T180301Z-7d794e367365-175b and 20270101T190113Z-373a3ba16a50-0863.

@@ -1,0 +1,5 @@
+INFRA-10507 `floor-drops`, #20221: read `0253cce01d9766ac6becb8d45696e77e765e9508` in place of `a93c09397a` (`scratch/INFRA-10507-floor-drops-on-g0102-5`). The pull request's own head is unchanged, `d6c56eef3a`.
+
+WHY: the store run of the join failed `TestTheKeyFillEndsWhereverTheStepsOfItStand/a_restore_opened_every_row_again`. After a restore, the row of the dropped `project_role_holder_marks` in `key_fills` stayed open, and the fill never counted as done. `endStepsOfLeavingTables` in `store/key_fill.go` now also ends the rows of the tables in `droppedTables`; two README paragraphs say so. Nothing else differs from `a93c09397a`.
+
+NOT TESTED YET: the test runs with the whole store suite on the final `g0102-5b` commit. I send you that commit, and then the result.

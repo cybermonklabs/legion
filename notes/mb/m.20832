@@ -1,0 +1,11 @@
+ebe1d433e6d34f7ac501c118380f5731d511b405
+
+Auto-merging packages/contracts/src/dispatch-tools/shared.ts
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/internal/dispatch/api/tests/search/search_reserved_rows_test.go
+Auto-merging packages/envoy/internal/dispatch/refs/write_work_test.go
+Auto-merging packages/envoy/internal/dispatch/store/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/store/README.md
+Auto-merging packages/envoy/internal/dispatch/store/row_security_helpers_test.go
+Auto-merging packages/envoy/internal/dispatch/store/store_test.go
+Auto-merging packages/envoy/internal/dispatch/store/table_statements.txt

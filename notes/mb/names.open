@@ -1,0 +1,16 @@
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"ci_loss_interior_scan": "the end each interior scan of the CI lane's stream is pinned to, which the CI intake's loss repair moves (internal/dispatch/cievents/repair_loss.go)",
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"merge_bot_runner_event_failures":  schemaState("the failed applies of the runner-event message in flight, which its apply or park ends, not a boot fill", "20261222054128_merge_bot_runner_ev
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"merge_bot_runner_event_positions": schemaState("each runner-event durable's place in its stream, which the live consumer moves as NATS delivers", "20261222054128_merge_bot_runner_events.up.
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"merge_bot_runner_events":          schemaState("receipts of applied runner events, which prevent repeats", "20261222054128_merge_bot_runner_events.up.sql"),
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"merge_bot_runner_events_parked":   schemaState("runner events parked after their applies failed, which wait for a replay, not a boot worker", "20261222054128_merge_bot_runner_events.up.sql"
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"project_role_holder_marks":      "the projects whose role holders an earlier release took a publication of, which no code of the server writes or reads (internal/dispatch/api/issue_role_hol
+12412	b/packages/envoy/internal/dispatch/bootwork/inventory_test.go	+	"repo_projects":               schemaState("repository-to-project configuration, not pending repository imports", "0005_repo_projects.up.sql"),
+12412	b/packages/envoy/loadtest/copy_repositories_test.go	+		`insert into repo_projects (repo, project, created_by) values ('rpriv-org/mapped', 'RPRIV', '` + actor + `'::jsonb)`,
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"repo_projects": {
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"ci_loss_interior_scan": {
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"project_role_holder_marks": {
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"merge_bot_runner_event_failures": {
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"merge_bot_runner_event_positions": {
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"merge_bot_runner_events": {
+12412	b/packages/envoy/loadtest/copy_rules.go	+	"merge_bot_runner_events_parked": {
+12412	b/packages/envoy/loadtest/copy_scrub_test.go	+		{`insert into repo_projects (repo, project, created_by) values ($1, 'PRIVDB', '{"kind":"user","id":"alice"}'::jsonb)`, []any{privateRepo}},

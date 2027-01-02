@@ -1,0 +1,11 @@
+docs/site/src/content/docs/dispatch/server/backfills.md:1
+packages/envoy/.changes/unreleased/INFRA-10507-unused-tables-Changed-20270101-053100.yaml:1
+packages/envoy/.changes/unreleased/INFRA-6654-Changed-20261130-160000.yaml:1
+packages/envoy/.changes/unreleased/pr11351-Added-20261220-235607.yaml:2
+packages/envoy/.changes/unreleased/pr6817-repository-renames.yaml:1
+packages/envoy/CHANGELOG.md:2
+packages/envoy/internal/dispatch/store/README.md:2
+packages/envoy/internal/dispatch/store/drop_project_role_holder_marks_test.go:2
+packages/envoy/internal/dispatch/store/drop_repo_projects_migration_test.go:4
+packages/envoy/internal/dispatch/store/migration_locks_test.go:2
+packages/envoy/internal/dispatch/store/migrations/20261229080407_content_policy_other.up.sql:5

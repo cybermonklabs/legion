@@ -1,0 +1,10 @@
+Merge main into legion/INFRA-10507.floor-drops (INFRA-10507)
+
+main split row_security_classes.go in three. The mark OfRepository goes to row_security_table.go, and repositoryOf leaves
+row_security_edges.go. Both sides added migrations to migration_locks_test.go, and both stay.
+
+The merge holds the repairs of the lock test from #22176 too: one read of the foreign keys, dropped tables by OID, and a
+refusal of a lock that a migration gives back.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

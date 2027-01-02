@@ -1,0 +1,7 @@
+Merge the train's group g0102-5 into the deletion of the unused Dispatch tables
+
+A trial of the join, on a scratch branch: the group's commit is no part of main yet.
+Five files of the store package conflict, and each keeps both changes.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

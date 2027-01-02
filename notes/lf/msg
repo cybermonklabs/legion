@@ -1,0 +1,10 @@
+test(envoy): a migration of a lock form is listed by a file of its own (INFRA-10507)
+
+Each new migration added its line at the end of testdata/lock_form_migrations.txt, so every open branch conflicted there
+whenever another one landed. The tests now also read testdata/lock_form_migrations.d, one empty file for each migration.
+The old list is still read, so no open branch breaks.
+
+A migration in both places, a line or a file that names no migration, fails both tests that read the list.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

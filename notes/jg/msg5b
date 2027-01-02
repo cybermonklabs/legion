@@ -1,0 +1,9 @@
+Merge the train's group g0102-5b into the deletion of the unused Dispatch tables
+
+A trial of the join, on a scratch branch: the group's commit is no part of main yet.
+The five files of the store package keep both changes, as in the join with g0102-5.
+The README's rules on dropping a table of the key fill, the changelog and the recorded statements
+hold the points of the outside review.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

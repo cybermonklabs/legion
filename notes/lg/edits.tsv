@@ -1,0 +1,4 @@
+packages/envoy/internal/dispatch/store/migration_lock_forms_test.go	lf/migration_lock_forms_test.go
+packages/envoy/internal/dispatch/store/migration_lock_forms_generator_test.go	lf/migration_lock_forms_generator_test.go
+packages/envoy/internal/dispatch/store/README.md	lg/README.md
+packages/envoy/internal/dispatch/store/testdata/lock_form_migrations.txt	lg/lock_form_migrations.txt

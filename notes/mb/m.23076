@@ -1,0 +1,11 @@
+7c2ea7bac4bd813da5ebfc32e031a5bd7b52a87a
+
+Auto-merging bazel/test-case-exceptions.tsv
+Auto-merging docs/site/src/content/docs/dispatch/running-dispatch.md
+Auto-merging packages/envoy/internal/dispatch/api/tests/legion/legion_fence_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/writes/history_reader_no_fill_test.go
+Auto-merging packages/envoy/internal/dispatch/store/README.md
+Auto-merging packages/envoy/internal/dispatch/store/row_security_classes.go
+Auto-merging packages/envoy/internal/dispatch/store/row_security_migrations.go
+Auto-merging packages/envoy/internal/dispatch/store/table_statements.txt
+Auto-merging packages/envoy/internal/dispatch/store/testdata/lock_form_migrations.txt

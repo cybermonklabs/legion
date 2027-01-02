@@ -1,0 +1,5 @@
+set -u; unset GIT_DIR GIT_INDEX_FILE; export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=pack.threads GIT_CONFIG_VALUE_0=1 GIT_CONFIG_KEY_1=core.deltaBaseCacheLimit GIT_CONFIG_VALUE_1=8m
+G=/legion/repos/github.com/cybermonklabs/legion/.git; P=packages/envoy/internal/dispatch/store; cd /legion/scratch/tmp/fd; B=$(cat $1); W=$(cat w2c4)
+out=$(git --git-dir=$G merge-tree --write-tree --name-only --merge-base=$(cat fin15) $B $W); echo "$out" | grep CONFLICT
+git --git-dir=$G show $B:$P/README.md > w3/README.md; printf '%s\t%s\n' $P/README.md w3/README.md > w3/edits4.tsv
+bash bin/mk.sh $(echo "$out" | head -1) w3/edits4.tsv w3.msg $B > w2c5.new; N=$(cat w2c5.new); git --git-dir=$G grep -nE '^(<<<<<<<|>>>>>>>) ' $N -- packages/envoy/internal/dispatch docs | head -3; mv w2c5.new w2c5; echo "w2c5 $N"; git --git-dir=$G diff --shortstat $B $N; git --git-dir=$G diff --shortstat $(cat fin15) $W; git --git-dir=$G diff $(cat fin15) $W -- . ":!$P/README.md" | git patch-id; git --git-dir=$G diff $B $N | git patch-id

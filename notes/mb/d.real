@@ -1,0 +1,818 @@
+--- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/projects/projects_test.tsv
++++ b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/tests/projects/projects_test.tsv
+-["TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped"]	300
+--- a/bazel/test-case-exceptions.tsv
++++ b/bazel/test-case-exceptions.tsv
+-//packages/envoy/internal/dispatch/api/tests/projects:projects_test	go	["TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped"]]
+--- a/docs/site/src/content/docs/dispatch/running-dispatch.md
++++ b/docs/site/src/content/docs/dispatch/running-dispatch.md
++  If this version's migrations have run on the database, start this version or a later one first after the reset: it ends the row of each dropped table before its first step.
++  An earlier release that starts first tries the dropped `project_role_holder_marks`, and its fill stops.
+--- a/docs/site/src/content/docs/dispatch/server/backfills.md
++++ b/docs/site/src/content/docs/dispatch/server/backfills.md
+-   The migration of `check_ins` records its own, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
++   The migration that makes `check_ins` and the one that ends the step of `project_role_holder_marks` record theirs, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
+--- a/packages/dispatch/e2e/reset.ts
++++ b/packages/dispatch/e2e/reset.ts
+-  "ci_loss_interior_scan",
+-  "merge_bot_runner_event_failures",
+-  "merge_bot_runner_events_parked",
+-  "merge_bot_runner_events",
+-  "merge_bot_runner_event_positions",
+--- /dev/null
++++ b/packages/envoy/.changes/unreleased/INFRA-10507-unused-tables-Changed-20270101-053100.yaml
++kind: Changed
++body: |-
++  Seven tables that no supported build uses are gone: `repo_projects`, `project_role_holder_marks`, `ci_loss_interior_scan`, `merge_bot_runner_events`, `merge_bot_runner_events_parked`, `merge_bot_runner_event_positions` and `merge_bot_runner_event_failures`. Only a build before legion-envoy-v79.0.0 uses one of them. Before you deploy this version, deploy legion-envoy-v102.3.0, the rollback floor, or a later release to every serving Dispatch process. Two of them, `repo_projects` and `project_role_holder_marks`, point to `projects`. At each try, their migrations wait for `projects` for half a second at most and do not wait for the table that goes, so a read or save of a project waits behind each of them for about half a second at most. Where another transaction holds one of the two, the migration tries again for up to 3 minutes: 200 ms later where it did not wait, and 2 to 10 s later where it waited for `projects`. Once this version serves, it drops the unused index `events_repo_project` in the background. A server of an old release, such as legion-envoy-v82.0.0, can build that index again, and the next start of this version drops it. legion-envoy-v102.0.0 and later releases do not build it again. Before the deploy, the row of `project_role_holder_marks` in `key_fills` has both `started_at` and `done_at`, or the key fill is paused. Else the fill of an earlier release can be in that step when the table goes, and it stays stopped if its server ends within the next second. `envoy-dispatch key-fill clear-stop` and then `paused = false` in `key_fill_control` let it go on.
++time: 2027-01-01T05:31:00Z
++custom:
++  Issue: INFRA-10507
+--- a/packages/envoy/cmd/dispatch/outbox_stored_comments_test.go
++++ b/packages/envoy/cmd/dispatch/outbox_stored_comments_test.go
+-	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock($1)`, outboxMarkLock).Scan(&backend); err != nil {
++	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock(`+fmt.Sprint(outboxMarkLock)+`)`, pgx.QueryExecModeSimpleProtocol).Scan(&backend); err != nil {
+-// is let go. A meaning graph that a server builds waits for blocker's transaction too, as
+-// concurrent index builds wait for every older one, and is no record.
++// is let go.
+--- a/packages/envoy/cmd/dispatch/startup_event_store_test.go
++++ b/packages/envoy/cmd/dispatch/startup_event_store_test.go
+-		insert into repo_projects (repo, project, created_by, renamed_to) values
+-			('acme/pp-legacy', 'PP', '{"kind":"user","id":"olga@example.com"}', 'acme/pp-legacy-new');
+-		t.Fatalf("seed four projects and a legacy repo_projects row: %v", err)
++		t.Fatalf("seed four projects: %v", err)
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_issues.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_issues.go
+-				project, repo := tour.repository(t)
++				project, repo := tour.Project(t), "tour/imported-"+uuid.NewString()[:8]
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_projects.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_projects.go
+-
+-func (tour *RouteTour) repository(t *testing.T) (project, repo string) {
+-	t.Helper()
+-	project, repo = tour.Project(t), "tour/mapped-"+uuid.NewString()[:8]
+-	if _, err := tour.Database.Pool.Exec(t.Context(), `
+-		insert into repo_projects (repo, project, is_default, created_by) values ($1, $2, false, '{"kind":"user","id":"alice"}')
+-	`, repo, project); err != nil {
+-		t.Fatalf("store the mapping of %s to %s: %v", repo, project, err)
+-	}
+-	return project, repo
+-}
+--- a/packages/envoy/internal/dispatch/api/tests/checks/check_states_marks_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/checks/check_states_marks_test.go
+-		{
+-			name: "with repo_projects dropped, an attributed and a linked head move each mark their issue", issues: 2,
+-			seed: func(t *testing.T, r *testserver.MarksRig) {
+-				r.Head(t, apitest.MarksOwnRepo, 70, apitest.HeadCommit, "open", "ACME-1")
+-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "")
+-				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+-				r.Exec(t, `drop table repo_projects`)
+-			},
+-			write: func(t *testing.T, r *testserver.MarksRig) {
+-				r.Exec(t, `update pull_request_heads set head_sha = $1`, apitest.NewHeadCommit)
+-			},
+-			marked: []string{"ACME-1", "ACME-2"},
+-		},
+-		{
+-			name: "with repo_projects dropped, check_states_owe_pull_request marks the issues holding the open pull request", issues: 2,
+-			seed: func(t *testing.T, r *testserver.MarksRig) {
+-				r.Head(t, marksLinkedRepo, 71, apitest.HeadCommit, "open", "ACME-1")
+-				r.Link(t, "ACME-2", "https://github.com/"+marksLinkedRepo+"/pull/71")
+-				r.Exec(t, `drop table repo_projects`)
+-			},
+-			write: func(t *testing.T, r *testserver.MarksRig) {
+-				r.Exec(t, `select check_states_owe_pull_request($1, 71)`, marksLinkedRepo)
+-			},
+-			marked: []string{"ACME-1", "ACME-2"},
+-		},
+--- a/packages/envoy/internal/dispatch/api/tests/issuestate/issue_role_holders_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/issuestate/issue_role_holders_test.go
+-// again, which changes nothing: neither marks the issue's project in
+-// project_role_holder_marks, and no pair it stores has daemon_proven true.
++// again, which changes nothing. No pair it stores has daemon_proven true.
+-	requireNoRoleHolderMark(t, database, "ACME")
+-	requireNoRoleHolderMark(t, database, "ACME")
+-}
+-
+-func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string) {
+-	t.Helper()
+-	if marks := apitest.CountRows(t, database, `select count(*) from project_role_holder_marks where project_key = $1`, project); marks != 0 {
+-		t.Errorf("project_role_holder_marks holds %d rows of %s, want none: no publication marks its project", marks, project)
+-	}
+-	requireNoRoleHolderMark(t, rig.Database, apitest.BrokerTestProject)
+--- a/packages/envoy/internal/dispatch/api/tests/projects/project_default_repository_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/projects/project_default_repository_test.go
+-// An issue read at a cut resolves its project's default repository without the repository mapping
+-// table. With the table dropped, a cut before migration 20261119000230's applied_at answers 200
+-// with resolved_repo null because the default is unknown there. A cut at the present time answers
+-// 200 with the project's present default.
+-func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing.T) {
++// An issue read at a cut before migration 20261119000230's applied_at answers 200 with resolved_repo
++// null, because no row says the project's default repository of that time. A cut at the present time
++// answers 200 with the project's present default.
++func TestAnIssueReadAtACutBeforeProjectsKeptTheirDefaultResolvesNone(t *testing.T) {
+-	if _, err := database.Pool.Exec(ctx, `
+-		insert into repo_projects (repo, project, is_default, created_by)
+-		values ('acme/mapped', 'RESY', true, '{"kind":"user","id":"alice"}'::jsonb)
+-	`); err != nil {
+-		t.Fatalf("insert RESY's mapping: %v", err)
+-	}
+-	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
+-		t.Fatalf("drop repo_projects: %v", err)
+-	}
+--- a/packages/envoy/internal/dispatch/asof/shadows_test.go
++++ b/packages/envoy/internal/dispatch/asof/shadows_test.go
+-	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
+-		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
+-		{"2026-11-10T00:00:00Z", "ROWED", nil, "a mapping row no event names, before the migration: unknown"},
++		{"2026-11-10T00:00:00Z", "ROWED", nil, "no event names a default, before the migration: unknown"},
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
+-func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
+-	t.Parallel()
+-	pool, ctx := deliveryTestPool(t)
+-	issue := seedGadgetsIssue(t, ctx, pool, 24)
+-	if _, err := pool.Exec(ctx, `drop table repo_projects`); err != nil {
+-		t.Fatalf("drop repo_projects: %v", err)
+-	}
+-	attributor := NewAttributor()
+-
+-	const head = "2424242424242424242424242424242424242424"
+-	title := issue + ": the work, with repo_projects gone"
+-	fake := newFakeGitHub(t)
+-	fake.handle("GET /repos/acme/gadgets/pulls/524", func(w http.ResponseWriter, _ *http.Request) {
+-		mustEncode(t, w, gadgetsPullPayload(524, title, head))
+-	})
+-	fake.handle("GET /repos/acme/gadgets/pulls/524/commits", func(w http.ResponseWriter, _ *http.Request) {
+-		mustEncode(t, w, []any{})
+-	})
+-	fake.handle("GET /repos/acme/gadgets/commits/"+head+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+-		mustEncode(t, w, []any{gadgetsPullPayload(524, title, head)})
+-	})
+-	client := fake.newTestClient()
+-	now := time.Now()
+-	if err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, 524, now); err != nil {
+-		t.Fatalf("refresh %s#524: %v", gadgetsRepo, err)
+-	}
+-	if row := readHead(t, ctx, pool, gadgetsRepo, 524); row.IssueKey == nil || *row.IssueKey != issue {
+-		t.Fatalf("%s#524 after the refresh = %+v, want %s, which resolves to %s through its project's default",
+-			gadgetsRepo, row, issue, gadgetsRepo)
+-	}
+-	written, _, err := attributor.ReadThroughCommitPulls(ctx, pool, client, nil, gadgetsRepo, head, now)
+-	if err != nil || written != 1 {
+-		t.Fatalf("read through %s at %s = %d, %v; want one row written and no error", gadgetsRepo, head, written, err)
+-	}
+-
+-	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+-		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
+-		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
+-		CreatedAt: &merged, MergedAt: &merged,
+-		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
+-	}); err != nil {
+-		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
+-	}
+-	seedHeadRowIDs(t, ctx, pool, gadgetsRepo, 525, "")
+-	if _, err := attributor.AttributePullRequests(ctx, pool, nil, 100); err != nil {
+-		t.Fatalf("attribute the stored pull requests: %v", err)
+-	}
+-	if got := storedIssueKey(t, ctx, pool, gadgetsRepo, 525); got != issue {
+-		t.Fatalf("the issue of %s#525 = %s, want %s", gadgetsRepo, got, issue)
+-	}
+-}
+-
+--- a/packages/envoy/internal/dispatch/store/README.md
++++ b/packages/envoy/internal/dispatch/store/README.md
+-If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
++If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_classes.go`), because those migrations never change.
+-**A migration drops a table that the key fill walks only while no step of the fill has begun, or once the table's own row in `key_fills` has a `done_at`.**
+-A step has begun once its row has a `started_at` that differs from its `done_at`.
+-The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
++**A migration drops a table that the key fill walks only after a migration before it has ended the table's step: the table's row in `key_fills` then has both `started_at` and `done_at`.**
+-Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
+-In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
+-It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
+-From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
++The migration before the drop sets both to one time, and inserts the row where there is none, as `20270101142001` does for `project_role_holder_marks`.
++Without it, the fill of a server that still lists the table misses it at each try, and stops.
++A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends in the pause before the next try leaves the fill stopped.
++The migration does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
++The table's entry moves from `RowSecurityClasses` to `droppedTables`, because the key fill ends the row of each table there again where a restore has opened it (`endStepsOfLeavingTables`).
++Both migrations may run while the fill runs, except while it is inside the table's own step: there it can miss the table once, and it passes over the step at the next try, a second later.
++If its server ends within that second, the fill stays paused with a stop that names SQLSTATE 42P01.
++No row is lost, and `envoy-dispatch key-fill clear-stop` and then `paused = false` in `key_fill_control` let it go on.
++So right before the merge, and again right before the deploy, read the table's row in production: the row has both `started_at` and `done_at`, or the fill is paused.
++A row with neither time, and no row at all, are not safe: the fill can begin the step between that read and the drop, and its server can end in the second after the miss.
+-The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+-That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
++Its row in `key_fills` stays, as ended, until the rollback floor is a release that walks the table no more, and a later migration deletes it.
++Without the row, a server of an older release adds it again, at its start or when its fill reaches the step, and its fill then tries the dropped table and stops with SQLSTATE 42P01.
++While the row stays, the key fill ends it again wherever a restore has opened it, because `droppedTables` names the table.
++The release that drops the table moves its entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
++It lists `events_repo_project` too, which the newest baseline makes and no migration drops, so the index goes only through its entry here.
++No release from the rollback floor on reads that index, so it has no replacement and needs no such proof either.
+--- a/packages/envoy/internal/dispatch/store/content_surface_test.go
++++ b/packages/envoy/internal/dispatch/store/content_surface_test.go
+-		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
++		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
+-	"project_role_holder_marks":           "marked_at = marked_at + interval '1 microsecond'",
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/drop_project_role_holder_marks_test.go
++//go:build testhooks
++
++package store
++
++import (
++	"context"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgerrcode"
++
++	"github.com/sjawhar/envoy/clock"
++)
++
++type endsInTheFillsPause struct {
++	clock.Clock
++	end context.CancelFunc
++}
++
++func (c endsInTheFillsPause) Sleep(ctx context.Context, d time.Duration) error {
++	if d == keyFillPause {
++		c.end()
++	}
++	return c.Clock.Sleep(ctx, d)
++}
++
++// TestAnEarlierReleasesKeyFillPassesOverTheDroppedMarks runs the step that a release before the drop still has for
++// project_role_holder_marks, in a server that ends in the pause after a try that missed the table. The control is the row
++// with done_at alone: the first try misses the table, and the fill stays stopped.
++func TestAnEarlierReleasesKeyFillPassesOverTheDroppedMarks(t *testing.T) {
++	t.Parallel()
++	const table = "project_role_holder_marks"
++	database := openTestStore(t)
++	classes := cloneRowSecurityClasses(RowSecurityClasses)
++	classes[table] = droppedTables[table]
++	steps := slices.DeleteFunc(classes.keyFills(), func(fill keyFill) bool { return fill.table != table })
++	if len(steps) != 1 {
++		t.Fatalf("the earlier release's fill has %d steps over %s, want 1", len(steps), table)
++	}
++	fill := func() error {
++		ctx, end := context.WithCancel(t.Context())
++		defer end()
++		database.locking.Clock = endsInTheFillsPause{clock.Real(), end}
++		return database.fillKeys(ctx, discardLog, classes, steps)
++	}
++	const stop = `select coalesce(substring(stopped_because from 'SQLSTATE \w+'), 'none') from key_fill_control`
++	if err := fill(); err != nil {
++		t.Fatalf("the earlier release's step over the dropped %s: %v", table, err)
++	}
++	contentWant(t, database, stop, "none")
++	changeRow(t, database, `update key_fills set started_at = null where table_name = $1`, table)
++	if err := fill(); !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
++		t.Fatalf("control: with done_at alone the step ended with %v, want it to miss the table", err)
++	}
++	contentWant(t, database, stop, "SQLSTATE 42P01")
++}
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/drop_repo_projects_migration_test.go
++package store
++
++import (
++	"testing"
++	"time"
++
++	"github.com/jackc/pgerrcode"
++
++	"github.com/sjawhar/envoy/internal/testwait"
++)
++
++const repoProjectsDropVersion = 20270101142004
++
++// TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaitingForASecond has the runner drop the table while another
++// transaction has read projects and stays open, and reads projects again and again until the table is gone. Each read has
++// twice the half second that the migration may wait, and none reaches that bound. The control is the plain drop, which waits
++// for the open transaction without a bound of its own: a read behind it does reach it.
++func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaitingForASecond(t *testing.T) {
++	t.Parallel()
++	ctx := testwait.Context(t)
++	database := openMigratedTestStore(t, repoProjectsDropVersion-1)
++	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'alice@d.example')`)
++	changeRow(t, database, `insert into repo_projects (repo, project, created_by) values ('org/repo', 'ALPHA', '{"kind":"user","id":"alice"}')`)
++
++	open, err := database.Pool.Begin(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer func() { _ = open.Rollback(t.Context()) }()
++	if _, err := open.Exec(ctx, `select from projects`); err != nil {
++		t.Fatal(err)
++	}
++	reader := connectForTest(t, ctx, database)
++	if _, err := reader.Exec(ctx, `set lock_timeout = '1s'`); err != nil {
++		t.Fatal(err)
++	}
++	read := func() (time.Duration, error) {
++		began := time.Now()
++		_, err := reader.Exec(ctx, `select from projects`)
++		return time.Since(began), err
++	}
++
++	waiting := connectForTest(t, ctx, database)
++	dropped := make(chan error, 1)
++	go func() {
++		_, err := waiting.Exec(ctx, `drop table repo_projects`)
++		dropped <- err
++	}()
++	testwait.Eventually(t, "the plain drop to wait for projects", func() bool {
++		var waits bool
++		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and not granted and relation = 'projects'::regclass)`,
++			waiting.PgConn().PID()).Scan(&waits); err != nil {
++			t.Fatal(err)
++		}
++		return waits
++	})
++	if took, err := read(); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
++		t.Fatalf("control: a read behind the plain drop took %s and ended with %v, want it to wait until its lock timeout", took, err)
++	}
++	if _, err := database.Pool.Exec(ctx, `select pg_cancel_backend($1)`, waiting.PgConn().PID()); err != nil {
++		t.Fatal(err)
++	}
++	if err := testwait.Receive(t, "the plain drop to end", dropped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
++		t.Fatalf("the cancelled plain drop ended with %v", err)
++	}
++
++	migrated := make(chan error, 1)
++	go func() { migrated <- database.MigrateThrough(ctx, repoProjectsDropVersion) }()
++	reads, longest, released := 0, time.Duration(0), false
++	for running := true; running; {
++		took, err := read()
++		if err != nil {
++			t.Fatalf("a read of projects beside the migration ended after %s with %v", took, err)
++		}
++		reads, longest = reads+1, max(longest, took)
++		if !released && longest > 250*time.Millisecond {
++			if err := open.Rollback(ctx); err != nil {
++				t.Fatal(err)
++			}
++			released = true
++		}
++		select {
++		case err := <-migrated:
++			if err != nil || !released {
++				t.Fatalf("the migration ended with %v, and a read had waited behind it: %t", err, released)
++			}
++			running = false
++		default:
++		}
++	}
++	var stands bool
++	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.repo_projects') is not null`).Scan(&stands); err != nil || stands {
++		t.Fatalf("repo_projects stands after the migration: %t (%v)", stands, err)
++	}
++	t.Logf("%d reads of projects beside the migration: the longest took %s", reads, longest)
++}
+--- a/packages/envoy/internal/dispatch/store/key_fill.go
++++ b/packages/envoy/internal/dispatch/store/key_fill.go
+-// the table left the key fill, or its name is a view now. It also takes the rows of such a table out of waits_for, because no
+-// batch walks over them again.
++// the table left the key fill, its name is a view now, or a migration dropped it. It also takes the rows of such a table out
++// of waits_for, because no batch walks over them again.
++	for name := range droppedTables {
++		if _, walked := classes[name]; !walked {
++			leaving = append(leaving, name)
++		}
++	}
+--- a/packages/envoy/internal/dispatch/store/key_fill_background.go
++++ b/packages/envoy/internal/dispatch/store/key_fill_background.go
+-// step out of the fill ends the step's row in a migration: it sets done_at, inserts the row where there is none, and leaves
+-// started_at empty, which would say that the fill has begun. Every row without a done_at keeps the fill from being done,
+-// and an older server adds a missing row again at each start (NameKeyFillSteps), so the migration does not delete the row.
++// step out of the fill ends the step's row in a migration: it sets started_at and done_at, and inserts the row where there
++// is none. An older server passes over a step only where the row has both (prepareKeyFill). Every row without a done_at
++// keeps the fill from being done, and an older server adds a missing row again at each start (NameKeyFillSteps), so the
++// migration does not delete the row.
+--- a/packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go
++++ b/packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go
+-	case "legion_fences", "project_controllers", "project_rank_orders", "project_role_holder_marks":
++	case "legion_fences", "project_controllers", "project_rank_orders":
+--- a/packages/envoy/internal/dispatch/store/migration_locks_test.go
++++ b/packages/envoy/internal/dispatch/store/migration_locks_test.go
++		"20270101142004_drop_repo_projects": {
++			"projects":      {"AccessExclusiveLock"},
++			"repo_projects": {"AccessExclusiveLock"},
++		},
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101142001_key_fill_leaves_role_holder_marks.up.sql
++-- 20270101142001_key_fill_leaves_role_holder_marks.up.sql
++--
++-- The key fill walks project_role_holder_marks no more. 20270101142003 drops the table. This file comes first, because it
++-- does not lock it.
++--
++-- The row of key_fills stays, as ended: a server of an earlier release adds a missing one again at each start, and the fill
++-- would then never count as done. It gets both times, because the fill of an earlier release passes over a step at once only
++-- where the row has both. With done_at alone its first try misses the table, and a server that ends in the pause before
++-- the next try leaves the fill stopped.
++insert into public.key_fills as fill (table_name, started_at, done_at)
++  values ('project_role_holder_marks', now(), now())
++  on conflict (table_name) do update
++    set started_at = coalesce(fill.started_at, excluded.started_at), done_at = coalesce(fill.done_at, excluded.done_at);
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101142003_drop_project_role_holder_marks.up.sql
++-- 20270101142003_drop_project_role_holder_marks.up.sql
++--
++-- The table points to projects, so its drop takes ACCESS EXCLUSIVE on projects too, for a catalog-only change. At each
++-- try the migration first waits half a second at most for projects alone, and then does not wait for the table that goes. So a
++-- read or write of a project queues behind it for half a second at most, and the runner tries again where another transaction
++-- holds either.
++--
++-- No .down.sql: no release at or above the rollback floor uses the table.
++set local lock_timeout = '500ms';
++lock table public.projects in access exclusive mode;
++lock table public.project_role_holder_marks in access exclusive mode nowait;
++-- legion-envoy-v42.3.0 stopped using project_role_holder_marks.
++-- squawk-ignore ban-drop-table
++drop table public.project_role_holder_marks;
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101142004_drop_repo_projects.up.sql
++-- 20270101142004_drop_repo_projects.up.sql
++--
++-- The table points to projects, so its drop takes ACCESS EXCLUSIVE on projects too, for a catalog-only change. At each
++-- try the migration first waits half a second at most for projects alone, and then does not wait for the table that goes. So a
++-- read or write of a project queues behind it for half a second at most, and the runner tries again where another transaction
++-- holds either.
++--
++-- No .down.sql: no release at or above the rollback floor uses the table. A project keeps its repository in
++-- projects.default_repo, and an issue in issues.repo.
++set local lock_timeout = '500ms';
++lock table public.projects in access exclusive mode;
++lock table public.repo_projects in access exclusive mode nowait;
++-- legion-envoy-v44.0.0 stopped using repo_projects.
++-- squawk-ignore ban-drop-table
++drop table public.repo_projects;
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101142006_drop_unused_event_tables.up.sql
++-- 20270101142006_drop_unused_event_tables.up.sql
++--
++-- The merge bot's store of runner events, and the place of the earlier search for lost CI events.
++--
++-- No .down.sql: no release at or above the rollback floor uses the tables.
++lock table public.merge_bot_runner_event_failures, public.merge_bot_runner_events_parked, public.merge_bot_runner_events,
++  public.merge_bot_runner_event_positions, public.ci_loss_interior_scan in access exclusive mode nowait;
++-- legion-envoy-v73.0.0 stopped using merge_bot_runner_event_failures.
++-- squawk-ignore ban-drop-table
++drop table public.merge_bot_runner_event_failures;
++-- legion-envoy-v73.0.0 stopped using merge_bot_runner_events_parked.
++-- squawk-ignore ban-drop-table
++drop table public.merge_bot_runner_events_parked;
++-- legion-envoy-v73.0.0 stopped using merge_bot_runner_events.
++-- squawk-ignore ban-drop-table
++drop table public.merge_bot_runner_events;
++-- legion-envoy-v73.0.0 stopped using merge_bot_runner_event_positions.
++-- squawk-ignore ban-drop-table
++drop table public.merge_bot_runner_event_positions;
++-- legion-envoy-v79.0.0 stopped using ci_loss_interior_scan.
++-- squawk-ignore ban-drop-table
++drop table public.ci_loss_interior_scan;
+--- a/packages/envoy/internal/dispatch/store/retired_indexes.go
++++ b/packages/envoy/internal/dispatch/store/retired_indexes.go
++}, {
++	schema:     "public",
++	table:      "events",
++	name:       "events_repo_project",
++	definition: "CREATE INDEX %I ON public.events USING btree (created_at) WHERE (type = 'settings.repo_project.updated'::text)",
++	build:      "(created_at) where type = 'settings.repo_project.updated'",
+--- a/packages/envoy/internal/dispatch/store/retired_indexes_test.go
++++ b/packages/envoy/internal/dispatch/store/retired_indexes_test.go
+-var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}, unpublishedIndexes...)
++var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.events_repo_project", "public.comments_artifact_id", "public.user_threads_login_thread_project"}, unpublishedIndexes...)
+--- a/packages/envoy/internal/dispatch/store/row_keys_test.go
++++ b/packages/envoy/internal/dispatch/store/row_keys_test.go
+-	"fmt"
+-func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
+-	t.Parallel()
+-	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+-	keepKeysOutOfTheDeliveryLog(t, database)
+-	ctx := context.Background()
+-	for _, project := range []string{"ALPHA", "BETA"} {
+-		plant(t, database, "projects", map[string]any{"key": project})
+-	}
+-	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA"})
+-	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
+-	plant(t, database, "pull_request_heads", map[string]any{"repo": "Org/Owned", "number": 7, "issue_key": "BETA-1", "state": "open"})
+-	plant(t, database, "pull_request_window_files", map[string]any{"repo": "org/owned", "number": 7})
+-	plant(t, database, "delivery_runs", map[string]any{"repo": "org/owned", "run_id": 3, "pr_number": 7, "kind": "deploy"})
+-	plant(t, database, "delivery_run_jobs", map[string]any{"repo": "org/owned", "run_id": 3, "name": "build"})
+-	for sha := range 300 {
+-		plant(t, database, "branch_commits", map[string]any{"repo": "org/owned", "branch": "main", "sha": fmt.Sprint(sha)})
+-	}
+-	plant(t, database, "branch_commits", map[string]any{"repo": "org/nobodys", "branch": "main", "sha": "a"})
+-	keyRows(t, database, classes, "pull_request_heads", "pull_request_window_files", "delivery_runs", "delivery_run_jobs", "branch_commits")
+-	wantBelongings(t, database, classes, map[string]string{
+-		"pull_request_heads where number = 7":        "ALPHA - - BETA false {}",
+-		"pull_request_window_files where number = 7": "ALPHA - - BETA false {}",
+-		"delivery_runs where run_id = 3":             "ALPHA - - BETA false {}",
+-		"delivery_run_jobs where run_id = 3":         "ALPHA - - BETA false {}",
+-		"branch_commits where sha = '299'":           "ALPHA - -",
+-		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
+-	})
+-
+-	owned := map[string]string{"repo": "org/owned"}
+-	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
+-	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+-		t.Fatalf("give the repository's rows their new owner: %v", err)
+-	}
+-	wantBelongings(t, database, classes, map[string]string{
+-		"pull_request_heads where number = 7":        "BETA - - BETA false {}",
+-		"pull_request_window_files where number = 7": "BETA - - BETA false {}",
+-		"delivery_run_jobs where run_id = 3":         "BETA - - BETA false {}",
+-		"branch_commits where repo = 'org/nobodys'":  "- deployment {}",
+-	})
+-	var left int
+-	if err := database.Pool.QueryRow(ctx, `select count(*) from branch_commits where repo = 'org/owned' and project_key is distinct from 'BETA'`).Scan(&left); err != nil || left != 0 {
+-		t.Errorf("%d commits of the repository kept another key than its new owner's (%v)", left, err)
+-	}
+-
+-	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
+-	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+-		t.Fatalf("take the repository's rows from their owner: %v", err)
+-	}
+-	wantBelongings(t, database, classes, map[string]string{
+-		"pull_request_heads where number = 7": "- deployment {} BETA false {}",
+-		"branch_commits where sha = '0'":      "- deployment {}",
+-	})
+-}
+-
+-	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+-		"pull_request_reviews where number = 1": "ALPHA - -  false {}",
+-		"delivery_run_jobs where run_id = 1":    "ALPHA - -  false {}",
++		"pull_request_reviews where number = 1": "- deployment {}  false {}",
++		"delivery_run_jobs where run_id = 1":    "- deployment {}  false {}",
+-	wantBelongings(t, database, classes, map[string]string{"pull_request_reviews where number = 1": "ALPHA - -  false {}"})
++	wantBelongings(t, database, classes, map[string]string{"pull_request_reviews where number = 1": "- deployment {}  false {}"})
+-		"pull_request_reviews where number = 1": "ALPHA - - BETA false {}",
+-		"delivery_runs where run_id = 1":        "ALPHA - - BETA false {}",
+-		"delivery_run_jobs where run_id = 1":    "ALPHA - - BETA false {}",
+-		"pull_request_reviews where number = 2": "ALPHA - -  false {}",
+-		"delivery_run_jobs where run_id = 2":    "ALPHA - -  false {}",
++		"pull_request_reviews where number = 1": "- deployment {} BETA false {}",
++		"delivery_runs where run_id = 1":        "- deployment {} BETA false {}",
++		"delivery_run_jobs where run_id = 1":    "- deployment {} BETA false {}",
++		"pull_request_reviews where number = 2": "- deployment {}  false {}",
++		"delivery_run_jobs where run_id = 2":    "- deployment {}  false {}",
+-	database, classes := openKeyedStore(t, "commit_pull_reads")
++	database, classes := openKeyedStore(t, "pull_request_heads", "pull_request_reviews")
++		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
+-	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+-	plant(t, database, "commit_pull_reads", map[string]any{"repo": "org/repo", "sha": "a"})
++	plant(t, database, "pull_request_heads", map[string]any{"repo": "org/repo", "number": 1, "issue_key": "ALPHA-1", "state": "open"})
++	plant(t, database, "pull_request_reviews", map[string]any{"repo": "org/repo", "number": 1, "state": "APPROVED"})
++	keyRows(t, database, classes, "pull_request_heads")
+-	if _, err := filling.Exec(ctx, `update commit_pull_reads set project_key = 'ALPHA'`); err != nil {
+-		t.Fatalf("key the row by its repository's first owner: %v", err)
++	if _, err := filling.Exec(ctx, `update pull_request_reviews set target_project_key = 'ALPHA'`); err != nil {
++		t.Fatalf("key the row by its pull request's first issue: %v", err)
+-	changeRow(t, database, `update repo_projects set project = 'BETA'`)
++	changeRow(t, database, `update pull_request_heads set issue_key = 'BETA-1', target_project_key = 'BETA'`)
+-		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]string{"repo": "org/repo"}), copier.Commit(ctx))
++		copied <- errors.Join(classes.copyKeys(ctx, copier, "pull_request_heads", map[string]string{"repo": "org/repo", "number": "1"}), copier.Commit(ctx))
+-	if err := testwait.Receive(t, "the copy of the new owner's key", copied); err != nil {
+-		t.Fatalf("give the repository's rows their new owner: %v", err)
++	if err := testwait.Receive(t, "the copy of the new issue's key", copied); err != nil {
++		t.Fatalf("give the pull request's rows their new issue: %v", err)
+-	wantBelongings(t, database, classes, map[string]string{"commit_pull_reads where sha = 'a'": "BETA - -"})
++	wantBelongings(t, database, classes, map[string]string{"pull_request_reviews where number = 1": "- deployment {} BETA false {}"})
+--- a/packages/envoy/internal/dispatch/store/row_security_classes.go
++++ b/packages/envoy/internal/dispatch/store/row_security_classes.go
+-	"project_role_holder_marks":    {Class: RowSecurityProject, Placed: projectsOwn},
+-	"repo_projects":                {Class: RowSecurityProject, Placed: projectsOwn, Key: "project", KeyOrder: []string{"repo"}, LockOrder: 2200},
+-	"branch_commits":                 {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"ci_check_map_heads":             {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"ci_check_maps":                  {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"ci_check_runs":                  {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
+-	"ci_check_suites":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
+-	"ci_commit_statuses":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
+-	"ci_workflow_jobs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
+-	"ci_workflow_runs":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
++	"branch_commits":                 {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"ci_check_map_heads":             {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"ci_check_maps":                  {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"ci_check_runs":                  {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
++	"ci_check_suites":                {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
++	"ci_commit_statuses":             {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
++	"ci_workflow_jobs":               {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
++	"ci_workflow_runs":               {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf}, EachTarget: true, Unkeyed: true},
+-	"commit_holds":                   {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
++	"commit_holds":                   {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"commit_pull_reads":              {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
+-	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
++	"delivery_changes":               {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
+-	"deploys":                        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id`))}, Unkeyed: true},
++	"deploys":                        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id`))}, Unkeyed: true},
+-	"merge_bot_build_journal":        {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_groups":               {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_merges":               {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_queue_reads":          {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_run_causes":           {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_staging_cancels":      {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_staging_pushes":       {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_stagings":             {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_bot_target_report_chunks": {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_window_merge_groups":      {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
+-	"merge_window_repositories":      {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_build_journal":        {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_groups":               {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_merges":               {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_queue_reads":          {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_run_causes":           {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_staging_cancels":      {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_staging_pushes":       {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_stagings":             {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_bot_target_report_chunks": {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_window_merge_groups":      {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
++	"merge_window_repositories":      {Class: RowSecurityOwned, OfRepository: true, Owner: deploymentOwned, Unkeyed: true},
+-	"delivery_pull_requests":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2400},
+-	"delivery_run_jobs":                {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
+-	"delivery_run_warnings":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
+-	"delivery_runs":                    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("pr_number")}, Unkeyed: true, KeyOrder: []string{"repo", "run_id"}, LockOrder: 2500},
++	"delivery_pull_requests":           {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2400},
++	"delivery_run_jobs":                {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
++	"delivery_run_warnings":            {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
++	"delivery_runs":                    {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("pr_number")}, Unkeyed: true, KeyOrder: []string{"repo", "run_id"}, LockOrder: 2500},
+-	"merge_bot_first_readiness":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_bot_outcomes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_bot_staging_left":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_bot_tells":                  {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_bot_tree_checks":            {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{headPullRequestsOf, treeCheckMembersOf}, EachTarget: true, Unkeyed: true},
+-	"merge_window_events":              {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_window_label_writes":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_window_stack_lending":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
++	"merge_bot_first_readiness":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_bot_outcomes":               {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_bot_staging_left":           {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_bot_tells":                  {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_bot_tree_checks":            {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{headPullRequestsOf, treeCheckMembersOf}, EachTarget: true, Unkeyed: true},
++	"merge_window_events":              {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_window_label_writes":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"merge_window_stack_lending":       {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{rowOf("issues", `p.key in (t.lower_issue, t.lender_issue)`)}, EachTarget: true, Unkeyed: true},
+-	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_heads":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2300},
+-	"pull_request_link_reads":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_reviews":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_window_facts":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_window_files":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_event_window_checks": {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_former_heads":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_heads":               {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, Unkeyed: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2300},
++	"pull_request_link_reads":          {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_reviews":             {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_window_checks":       {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_window_facts":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_window_files":        {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"pull_request_window_check_first_reads": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
++	"pull_request_window_check_first_reads": {Class: RowSecurityLink, OfRepository: true, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
+-	"merge_bot_runner_events":              {Class: RowSecurityServer, Holds: "a CI run"},
+-	"merge_bot_runner_events_parked":       {Class: RowSecurityServer, Holds: "a runner's event, with its text"},
+-	"ci_loss_interior_scan":                    {Class: RowSecurityNone},
+-	"merge_bot_runner_event_failures":          {Class: RowSecurityNone},
+-	"merge_bot_runner_event_positions":         {Class: RowSecurityNone},
++
++var droppedTables = RowSecurityList{
++	"project_role_holder_marks":       {Class: RowSecurityProject, Placed: projectsOwn, Surface: "content", Activated: true},
++	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
++	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
++	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
++}
+--- a/packages/envoy/internal/dispatch/store/row_security_content.go
++++ b/packages/envoy/internal/dispatch/store/row_security_content.go
+-	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
++	"project_privacy_preparations", "project_rank_orders",
+--- a/packages/envoy/internal/dispatch/store/row_security_content_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_content_test.go
+-		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
++		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders",
+--- a/packages/envoy/internal/dispatch/store/row_security_edges.go
++++ b/packages/envoy/internal/dispatch/store/row_security_edges.go
+-var repositoryOf = rowOf("repo_projects", "p.repo = lower(t.repo)")
+-
+--- a/packages/envoy/internal/dispatch/store/row_security_metadata.go
++++ b/packages/envoy/internal/dispatch/store/row_security_metadata.go
+-	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
+-		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
++	if !entry.sourceRuled() && entry.OfRepository {
++		return RowSecurityMetadata{}, fmt.Errorf("row security: %s belongs to the project of its repository, and no relation records that project", table)
+--- a/packages/envoy/internal/dispatch/store/row_security_migrations.go
++++ b/packages/envoy/internal/dispatch/store/row_security_migrations.go
+-var droppedTables = RowSecurityList{
+-	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+-	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
+-	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+-}
+-
+--- a/packages/envoy/internal/dispatch/store/row_security_open_role_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_open_role_test.go
+-	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims", "merge_bot_runner_events",
+-	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
++	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims",
++	"merge_bot_staging_claims", "merge_bot_tree_claims", "merge_group_cancel_calls",
+--- a/packages/envoy/internal/dispatch/store/row_security_relationships.go
++++ b/packages/envoy/internal/dispatch/store/row_security_relationships.go
+-	"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
++	"pull_request_window_files", "refs", "workflow_nodes", "workflow_tuples",
+--- a/packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go
+-	"slices"
++	"strings"
+-
+-	"github.com/jackc/pgx/v5"
+-func TestRetainedRepositoryMappingMetadataKeepsItsStoredProject(t *testing.T) {
++func TestARowOfARepositoryHasNoMetadataWhileNoRelationRecordsItsProject(t *testing.T) {
+-	database := openTestStore(t)
+-	for _, project := range []string{"ALPHA", "BETA"} {
+-		plant(t, database, "projects", map[string]any{"key": project})
+-		plant(t, database, "repo_projects", map[string]any{"repo": "example/" + project, "project": project})
+-	}
+-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "repo_projects")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	rows, err := database.Pool.Query(t.Context(), `select t.project, k.key_project, (`+metadata.Placement.RowProject+`), (`+metadata.Complete+`)
+-		from public.repo_projects t cross join lateral (`+metadata.ExpectedKeys+`) k order by t.project`)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	type heldMapping struct {
+-		Project   string
+-		Expected  string
+-		Placement string
+-		Complete  bool
+-	}
+-	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[heldMapping])
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	want := []heldMapping{{"ALPHA", "ALPHA", "ALPHA", true}, {"BETA", "BETA", "BETA", true}}
+-	if !slices.Equal(held, want) {
+-		t.Fatalf("retained mapping protection = %+v, want %+v", held, want)
+-	}
+-	predicate, err := RowSecurityPredicate(RowSecurityClasses, "repo_projects", "t", RowSecurityViewer{
+-		Projects: "$1::text[]", Open: "false", Parties: "'{}'::text[]",
+-	})
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	var projects []string
+-	if err := database.Pool.QueryRow(t.Context(), `select array(select t.project from public.repo_projects t where `+predicate+` order by t.project)`, []string{"ALPHA"}).Scan(&projects); err != nil {
+-		t.Fatal(err)
+-	}
+-	if !slices.Equal(projects, []string{"ALPHA"}) {
+-		t.Fatalf("stored-project predicate admits %v, want ALPHA without BETA", projects)
+-	}
+-	if _, err := RowSecurityMetadataFor(RowSecurityClasses, "pull_request_heads"); err == nil {
+-		t.Fatal("retained mapping metadata authorized unresolved repository-derived ownership")
++	refused := 0
++	for name, entry := range RowSecurityClasses {
++		if !entry.OfRepository || entry.sourceRuled() {
++			continue
++		}
++		refused++
++		if _, err := RowSecurityMetadataFor(RowSecurityClasses, name); err == nil || !strings.Contains(err.Error(), "no relation records that project") {
++			t.Errorf("RowSecurityMetadataFor(%s) answers %v, want a refusal that says no relation records the project of its repository", name, err)
++		}
++	}
++	if refused == 0 {
++		t.Fatal("no entry of RowSecurityClasses belongs to its repository's project")
+--- a/packages/envoy/internal/dispatch/store/row_security_stamp_lookup_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_stamp_lookup_test.go
+-		broad := []string{"repo"}
+-		if source.Table == "repo_projects" {
+-			broad = nil
+-		}
+-		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, broad...) {
++		for _, problem := range planner.unsearched(t, plan, "p", writtenRowValue, "repo") {
+--- a/packages/envoy/internal/dispatch/store/row_security_table.go
++++ b/packages/envoy/internal/dispatch/store/row_security_table.go
++// OfRepository says that a row belongs to the project of its repository, which no relation records, so the table names no
++// Parents. Three helpers of the tests read empty Parents as a row that names its own project, and so pass over such a table:
++// statesItsOwnKey and storetest's namesItsOwnProject keep its project key, and RowSecurityClosingSQLForTest gives it no stamp.
++//
++	OfRepository                    bool
+--- a/packages/envoy/internal/dispatch/store/store_test.go
++++ b/packages/envoy/internal/dispatch/store/store_test.go
+-		"repo_projects",
+-		"repo_projects_pkey",
+-		"repo_projects_project_fkey",
+--- a/packages/envoy/internal/dispatch/store/table_statements.txt
++++ b/packages/envoy/internal/dispatch/store/table_statements.txt
+-ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
+-merge_bot_runner_event_failures duty | how often the merge bot's first runner failed on an event | until no running build names it, then INFRA-10507 deletes it
+-merge_bot_runner_event_positions duty | how far the merge bot's first runner was in Envoy's stream | until no running build names it, then INFRA-10507 deletes it
+-merge_bot_runner_events event | the events of CI runs that the merge bot's first runner applied, so that none is applied twice | until no running build names it, then INFRA-10507 deletes it
+-merge_bot_runner_events_parked duty | the events that the merge bot's first runner could not apply | until no running build names it, then INFRA-10507 deletes it
+-project_role_holder_marks duty | the projects that had role holders when the table was made, which no build writes or reads now | until a drop that also locks projects, then INFRA-10507 deletes it
+-repo_projects setting | which project a repository belonged to, as a person once set it | until a drop that also locks projects, then INFRA-10507 deletes it

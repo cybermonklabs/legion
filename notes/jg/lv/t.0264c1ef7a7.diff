@@ -1,0 +1,16 @@
+feat(dispatch): the old table of agreements leaves the key fill (INFRA-10514)
+
+diff --git a/packages/envoy/internal/dispatch/store/agreements_decisions_test.go b/packages/envoy/internal/dispatch/store/agreements_decisions_test.go
+index 26be8c829cc..493c0ae9c34 100644
+--- a/packages/envoy/internal/dispatch/store/agreements_decisions_test.go
++++ b/packages/envoy/internal/dispatch/store/agreements_decisions_test.go
+@@ -400,3 +400,3 @@ func TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson(t *testing.T) {
+ 
+-func TestOnlyFourFunctionsNameTheOldTable(t *testing.T) {
++func TestOnlyThreeFunctionsNameTheOldTable(t *testing.T) {
+ 	t.Parallel()
+@@ -404,3 +404,3 @@ func TestOnlyFourFunctionsNameTheOldTable(t *testing.T) {
+ 	contentWant(t, database, `select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~ 'decision_keeps'`,
+-		"agreements_state_old_decision artifacts_row_security_propagate decision_keeps_make_agreement decision_keeps_row_security_stamp")
++		"agreements_state_old_decision decision_keeps_make_agreement decision_keeps_row_security_stamp")
+ 	contentWant(t, database, `select count(*)::text from pg_proc where pronamespace = 'public'::regnamespace and prosrc ~ 'answer_agreements'`, "0")

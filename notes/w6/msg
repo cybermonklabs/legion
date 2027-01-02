@@ -1,0 +1,12 @@
+refactor(dispatch): drop the queue of conditional edits, and forget the key fill of the role holder marks (INFRA-10507)
+
+No release since v71.1.0 uses doc_conditional_edit_queue. Its drop comes in two files: the first writes the function that
+passes a document's keys on again without the queue and ends its key fill, and the second drops the table. The row of
+project_role_holder_marks leaves key_fills, since no server of the release before walks that table.
+
+merge_bot_tree_checks and github_read_claims are not part of this commit: another pull request of this issue drops them.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer
+
+

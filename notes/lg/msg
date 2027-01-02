@@ -1,0 +1,9 @@
+test(envoy): a table replaced under its own name is no dropped one (INFRA-10507)
+
+A migration that drops a busy table and makes a relation of the same name still stops the requests that read that name, so
+the lock test counts the table as standing. Four more cases hold conditions of the test that no case held.
+
+The guide says that a migration takes several tables in one statement and one mode, and that it gives no lock back.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

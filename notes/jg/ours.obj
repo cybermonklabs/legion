@@ -1,0 +1,7 @@
+table ci_loss_interior_scan
+table merge_bot_runner_event_failures
+table merge_bot_runner_event_positions
+table merge_bot_runner_events
+table merge_bot_runner_events_parked
+table project_role_holder_marks
+table repo_projects

@@ -1,0 +1,4 @@
+unset GIT_DIR GIT_INDEX_FILE; G=/legion/repos/github.com/cybermonklabs/legion/.git; export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=pack.threads GIT_CONFIG_VALUE_0=1 GIT_CONFIG_KEY_1=gc.auto GIT_CONFIG_VALUE_1=0 GIT_CONFIG_KEY_2=core.deltaBaseCacheLimit GIT_CONFIG_VALUE_2=8m
+for i in 1 2 3; do timeout 150 git --git-dir=$G fetch --no-tags --no-write-fetch-head origin +refs/heads/scratch/INFRA-10507-w2-process:refs/impl7/process +refs/heads/scratch/INFRA-10507-w2-sources:refs/impl7/sources +refs/heads/scratch/INFRA-10507-w2-writes:refs/impl7/writes 2>&1 | tail -4 && break; done
+P=packages/envoy/internal/dispatch/store/migrations
+for r in process sources writes; do b=$(git --git-dir=$G merge-base refs/impl7/$r refs/impl7/main); echo "== $r $(git --git-dir=$G rev-parse --short=12 refs/impl7/$r) base $b"; git --git-dir=$G diff --name-only --diff-filter=A $b refs/impl7/$r -- $P | sed 's/.*migrations.//'; done

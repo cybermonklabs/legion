@@ -1,0 +1,11 @@
+refactor(dispatch): drop the eight old queues of texts to index again, and key the new one by its rule (INFRA-10507)
+
+refs_forms_owed took the place of eight queues, and no build from the rollback floor on reads one of them. First each function
+that writes a queue is written again for refs_forms_owed alone, with the key named by its constraint. Then the key takes the
+column rule, so the row of a later rule no longer takes the place of the row that this build reads. Then each old queue goes in
+a file of its own, and the cursor of its seed with them.
+
+The list of SQL functions is now one name a line with nothing to align, so a function that comes or goes changes one line.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

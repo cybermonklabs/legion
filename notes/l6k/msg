@@ -1,0 +1,1 @@
+control: a dropped table counts by its name alone, in every schema (INFRA-10507); not meant to merge

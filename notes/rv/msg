@@ -1,0 +1,12 @@
+Take back the deletion of seven unused Dispatch tables
+
+The program is again the one from before the deletion. The four migrations
+keep their names and numbers and do nothing: staging runs each release
+first and refuses a build that lacks a file it ran, so the files stay. A
+database that ran a first text keeps what it did.
+
+Only for the time before the migrations ran in production. Afterwards a
+new migration repairs.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

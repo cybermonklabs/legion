@@ -1,0 +1,8 @@
+Say when a table of the key fill may be dropped: its step has ended, or the fill is paused
+
+The README allowed a row of key_fills with neither time. The fill of the running release can begin
+the step between that read and the drop. It misses the table once, and if its server ends in the
+second before the next try, the fill stays stopped with SQLSTATE 42P01.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

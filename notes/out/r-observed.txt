@@ -1,0 +1,13 @@
+PASS for the values. This change moves none: production held 43 rows of repo_projects, which the owner chose to delete, and 5 of project_role_holder_marks, which only say when a finished job looked at a project. The other five tables held none.
+
+Released servers on a database that the migrations change, at this head with two tests more:
+- v102.0.0, the rollback floor, took 95 edits while the migrations ran, the longest 0.18 s, and 570 reads of the projects. v103.0.1 took 44 edits, the longest 0.13 s, and 262 reads. None failed. Each server read what the other build wrote. The next start of the new build dropped the index events_repo_project within 65 ms.
+- The key fill of each of the two servers ends on the changed database, with no stop. It does so with the step of project_role_holder_marks and the later ones open (7 steps), and with every step open that the migrations do not wait for (159 steps for v102.0.0, 160 for v103.0.1). The row of the dropped table in key_fills keeps the same started_at and done_at. Five steps stay out of the second case: 20270101135900 on main refuses to run while one of them is open and a fill has begun.
+
+Store suite at this head: 32 of 36 targets pass, and no assertion fails. Parts 9, 13, 15 and 18 of store_test fail on time alone: six tests of main took 60.4 to 110.4 s against the limit of 60 s, beside the 35 other targets on one slow machine. TestAnEarlierReleasesKeyFillPassesOverTheDroppedMarks and the lock tests pass.
+
+After the return to an older server, its log says once that it cannot build ci_merged_head_runs_pull_request. That is the index of a table that INFRA-10506 dropped, and no log names one of the seven tables.
+
+Records, under gs://theorem-build-io/out/legion/: 20270102T072219Z-af46e0069b74-016b (released servers and key fills), 20270102T064444Z-d6c56eef3aaf-d2c6 (the store suite at this head).
+
+Two earlier runs of the key-fill test do not count here. In 20270102T063005Z-3ef1df583a0d-6c95 all four cases failed before the migrations ran, because the test waited four minutes for a paused fill that looks again after five. In 20270102T070216Z-d8034cc0e350-1260 the two cases with every step open failed, because they also opened the five steps above.

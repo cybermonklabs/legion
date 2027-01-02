@@ -1,0 +1,79 @@
+packages/dispatch/e2e/reset.ts:68:  "ci_loss_interior_scan",
+packages/dispatch/e2e/reset.ts:299:  "merge_bot_runner_event_failures",
+packages/dispatch/e2e/reset.ts:300:  "merge_bot_runner_events_parked",
+packages/dispatch/e2e/reset.ts:301:  "merge_bot_runner_events",
+packages/dispatch/e2e/reset.ts:302:  "merge_bot_runner_event_positions",
+packages/envoy/.changes/unreleased/INFRA-6654-Changed-20261130-160000.yaml:7:  A role-holder publication marks no project and records nothing of its credential on a pair:
+packages/envoy/.changes/unreleased/pr11351-Added-20261220-235607.yaml:3:  Migration `20261222054128_merge_bot_runner_events` adds the tables `merge_bot_runner_event_posit
+packages/envoy/.changes/unreleased/pr11351-Added-20261220-235607.yaml:4:  `merge_bot_runner_events`, `merge_bot_runner_events_parked` and `merge_bot_runner_event_failures
+packages/envoy/.changes/unreleased/pr6817-repository-renames.yaml:17:  The repository mapping table `repo_projects`, with its rows, and its index `events_repo_project` st
+packages/envoy/CHANGELOG.md:3894:  `repo_projects.is_default` and `issues.repo`.
+packages/envoy/CHANGELOG.md:3900:  them, so the pre-deploy census refuses first, and the migration, holding `repo_projects` and
+packages/envoy/cmd/dispatch/startup_event_store_test.go:105:		insert into repo_projects (repo, project, created_by, renamed_to) values
+packages/envoy/cmd/dispatch/startup_event_store_test.go:108:		t.Fatalf("seed four projects and a legacy repo_projects row: %v", err)
+packages/envoy/internal/dispatch/api/apitest/testserver/routes_v2_tour_projects.go:418:		insert into repo_projects (repo, project, is_default, created_by) values ($1, $2,
+packages/envoy/internal/dispatch/api/tests/checks/check_states_marks_test.go:359:			name: "with repo_projects dropped, an attributed and a linked head move each mark thei
+packages/envoy/internal/dispatch/api/tests/checks/check_states_marks_test.go:364:				r.Exec(t, `drop table repo_projects`)
+packages/envoy/internal/dispatch/api/tests/checks/check_states_marks_test.go:372:			name: "with repo_projects dropped, check_states_owe_pull_request marks the issues hold
+packages/envoy/internal/dispatch/api/tests/checks/check_states_marks_test.go:376:				r.Exec(t, `drop table repo_projects`)
+packages/envoy/internal/dispatch/api/tests/issuestate/issue_role_holders_test.go:221:// project_role_holder_marks, and no pair it stores has daemon_proven true.
+packages/envoy/internal/dispatch/api/tests/issuestate/issue_role_holders_test.go:269:	if marks := apitest.CountRows(t, database, `select count(*) from project_role_holder
+packages/envoy/internal/dispatch/api/tests/issuestate/issue_role_holders_test.go:270:		t.Errorf("project_role_holder_marks holds %d rows of %s, want none: no publication 
+packages/envoy/internal/dispatch/api/tests/projects/project_default_repository_test.go:270:		insert into repo_projects (repo, project, is_default, created_by)
+packages/envoy/internal/dispatch/api/tests/projects/project_default_repository_test.go:287:	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {
+packages/envoy/internal/dispatch/api/tests/projects/project_default_repository_test.go:288:		t.Fatalf("drop repo_projects: %v", err)
+packages/envoy/internal/dispatch/asof/shadows_test.go:972:	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'RO
+packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go:2139:	if _, err := pool.Exec(ctx, `drop table repo_projects`); err != nil {
+packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go:2140:		t.Fatalf("drop repo_projects: %v", err)
+packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go:2145:	title := issue + ": the work, with repo_projects gone"
+packages/envoy/internal/dispatch/store/content_surface_test.go:54:		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends
+packages/envoy/internal/dispatch/store/content_surface_test.go:278:	"project_role_holder_marks":           "marked_at = marked_at + interval '1 microsecond'",
+packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go:176:	case "legion_fences", "project_controllers", "project_rank_orders", "project_role_holder_marks":
+packages/envoy/internal/dispatch/store/row_keys_test.go:68:	plant(t, database, "repo_projects", map[string]any{"repo": "org/owned", "project": "ALPHA"})
+packages/envoy/internal/dispatch/store/row_keys_test.go:88:	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
+packages/envoy/internal/dispatch/store/row_keys_test.go:89:	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+packages/envoy/internal/dispatch/store/row_keys_test.go:103:	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
+packages/envoy/internal/dispatch/store/row_keys_test.go:104:	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
+packages/envoy/internal/dispatch/store/row_keys_test.go:122:	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+packages/envoy/internal/dispatch/store/row_keys_test.go:301:	plant(t, database, "repo_projects", map[string]any{"repo": "org/repo", "project": "ALPHA"})
+packages/envoy/internal/dispatch/store/row_keys_test.go:311:	changeRow(t, database, `update repo_projects set project = 'BETA'`)
+packages/envoy/internal/dispatch/store/row_keys_test.go:320:		copied <- errors.Join(classes.copyKeys(ctx, copier, "repo_projects", map[string]string{"repo": "org/repo"}),
+packages/envoy/internal/dispatch/store/row_security_classes.go:152:	"project_role_holder_marks":    {Class: RowSecurityProject, Placed: projectsOwn},
+packages/envoy/internal/dispatch/store/row_security_classes.go:156:	"repo_projects":                {Class: RowSecurityProject, Placed: projectsOwn, Key: "project", KeyOr
+packages/envoy/internal/dispatch/store/row_security_classes.go:385:	"merge_bot_runner_events":              {Class: RowSecurityServer, Holds: "a CI run"},
+packages/envoy/internal/dispatch/store/row_security_classes.go:386:	"merge_bot_runner_events_parked":       {Class: RowSecurityServer, Holds: "a runner's event, with its 
+packages/envoy/internal/dispatch/store/row_security_classes.go:484:	"ci_loss_interior_scan":                    {Class: RowSecurityNone},
+packages/envoy/internal/dispatch/store/row_security_classes.go:511:	"merge_bot_runner_event_failures":          {Class: RowSecurityNone},
+packages/envoy/internal/dispatch/store/row_security_classes.go:512:	"merge_bot_runner_event_positions":         {Class: RowSecurityNone},
+packages/envoy/internal/dispatch/store/row_security_content.go:94:	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
+packages/envoy/internal/dispatch/store/row_security_content_test.go:662:		"projects project_access project_access_changes project_controllers project_privacy_acks project
+packages/envoy/internal/dispatch/store/row_security_edges.go:85:var repositoryOf = rowOf("repo_projects", "p.repo = lower(t.repo)")
+packages/envoy/internal/dispatch/store/row_security_metadata.go:47:	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { re
+packages/envoy/internal/dispatch/store/row_security_open_role_test.go:24:	"delivery_owed_envelopes", "merge_bot_judgements", "merge_bot_marks", "merge_bot_outcome_claims"
+packages/envoy/internal/dispatch/store/row_security_open_role_test.go:25:	"merge_bot_runner_events_parked", "merge_bot_staging_claims", "merge_bot_tree_claims", "merge_gr
+packages/envoy/internal/dispatch/store/row_security_relationships.go:21:	"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
+packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go:17:		plant(t, database, "repo_projects", map[string]any{"repo": "example/" + project, "pro
+packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go:19:	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "repo_projects")
+packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go:24:		from public.repo_projects t cross join lateral (`+metadata.ExpectedKeys+`) k order by
+packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go:42:	predicate, err := RowSecurityPredicate(RowSecurityClasses, "repo_projects", "t", RowSe
+packages/envoy/internal/dispatch/store/row_security_repository_metadata_test.go:49:	if err := database.Pool.QueryRow(t.Context(), `select array(select t.project from publ
+packages/envoy/internal/dispatch/store/row_security_stamp_lookup_test.go:41:		if source.Table == "repo_projects" {
+packages/envoy/internal/dispatch/store/store_test.go:209:		"repo_projects",
+packages/envoy/internal/dispatch/store/store_test.go:498:		"repo_projects_pkey",
+packages/envoy/internal/dispatch/store/store_test.go:499:		"repo_projects_project_fkey",
+packages/envoy/internal/dispatch/store/storetest/release_states_test.go:97:	project_role_holder_marks.project_key projects.owner question_project_revisions.project_key
+packages/envoy/internal/dispatch/store/storetest/release_states_test.go:98:	related_checks.project_key repo_projects.project route_roster_session_projects.projects
+packages/envoy/internal/dispatch/store/table_statements.txt:94:ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build 
+packages/envoy/internal/dispatch/store/table_statements.txt:276:merge_bot_runner_event_failures duty | how often the merge bot's first runner failed on an event | until n
+packages/envoy/internal/dispatch/store/table_statements.txt:277:merge_bot_runner_event_positions duty | how far the merge bot's first runner was in Envoy's stream | until
+packages/envoy/internal/dispatch/store/table_statements.txt:278:merge_bot_runner_events event | the events of CI runs that the merge bot's first runner applied, so that n
+packages/envoy/internal/dispatch/store/table_statements.txt:279:merge_bot_runner_events_parked duty | the events that the merge bot's first runner could not apply | until
+packages/envoy/internal/dispatch/store/table_statements.txt:345:project_role_holder_marks duty | the projects that had role holders when the table was made, which no buil
+packages/envoy/internal/dispatch/store/table_statements.txt:386:repo_projects setting | which project a repository belonged to, as a person once set it | until a drop tha
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:64:ci_loss_interior_scan
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:231:merge_bot_runner_event_failures
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:232:merge_bot_runner_event_positions
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:233:merge_bot_runner_events
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:234:merge_bot_runner_events_parked
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:298:project_role_holder_marks
+packages/envoy/internal/dispatch/store/testdata/standing_tables.txt:339:repo_projects

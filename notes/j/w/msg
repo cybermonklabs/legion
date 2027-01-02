@@ -1,0 +1,9 @@
+test(dispatch): an older key fill ends beside the deletions of seven tables (INFRA-10507)
+
+A scratch commit that never merges. It joins main, #20221, the drop of doc_conditional_edit_queue and the written
+deletions of six more tables that the key fill walks, and runs the fill of older releases to its end beside them.
+The drop of event_write_ids leaves out its check of the index events_write_id, which the new server builds in the
+background.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

@@ -1,0 +1,5 @@
+7d09d5be56a5972a1282edaf2186c955edc85345
+
+Auto-merging packages/envoy/cmd/dispatch/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/store/row_security_classes.go
+Auto-merging packages/envoy/internal/dispatch/store/table_statements.txt

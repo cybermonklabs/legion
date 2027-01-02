@@ -1,0 +1,8 @@
+Keep the key fill's row of a dropped table until the rollback floor walks the table no more
+
+The README said that the migration which drops the table deletes the row too. A server of an older
+release adds the row again and its fill then stops with SQLSTATE 42P01. v102.0.0, v102.6.0 and
+v107.0.0 did so in a test that deleted the row of a dropped table.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

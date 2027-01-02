@@ -1,0 +1,9 @@
+Merge main into infra-10507-lock-form-directory (INFRA-10507)
+
+main lets one migration ask for its table without waiting, by the mark
+nowait in lock_form_migrations.txt. lockFormMigrations reads that mark now,
+in the list and in a file of lock_form_migrations.d/, so both have one
+reader. A file that holds another word is refused.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

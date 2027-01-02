@@ -1,0 +1,8 @@
+End the key fill's row of a dropped table again after a restore
+
+A restore can open every row of key_fills. The key fill ended such a row only for a table that is
+marked as leaving, so the row of project_role_holder_marks stayed open and the fill never counted as
+done. TestTheKeyFillEndsWhereverTheStepsOfItStand fails without this change, and covers it.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

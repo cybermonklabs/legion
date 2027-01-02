@@ -1,0 +1,164 @@
+diff --git a/packages/envoy/internal/dispatch/store/content_required_parents_test.go b/packages/envoy/internal/dispatch/store/content_required_parents_test.go
+index c01c846870d..45af0d45acf 100644
+--- a/packages/envoy/internal/dispatch/store/content_required_parents_test.go
++++ b/packages/envoy/internal/dispatch/store/content_required_parents_test.go
+@@ -70,10 +70,4 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
+ 			sources: []source{issueSource, checkDocumentSource},
+ 		},
+-		{
+-			table: "comment_fallback_copies", project: "SEEDA",
+-			insert: `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+-				values ($1, 'required-parent-copy', ` + fmt.Sprint(event) + `, 'required-parent-session')`,
+-			sources: []source{{"comment_id", comment, otherComment, missingUUID, "comments"}},
+-		},
+ 		{
+ 			table: "document_search", project: "SEEDA",
+@@ -87,10 +81,4 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
+ 			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}},
+ 		},
+-		{
+-			table: "event_write_ids", project: "SEEDA",
+-			insert: `insert into event_write_ids (write_id, event_id, issue_key)
+-				values ('b4000000-0000-4000-8000-000000000001', ` + fmt.Sprint(event) + `, $1)`,
+-			sources: []source{issueSource},
+-		},
+ 		{
+ 			table: "issue_facts", project: "ALPHA",
+diff --git a/packages/envoy/internal/dispatch/store/content_surface_test.go b/packages/envoy/internal/dispatch/store/content_surface_test.go
+index 77f489b154a..0eaa9733d06 100644
+--- a/packages/envoy/internal/dispatch/store/content_surface_test.go
++++ b/packages/envoy/internal/dispatch/store/content_surface_test.go
+@@ -49,7 +49,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
+ 	for _, family := range []contentCatalogFamily{
+ 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
+-		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
++		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
+ 		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
+-		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
++		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
+ 		{"retained-issue-history-markers", []string{"search_text_versions_spec"}, contentSeedOverrides, nil, "A spec-vector marker takes the project of its exact issue history row, and no request changes that row's project.", ""},
+ 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
+@@ -200,5 +200,4 @@ var contentOldAssignments = map[string]string{
+ 	"comment_block_texts":          "text = coalesce(text, '') || ' writer update'",
+ 	"comment_blocks":               "excerpt = excerpt || ' writer update'",
+-	"comment_fallback_copies":      "attempt_count = attempt_count + 1",
+ 	"comment_list_marks":           "seq = seq + 1",
+ 	"comment_mentions":             "resolved_session_id = 'updated-recipient'",
+@@ -231,5 +230,4 @@ var contentOldAssignments = map[string]string{
+ 	"embedding_window_states":      "block_state = block_state || ' writer update'",
+ 	"embeddings":                   "attempt_count = attempt_count + 1",
+-	"event_write_ids":              "created_at = created_at + interval '1 microsecond'",
+ 	"file_text":                    "failures = failures + 1",
+ 	"going_events":                 "data = data || '{\"writer_update\":true}'::jsonb",
+@@ -724,5 +722,4 @@ func contentSeedOverrides(table string) map[string]string {
+ 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
+ 		"agreements":                  {"ask_id": ask, "answer_event_id": "1", "answer_at": "now()", "artifact_id": "null", "block_id": "null", "text_sha256": "null", "changed_version": "null"},
+-		"comment_fallback_copies":     {"comment_id": comment},
+ 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
+ 		"comment_thread_follows":      {"comment_id": comment, "session_id": "'catalog-session'", "follows": "true", "since": "now()"},
+@@ -732,5 +729,4 @@ func contentSeedOverrides(table string) map[string]string {
+ 		"broadcasts":                  {"author": `'{"kind":"user","id":"carol","project":"SEEDA"}'`, "delivery": "'btw'"},
+ 		"events":                      {"issue_key": issue, "artifact_id": "null", "project_key": "null", "type": "'issue.updated'", "actor": `'{"kind":"user","id":"carol"}'`, "seq": "1"},
+-		"event_write_ids":             {"issue_key": issue},
+ 		"issue_sessions":              {"issue_key": issue, "session_id": "'catalog-session'", "first_at": "'2026-01-02'"},
+ 		"issue_external_links":        {"issue_key": issue, "url": "'https://example.test/SEEDA/external'", "kind": "'url'"},
+diff --git a/packages/envoy/internal/dispatch/store/migrations_written_once_test.go b/packages/envoy/internal/dispatch/store/migrations_written_once_test.go
+index a18fed97dba..b7234167540 100644
+--- a/packages/envoy/internal/dispatch/store/migrations_written_once_test.go
++++ b/packages/envoy/internal/dispatch/store/migrations_written_once_test.go
+@@ -82,4 +82,5 @@ var writtenAgain = map[string]string{
+ 	"function document_version_words_may_wait":                       "the first one also reads every version after the two-hundredth that waits, and no row keeps what it answered",
+ 	"function artifacts_row_security_propagate":                      "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
++	"function comments_row_security_propagate":                       "the first ones pass keys on to comment_fallback_copies too, and the later one stands before the drop of that table",
+ 	"function comment_side_table_watermark":                          "the release that made it answers for a table without error_author, which a later release adds",
+ 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
+@@ -103,4 +104,5 @@ var writtenAgain = map[string]string{
+ 	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again",
+ 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
++	"function search_upkeep_off":                                     "the later one does nothing, because no process without the search upkeep starts any more, and neither gives a row its keys",
+ 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
+ 	"function owe_workflow_task_readiness":                           "both owe the same rows, and the later one only reads fewer to find them",
+@@ -108,4 +110,6 @@ var writtenAgain = map[string]string{
+ 	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",
+ 	"function session_content_visible":                               "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
++	"function session_addressed_visible":                             "the later one only asks no longer whether the first filling of a session's projects has ended, and it has in every database",
++	"function dispatch_role_held_hidden":                             "the later one only asks no longer whether the first filling of a session's projects has ended, and it has in every database",
+ 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
+ 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
+diff --git a/packages/envoy/internal/dispatch/store/row_security_below_comment_test.go b/packages/envoy/internal/dispatch/store/row_security_below_comment_test.go
+index b5ad362e401..bb109cccc21 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_below_comment_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_below_comment_test.go
+@@ -17,17 +17,16 @@ var belowAComment = map[string]struct {
+ 	where  string
+ }{
+-	"comment_block_state":     {nil, "comment_id", ofComment},
+-	"comment_block_texts":     {nil, "comment_id", ofComment},
+-	"comment_blocks":          {map[string]any{"position": 1}, "comment_id", ofComment},
+-	"comment_deliveries":      {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
+-	"comment_fallback_copies": {map[string]any{"target": "role:tester"}, "comment_id", ofComment},
+-	"comment_mentions":        {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
+-	"comment_thread_follows":  {nil, "comment_id", ofComment},
+-	"item_person_mentions":    {map[string]any{"login": "dave"}, "comment_id", ofComment},
+-	"post_body_history":       {nil, "comment_id", ofComment},
+-	"delivery_intents":        {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
+-	"kept_delivery_expiries":  {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
+-	"search_text_versions":    {map[string]any{"kind": "comment", "body_from": "event"}, "id", ofKind},
+-	"user_threads":            {map[string]any{"kind": "comment", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
++	"comment_block_state":    {nil, "comment_id", ofComment},
++	"comment_block_texts":    {nil, "comment_id", ofComment},
++	"comment_blocks":         {map[string]any{"position": 1}, "comment_id", ofComment},
++	"comment_deliveries":     {map[string]any{"target": "role:tester", "attempt": 1, "delivery": "btw", "state": "sent"}, "comment_id", ofComment},
++	"comment_mentions":       {map[string]any{"delivery": "btw"}, "comment_id", ofComment},
++	"comment_thread_follows": {nil, "comment_id", ofComment},
++	"item_person_mentions":   {map[string]any{"login": "dave"}, "comment_id", ofComment},
++	"post_body_history":      {nil, "comment_id", ofComment},
++	"delivery_intents":       {map[string]any{"post_kind": "comment", "reason": "mention", "state": "sent", "delivery": "btw"}, "post_id", ofPost},
++	"kept_delivery_expiries": {map[string]any{"post_kind": "comment"}, "post_id", ofPost},
++	"search_text_versions":   {map[string]any{"kind": "comment", "body_from": "event"}, "id", ofKind},
++	"user_threads":           {map[string]any{"kind": "comment", "login": "dave"}, "thread_id", "thread_id = $1::uuid"},
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go b/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go
+index b1aafa40830..041ad9e0b6f 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go
+@@ -32,9 +32,4 @@ var judgedEdges = []judgedEdge{
+ 		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
+ 	},
+-	{
+-		children: []string{"event_write_ids"},
+-		parents:  []string{"issues"},
+-		why:      "the event that the row names holds the same issue by a foreign key",
+-	},
+ 	{
+ 		children: []string{"doc_room_state"},
+@@ -81,8 +76,8 @@ var judgedEdges = []judgedEdge{
+ 	},
+ 	{
+-		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
++		children: []string{"going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
+ 			"search_text_versions", "user_agent_thread_dismissed"},
+ 		parents: []string{"comments", "messages"},
+-		why:     "a copy, a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
++		why:     "a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
+ 	},
+ 	{
+diff --git a/packages/envoy/internal/dispatch/store/row_security_materialize_test.go b/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
+index 555e6568971..63ec5a3e297 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
+@@ -25,8 +25,9 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
+ 	requireNoOtherContentFile(t, rendered)
+ 	for name, render := range map[string]func() (string, error){
+-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
+-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
++		"20270101140020_direct_post_stamps":                       RowSecurityDirectPostStampsSQL,
++		"20270101140050_direct_post_lookups":                      RowSecurityDirectPostLookupsSQL,
++		"20270101160000_going_rows_closed":                        RowSecurityClosedRowsSQL,
++		replyPreviewKeysMigration:                                 RowSecurityReplyPreviewsSQL,
++		"20270102060002_comments_pass_no_keys_to_fallback_copies": RowSecurityFallbackCopiesGoneSQL,
+ 	} {
+ 		sql, err := render()

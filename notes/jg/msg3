@@ -1,0 +1,11 @@
+Say how to restore, and from which release, beside the dropped tables
+
+After a data-only restore, an earlier release that starts first tries
+project_role_holder_marks, which is gone, and its key fill stops. The
+restore steps now say to start this version first. The changelog fragment
+names the rollback floor as the release to deploy before this one. The
+three drops stand in lock_form_migrations.d/, as the list asks of a new
+migration.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

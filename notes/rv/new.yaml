@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The deletion of seven unused tables is taken back before it ran in production: `repo_projects`, `project_role_holder_marks`, `ci_loss_interior_scan`, `merge_bot_runner_events`, `merge_bot_runner_events_parked`, `merge_bot_runner_event_positions` and `merge_bot_runner_event_failures`. A database that has not run the four migrations `20270101142001`, `20270101142003`, `20270101142004` and `20270101142006` keeps the tables with their rows. A database that ran one of them keeps what it did, and no supported build needs what is gone there.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10507

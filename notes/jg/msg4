@@ -1,0 +1,6 @@
+Take the lock statements on repo_projects out of the recorded statements
+
+No server sends them once the table is gone.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

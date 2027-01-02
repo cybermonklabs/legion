@@ -1,0 +1,10 @@
+test(envoy): a replaced table excuses the lock that its drop needs (INFRA-10507)
+
+The lock test keeps two facts of a table: its drop took the locks of the tables to which it points, and no relation has its
+name any more. A table whose name a view took has the first alone. The name counts in the schema of the migrations only, so a
+dropped table is not taken for a relation of information_schema.
+
+The reader of the directory fails where it cannot read it.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

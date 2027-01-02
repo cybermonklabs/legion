@@ -1,0 +1,9 @@
+Merge main into legion/INFRA-10507.floor-drops
+
+The lock test, its guide and its list of migrations are those of the two pull requests that come before this one. The three
+drops that lock a standing table have an empty file each in lock_form_migrations.d/.
+
+The index events_repo_project stands in the list of retired indexes beside the two that main added.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

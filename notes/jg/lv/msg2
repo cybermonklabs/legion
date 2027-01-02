@@ -1,0 +1,12 @@
+refactor(dispatch): four unused tables leave the key fill (INFRA-10507)
+
+comment_fallback_copies, doc_conditional_edit_queue, embedding_window_states and event_write_ids take their keys from
+another table. One migration ends their steps in key_fills and writes each function that passed keys on to them again
+without them. It locks no table. The release after this one drops the four: by then no server that may run walks them.
+
+The tests of the key fill and of the keys that a parent passes on leave the four tables out. The timing test of the fill
+also takes the rows away that the planted issues leave in issues_never_appended without keys: both tables can come into
+one group.
+
+Omp-Session: 01a2cf7b-d505-7337-86ce-ffa575002d03
+Legion-Role: implementer

@@ -1,0 +1,46 @@
+feat(dispatch): who follows a thread leaves the key fill (INFRA-10513)
+
+diff --git a/packages/envoy/internal/dispatch/store/retired_upkeep_key_fill_hooks_test.go b/packages/envoy/internal/dispatch/store/retired_upkeep_key_fill_hooks_test.go
+index fcbf4571663..4596d040762 100644
+--- a/packages/envoy/internal/dispatch/store/retired_upkeep_key_fill_hooks_test.go
++++ b/packages/envoy/internal/dispatch/store/retired_upkeep_key_fill_hooks_test.go
+@@ -41,2 +41,7 @@ type heldKeyFill struct {
+ func holdKeyFillAtItsFirstBatch(t *testing.T, store *Store, table string) heldKeyFill {
++	t.Helper()
++	return holdKeyFillOf(t, store, RowSecurityClasses, slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != table }))
++}
++
++func holdKeyFillOf(t *testing.T, store *Store, classes RowSecurityList, fills []keyFill) heldKeyFill {
+ 	t.Helper()
+@@ -54,5 +59,4 @@ func holdKeyFillAtItsFirstBatch(t *testing.T, store *Store, table string) heldKe
+ 	t.Cleanup(held.release)
+-	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != table })
+-	go func() { held.ended <- filling.fillKeys(context.Background(), discardLog, RowSecurityClasses, fills) }()
+-	testwait.Receive(t, "the key fill of "+table+" to reach its first batch", walks)
++	go func() { held.ended <- filling.fillKeys(context.Background(), discardLog, classes, fills) }()
++	testwait.Receive(t, "the key fill of "+fills[0].table+" to reach its first batch", walks)
+ 	return held
+diff --git a/packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go b/packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go
+index f0f04b7c0f2..76d67ea72f9 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_generated_functions_test.go
+@@ -316,2 +316,3 @@ func generatedStatements(t *testing.T) []string {
+ 		RowSecurityMilestoneEventsSQL,
++		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+ 	} {
+diff --git a/packages/envoy/internal/dispatch/store/row_security_materialize_test.go b/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
+index 555e6568971..86a51216634 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
+@@ -26,6 +26,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
+ 	for name, render := range map[string]func() (string, error){
+-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
+-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
++		"20270101140020_direct_post_stamps":       RowSecurityDirectPostStampsSQL,
++		"20270101140050_direct_post_lookups":      RowSecurityDirectPostLookupsSQL,
++		"20270101160000_going_rows_closed":        RowSecurityClosedRowsSQL,
++		replyPreviewKeysMigration:                 RowSecurityReplyPreviewsSQL,
++		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+ 	} {

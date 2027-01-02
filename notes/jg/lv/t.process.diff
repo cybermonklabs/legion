@@ -1,0 +1,190 @@
+diff --git a/packages/envoy/internal/dispatch/store/content_surface_test.go b/packages/envoy/internal/dispatch/store/content_surface_test.go
+index e4be8ec05f3..18a560041e3 100644
+--- a/packages/envoy/internal/dispatch/store/content_surface_test.go
++++ b/packages/envoy/internal/dispatch/store/content_surface_test.go
+@@ -54,5 +54,5 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
+ 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
+ 		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
+-		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
++		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
+ 		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_agent_comment_thread_dismissed", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
+ 		{"retained-issue-history-markers", []string{"search_text_versions_spec"}, contentSeedOverrides, nil, "A spec-vector marker takes the project of its exact issue history row, and no request changes that row's project.", ""},
+@@ -234,5 +234,4 @@ var contentOldAssignments = map[string]string{
+ 	"document_edit_notices":               "to_version = to_version + 1",
+ 	"embedding_issue_sources":             "source = source || ' writer update'",
+-	"embedding_window_states":             "block_state = block_state || ' writer update'",
+ 	"embeddings":                          "attempt_count = attempt_count + 1",
+ 	"event_write_ids":                     "created_at = created_at + interval '1 microsecond'",
+@@ -760,5 +759,4 @@ func contentSeedOverrides(table string) map[string]string {
+ 		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
+ 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
+-		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
+ 		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
+ 		"search_items":                {"kind": "'issue'", "id": issue},
+diff --git a/packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go b/packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go
+index 75637d1bd13..a58a22d9766 100644
+--- a/packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go
++++ b/packages/envoy/internal/dispatch/store/key_fill_fixtures_test.go
+@@ -346,6 +346,4 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
+ 	case "embeddings":
+ 		fixture.row = map[string]string{"kind": `'message_block'`, "id": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`, "text_snapshot": keyFillWords}
+-	case "embedding_window_states":
+-		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`}
+ 	case "search_items":
+ 		fixture.row = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "n"), "node_kind": `'message'`, "node_id": keyFillSource("messages", "n"), "text": keyFillWords}
+diff --git a/packages/envoy/internal/dispatch/store/key_fill_timing_test.go b/packages/envoy/internal/dispatch/store/key_fill_timing_test.go
+index f438f64ae71..f93bf06e78a 100644
+--- a/packages/envoy/internal/dispatch/store/key_fill_timing_test.go
++++ b/packages/envoy/internal/dispatch/store/key_fill_timing_test.go
+@@ -29,15 +29,14 @@ const (
+ 
+ var keyFillOwnRoots = map[string]string{
+-	"artifacts":               "Artifacts",
+-	"asks":                    "Asks",
+-	"comments":                "Comments",
+-	"embedding_window_states": "EmbeddingWindowStates",
+-	"embeddings":              "Embeddings",
+-	"events":                  "Events",
+-	"going_events":            "GoingEvents",
+-	"going_request_posts":     "GoingRequestPosts",
+-	"going_request_sources":   "GoingRequestSources",
+-	"messages":                "Messages",
+-	"write_suggestions":       "WriteSuggestions",
++	"artifacts":             "Artifacts",
++	"asks":                  "Asks",
++	"comments":              "Comments",
++	"embeddings":            "Embeddings",
++	"events":                "Events",
++	"going_events":          "GoingEvents",
++	"going_request_posts":   "GoingRequestPosts",
++	"going_request_sources": "GoingRequestSources",
++	"messages":              "Messages",
++	"write_suggestions":     "WriteSuggestions",
+ }
+ 
+@@ -59,5 +58,4 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
+ 		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
+ 		TestKeyFillsFinishBlocksAndDearestRowsDocument4,
+-		TestKeyFillsFinishBlocksAndDearestRowsEmbeddingWindowStates,
+ 		TestKeyFillsFinishBlocksAndDearestRowsEmbeddings,
+ 		TestKeyFillsFinishBlocksAndDearestRowsEvents,
+@@ -140,7 +138,4 @@ func TestKeyFillsFinishBlocksAndDearestRowsDocument3(t *testing.T) { proveKeyFil
+ func TestKeyFillsFinishBlocksAndDearestRowsDocument4(t *testing.T) { proveKeyFills(t) }
+ 
+-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+-func TestKeyFillsFinishBlocksAndDearestRowsEmbeddingWindowStates(t *testing.T) { proveKeyFills(t) }
+-
+ //nolint:paralleltest // it measures wall-clock spans against the server's bound.
+ func TestKeyFillsFinishBlocksAndDearestRowsEmbeddings(t *testing.T) { proveKeyFills(t) }
+diff --git a/packages/envoy/internal/dispatch/store/migrations_written_once_test.go b/packages/envoy/internal/dispatch/store/migrations_written_once_test.go
+index 29712a52c20..885a66852b4 100644
+--- a/packages/envoy/internal/dispatch/store/migrations_written_once_test.go
++++ b/packages/envoy/internal/dispatch/store/migrations_written_once_test.go
+@@ -16,5 +16,5 @@ import (
+ 
+ var contentStampedAlone = []string{
+-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
++	"doc_updates", "document_block_versions", "embeddings", "events", "search_items", "write_suggestions",
+ }
+ 
+@@ -92,4 +92,5 @@ var writtenAgain = map[string]string{
+ 	"function issue_blocker_deliveries":                              "the later one gives the same answers with the text of the shared merge walk, and the function only reads",
+ 	"function issue_filings_row_security_stamp":                      "the release that made it stores a name that is no issue without a mark, and a later one marks it",
++	"function legion_fence_activation":                               "the first one only refuses to register a server of a build that does not check the fence, and no row keeps what it answered",
+ 	"function check_results_row_security_propagate":                  "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
+ 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
+@@ -120,14 +121,17 @@ var writtenAgain = map[string]string{
+ // writtenAgainBy names a file that writes many of them again, with the one reason for all.
+ var writtenAgainBy = map[string]string{
+-	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+-	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+-	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+-	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
+-	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+-	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+-	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
+-	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
+-	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
+-	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
++	"20261229191607_event_delivery_insert_schedule.up.sql":   "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
++	"20270101084000_search_records_policies.up.sql":          "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
++	"20261231231143_primary_key_stamp_read.up.sql":           "each stamp gives the keys that its first form gave, and only reads a parent by its id",
++	"20270101032000_search_term_queue_off.up.sql":            "the first forms queue the words of a saved item for a count that nothing reads any more, and the later ones queue nothing",
++	"20270101160000_going_rows_closed.up.sql":                "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
++	"20270101105524_search_text_versions_both_kinds.up.sql":  "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
++	windowStatesMigration + ".up.sql":                        "the first forms also pass keys on to embedding_window_states, which a later file drops",
++	"20270102060016_post_deletes_leave_window_states.up.sql": "the first forms also delete from embedding_window_states, which the next file drops",
++	"20270101125500_insert_pass.up.sql":                      "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
++	"20270101180434_search_records_policies.up.sql":          "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
++	"20270101235057_search_records_policies.up.sql":          "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
++	"20270102024831_visibility_switch_linked_wakes.up.sql":   "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
++	"20270101185000_event_delivery_state_only.up.sql":        "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go b/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go
+index d3743b8b641..dc22b945026 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_late_parents_test.go
+@@ -60,5 +60,5 @@ var judgedEdges = []judgedEdge{
+ 	},
+ 	{
+-		children: []string{"embedding_window_states", "embeddings"},
++		children: []string{"embeddings"},
+ 		parents:  []string{"issues"},
+ 		why:      "the server makes an issue's copy from the stored issue",
+@@ -76,7 +76,7 @@ var judgedEdges = []judgedEdge{
+ 	},
+ 	{
+-		children: []string{"embedding_window_states", "embeddings"},
++		children: []string{"embeddings"},
+ 		parents:  []string{"artifacts", "comments", "messages"},
+-		why:      "a block's vector and its state are made from the blocks of an item that the server has stored",
++		why:      "a block's vector is made from the blocks of an item that the server has stored",
+ 	},
+ 	{
+diff --git a/packages/envoy/internal/dispatch/store/row_security_lost_copies_test.go b/packages/envoy/internal/dispatch/store/row_security_lost_copies_test.go
+index 9066cdfb5ac..cb774d981cd 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_lost_copies_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_lost_copies_test.go
+@@ -21,6 +21,4 @@ type itemCopy struct {
+ 
+ var itemCopies = map[string]itemCopy{
+-	"embedding_window_states": {standing: "message_block", item: "owner_key",
+-		insert: `insert into embedding_window_states (kind, owner_key, block_state) values ($1, $2, 'a state')`},
+ 	"embeddings": {standing: "message_block", item: "split_part(id, '#', 1)",
+ 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2::text || '#w1', 'a word', 'hash')`},
+diff --git a/packages/envoy/internal/dispatch/store/row_security_materialize_test.go b/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
+index efee7f23cdf..284bdf81bf4 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_materialize_test.go
+@@ -30,4 +30,5 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
+ 		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
+ 		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
++		windowStatesMigration:                RowSecurityWindowStatesLeftSQL,
+ 	} {
+ 		sql, err := render()
+diff --git a/packages/envoy/internal/dispatch/store/row_security_message_closure_test.go b/packages/envoy/internal/dispatch/store/row_security_message_closure_test.go
+index 09c0b52cd16..3f0f8cae953 100644
+--- a/packages/envoy/internal/dispatch/store/row_security_message_closure_test.go
++++ b/packages/envoy/internal/dispatch/store/row_security_message_closure_test.go
+@@ -89,5 +89,5 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
+ 	facts.LoadHandWrittenRows(t, database.Pool)
+ 	names := []string{
+-		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
++		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embeddings",
+ 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
+ 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
+@@ -142,6 +142,4 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
+ 		{"kept_delivery_expiries", "kept identity", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('message-closure', 'reviewer', 'message', $1::uuid)`,
+ 			`where post_id = '` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
+-		{"embedding_window_states", "window state", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'closure')`,
+-			`where kind = 'message_block' and owner_key = 'message/` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
+ 		{"embeddings", "current window", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'current block', 'closure')`,
+ 			`where kind = 'message_block' and id = '` + blockID + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{blockID}},
+@@ -302,5 +300,5 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
+ 		{"message_send_request_keys", `insert into message_send_request_keys (message_id, send_request_key) values ($1::uuid, 'late-stamp')`, `where send_request_key = 'late-stamp'`, true},
+ 		{"user_agent_thread_dismissed", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`, `where login = 'erin'`, true},
+-		{"embedding_window_states", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'late-stamp')`, `where block_state = 'late-stamp'`, false},
++		{"kept_delivery_expiries", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('late-stamp', 'reviewer', 'message', $1::uuid)`, `where envelope_id = 'late-stamp'`, false},
+ 	} {
+ 		t.Run(child.table, func(t *testing.T) {

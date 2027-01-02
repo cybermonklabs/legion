@@ -1,0 +1,3 @@
+packages/envoy/cmd/dispatch/zz_shipped_fill_test.go	/legion/scratch/tmp/fd/sf/zz_shipped_fill_test.go
+packages/envoy/cmd/dispatch/testdata/zz_base_key_fill.go.txt	/legion/scratch/tmp/fd/sf/base.go.txt
+packages/envoy/cmd/dispatch/testdata/zz_shipped_fill.sh	/legion/scratch/tmp/fd/sf/run.sh

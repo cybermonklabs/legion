@@ -1,0 +1,22 @@
+ccd408951e63fb4564c1308421fec1ace00aace8
+packages/envoy/internal/dispatch/store/pool_leases.go
+
+Auto-merging docs/site/src/content/docs/dispatch/for-agents.md
+Auto-merging docs/site/src/content/docs/dispatch/running-dispatch.md
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/cmd/dispatch/worker_alone_deliveries_multiprocess_test.go
+Auto-merging packages/envoy/docs/architecture.md
+Auto-merging packages/envoy/internal/dispatch/api/conversations/agent_interrupts.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/delivery_attempt_times_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/search/search_direct_posts_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/search/search_meaning_residency_test.go
+Auto-merging packages/envoy/internal/dispatch/api/tests/search/search_test.go
+Auto-merging packages/envoy/internal/dispatch/issuetree/source_selection_test.go
+Auto-merging packages/envoy/internal/dispatch/refs/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/refs/prefix_test.go
+Auto-merging packages/envoy/internal/dispatch/store/README.md
+Auto-merging packages/envoy/internal/dispatch/store/key_fill_turn_test.go
+Auto-merging packages/envoy/internal/dispatch/store/migration_lock_forms_test.go
+Auto-merging packages/envoy/internal/dispatch/store/migration_locks_test.go
+Auto-merging packages/envoy/internal/dispatch/store/pool_leases.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/store/pool_leases.go
