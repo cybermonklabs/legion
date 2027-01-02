@@ -86,7 +86,7 @@ func (rig taskWorkerGoingKeys) tracked(t *testing.T, request *http.Request, run 
 	var hit []apitest.SentStatement
 	for _, statement := range rig.reads.Take() {
 		if strings.Contains(statement.Sql, "request_keys") || strings.Contains(statement.Sql, "request_invocations") ||
-			strings.Contains(statement.Sql, "worker_request_digest") || strings.Contains(statement.Sql, "workflow_run_report_acceptances") ||
+			strings.Contains(statement.Sql, "worker_request_digest") || strings.Contains(statement.Sql, "worker_reply") || strings.Contains(statement.Sql, "workflow_run_report_acceptances") ||
 			strings.Contains(statement.Sql, "workflow_run_report_refusals") {
 			hit = append(hit, statement)
 		}

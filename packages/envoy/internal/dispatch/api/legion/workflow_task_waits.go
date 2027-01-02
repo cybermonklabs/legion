@@ -40,7 +40,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 		return
 	}
 	if declaration != nil && !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
-		s.writeWorkerTaskWait(w, r, issue, id, writer, *declaration)
+		s.writeWorkerTaskWait(w, r, issue, id, writer, *declaration, false)
 		return
 	}
 	ctx := r.Context()

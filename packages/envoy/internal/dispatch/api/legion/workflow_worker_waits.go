@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -28,7 +29,34 @@ func (s *Server) workerTaskWaitKeyed(r *http.Request) (core.KeyedRoute, bool) {
 		return core.KeyedRoute{}, false
 	}
 	writer, _, err := s.ResolveRequestWriter(r, nil)
-	return core.KeyedRoute{Unkeyed: true}, err != nil || !writer.ProvesProjectDaemon(writer.CallerProject.Key())
+	return core.KeyedRoute{Unkeyed: true, ReplayBeforeClaim: s.replayWorkerTaskWait}, err != nil || !writer.ProvesProjectDaemon(writer.CallerProject.Key())
+}
+
+func (s *Server) keepsWorkerTaskWait(r *http.Request, _, key string) (bool, error) {
+	id, err := core.RunReportUUID("wait id", r.PathValue("id"))
+	if err != nil || id != key {
+		return false, nil
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return false, err
+	}
+	var kept bool
+	err = pool.QueryRow(r.Context(), `select exists (select from workflow_task_waits
+		where issue_key = $1 and id = $2::uuid and worker_reply is not null)`, r.PathValue("key"), id).Scan(&kept)
+	if err != nil {
+		return false, fmt.Errorf("look up a worker wait's original reply: %w", err)
+	}
+	return kept, nil
+}
+
+func (s *Server) replayWorkerTaskWait(w http.ResponseWriter, r *http.Request, _, id, _ string) bool {
+	writer, err := s.RequestWriter(r, nil)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return true
+	}
+	return s.writeWorkerTaskWait(w, r, r.PathValue("key"), id, writer, *core.V2Body[workflowWaitRequest](r).TaskWait, true)
 }
 
 func (s *Server) authorizeWorkerWaitKey(w http.ResponseWriter, r *http.Request) bool {
@@ -92,7 +120,7 @@ func (s *Server) checkWorkerWaitKeyBeforeRun(r *http.Request, writer core.IssueW
 	if !writer.CallerProject.Is(project) || teamRun != proof.TeamRun {
 		return core.ErrReportSession
 	}
-	return verifyWorkerWaitLaunch(ctx, pool, issue, proof, number, writer)
+	return verifyWorkerWaitLaunch(ctx, pool, issue, proof, number, project, writer)
 }
 
 func workerWaitLaunchNumber(proof report.TaskWaitProof) (int64, error) {
@@ -105,7 +133,7 @@ func workerWaitLaunchNumber(proof report.TaskWaitProof) (int64, error) {
 	return int64(proof.Launch), nil
 }
 
-func verifyWorkerWaitLaunch(ctx context.Context, q store.Queryer, issue string, proof report.TaskWaitProof, number int64, writer core.IssueWriter) error {
+func verifyWorkerWaitLaunch(ctx context.Context, q store.Queryer, issue string, proof report.TaskWaitProof, number int64, project string, writer core.IssueWriter) error {
 	launch, err := workflowstore.ReadRunLaunch(ctx, q, issue, proof.Attempt, number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return legionkit.ErrReportMissing
@@ -113,34 +141,37 @@ func verifyWorkerWaitLaunch(ctx context.Context, q store.Queryer, issue string, 
 	if err != nil {
 		return err
 	}
-	if launch.Session != writer.Caller.ID || launch.BindingID != proof.BindingID || launch.WorkerKey == nil {
+	if launch.BindingID != proof.BindingID || launch.WorkerKey == nil {
 		return core.ErrReportSession
 	}
-	return core.AuthorizeTaskWorkerKey(writer, launch.WorkerKey)
+	return core.AuthorizeTaskWorker(writer, project, launch.Session, launch.WorkerKey)
 }
 
-func (s *Server) writeWorkerTaskWait(w http.ResponseWriter, r *http.Request, issue, id string, writer core.IssueWriter, declaration report.TaskWaitDeclaration) {
+func (s *Server) writeWorkerTaskWait(w http.ResponseWriter, r *http.Request, issue, id string, writer core.IssueWriter, declaration report.TaskWaitDeclaration, replayOnly bool) bool {
 	if declaration.Session == "" || core.WorkflowPeopleSession(writer.Caller) != declaration.Session {
 		s.WriteHandlerError(w, r, core.ErrReportSession)
-		return
+		return true
 	}
 	key, present, err := core.RequestKeyHeader(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
+		return true
 	}
 	if !present || key.Logical != id {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportInput, "a worker task wait requires its wait id in Idempotency-Key"))
-		return
+		return true
 	}
-	reply, event, err := s.declareWorkerTaskWait(r, issue, id, writer, declaration)
+	reply, event, err := s.declareWorkerTaskWait(r, issue, id, writer, declaration, replayOnly)
 	if err != nil {
 		var refusal *apicode.Refused
 		if errors.As(err, &refusal) && refusal.Code == apicode.RunReportConflict {
 			key.Echo(w)
 		}
 		s.WriteHandlerError(w, r, err)
-		return
+		return true
+	}
+	if reply == nil {
+		return false
 	}
 	key.Echo(w)
 	if event == nil {
@@ -153,9 +184,10 @@ func (s *Server) writeWorkerTaskWait(w http.ResponseWriter, r *http.Request, iss
 	if _, err := w.Write(reply); err != nil {
 		slog.Warn("dispatch: write task wait reply failed", "error", err)
 	}
+	return true
 }
 
-func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer core.IssueWriter, declaration report.TaskWaitDeclaration) ([]byte, *model.Event, error) {
+func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer core.IssueWriter, declaration report.TaskWaitDeclaration, replayOnly bool) ([]byte, *model.Event, error) {
 	proof := declaration.TaskWaitProof
 	number, err := workerWaitLaunchNumber(proof)
 	if err != nil {
@@ -191,7 +223,7 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
 	if attempt.TeamIssue != teamIssue || !writer.CallerProject.Is(attempt.TeamProject) || attempt.TeamRun != proof.TeamRun {
 		return nil, nil, core.ErrReportSession
 	}
-	if err := verifyWorkerWaitLaunch(ctx, tx, issue, proof, number, writer); err != nil {
+	if err := verifyWorkerWaitLaunch(ctx, tx, issue, proof, number, attempt.TeamProject, writer); err != nil {
 		return nil, nil, err
 	}
 	digest := sha256.Sum256(core.V2BodyBytes(r))
@@ -199,7 +231,7 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
 	if err != nil {
 		return nil, nil, legionkit.TaskWriteError(err)
 	}
-	if reply != nil {
+	if reply != nil || replayOnly {
 		return reply, nil, tx.Commit(ctx)
 	}
 	latest := attempt.LatestLaunch()

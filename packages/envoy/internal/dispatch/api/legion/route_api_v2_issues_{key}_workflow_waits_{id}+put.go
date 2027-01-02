@@ -26,6 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		KeyedFor:            (&Server{Server: s}).workerTaskWaitKeyed,
 		AuthorizeBeforeRun:  (&Server{Server: s}).authorizeWorkerWaitBeforeRun,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeWorkerWaitKey,
+		KeepsDecision:       (&Server{Server: s}).keepsWorkerTaskWait,
 		Body:                routing.RequestBody{Kind: routing.BodyJSON, Type: workflowWaitRequest{}},
 		Shape:               core.RouteShape{Status: http.StatusOK, Response: workflowstore.WorkflowWait{}},
 		Scope:               routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,

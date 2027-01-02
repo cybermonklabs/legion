@@ -99,8 +99,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		}
 		if route.Unkeyed {
-			if _, refused := r.Context().Value(requestkit.GoingRunRefusedKey{}).(requestkit.GoingRunRefused); refused {
-				apigoing.WriteGoingRequestNotFound(w, r)
+			if refused, ok := r.Context().Value(requestkit.GoingRunRefusedKey{}).(requestkit.GoingRunRefused); ok {
+				if route.ReplayBeforeClaim == nil || !route.ReplayBeforeClaim(w, r, refused.Login, refused.Key, "") {
+					apigoing.WriteGoingRequestNotFound(w, r)
+				}
 				return
 			}
 			handler(w, r)
