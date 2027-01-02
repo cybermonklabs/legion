@@ -456,6 +456,34 @@ func TestAnActorsRoleIsToldTheSecretsBrokerItEnrollsWith(t *testing.T) {
 	}
 }
 
+// A role in an actor is told the native path's NATS servers as a pod's role is told them:
+// ENVOY_NATIVE_NATS_URL, the input's NativeNATSURLs joined with commas, for the controller and an
+// issue's role. A start whose input names none sets no such variable, not even an empty one.
+func TestAnActorsRoleIsToldTheNativePathsServersOnlyWhereTheInputNamesThem(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		urls []string
+		want []string
+	}{
+		{"no native servers", nil, nil},
+		{"one server", []string{"wss://envoy-nats-wss.legion.example:443"}, []string{"ENVOY_NATIVE_NATS_URL=wss://envoy-nats-wss.legion.example:443"}},
+		{"two servers", []string{"wss://a.legion.example:443", "wss://b.legion.example:8443"},
+			[]string{"ENVOY_NATIVE_NATS_URL=wss://a.legion.example:443,wss://b.legion.example:8443"}},
+	} {
+		for _, spec := range []runtime.SpawnSpec{controllerSpec(t), issueSpec(t, claim.RoleTester, runtime.BackendOmp)} {
+			in := input(t, spec)
+			in.NativeNATSURLs = tc.urls
+			got := slices.DeleteFunc(slices.Clone(frameOf(t, in).Env), func(pair string) bool {
+				return !strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=")
+			})
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%s, the %s: the start's env holds %q, want %q", tc.name, spec.Role, got, tc.want)
+			}
+		}
+	}
+}
+
 // Each start of an actor's role that runs the worker shim hands it a --connect that the shim's own
 // parser takes as a WSS stream, the one the launcher dials, and the CA file the shim trusts for it in
 // LEGION_WORKER_STREAM_CA_FILE. Only an agent program runs no shim, and it is told no such file.

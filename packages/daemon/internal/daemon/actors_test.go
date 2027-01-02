@@ -230,6 +230,60 @@ func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 	}
 }
 
+// A role in an actor is told the native path's servers, wss:// and the block's
+// egress.envoy_native_wss with its port, only where the block names it, also where it is Envoy's own
+// WSS; ENVOY_NATS_URL stays egress.envoy_wss. A block without it tells the start no native servers,
+// and the start frame's env holds no ENVOY_NATIVE_NATS_URL.
+func TestARoleInAnActorIsToldTheNativePathsServersOnlyWhereTheBlockNamesThem(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Project: "LEGION", Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}}
+	named := *cfg.Runtime.Actors
+	named.Egress.EnvoyNativeWSS = config.ActorEndpoint{Host: "envoy-nats-wss.legion.example", Port: 8443}
+	shared := *cfg.Runtime.Actors
+	shared.Egress.EnvoyNativeWSS = shared.Egress.EnvoyWSS
+	rolePrompt := filepath.Join(t.TempDir(), "role.md")
+	if err := os.WriteFile(rolePrompt, []byte("You are the controller.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		block *config.Actors
+		want  []string
+	}{
+		{"a block that names no native servers", cfg.Runtime.Actors, nil},
+		{"a block that names the native servers", &named, []string{"wss://envoy-nats-wss.legion.example:8443"}},
+		{"a block whose native servers are Envoy's own WSS", &shared, []string{"wss://envoy-wss.legion.example:443"}},
+	} {
+		in := actorStartInput(cfg, c.block)
+		if !slices.Equal(in.NativeNATSURLs, c.want) || (c.want == nil && in.NativeNATSURLs != nil) {
+			t.Errorf("%s: NativeNATSURLs = %#v, want %#v", c.name, in.NativeNATSURLs, c.want)
+		}
+		in.Spec = runtime.SpawnSpec{Claim: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1,
+			BootToken: "boot-controller-g1", Prompt: runtime.PromptParts{RolePromptPaths: []string{rolePrompt},
+				Addressing: "Legion addressing: your role topic is `notifications.role.controller`."}}
+		in.Project, in.ActorUID, in.StopGrace = "legion", "5b1f3c9e-0000-4000-8000-000000000001", 45*time.Second
+		frame, err := actorstart.Frame(in)
+		if err != nil {
+			t.Fatalf("%s: Frame = %v", c.name, err)
+		}
+		var told, wantTold []string
+		for _, pair := range frame.Env {
+			if strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=") {
+				told = append(told, pair)
+			}
+		}
+		if c.want != nil {
+			wantTold = []string{"ENVOY_NATIVE_NATS_URL=" + strings.Join(c.want, ",")}
+		}
+		if !slices.Equal(told, wantTold) {
+			t.Errorf("%s: the start frame's env holds %q, want %q", c.name, told, wantTold)
+		}
+		if !slices.Contains(frame.Env, "ENVOY_NATS_URL=wss://envoy-wss.legion.example:443") {
+			t.Errorf("%s: the start frame's env does not hold ENVOY_NATS_URL=wss://envoy-wss.legion.example:443, egress.envoy_wss", c.name)
+		}
+	}
+}
+
 const operatorsKubeconfig = `apiVersion: v1
 kind: Config
 clusters:

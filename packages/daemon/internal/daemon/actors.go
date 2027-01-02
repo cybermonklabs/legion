@@ -73,6 +73,10 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
 		operator = append(operator, name+"="+block.Env[name])
 	}
+	var native []string
+	if block.Egress.NativeNATS() {
+		native = []string{"wss://" + block.Egress.EnvoyNativeWSS.String()}
+	}
 	return actorstart.Input{
 		Connect:               actorWorkerStream(block),
 		Legion:                workerImageTools.Legion,
@@ -82,6 +86,7 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		DaemonURL:             actorDaemonURL(block),
 		EnvoyURL:              block.Egress.EnvoyListener.Origin(),
 		NATSURLs:              []string{"wss://" + block.Egress.EnvoyWSS.String()},
+		NativeNATSURLs:        native,
 		DispatchURL:           block.Egress.Dispatch.Origin(),
 		LeakCheck:             cfg.LeakCheck,
 		AgentSecretsURL:       block.CipherAudience(),

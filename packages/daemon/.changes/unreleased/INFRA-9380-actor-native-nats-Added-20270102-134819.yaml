@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `runtime.actors.egress` takes an optional `envoy_native_wss`: the WebSocket listener of Envoy's
+  native-path NATS servers, `host` or `host:port` with port 443 where none is named. The egress
+  gateway passes it through, and each role of an actor gets `ENVOY_NATIVE_NATS_URL=wss://<host>:<port>`
+  of it. It may name the host of `envoy_wss` where one set of servers carries both paths. Without the
+  key, an actor gets no `ENVOY_NATIVE_NATS_URL` and no passthrough for the native path's servers, as
+  before.
+time: 2027-01-02T13:48:19Z
+custom:
+  Issue: INFRA-9380
