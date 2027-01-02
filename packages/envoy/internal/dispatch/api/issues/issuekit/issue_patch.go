@@ -592,8 +592,8 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	}
 
 	// A write that may stop its issue is planned here, before any lock, because a stop locks more
-	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
-	// stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
+	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue in queueStop;
+	// a stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
 	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
 	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
 	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
@@ -626,7 +626,7 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	w.locks.mayStop = mayCancel || mayPark || mayRemoveLegion
 	// A planned stop takes the tree lock that every parent write and every status write that opens
 	// or closes an issue of the tree takes, so no issue joins or leaves the stopped issue's open descendants
-	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
+	// while the stop runs: the recipients that lockOwners reads are the ones it commits with. A park or a
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
@@ -731,7 +731,7 @@ func (w *issueWrite) lockOwners(ctx context.Context) error {
 			// CheckIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
 			// every status write takes its issue's owner lock - either commit before that read, which
-			// then sees it, or wait for this write's commit. The issue's tree, taken above, holds the
+			// then sees it, or wait for this write's commit. The issue's tree, taken in planLocks, holds the
 			// blocker set itself, so a write of a blocker needs no lock of that tree.
 			blockers, err := legionkit.ReadAdmissionBlockerKeys(ctx, tx, key)
 			if err != nil {
@@ -1225,8 +1225,8 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 	}
 	if call.Gates != nil {
 		publication := DesignGatePublication{By: actor}
-		if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
-			publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
+		if call.GatesOpen != nil {
+			publication.TellsOpen, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 		}
 		_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
 		if err != nil {
@@ -1366,6 +1366,9 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		markParkUnchanged(&w.change.payload)
 	}
 	w.change.payload.StatusRole = w.changing.statusAuthority.parkRole
+	if w.change.payload.StatusRole == "" && w.changing.statusAuthority.managingAdmission && w.decided.statusChanged {
+		w.change.payload.StatusRole = managingArchitectStatusRole
+	}
 	if w.changing.statusAuthority.controller && w.decided.statusChanged || w.decided.labelController {
 		w.change.payload.StatusRole = controllerStatusRole
 	}
@@ -1473,7 +1476,7 @@ func (w *issueWrite) queueStop(ctx context.Context) (*IssueWriteResult, error) {
 	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
 	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
 	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
-	// stopping event is queued (appended above) because the notification's `by_seq` is that
+	// stopping event is queued (queueChange) because the notification's `by_seq` is that
 	// event's own sequence, read from the stopped issue's row when the notification inserts.
 	//
 	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
