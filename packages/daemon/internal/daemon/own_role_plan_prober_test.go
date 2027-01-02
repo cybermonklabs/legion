@@ -106,7 +106,7 @@ func ownRoleStory(t *testing.T, run ownRoleRun) {
 	work.worker.endTurn()
 
 	if run.reason == "" {
-		ownRoleProberRuns(t, r, client, finished)
+		ownRoleProberRuns(t, r, client, finished, topic)
 		return
 	}
 	ownRoleProberRefused(t, r, client, finished, topic, reason)
@@ -204,11 +204,21 @@ func ownRoleLaunchProblems(r *tasksRig, view dispatch.WorkflowSnapshot, task, at
 	return problems
 }
 
-func ownRoleProberRuns(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, finished report.Receipt) {
+func ownRoleProberRuns(t *testing.T, r *tasksRig, client *dispatch.HTTPClient, finished report.Receipt, topic string) {
 	t.Helper()
-	check := takeAttestationTask(r, client, "check", ownRoleProber, finished.Commit, 0)
+	testwait.Eventually(t, "the daemon to start or refuse the prober", func() bool {
+		return taskRoleRuntimeStarts(r, ownRoleProber) != 0 || len(ownRoleFailedLaunches(t, r, topic)) != 0
+	})
+	var check attestationTask
+	var attemptID string
+	if len(ownRoleFailedLaunches(t, r, topic)) == 0 {
+		check = takeAttestationTask(r, client, "check", ownRoleProber, finished.Commit, 0)
+		attemptID = check.start.Run
+	} else {
+		attemptID = typedPlanSlot(t, readTypedPlan(t, client, r.key), "check").Attempt
+	}
 	view := readTypedPlan(t, client, r.key)
-	if problems := ownRoleLaunchProblems(r, view, "check", check.start.Run, check.message, finished); len(problems) != 0 {
+	if problems := ownRoleLaunchProblems(r, view, "check", attemptID, check.message, finished); len(problems) != 0 {
 		t.Fatalf("the prober did not start after the implementer with the plan's prompt and model:\n%s", strings.Join(problems, "\n"))
 	}
 	attempt := attestationAttempt(t, view, check.start.Run)
