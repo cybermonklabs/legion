@@ -529,10 +529,12 @@ export class RoleJudge {
   putOffWith(flight: Flight, epoch: bigint, now: number): () => void {
     const { word, words, newest } = this;
     const isOpen = word?.isEnded === false && flight.word === words;
-    if (!isOpen || epoch < newest.epoch) return () => {};
+    const isOlder = epoch < newest.epoch;
+    const then = this.#then.get(flight.id) ?? newest;
+    if (!isOpen || (isOlder && then.epoch !== newest.epoch)) return () => {};
     word.isForced = false;
     const isOut = (claim: Flight) => claim.word === words && (claim.isPutOff || !claim.isSettled);
-    const isOwn = newest.who === OURS && newest.epoch === epoch;
+    const isOwn = newest.who === OURS && epoch <= newest.epoch;
     const { claims } = word;
     word.isByForce = false;
     if (!this.isBlind || word.isLeftToKnown || word.isHeldOpen) return () => {};

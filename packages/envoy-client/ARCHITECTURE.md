@@ -923,9 +923,9 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The same holds for a `read` that gives an epoch while the soft claim waits.
   So is the claim after a `read` that names somebody with an older epoch while the session holds the role.
   A host that wants to take the role from its holder names the epoch that `holder` gave it.
-  The service can answer that `read` with `unavailable` and the epoch of a holder, where it cannot say whether that holder runs or whether the session may see it.
+  The service can answer a `read` with `unavailable` and the epoch of a holder, where it cannot say whether that holder runs or whether the session may see it.
   Then the claim goes at once with that epoch, as if the host had named it, since the wait of that answer holds back only the next `read`.
-  An epoch older than one that the library knows counts for nothing there.
+  An epoch older than the newest one that the library knows counts only where the `read` went out after the library had learned that newest one: the service itself goes by an older lease then.
   Where a claim for the same word has no answer yet, or the epoch is the session's own, the wish goes on as a soft one.
   So does a wish whose soft claim has to wait: no claim by force without an epoch follows it any more.
   `holder` hands such an answer on to the host, which hears of no holder by it.

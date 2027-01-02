@@ -1282,7 +1282,39 @@
         "the lease before comes back",
         "take blind",
         "read told to wait for a holder in doubt",
-        "time"
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: an older lease has come back before the look, and its holder is in doubt",
+      "events": [
+        "other takes",
+        "other takes",
+        "ask",
+        "read served",
+        "the lease before comes back",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: an older lease has come back while the claim waits, and a session that the caller may not see takes the role",
+      "events": [
+        "other takes",
+        "other takes",
+        "ask",
+        "read served",
+        "leases are lost",
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "the lease before comes back",
+        "beat",
+        "read told to wait for a holder in doubt",
+        "hidden session holds",
+        "time",
+        "claim served"
       ]
     },
     {

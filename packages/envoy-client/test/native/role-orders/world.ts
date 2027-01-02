@@ -256,12 +256,12 @@ export class OrderWorld {
     flight.putOffAfter = this.calls.all.length;
     flight.isOpen = false;
     this.judge.rests(verb, this.#now + ms);
-    const isClaiming = epoch && this.judge.putOffWith(flight, epoch, this.#now);
+    const claims = epoch && this.judge.putOffWith(flight, epoch, this.#now);
     const named = epoch === undefined ? {} : { holder_epoch: epoch };
     flight.answer({ result: "unavailable", retry_after_ms: ms, ...named });
-    if (isClaiming) {
+    if (claims) {
       this.#settle();
-      isClaiming();
+      claims();
     }
     return true;
   }
