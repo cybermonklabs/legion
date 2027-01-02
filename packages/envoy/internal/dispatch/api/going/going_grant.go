@@ -47,12 +47,6 @@ func goingGrantEndCodes() []string {
 	var codes []string
 	for _, code := range contracts.GoingGrantEndCodes {
 		codes = append(codes, code)
-		if code != goingGrantScopeMissing {
-			continue
-		}
-		for _, scope := range model.Scopes {
-			codes = append(codes, code+":"+scope)
-		}
 	}
 	return codes
 }
