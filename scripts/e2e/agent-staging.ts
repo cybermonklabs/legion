@@ -1831,9 +1831,15 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const hidden = processes.find((each) => each.hidden);
       if (hidden)
         throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return (await runningIn(issue, work, processes)).map(({ slot: _slot, ...each }) => ({
+      const running = await runningIn(issue, work, processes);
+      const claims = running.some((each) => sessionOf(work, each.agent) === null)
+        ? await claimsOf("--issue", issue).catch((): Claim[] => [])
+        : [];
+      return running.map(({ slot, ...each }) => ({
         ...each,
-        conversation: sessionOf(work, each.agent),
+        conversation:
+          sessionOf(work, each.agent) ??
+          (claims.find((claim) => slotOf(claim, issue) === slot)?.session || null),
       }));
     }
     case "conversation": {
