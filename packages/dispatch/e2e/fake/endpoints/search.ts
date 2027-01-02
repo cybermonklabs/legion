@@ -3,6 +3,7 @@ import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { searchResponse } from "../../../web/src/__tests__/search-fixture";
 import { getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import type { Issue, World } from "../world";
+import { repliesOf } from "./threads";
 
 interface Held {
   readonly result: SearchResult;
@@ -42,17 +43,17 @@ function heldTexts(world: World): Held[] {
         snippet: issue.title,
       })
     ),
-    ...world.threads.flatMap(({ answer, id, issue, options, question, replies }) => [
-      held(issue, [question, ...options], {
-        ask: { state: answer === null ? "open" : "answered" },
-        href: `/issues/${issue.key}/asks/${id}`,
-        id,
+    ...world.threads.flatMap((thread) => [
+      held(thread.issue, [thread.question, ...thread.options], {
+        ask: { state: thread.answer === null ? "open" : "answered" },
+        href: `/issues/${thread.issue.key}/asks/${thread.id}`,
+        id: thread.id,
         kind: "ask",
-        snippet: question,
+        snippet: thread.question,
       }),
-      ...replies.map((reply) =>
-        held(issue, [reply.body], {
-          href: `/issues/${issue.key}/comments/${reply.id}`,
+      ...repliesOf(world, thread).map((reply) =>
+        held(thread.issue, [reply.body], {
+          href: `/issues/${thread.issue.key}/comments/${reply.id}`,
           id: reply.id,
           kind: "comment",
           snippet: reply.body,
@@ -70,12 +71,14 @@ export const searchResults = getEndpoint(
       throw new UnmodelledQuery("a search of anything but plain words is not modelled");
     }
     const typed = wordsOf(q);
-    return searchResponse(
-      heldTexts(world)
-        .filter(({ words }) => typed.some((word) => words.includes(word)))
-        .map(({ result }) => result),
+    const found = heldTexts(world)
+      .filter(({ words }) => typed.some((word) => words.includes(word)))
+      .map(({ result }) => result);
+    const answer = searchResponse(
+      found,
       singleQuery(ask, "count") === "none" ? { reachable: null, total: null } : {}
     );
+    return { ...answer, items: found.slice(0, answer.limit) };
   },
   ["count", "keywords_only", "number_project", "q"]
 );
