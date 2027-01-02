@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,13 +25,20 @@ func runtimeStopBody(stopped bool, reason string) string {
 }
 
 type runtimeStopAct struct {
-	mu       sync.Mutex
-	posted   bool
-	at       time.Time
-	answered chan httpAnswer
-	failed   chan error
-	err      error
-	done     chan struct{}
+	mu         sync.Mutex
+	posted     bool
+	fired      bool
+	tookBack   bool
+	at         time.Time
+	committed  time.Time
+	refused    time.Time
+	refusedErr error
+	answered   chan httpAnswer
+	failed     chan error
+	err        error
+	done       chan struct{}
+	settled    chan struct{}
+	takenBack  chan struct{}
 }
 
 func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body []byte, status int) {
@@ -40,34 +49,48 @@ func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body 
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == runtimeRepoPath+"/check-runs" && status == http.StatusCreated:
 		var check runtimeCheck
-		if json.Unmarshal(body, &check) == nil && check.Name == "merge-bot" && check.Conclusion == "success" && check.Head == head {
-			a.posted = true
+		if json.Unmarshal(body, &check) == nil && check.Name == "merge-bot" && check.Head == head {
+			switch {
+			case check.Conclusion == "success":
+				a.posted = true
+			case check.Conclusion == "failure" && a.fired && !a.tookBack:
+				a.tookBack = true
+				close(a.takenBack)
+			}
 		}
 		a.mu.Unlock()
 		return
-	case r.Method != http.MethodGet || r.URL.Path != runtimeRepoPath+"/rules/branches/main" || !a.posted || !a.at.IsZero():
+	case r.Method != http.MethodGet || r.URL.Path != runtimeRepoPath+"/rules/branches/main" || !a.posted || a.fired:
 		a.mu.Unlock()
 		return
 	}
-	ctx := testwait.Context(h.t)
 	var sends int
-	if err := h.database.Pool.QueryRow(ctx, `select count(*) from merge_bot_operator_stop_sends where repo = $1`, runtimeRepo).Scan(&sends); err != nil || sends == 0 {
+	if err := h.database.Pool.QueryRow(testwait.Context(h.t), `select count(*) from merge_bot_operator_stop_sends where repo = $1`, runtimeRepo).Scan(&sends); err != nil || sends == 0 {
 		a.mu.Unlock()
 		return
 	}
-	a.at = time.Now()
+	a.fired = true
 	a.mu.Unlock()
-	defer close(a.done)
+	committed := make(chan error, 1)
+	go a.watch(h, committed)
+	a.err = <-committed
+	close(a.done)
+}
+
+func (a *runtimeStopAct) watch(h *mergeBotRuntime, committed chan<- error) {
+	defer close(a.settled)
+	ctx := testwait.Context(h.t)
 	conn, err := h.database.Pool.Acquire(ctx)
 	if err != nil {
-		a.err = err
+		committed <- err
 		return
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, "listen "+mergebotstore.OperatorStopsChannel); err != nil {
-		a.err = err
+	if _, err := conn.Exec(ctx, "listen "+mergebotstore.OperatorStopsChannel+"; listen "+mergebotstore.OperatorStopSendsChannel); err != nil {
+		committed <- err
 		return
 	}
+	a.at = time.Now()
 	go func() {
 		answer, err := h.process.trySend(http.MethodPatch, "/api/v2/settings", runtimeStopBody(true, "a bad change landed"), asKeyed("alice", uuid.NewString()))
 		if err != nil {
@@ -76,7 +99,24 @@ func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body 
 		}
 		a.answered <- answer
 	}()
-	_, a.err = conn.Conn().WaitForNotification(ctx)
+	if a.committed, err = notifiedOn(ctx, conn, mergebotstore.OperatorStopsChannel, ""); err != nil {
+		committed <- err
+		return
+	}
+	committed <- nil
+	a.refused, a.refusedErr = notifiedOn(ctx, conn, mergebotstore.OperatorStopSendsChannel, runtimeRepo)
+}
+
+func notifiedOn(ctx context.Context, conn *pgxpool.Conn, channel, payload string) (time.Time, error) {
+	for {
+		notification, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if notification.Channel == channel && notification.Payload == payload {
+			return time.Now(), nil
+		}
+	}
 }
 
 func (a *runtimeStopAct) answer(t *testing.T, h *mergeBotRuntime) httpAnswer {
@@ -113,15 +153,8 @@ func (h *mergeBotRuntime) mergeCalls(number int) []runtimeHTTP {
 	return calls
 }
 
-// runtimeLandStop stops the landings through PATCH /api/v2/settings while the serving process's
-// merge call of #2 reads the rules of main: after its success post on head-2, after its guard read
-// no stop, and with the call's send record in place. The process reads the stop again right before
-// it sends (the send gate), so GitHub gets no merge of #2; the process takes back the success on
-// head-2, and the stop answers 200 once the refused send settled. After the resume the process
-// lands #2 and #3. The test logs the time from the act to the refusal, and from the resume to the
-// merge of #2.
 func runtimeLandStop(t *testing.T) {
-	act := &runtimeStopAct{done: make(chan struct{}), answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
+	act := &runtimeStopAct{done: make(chan struct{}), settled: make(chan struct{}), takenBack: make(chan struct{}), answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "stop", BuildService: true, BeforeAnswer: act.beforeAnswer})
 	h.releaseWholeGroup()
 	staging := h.acceptBuildPassForLanding()
@@ -133,20 +166,32 @@ func runtimeLandStop(t *testing.T) {
 	if act.err != nil {
 		t.Fatalf("the stop set while the merge call of #2 read the rules did not commit: %v", act.err)
 	}
+	select {
+	case <-act.settled:
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the send record of the merge call of #2 never settled after the stop:\n%s", h.process.Output.String())
+	}
+	if act.refusedErr != nil {
+		t.Fatalf("wait for the settle of the merge call of #2 after the stop: %v", act.refusedErr)
+	}
+	h.assert("no-merge-of-2-after-the-stop", "c-stop", []string{"stop-gate-allows"}, len(h.mergeCalls(2)) == 0, h.mergeCalls(2))
+	select {
+	case <-act.takenBack:
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the serving process never took back the success on head-2; merge calls of #2: %+v\n%s", h.mergeCalls(2), h.process.Output.String())
+	}
 	h.mu.Lock()
 	head := h.pulls[1].Head
 	h.mu.Unlock()
-	var refusal runtimeHTTP
-	testwait.Until(t, "the serving process to take back the success on head-2", func() (withOutput[string], bool) {
-		var found bool
-		refusal, found = h.checkPostedAfter(head, "failure", act.at)
-		return readWith(fmt.Sprintf("%+v", h.mergeCalls(2)), h.process.Output), found
-	})
-	t.Logf("the serving process refused the merge of #2 %s after the operator's act", refusal.At.Sub(act.at))
+	refusal, found := h.checkPostedAfter(head, "failure", act.at)
+	if !found {
+		t.Fatalf("the recorder holds no failure post on head-2 after the PATCH although the fake GitHub answered one")
+	}
+	t.Logf("after the PATCH that stops the landings was sent: the stop committed in %s, the serving process's send gate refused the merge of #2 in %s, and the process posted the failure on head-2 in %s",
+		act.committed.Sub(act.at), act.refused.Sub(act.at), refusal.At.Sub(act.at))
+	h.assert("success-on-head-2-taken-back-for-the-stop", "c-stop", nil, strings.Contains(refusal.Body, "an operator stopped"), refusal.Body)
 	answer := act.answer(t, h)
 	h.assert("stop-answers-200", "c-stop", nil, answer.status == http.StatusOK, map[string]any{"status": answer.status, "body": string(answer.body)})
-	h.assert("no-merge-of-2-after-the-stop", "c-stop", nil, len(h.mergeCalls(2)) == 0 && strings.Contains(refusal.Body, "an operator stopped"),
-		map[string]any{"merges": h.mergeCalls(2), "refusal": refusal.Body})
 	var records int
 	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_operator_stop_sends where repo = $1`, runtimeRepo).Scan(&records); err != nil || records != 0 {
 		t.Fatalf("%d send records remain after the refused send (%v), want none", records, err)

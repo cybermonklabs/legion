@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 
@@ -33,6 +35,7 @@ const (
 var (
 	operatorStopSettleRetry = retry.Backoff{Base: time.Second, Cap: time.Minute}
 	operatorStopSaveRetry   = retry.Backoff{Base: 100 * time.Millisecond, Cap: 5 * time.Second}
+	errRemovedAfterCommit   = errors.New("another stop removed send records of these repositories after this stop's commit")
 )
 
 type operatorStopSends struct {
@@ -65,9 +68,11 @@ const markOperatorStopSendUnanswered = `with settled as (
 // SendUnlessStopped records a send before reading the operator's stop. It calls send with a bounded
 // context only when the stop allows it, and answers the stop it read last and the result of the
 // call. The context carries a check (sendgate) that reads the stop again right before each attempt
-// to send: a stop that stands then refuses the attempt, and SendUnlessStopped answers that stop. It
-// records and sends nothing where the store has no server process, or where the process registry does
-// not hold the store's process.
+// to send: a stop that stands then refuses the attempt, and SendUnlessStopped answers that stop. A
+// send whose check never allowed an attempt sent nothing, so its record goes whatever send answers;
+// each writer that send calls must run the check before each attempt. It records and sends nothing
+// where the store has no server process, or where the process registry does not hold the store's
+// process.
 func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
 	limit, _ := s.sends.bound()
 	bounded, cancel := s.clock.WithTimeout(ctx, limit)
@@ -109,33 +114,33 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 		return stop, err
 	}
 	var mu sync.Mutex
-	latest := stop
+	latest, attempted := stop, false
 	err = send(sendgate.With(bounded, func(ctx context.Context) error {
 		read, err := s.OperatorStop(ctx, repo)
 		if err != nil {
 			return fmt.Errorf("read the operator's stop of %s right before the send: %w", repo, err)
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		if !read.Stopped {
+			attempted = true
 			return nil
 		}
-		mu.Lock()
 		latest = read
-		mu.Unlock()
 		return fmt.Errorf("an operator stopped the merge bot's landings in %s", repo)
 	}))
 	mu.Lock()
 	stop = latest
+	began := attempted
 	mu.Unlock()
 	var refused *sendgate.Refused
-	if errors.As(err, &refused) || bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
+	if !began || errors.As(err, &refused) || bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mergebot.ErrSendUnanswered) {
 		settle = deleteOperatorStopSend
 	}
 	return stop, err
 }
 
-// saveAgain runs save until it succeeds, answers an error that another try would answer again, or
-// ctx ends. It waits between tries on the store's clock, longer each time.
 func (s *Store) saveAgain(ctx context.Context, what string, save func(context.Context) error) error {
 	var wait time.Duration
 	for {
@@ -155,18 +160,18 @@ func (s *Store) saveAgain(ctx context.Context, what string, save func(context.Co
 }
 
 func failedSave(err error) bool {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false
-	}
 	var database *pgconn.PgError
-	if !errors.As(err, &database) {
-		return true
+	if errors.As(err, &database) {
+		switch database.Code[:2] {
+		case "08", "40", "53", "57", "58":
+			return true
+		}
+		return database.Code == "55P03"
 	}
-	switch database.Code[:2] {
-	case "08", "40", "53", "57", "58":
-		return true
-	}
-	return database.Code == "55P03"
+	var connect *pgconn.ConnectError
+	var network net.Error
+	return errors.As(err, &connect) || errors.As(err, &network) || pgconn.SafeToRetry(err) || pgconn.Timeout(err) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
@@ -213,7 +218,9 @@ const rereadOperatorStopSends = selectOperatorStopSends + `where s.id = any($2::
 
 const discardedOperatorStopSends = `select coalesce(sum(discarded_sends), 0)::bigint from merge_bot_operator_stop_fences where repo = any($1)`
 
-const earlierMergeBotBuilds = `select count(*) from server_processes p where not exists (
+const earlierMergeBotBuilds = `select count(*), coalesce((
+	select sum(discarded_sends)::bigint from merge_bot_operator_stop_fences where repo = any($2)
+), 0) from server_processes p where not exists (
 	select from server_process_merge_bot_stop_protocols s where s.instance = p.instance and s.stop_protocol >= $1
 )`
 
@@ -253,11 +260,16 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 	}
 	terminal := s.waitForOperatorStopSends(ctx, committedAt, discarded, outcome)
 	registry, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
-	err := s.pool.QueryRow(registry, earlierMergeBotBuilds, processes.MergeBotStopProtocol).Scan(&outcome.EarlierBuilds)
+	var removals int64
+	err := s.pool.QueryRow(registry, earlierMergeBotBuilds, processes.MergeBotStopProtocol, outcome.Repos).Scan(&outcome.EarlierBuilds, &removals)
 	finish()
-	if err != nil {
+	switch {
+	case err != nil:
 		outcome.Unread = true
 		outcome.Err = errors.Join(outcome.Err, fmt.Errorf("read the merge bot stop protocols: %w", err))
+	case removals != discarded && !outcome.Removed:
+		outcome.Removed = true
+		outcome.Err = errors.Join(outcome.Err, errRemovedAfterCommit)
 	}
 	if err := ctx.Err(); err != nil && !outcome.Ended {
 		outcome.Ended = true
@@ -326,10 +338,10 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 		outcome.Unanswered, outcome.Gone = current.unanswered, current.gone
 		if current.discarded != discarded {
 			outcome.Removed = true
-			outcome.Err = errors.New("another stop removed send records of these repositories after this stop's commit")
+			outcome.Err = errRemovedAfterCommit
 			return current.terminal
 		}
-		if current.pending == 0 || len(current.terminal) != 0 {
+		if current.pending == 0 {
 			return current.terminal
 		}
 
@@ -348,7 +360,10 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 		}
 		if errors.Is(waiting.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 			outcome.Pending = current.pending
-		} else if ctx.Err() == nil {
+			outcome.Err = fmt.Errorf("wait for merge bot send records: %w", err)
+			return current.terminal
+		}
+		if ctx.Err() == nil {
 			outcome.Unread = true
 		}
 		outcome.Err = fmt.Errorf("wait for merge bot send records: %w", err)

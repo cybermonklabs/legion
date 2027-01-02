@@ -5,6 +5,8 @@ package mergebotstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -18,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var errReplyLost = errors.New("the database committed the save and the reply was lost")
+var errReplyLost = fmt.Errorf("the database committed the save and the reply was lost: %w", io.ErrUnexpectedEOF)
 
 func losing(fake *clocktest.Fake, what string, lost int32) mergebotstore.OperatorStopSendsForTest {
 	var left atomic.Int32
@@ -135,6 +137,50 @@ func TestALostReplyOfASendRecordIsSavedAgainAfterAWait(t *testing.T) {
 				t.Fatalf("%d records remain, want none", left)
 			}
 		})
+	}
+}
+
+// TestASaveThatAnotherTryWouldFailTheSameWayIsNotTriedAgain fails the save of a send's record with an
+// error that is neither PostgreSQL's nor the connection's, as a closed pool answers. The sender
+// answers the error at once, sends nothing, and keeps no record; it arms no wait to try again.
+// TestALostReplyOfASendRecordIsSavedAgainAfterAWait is the control: a lost reply is tried again.
+//
+// Fails where every error that PostgreSQL did not answer counts as one that another try can pass, so
+// that the sender waits and tries again for as long as its caller lets it.
+func TestASaveThatAnotherTryWouldFailTheSameWayIsNotTriedAgain(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	fake := clocktest.New(time.Time{})
+	permanent := errors.New("closed pool")
+	sender := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake, Saved: func(string) error { return permanent }})
+	var ran atomic.Bool
+	sent := make(chan error, 1)
+	go func() {
+		_, err := sender.SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+			ran.Store(true)
+			return nil
+		})
+		sent <- err
+	}()
+	again := fake.Now().Add(100 * time.Millisecond)
+	var err error
+	answered := testwait.Until(t, "the sender to answer, or to arm a wait before it saves again", func() (string, bool) {
+		select {
+		case err = <-sent:
+			return "answered", true
+		default:
+		}
+		if slices.Contains(fake.Armed(), again) {
+			return "waits to save again", true
+		}
+		return "", false
+	})
+	if answered != "answered" || !errors.Is(err, permanent) || ran.Load() {
+		t.Fatalf("the sender %s with %v and ran the send: %t; want an answer of the failure at once and no send", answered, err, ran.Load())
+	}
+	if left := sendRecords(t, pool, repo); left != 0 {
+		t.Fatalf("%d records remain, want none", left)
 	}
 }
 

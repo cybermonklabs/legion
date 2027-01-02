@@ -136,15 +136,31 @@ func holdASend(t *testing.T, bot *mergebotstore.Store, pool *store.Pool) (releas
 	}
 }
 
-func stopStands(t *testing.T, bot *mergebotstore.Store, reason string) {
+func listenForStops(t *testing.T, pool *store.Pool, bot *mergebotstore.Store) (stands func(reason string)) {
 	t.Helper()
-	testwait.Until(t, "the stop for "+reason+" to commit", func() (string, bool) {
-		stop, err := bot.OperatorStop(t.Context(), stopRepo)
-		if err != nil {
-			t.Fatal(err)
+	conn, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Release)
+	if _, err := conn.Exec(t.Context(), "listen "+mergebotstore.OperatorStopsChannel); err != nil {
+		t.Fatal(err)
+	}
+	return func(reason string) {
+		t.Helper()
+		for {
+			stop, err := bot.OperatorStop(t.Context(), stopRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stop.Stopped && stop.Reason == reason {
+				return
+			}
+			if _, err := conn.Conn().WaitForNotification(testwait.Context(t)); err != nil {
+				t.Fatalf("wait for the stop for %s to commit: %v", reason, err)
+			}
 		}
-		return stop.Reason, stop.Stopped && stop.Reason == reason
-	})
+	}
 }
 
 // TestAPersonStopsAndResumesTheMergeBotThroughTheSettings stops the landings of one repository with
@@ -217,11 +233,12 @@ func TestAStopAnswersTheStopThatItWaitedFor(t *testing.T) {
 	handler, database := newStopServer(t)
 	bot := mergebotstore.New(database.Pool)
 	release := holdASend(t, bot, database.Pool)
+	stands := listenForStops(t, database.Pool, bot)
 	first := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "first stop"), "alice")
-	stopStands(t, bot, "first stop")
+	stands("first stop")
 	requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "resumed"), "alice"), "the resume", stopRepo)
 	second := apitest.ServeRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "second stop"), "alice")
-	stopStands(t, bot, "second stop")
+	stands("second stop")
 	if len(first) != 0 || len(second) != 0 {
 		t.Fatalf("a stop answered while the send that it waits out still runs: first=%d second=%d", len(first), len(second))
 	}
@@ -250,12 +267,13 @@ func TestAStopWhoseRequestEndsWhileItWaitsSaysThatItStands(t *testing.T) {
 			handler, database := newStopServer(t)
 			bot := mergebotstore.New(database.Pool)
 			release := holdASend(t, bot, database.Pool)
+			stands := listenForStops(t, database.Pool, bot)
 			ctx, end := context.WithCancel(t.Context())
 			defer end()
 			request := apitest.NewDispatchRequest(t, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice").WithContext(ctx)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- apitest.ServedBy(handler, request) }()
-			stopStands(t, bot, "main is red")
+			stands("main is red")
 			if resumed {
 				requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, false, "main is green"), "alice"), "the resume", stopRepo)
 			}
@@ -395,8 +413,6 @@ func TestAStopChangeUnderOneKeyIsMadeOnce(t *testing.T) {
 	failing := uuid.NewString()
 	if response := keyed(failing, true, "main is red again"); response.Code < http.StatusInternalServerError {
 		t.Fatalf("a stop whose first try failed with connection_failure = %d %s, want a 5xx", response.Code, response.Body.String())
-	} else {
-		t.Logf("a stop whose first try failed with connection_failure answers %d %s", response.Code, strings.TrimSpace(response.Body.String()))
 	}
 	if got := tries(); got != 1 {
 		t.Fatalf("a stop whose first try failed with connection_failure tried its insert %d times, want once", got)

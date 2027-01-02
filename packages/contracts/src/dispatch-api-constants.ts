@@ -662,11 +662,6 @@ export function retriesUnderKey(status: number, code: string | undefined): boole
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
 }
 
-/**
- * Whether an answer of `status` and `code` is a `503` that Dispatch stores under the request's
- * `IDEMPOTENCY_KEY_HEADER` as its verdict: `CHECK_STATES_UNSETTLED` or
- * `MERGE_BOT_STOP_UNCONFIRMED`. Dispatch stores no other 5xx.
- */
 export function storedUnavailable(status: number, code: string | undefined): boolean {
   return status === 503 && (code === CHECK_STATES_UNSETTLED || code === MERGE_BOT_STOP_UNCONFIRMED);
 }
