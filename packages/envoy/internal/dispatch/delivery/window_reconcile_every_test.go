@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -297,6 +298,28 @@ func TestVerificationBootRechecksAStoredOpenPullRequestMissingFromTheCensus(t *t
 		t.Fatalf("before recovery, the stored open pull requests at the shared head are %v; want [7 9]", got)
 	}
 	r.WithOpenHeadRecovery([]string{repo})
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_link_reads (repo, number, generation, due_at)
+		values ($1, 7, nextval('pull_request_link_read_generations'), 'infinity')
+		on conflict (repo, number) do update set due_at = excluded.due_at`, repo); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.restForbidden = true
+	fake.mu.Unlock()
+	if err := r.Pass(ctx); err == nil || !strings.Contains(err.Error(), "recover #7 absent from the open pull request list") {
+		t.Fatalf("the boot census with a refused direct read returned %v; want a recovery error for #7", err)
+	}
+	var ready bool
+	if err := r.pool.QueryRow(ctx, `select exists (select 1 from merge_window_repositories
+		where repo = $1 and verification_heads_recovered_at is not null)`, repo).Scan(&ready); err != nil {
+		t.Fatal(err)
+	}
+	if ready {
+		t.Fatal("the boot census recorded head recovery despite the refused read of #7")
+	}
+	fake.mu.Lock()
+	fake.restForbidden = false
+	fake.mu.Unlock()
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("read all verification heads: %v", err)
 	}

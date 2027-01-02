@@ -256,8 +256,9 @@ func TestVerificationWriterWaitsForTheBootCensusBeforePublishing(t *testing.T) {
 		($1, 8, $2, 'same-repository', 'main', 'open', 'NEWBR-2')`, branchBootRepo, verificationBootSameHead); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, complete_read_at)
-		values ($1, 'main', $2, '{}', now(), now())`, branchBootRepo, windowOffBase); err != nil {
+	if _, err := pool.Exec(ctx, `insert into merge_window_repositories
+		(repo, default_branch, base_sha, required_checks, read_at, complete_read_at, verification_heads_recovered_at)
+		values ($1, 'main', $2, '{}', now(), now(), now() - interval '1 hour')`, branchBootRepo, windowOffBase); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
@@ -270,6 +271,9 @@ func TestVerificationWriterWaitsForTheBootCensusBeforePublishing(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := verificationWriterState(t, database, true, verification.RepoEntries{{Repo: branchBootRepo, Project: "NEWBR"}})
+	if err := state.captureVerificationHeadRecoveryStart(); err != nil {
+		t.Fatalf("capture the writer's boot time: %v", err)
+	}
 	buildVerificationWriterApp(t, state, "https://dispatch.example.test", nil)
 	writer, off := state.verificationWriter(github)
 	if writer == nil {
@@ -285,6 +289,14 @@ func TestVerificationWriterWaitsForTheBootCensusBeforePublishing(t *testing.T) {
 	writer.PassForTest(ctx, lease)
 	if len(posts.posts) != 0 {
 		t.Fatalf("before the new boot census, the writer attempted %+v; want no publication from the stale heads", posts.posts)
+	}
+	var decisions, owed int
+	if err := pool.QueryRow(ctx, `select (select count(*) from verification_decisions),
+		(select count(*) from verification_owed where issue_key in ('NEWBR-1', 'NEWBR-2') and failures = 0)`).Scan(&decisions, &owed); err != nil {
+		t.Fatal(err)
+	}
+	if decisions != 0 || owed != 2 {
+		t.Fatalf("before the new boot census, the writer stored %d decisions and kept %d marks without failure; want zero decisions and both marks", decisions, owed)
 	}
 	window := delivery.NewWindowReconcile(pool, github, nil, []string{branchBootRepo}, nil).WithOpenHeadRecovery([]string{branchBootRepo})
 	if err := window.Pass(ctx); err != nil {

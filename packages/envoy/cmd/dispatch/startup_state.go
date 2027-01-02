@@ -88,6 +88,7 @@ type startupState struct {
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
+	verificationReadSince     time.Time
 	attributor                *delivery.Attributor
 	intakeLimits              delivery.IntakeLimits
 	githubRateFirstAfter      time.Duration

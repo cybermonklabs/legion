@@ -863,8 +863,9 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		), written as (
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
-		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18, case when $15 then $16::timestamptz end, not $14)
+			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed, verification_heads_recovered_at)
+		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18,
+			case when $15 then $16::timestamptz end, not $14, case when $20 then clock_timestamp() end)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch
 				then excluded.base_sha else merge_window_repositories.base_sha end,
@@ -876,6 +877,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
 			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private,
 			complete_read_at = coalesce(excluded.complete_read_at, merge_window_repositories.complete_read_at),
+			verification_heads_recovered_at = coalesce(excluded.verification_heads_recovered_at, merge_window_repositories.verification_heads_recovered_at),
 			repair_passes = case when $15 then 0 else greatest(merge_window_repositories.repair_passes + 1, $19::bigint) end,
 			mergeable_unknown_reads = case when not $15 then merge_window_repositories.mergeable_unknown_reads
 				when not $17 then 0
@@ -890,7 +892,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		from prior cross join written r left join repository_default_branches b using (repo)`,
 			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-			complete, queue.started, unknown, queue.private, forced).Scan(&changed)
+			complete, queue.started, unknown, queue.private, forced, complete && slices.Contains(r.recoverHeads, full)).Scan(&changed)
 		if err == nil && recovery != nil {
 			recoveredFiles, filesPending, recoveryCurrent, err = storeWindowFileRecovery(writeCtx, tx, full, recovery)
 		}
@@ -916,11 +918,18 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 	if err != nil {
 		return "read repairs owed", err
 	}
-	seen, err := r.readOpen(ctx, repo, recovery, cost, repairs)
+	var listed map[int]bool
+	if slices.Contains(r.recoverHeads, repo.full) {
+		listed = make(map[int]bool)
+	}
+	seen, err := r.readOpen(ctx, repo, recovery, cost, repairs, listed)
 	var retainedErr error
 	checkMode := r.approvalCheck.CheckMode(rules.required)
 	if _, limited := githubapp.AsRateLimit(err); ctx.Err() == nil && seen != nil && !limited {
 		retainedErr = r.readRetained(ctx, repo, seen, checkMode, cost, repairs)
+	}
+	if err == nil && retainedErr == nil && listed != nil {
+		retainedErr = r.recoverMissingOpenHeads(ctx, repo, listed, cost)
 	}
 	if err == nil && retainedErr == nil {
 		err = ctx.Err()
@@ -945,6 +954,32 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 		retainedErr = fmt.Errorf("retained pull requests: %w", retainedErr)
 	}
 	return "open pull requests", errors.Join(err, retainedErr, retireErr)
+}
+
+func (r *WindowReconcile) recoverMissingOpenHeads(ctx context.Context, repo windowRepo, listed map[int]bool, cost *windowPassCost) error {
+	rows, err := r.pool.Query(ctx, `
+		select distinct number from pull_request_heads
+		where lower(repo) = lower($1) and state = 'open'
+		order by number`, repo.full)
+	if err != nil {
+		return err
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return err
+	}
+	for _, number := range stored {
+		if listed[number] {
+			continue
+		}
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil, repo.gitHubName(), number, r.clock.Now(),
+			headReadMode{ownPullRequest: true, verificationOnly: true})
+		if err := errors.Join(err, read.refusal); err != nil {
+			return fmt.Errorf("recover #%d absent from the open pull request list: %w", number, err)
+		}
+		cost.headsRepaired++
+	}
+	return nil
 }
 
 type windowGraphQLError struct {
@@ -1311,7 +1346,7 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recovery *windowFileRecoveryBatch, cost *windowPassCost, repairs *windowRepairBatch) (seen map[int]bool, err error) {
+func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recovery *windowFileRecoveryBatch, cost *windowPassCost, repairs *windowRepairBatch, listed map[int]bool) (seen map[int]bool, err error) {
 	const start = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner `
 	const pullsSelection = `pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{`
 	const end = `}}}rateLimit{cost}}`
@@ -1322,7 +1357,6 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 	}
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
-	recoverHeads := slices.Contains(r.recoverHeads, repo.full)
 	var failed []error
 	defer func() {
 		if len(failed) > 0 {
@@ -1351,6 +1385,9 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
+		if listed != nil && pulls.Nodes == nil {
+			return nil, errors.New("the open pull request list answered no nodes")
+		}
 		if recovery != nil {
 			tip := data.Repository.DefaultBranch
 			if tip == nil || tip.Name != recovery.branch || tip.Target.OID != recovery.base {
@@ -1379,6 +1416,9 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 			if pull.Number <= 0 {
 				return nil, errors.New("the open pull request list returned a node that is no pull request")
 			}
+			if listed != nil {
+				listed[pull.Number] = true
+			}
 			if recovery != nil {
 				recovery.collect(pull, started)
 			}
@@ -1391,7 +1431,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 						repairs.record(answered, pull, started)
 					}
 				}
-				if recoverHeads {
+				if listed != nil {
 					if err := r.headRow(ctx, answered, pull, true, true, true, cost); err != nil {
 						if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
 							return seen, err
