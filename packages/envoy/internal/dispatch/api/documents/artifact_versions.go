@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,10 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/artifacts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,12 +35,7 @@ func versionHoldsBytes(ctx context.Context, q core.Queryer, artifactID string, n
 	return holds, nil
 }
 
-type ArtifactVersionText struct {
-	Markdown     string                   `json:"markdown"`
-	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
-	model.Version
-	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
-}
+type ArtifactVersionText = artifacts.ArtifactVersionText
 
 func ParseVersionNumber(text string) (int, bool) {
 	number, err := strconv.Atoi(text)
@@ -74,7 +68,12 @@ func (s *Server) GetArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.SuccessorValue(r, "id", artifact.ID)
-	s.ServeArtifactVersion(w, r, artifact, number, options, nil)
+	write, err := s.versionAnswer(r.Context(), versionRequest{api: core.RequestAPIVersion(r), headers: r.Header, writer: w}, artifact, number, options)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	write(w)
 }
 
 type ArtifactVersionOptions struct {
@@ -83,43 +82,29 @@ type ArtifactVersionOptions struct {
 	TaskIdentities bool `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options ArtifactVersionOptions, missing error) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	refuse := func(err error) {
-		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
-			err = missing
-		}
-		s.WriteHandlerError(w, r, err)
-	}
+// versionRequest is what the answer of a version takes from its request beside the version's name. writer
+// is told how long the file store may take to answer, and nothing is written to it before the answer.
+type versionRequest struct {
+	api     int
+	headers http.Header
+	writer  http.ResponseWriter
+}
+
+// versionAnswer reads a version and returns the function that writes it, with its headers and its
+// status. Each refusal is an error that comes before that function.
+func (s *Server) versionAnswer(ctx context.Context, request versionRequest, artifact model.Artifact, number int, options ArtifactVersionOptions) (func(http.ResponseWriter), error) {
+	pool := s.Deps.Store.Pool
 	if artifact.Kind == "doc" && options.Download {
 		_, stored, err := documentkit.Of(s.Server).LoadVersion(ctx, pool, artifact.ID, number)
 		if err != nil {
-			refuse(err)
-			return
+			return nil, err
 		}
 		if stored != nil {
-			markdown := stored.Text
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return nil, err
 			}
-			const answerType = "text/markdown; charset=utf-8"
-			if core.RequestAPIVersion(r) == core.ApiV2 {
-				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag) {
-					return
-				}
-				w.Header().Set("ETag", tag)
-			}
-			httpanswer.Declare(w, httpanswer.Download)
-			w.Header().Set("Content-Type", answerType)
-			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", documentkit.TaggedAnswerCacheControl)
-			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, markdown)
-			return
+			return markdownDownload(request, stored.Text, filename), nil
 		}
 	} else if artifact.Kind == "doc" {
 		var answer ArtifactVersionText
@@ -135,15 +120,13 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			err = read(pool)
 		}
 		if err == nil && held {
-			err = s.drawVersion(ctx, r, artifact.ID, &answer)
+			err = s.drawVersion(ctx, request.headers, artifact.ID, &answer)
 		}
 		if err != nil {
-			refuse(err)
-			return
+			return nil, err
 		}
 		if held {
-			routing.WriteJSON(w, http.StatusOK, answer)
-			return
+			return func(w http.ResponseWriter) { routing.WriteJSON(w, http.StatusOK, answer) }, nil
 		}
 	}
 	var content []byte
@@ -154,11 +137,33 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		select content, mime, sha256, size, `+newerVersionProbe+`
 		from artifact_versions where artifact_id = $1 and number = $2
 	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
-		refuse(err)
-		return
+		return nil, err
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, content, contentType, sha, size)
+	return s.serveFileVersion(ctx, request, artifact.ID, filename, number, content, contentType, sha, size)
+}
+
+func markdownDownload(request versionRequest, markdown, filename string) func(http.ResponseWriter) {
+	const answerType = "text/markdown; charset=utf-8"
+	var tag string
+	if request.api == core.ApiV2 {
+		tag = versionETag(markdown, filename, answerType)
+		if core.IfNoneMatchMatches(request.headers.Values("If-None-Match"), tag) {
+			return versionNotModified(tag)
+		}
+	}
+	return func(w http.ResponseWriter) {
+		if tag != "" {
+			w.Header().Set("ETag", tag)
+		}
+		httpanswer.Declare(w, httpanswer.Download)
+		w.Header().Set("Content-Type", answerType)
+		w.Header().Set("Content-Disposition", attachmentDisposition(filename))
+		w.Header().Set("Cache-Control", documentkit.TaggedAnswerCacheControl)
+		w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, markdown)
+	}
 }
 
 func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifact model.Artifact, number int, options ArtifactVersionOptions) (ArtifactVersionText, bool, error) {
@@ -190,8 +195,8 @@ func (s *Server) readDocumentVersion(ctx context.Context, q core.Queryer, artifa
 	return ArtifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}, true, nil
 }
 
-func (s *Server) drawVersion(ctx context.Context, r *http.Request, artifactID string, answer *ArtifactVersionText) (err error) {
-	reader := s.readVersionDisplayTrees(ctx, texttrees.Wanted(r))
+func (s *Server) drawVersion(ctx context.Context, headers http.Header, artifactID string, answer *ArtifactVersionText) (err error) {
+	reader := s.readVersionDisplayTrees(ctx, texttrees.WantedBy(headers))
 	reader.Text(&answer.MarkdownTree, answer.Markdown)
 	reader.Resolve()
 	if answer.MarkdownTree != nil {

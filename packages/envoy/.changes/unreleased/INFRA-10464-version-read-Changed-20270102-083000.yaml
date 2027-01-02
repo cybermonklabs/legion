@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/artifacts/{id}/versions/{number}` refuses a wrong value of `include`, `download` or `task-identities` with `400 INVALID_INPUT`, the one code that `/api/v2` has for a wrong value. It was `INVALID_QUERY`.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-10464

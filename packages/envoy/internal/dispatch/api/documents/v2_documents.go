@@ -625,38 +625,6 @@ func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 	s.NameVersion(w, r, core.V2Body[CreateVersionInput](r))
 }
 
-type artifactVersionV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	Download       bool     `query:"download"`
-	Include        []string `query:"include,comma" enum:"blocks"`
-	TaskIdentities bool     `query:"task-identities"`
-}
-
-func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactVersionV2Query](r)
-	var shape core.ReadShape
-	shape.Flag("download", query.Download)
-	shape.List("include", query.Include)
-	shape.Flag("task-identities", query.TaskIdentities)
-	core.NoteReadShape(r.Context(), shape)
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	missing := core.Errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	number, valid := ParseVersionNumber(r.PathValue("number"))
-	if !valid {
-		s.WriteHandlerError(w, r, missing)
-		return
-	}
-	s.ServeArtifactVersion(w, r, artifact, number, ArtifactVersionOptions{
-		Download:       query.Download,
-		Blocks:         slices.Contains(query.Include, "blocks"),
-		TaskIdentities: query.TaskIdentities,
-	}, missing)
-}
-
 type artifactChangesV2Query struct {
 	VersionFrom *int `query:"version_from" min:"1" max:"2147483647"`
 	VersionTo   *int `query:"version_to" min:"1" max:"2147483647"`
