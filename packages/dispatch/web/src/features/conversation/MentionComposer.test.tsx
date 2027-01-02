@@ -3476,6 +3476,35 @@ test("a mount seeds the owner's mention and sends it", async () => {
   }
 });
 
+test("a thread's reply box names the reply's parties again after a send", async () => {
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "margin-thread-reply",
+    replyTo: {
+      actor: plannerAuthor,
+      excerpt: "Question",
+      id: "comment-1",
+      mentions: [plannerMention],
+      parentKind: "comment",
+    },
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+    await user.click(field);
+    await user.paste("hello");
+    expect(field.value).toBe(`${plannerLink} hello`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(field.value).toBe(`${plannerLink} `));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
 test("a draft entering a channel that owes a mention is seeded in front of it", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
