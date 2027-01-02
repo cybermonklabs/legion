@@ -7,7 +7,7 @@ import { issueAsksQuery } from "../../api/queries";
 import type { IssueAskRow } from "../../api/types";
 import { type AssembledTree, isOpenQuestion } from "./assemble";
 import { nodeChangedOf } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, rowLineKey } from "./kept-lines";
 import { refusalWords } from "./refused-by-closing";
 import { rowIdOf } from "./row-id";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -19,6 +19,7 @@ import {
   revisionOf,
   rowOfLineKey,
   type StoredNode,
+  storedRowId,
 } from "./tree-lines";
 import type { OptionEdits } from "./tree-option-context";
 import {
@@ -212,12 +213,10 @@ function optionHands(
     return line !== undefined && line.stored === undefined;
   };
 
-  const dropOf = (stored: StoredNode): OptionDrop => {
+  const dropOf = (stored: StoredNode, fromLine: boolean): OptionDrop => {
     const row = now.current.treeNow.current.rows.get(rowIdOf("comment", stored.id));
     const read = row === undefined ? undefined : revisionOf(row);
-    const kept = stored.revision;
-    const revision =
-      kept === undefined || (read !== undefined && Number(read) > Number(kept)) ? read : kept;
+    const revision = fromLine ? (stored.revision ?? read) : (read ?? stored.revision);
     return { id: stored.id, ...(revision === undefined ? {} : { revision }) };
   };
 
@@ -444,9 +443,11 @@ function optionHands(
 
   const fromLine = (key: string): boolean => {
     const was = taken.get(key);
-    const line = lineOf(key);
     if (was === undefined) return false;
+    const opened = was.stored === undefined ? undefined : rowLineKey(storedRowId(was.stored));
+    const line = lineOf(key) ?? (opened === undefined ? undefined : lineOf(opened));
     if (line !== undefined && line.stored === undefined && line.create !== undefined) return false;
+    if (line?.clashed !== undefined) return false;
     const stored = line?.stored ?? was.stored;
     if (stored !== undefined && stored.kind !== "comment") return false;
     const row =
@@ -460,11 +461,11 @@ function optionHands(
     const drops = draftOf(list)?.drops ?? [];
     const back = { key: crypto.randomUUID(), label: label.trim() };
     write(list, was.at, withAt(optionsOf(list), was.at, back), {
-      drops: stored === undefined ? drops : [...drops, dropOf(stored)],
+      drops: stored === undefined ? drops : [...drops, dropOf(stored, line?.text !== undefined)],
       waitsFor: undefined,
     });
     taken.delete(key);
-    if (line !== undefined) now.current.lines.remove(key);
+    if (line !== undefined) now.current.lines.remove(line.key);
     save(list);
     return true;
   };
@@ -474,6 +475,7 @@ function optionHands(
     const ground = page();
     if (line === undefined || ground === undefined || line.kind !== "post") return undefined;
     if ((line.negative ?? "").trim() !== "") return undefined;
+    if (line.clashed !== undefined) return undefined;
     if (line.create !== undefined && line.stored === undefined) return undefined;
     if (line.stored !== undefined && line.stored.kind !== "comment") return undefined;
     const drawn = rowOfLineKey(key) ?? key;
@@ -496,7 +498,7 @@ function optionHands(
     if (list === undefined || line === undefined || question === undefined) return false;
     const label = (words ?? line.text).trim();
     const options = optionsOf(list);
-    const drops = line.stored === undefined ? [] : [dropOf(line.stored)];
+    const drops = line.stored === undefined ? [] : [dropOf(line.stored, true)];
     const lifted = drops[0]?.id;
     flushSync(() => {
       write(list, options.length, [...options, { key: crypto.randomUUID(), label }], {
