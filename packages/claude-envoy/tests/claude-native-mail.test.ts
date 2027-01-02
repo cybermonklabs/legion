@@ -1023,6 +1023,53 @@ test.each([
   expect(told).toBe(ends === undefined ? 0 : 1)
 })
 
+test("a topic that a process on the new path leaves, and that one on the relay is asked for once the listener has answered for it, stays in both, and Envoy is asked for it", async () => {
+  const first = await startNative()
+  await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  const { library } = first.envoy
+  const answers = async (write: string, ...topics: readonly string[]) =>
+    await library.save({
+      list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write } },
+      answered: library.changes.map(({ id }) => id),
+    })
+  await answers("a", TEAM_TOPIC)
+  const listener = { registered: 0, answers: Promise.resolve() }
+  const envoy = new StandInEnvoy("legacy")
+  const second = await startSession({
+    envoy,
+    machine: first.machine,
+    client: {
+      async subscribe({ sessionID }) {
+        listener.registered += 1
+        await listener.answers
+        return noInterest(sessionID)
+      },
+    },
+  })
+  await relayOpens(envoy)
+  const held = Promise.withResolvers<void>()
+  listener.answers = held.promise
+  const before = listener.registered
+  const registering = tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+  await until("the registration with the topic", () => listener.registered > before)
+  await tool(first, "envoy_unsubscribe", { topics: [TEAM_TOPIC] })
+  expect(await first.machine.openChanges()).toMatchObject([{ topic: TEAM_TOPIC, kind: "unfollow" }])
+  held.resolve()
+  await registering
+  await until("the listener's answer", async () => (await first.machine.openChanges()).length === 0)
+  await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
+  await answers("b")
+  for (const run of [first, second])
+    await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  expect({
+    asked: asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC)),
+    listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
+  }).toEqual({
+    asked: [`follow ${TEAM_TOPIC}`, `unfollow ${TEAM_TOPIC}`, `follow ${TEAM_TOPIC}`],
+    listed: [true, true],
+  })
+})
+
 test.each([
   { where: "after a restart", isRestarted: true },
   { where: "in this one", isRestarted: false },

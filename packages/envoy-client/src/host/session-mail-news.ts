@@ -321,7 +321,11 @@ export function stepOfNews(
   for (const { id, topic, wasFollowed } of native.changes.values())
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
-  const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
+  const isFollowed = normalized(saved?.topics ?? []);
+  const standing = [...native.changes.values()].filter(
+    ({ topic, kind }) => kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic))
+  );
+  const unanswered = [...made, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
   const listed = new Set(list?.topics);
@@ -421,8 +425,10 @@ export function notAtEnvoy(
 ): readonly string[] {
   if (list === undefined) return [];
   const { sessionId } = view.binding;
-  const known = normalized([...list.topics, ...newestChanges(view).keys()]);
-  return (savedFollows(view).state?.topics ?? []).filter(
+  const { state, leftSinceListed } = savedFollows(view);
+  const listed = list.topics.filter((topic) => !leftSinceListed.has(topic));
+  const known = normalized(followed(listed, newestChanges(view).values()));
+  return (state?.topics ?? []).filter(
     (topic) =>
       !known.has(normalizeSubscriptionTopic(topic)) &&
       !isOwnSubject(sessionId, topic) &&

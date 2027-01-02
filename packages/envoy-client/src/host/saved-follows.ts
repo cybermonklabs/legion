@@ -27,6 +27,7 @@ export interface SavedFollows {
   readonly position: ConsumerDeliverySnapshot | undefined;
   readonly addedAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
+  readonly leftSinceListed: ReadonlySet<string>;
 }
 
 function setsOf(
@@ -98,6 +99,11 @@ function leaveTime(change: FollowPayload, topic: string, savedAt: number): numbe
   return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
 }
 
+function nativeChangesIn(record: RecordView["records"][number]["record"]) {
+  if (record?.kind === "native-session") return record.payload.changes ?? [];
+  return (record?.kind === "follow-change" && record.payload.native?.changes) || [];
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
@@ -105,6 +111,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const timesAtEnd = new Map<string, number>();
   const addedAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
+  const leftSinceListed = new Set<string>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
@@ -117,12 +124,16 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       sets = changed(before, change);
       isListed ||= !namesAlone(change);
       for (const topic of sets.topics) {
-        if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
+        if (before?.topics.has(topic) === true) continue;
+        addedAt.set(topic, record.recordedAt);
+        if (change.native?.list !== undefined)
+          for (const form of formsOf(topic)) leftSinceListed.delete(form);
       }
       for (const topic of before?.topics ?? []) {
         if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+        if (!sets.topics.has(topic)) for (const form of formsOf(topic)) leftSinceListed.add(form);
       }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
@@ -133,6 +144,8 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         };
       }
     }
+    for (const { topic, kind } of nativeChangesIn(record))
+      if (kind === "follow") for (const form of formsOf(topic)) leftSinceListed.delete(form);
     if (record?.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
     const resume =
@@ -162,6 +175,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     position,
     addedAt,
     leftAt,
+    leftSinceListed,
   };
 }
 

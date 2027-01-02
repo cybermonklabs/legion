@@ -74,6 +74,7 @@ import {
   STOP_WORDS,
   World,
 } from "./session-mail-host-test-fixtures";
+import { notAtEnvoy } from "./session-mail-news";
 import {
   COMMAND_NOT_RUN,
   ciEventWords,
@@ -4675,6 +4676,72 @@ describe("what a start gives back", () => {
       asked: ["follow deploys"],
       saved: ["alerts", "deploys"],
     });
+  });
+
+  test.each([
+    ["the listener has closed the unfollow", "closed", []],
+    [
+      "the listener has closed it and Envoy gives its older list again",
+      "closed",
+      ["alerts", "builds"],
+    ],
+    ["the unfollow is open", "open", []],
+    ["the unfollow is open and Envoy gives its older list again", "open", ["alerts", "builds"]],
+    ["the unfollow is open and Envoy gives a list without the topic", "open", ["alerts"]],
+  ] as const)(
+    "a topic that is left here, and that another process follows on the relay since, stays where %s before Envoy answers",
+    async (_when, unfollow, between) => {
+      const world = new World(
+        follows("alerts", "builds"),
+        native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      const [left] = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+      if (left === undefined) throw new Error("the unsubscribe was not saved");
+      const relay = world.relayRecords();
+      if (unfollow === "closed") await relay.followsAnswered(["alerts", "builds"]);
+      await relay.saveFollows({ topics: ["alerts", "builds"] });
+      if (between.length > 0) await mail.host.save(news({ list: list(...between) }));
+      const waiting = notAtEnvoy(await world.view());
+      await mail.host.save(news({ list: newer("alerts"), answered: [left.id] }));
+      expect({
+        waiting,
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(await world.view()),
+      }).toEqual({ waiting: ["builds"], saved: ["alerts", "builds"], toAsk: ["builds"] });
+    }
+  );
+
+  test("a topic that another process leaves and follows again on the relay is asked of Envoy once", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    const before = notAtEnvoy(await world.view());
+    const [asked] = await handedOn(mail, [{ topic: "builds", kind: "follow" }]);
+    if (asked === undefined) throw new Error("the follow was not saved");
+    await mail.host.save(news({ list: newer("alerts", "builds"), answered: [asked.id] }));
+    expect({ before, after: notAtEnvoy(await world.view()) }).toEqual({
+      before: ["builds"],
+      after: [],
+    });
+  });
+
+  test("a topic that another process left on the relay, and that Envoy's next list names, is asked of Envoy by nobody", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    await mail.host.save(news({ list: newer("alerts", "builds") }));
+    expect({
+      saved: await topicsOf(world),
+      toAsk: notAtEnvoy(await world.view()),
+    }).toEqual({ saved: ["alerts", "builds"], toAsk: [] });
   });
 
   test.each([
