@@ -75,6 +75,7 @@ go_test(
         "landing_fence_test.go",
         "left_out_head_test.go",
         "lock_waits_internal_test.go",
+        "marks_mirror_test.go",
         "named_test.go",
         "outcome_claims_test.go",
         "project_owner_window_test.go",

@@ -1793,16 +1793,6 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
   },
-  "v2/delivery-settings-access": {
-    "status": 409,
-    "content_type": "application/problem+json",
-    "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delivery_settings_access\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\",\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v2/deploys-only-token": {
     "status": 403,
     "content_type": "application/problem+json",
@@ -1875,19 +1865,7 @@
     "status": 400,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#as_of_not_served\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"as_of: GET /api/v2/settings/delivery holds no history; it answers the present only\",\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/settings/delivery holds no history; it answers the present only\"}\n"
-  },
-  "v2/infra979/delivery-settings-get": {
-    "status": 500,
-    "content_type": "application/problem+json",
-    "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#internal\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"internal server error\",\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
-  },
-  "v2/infra979/delivery-settings-put": {
-    "status": 400,
-    "content_type": "application/problem+json",
-    "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delivery_settings_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"population_authors must name at least one author\",\"code\":\"DELIVERY_SETTINGS_INPUT\",\"error\":\"population_authors must name at least one author\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#as_of_not_served\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"as_of: GET /api/v2/projects/{key}/legion/daemon holds no history; it answers the present only\",\"code\":\"AS_OF_NOT_SERVED\",\"error\":\"as_of: GET /api/v2/projects/{key}/legion/daemon holds no history; it answers the present only\"}\n"
   },
   "v2/infra979/drain-replaces-refusal": {
     "status": 413,
@@ -1937,6 +1915,12 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#legion_setting_input\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"state_url must be an absolute http(s) URL with a host and no path\",\"code\":\"LEGION_SETTING_INPUT\",\"error\":\"state_url must be an absolute http(s) URL with a host and no path\"}\n"
   },
+  "v2/infra979/legion-daemon-unreadable": {
+    "status": 500,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#internal\",\"title\":\"Internal Server Error\",\"status\":500,\"detail\":\"internal server error\",\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
+  },
   "v2/infra979/login-changed": {
     "status": 409,
     "content_type": "application/problem+json",
@@ -1953,7 +1937,7 @@
     "status": 400,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"deploy_repo holds a NUL character (U+0000) at character 2, which Dispatch cannot store\",\"code\":\"NUL_CHARACTER\",\"error\":\"deploy_repo holds a NUL character (U+0000) at character 2, which Dispatch cannot store\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#nul_character\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"state_url holds a NUL character (U+0000) at character 2, which Dispatch cannot store\",\"code\":\"NUL_CHARACTER\",\"error\":\"state_url holds a NUL character (U+0000) at character 2, which Dispatch cannot store\"}\n"
   },
   "v2/infra979/nul-in-query": {
     "status": 400,

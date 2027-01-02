@@ -1,5 +1,5 @@
 ["TestABurstCoalescesIntoOneRecompute"]	300
-["TestAChangeAfterAReadsPositionRecomputesTheViewAgain"]	300
+["TestAChangeAfterAReadTookTheMarksRecomputesTheViewAgain"]	300
 ["TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun"]	300
 ["TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothing"]	300
 ["TestACommentsMarkOnARetiredDecisionsDocumentIsRefusedAsDecisionsAreNodes"]	300
@@ -14,7 +14,6 @@
 ["TestADeployedCommitBeforeTheMergeCannotDecideALiveCheck"]	300
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential"]	300
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary"]	300
-["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
 ["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300
 ["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]	300
@@ -22,7 +21,7 @@
 ["TestALegionViewNamesItsProjectAndNothingElse"]	300
 ["TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames"]	300
 ["TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen"]	300
-["TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer"]	300
+["TestAMarkMadeBeforeAReadTakesTheMarksIsThatReadsToAnswer"]	300
 ["TestANamedVersionOfARetiredDocumentIsRefusedAndWritesNoVersion"]	300
 ["TestANewDeployAnswersAnUnknownAudience"]	300
 ["TestANewGenerationTheRouteRecordsIsTheProgramsCurrentDeploy"]	300

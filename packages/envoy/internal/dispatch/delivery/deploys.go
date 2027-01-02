@@ -8,14 +8,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
-
-const TimelineProgram = "delivery"
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
 	generation, image_digest, config_fingerprint`
@@ -224,151 +221,4 @@ func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy model.Deploy) (
 		return model.Deploy{}, false, err
 	}
 	return current, true, nil
-}
-
-var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
-		from delivery_runs r
-		join lateral (select j.completed_at from delivery_run_jobs j
-			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2)
-				and j.conclusion in (` + passingJobConclusionsSQL + `) and j.completed_at is not null
-				and ($3::text is null or j.apply_step is distinct from $3 or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))
-			order by j.completed_at, j.name limit 1) job on true
-		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
-		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
-			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
-				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
-		order by job.completed_at, r.run_id`
-
-func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, TimelineProgram); err != nil {
-		return 0, err
-	}
-	production := settings.Production()
-	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
-	if err != nil {
-		return 0, err
-	}
-	var candidates []model.Deploy
-	for rows.Next() {
-		deploy := model.Deploy{Repo: settings.DeployRepo, Program: TimelineProgram, Source: "delivery_run", RecordedBy: DeployedEventActor}
-		if err := rows.Scan(&deploy.RunID, &deploy.Commit, &deploy.RunAttempt, &deploy.URL, &deploy.DeployedAt); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		candidates = append(candidates, deploy)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return 0, err
-	}
-	if len(candidates) == 0 {
-		return 0, nil
-	}
-	projects, err := broker.LockRepositoryProjects(ctx, tx, settings.DeployRepo)
-	if err != nil {
-		return 0, err
-	}
-	if err := duty.CheckFence(ctx, tx); err != nil {
-		return 0, err
-	}
-	var current bool
-	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
-			and production_apply_step_name is not distinct from $3::text
-		from delivery_settings where singleton for share), false)`,
-		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
-		return 0, err
-	}
-	if !current {
-		return 0, nil
-	}
-	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
-		return 0, err
-	}
-	var boot bool
-	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
-		return 0, err
-	}
-	actor, err := json.Marshal(DeployedEventActor)
-	if err != nil {
-		return 0, err
-	}
-	owed := false
-	stored := make([]model.Deploy, 0, len(candidates))
-	for _, deploy := range candidates {
-		current, err := CurrentDeployByLatest(ctx, tx, deploy.Repo, deploy.Program)
-		if err != nil {
-			return 0, err
-		}
-		completed := deploy.DeployedAt
-		same := current.ID != 0 && current.Commit == deploy.Commit
-		if same {
-			deploy.DeployedAt = current.DeployedAt
-		}
-		owes := !boot && !same
-		owed = owed || owes
-		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys
-			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at, fanned_out_at)
-			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, case when $9::bool then null else now() end)
-			on conflict (source, run_id) where run_id is not null do update set
-				commit_sha = excluded.commit_sha, deployed_at = excluded.deployed_at,
-				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at,
-				fanned_out_at = case when $9::bool then null else deploys.fanned_out_at end,
-				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end
-			returning `+deployColumns,
-			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed, owes))
-		if err != nil {
-			return 0, err
-		}
-		stored = append(stored, row)
-	}
-	pointer, err := keepDeployPointer(ctx, tx, settings.DeployRepo, TimelineProgram)
-	if err != nil {
-		return 0, err
-	}
-	idle := make([]int64, 0, len(stored))
-	for _, row := range stored {
-		if row.ID != pointer {
-			idle = append(idle, row.ID)
-		}
-	}
-	if _, err := tx.Exec(ctx, `update deploys set fanned_out_at = now() where id = any($1) and fanned_out_at is null`, idle); err != nil {
-		return 0, err
-	}
-	var written []model.Event
-	promoted := false
-	for _, row := range stored {
-		appended, err := appendDeployWritten(ctx, tx, broker, projects, row.ID == pointer, row)
-		if err != nil {
-			return 0, err
-		}
-		written = append(written, appended...)
-		promoted = promoted || row.ID == pointer
-	}
-	if !promoted && pointer != 0 {
-		row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1`, pointer))
-		if err != nil {
-			return 0, err
-		}
-		appended, err := appendDeployWritten(ctx, tx, broker, projects, true, row)
-		if err != nil {
-			return 0, err
-		}
-		written = append(written, appended...)
-	}
-	if owed && promoted {
-		if err := notifyDeployFanOut(ctx, tx); err != nil {
-			return 0, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
-	}
-	broker.Publish(written...)
-	return len(candidates), nil
 }

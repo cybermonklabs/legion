@@ -14,13 +14,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/merge-bot/staging":                         "the merge bot's stagings of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-window/labels":                       "the merge window's writes of its held label: numbers and heads of pull requests, no issue and no title",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
-	"GET /api/v2/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
-	"GET /api/v2/merge-bot/target-reports": "the merge bot's test results and staged pull request heads, which the walk's server does not record; TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports holds it",
+	"GET /api/v2/merge-bot/target-reports":                  "the merge bot's test results and staged pull request heads, which the walk's server does not record; TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports holds it",
 })
 
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{

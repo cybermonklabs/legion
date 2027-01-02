@@ -129,23 +129,6 @@ func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
 	}
 }
 
-func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement) ([]model.Event, error) {
-	if broker == nil {
-		return nil, nil
-	}
-	var repos []string
-	var numbers []int
-	for _, j := range judged {
-		if j.write == writeMoveHead {
-			repos, numbers = append(repos, j.head.repo), append(numbers, j.number)
-		}
-	}
-	if len(repos) == 0 {
-		return nil, nil
-	}
-	return appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, repos, numbers)
-}
-
 func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args ...any) ([]model.Event, error) {
 	finalized, err := readFinalizedEvents(ctx, tx, query, args...)
 	if err != nil || len(finalized) == 0 {

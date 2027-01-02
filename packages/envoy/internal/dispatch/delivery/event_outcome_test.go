@@ -49,11 +49,6 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 
 		{"a rate limit", partPullRequest, &githubapp.RateLimitError{Status: 403}, keep, keep},
 		{"a repository that the App cannot read", partPullRequest, githubapp.ErrRepositoryUnreadable, keep, keep},
-		{"a pull request that GitHub does not show", partPullRequest, ErrPullRequestNotFound, keep, keep},
-		{"a run that GitHub does not show", partDeployRun, ErrRunNotFound, keep, keep},
-		{"a run that GitHub refuses to show", partDeployRun, ErrRunRefused, keep, keep},
-		{"a deploy repository without the App", partDeployRun, fmt.Errorf("%w: %w", errDeployNotInstalled, githubapp.ErrNoInstallation), keep, keep},
-		{"a merge that carries no label", partPullRequest, errUnclassifiedPullRequest, keep, keep},
 		{"an event that names too little for the merge window", partMergeWindow, errWindowMalformed, keep, keep},
 
 		{"a head row that was not stored", partPullRequest, context.DeadlineExceeded, handBack, keep},
@@ -94,9 +89,8 @@ func joined(failures []partFailure) error {
 	return errors.Join(errs...)
 }
 
-func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
-	wrote, failures := in.eventApply().pullRequest(ctx, settings, payload)
-	return wrote, errors.Join(failures...)
+func (in *Intake) handlePullRequestEnvelope(ctx context.Context, payload map[string]string) error {
+	return errors.Join(in.eventApply().pullRequest(ctx, payload)...)
 }
 
 var (
@@ -136,25 +130,15 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 	t.Parallel()
 	database, ctx := deliveryTestPool(t)
 	createEventTables(t, database)
-	settings := seedDeliverySettings(t, ctx, database)
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
-	})
 	failing := &failingCalls{}
 	pool := storetest.Traced(t, database, failing, nil)
-	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	in.windowRepos, in.cancels, in.pushes = []string{deliveryRepo}, cancelTestEntries, branchPushes{}
 
-	workflowRun := func(path string) func(*testing.T, *contracts.Envelope) {
-		return func(t *testing.T, envelope *contracts.Envelope) {
-			t.Helper()
-			changedPayload(t, envelope, func(payload map[string]any) { payload["path"], payload["head_branch"] = path, "main" })
-		}
-	}
 	const (
 		opened, push, settlement  = "pull request opened", "push that deletes a branch", "settlement of an open pull request"
 		mergeGroup, mergeGroupRun = "merge group", "workflow run of a merge group"
@@ -175,8 +159,6 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 		{"a workflow run of a merge group that names no attempt", mergeGroupRun, func(t *testing.T, envelope *contracts.Envelope) {
 			changedPayload(t, envelope, func(payload map[string]any) { delete(payload, "run_attempt") })
 		}, nil, []string{"merge_group: give up"}},
-		{"a deploy run that GitHub refuses to show", mergeGroupRun, workflowRun(settings.DeployWorkflowPath), nil, []string{"deploy_run: keep"}},
-		{"a run of the pull request checks that GitHub refuses to show", mergeGroupRun, workflowRun(settings.PRChecksWorkflowPath), nil, []string{"deploy_run: keep"}},
 		{"a pull request whose repository cannot be read", opened, func(t *testing.T, envelope *contracts.Envelope) {
 			changedPayload(t, envelope, func(payload map[string]any) { payload["repo"] = "widgets" })
 		}, nil, []string{"pull_request: give up"}},
@@ -193,7 +175,7 @@ func TestEachFailureOfAnEventIsReturned(t *testing.T) {
 			if row.fails != nil {
 				failing.failMatching(eventGUID(number), row.fails)
 			}
-			_, failures := in.route(ctx, &settings, envelope)
+			failures := in.route(ctx, envelope)
 			var got []string
 			for _, f := range failures {
 				got = append(got, fmt.Sprintf("%s: %s", f.part, fateOf(f, false)))

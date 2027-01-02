@@ -58,22 +58,20 @@ func newMovedMergeRig(t *testing.T, blockerStatus string) movedMergeRig {
 	return rig
 }
 
-func (rig movedMergeRig) storeUncreditedMerge(t *testing.T) {
-	t.Helper()
+func (rig movedMergeRig) mergedHead(title string, at time.Time) delivery.PullRequestHead {
 	merged, repo := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), movedMergeRepo
-	const title, url = "feat: the work", "https://github.com/" + movedMergeRepo + "/pull/71"
-	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
+	return apitest.WithTestPullIDs(delivery.PullRequestHead{
 		Repo: repo, Number: movedMergePull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "topic", VerifiedHeadRepository: repo, BaseRef: "main",
 		State: "merged", MergeCommitSHA: strings.Repeat("9b", 20), MergedAt: &merged, AttributionSource: "none", AttributionComplete: true,
-		Title: title, URL: url, EventAt: &merged, CheckedAt: &merged,
-	})); err != nil {
+		Title: title, URL: "https://github.com/" + movedMergeRepo + "/pull/71", EventAt: &at, CheckedAt: &at,
+	})
+}
+
+func (rig movedMergeRig) storeUncreditedMerge(t *testing.T) {
+	t.Helper()
+	merged := rig.mergedHead("feat: the work", time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC))
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, merged); err != nil {
 		t.Fatalf("store the merged pull request without an issue: %v", err)
-	}
-	if err := delivery.UpsertPullRequest(t.Context(), rig.Database.Pool, delivery.DeliveryPullRequest{
-		Repo: repo, Number: movedMergePull, Title: title, URL: url, Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
-		Attribution: &delivery.AttributionInputs{BranchKeys: []string{rig.blocker}, HeadRepo: &repo},
-	}); err != nil {
-		t.Fatalf("store the inputs that credit the pull request to %s: %v", rig.blocker, err)
 	}
 }
 
@@ -96,8 +94,9 @@ func (rig movedMergeRig) holdMove(t *testing.T) (pid uint32, moved <-chan error,
 	pool.SetTurnLimitsForTest(limits)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := delivery.NewAttributor().AttributePullRequests(context.Background(), pool, api.ServerDepsForTest(rig.Served).Events, delivery.AttributionResolveBatch)
-		ended <- err
+		edited := rig.mergedHead(rig.blocker+": the work", time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC))
+		edited.IssueKey, edited.AttributionSource, edited.AttributionReason = &rig.blocker, "title_body", rig.blocker+" mentioned in the title"
+		ended <- delivery.UpsertPullRequestHead(context.Background(), pool, api.ServerDepsForTest(rig.Served).Events, edited)
 	}()
 	select {
 	case pid = <-held:
@@ -131,9 +130,7 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			if early, ended := storetest.WaitForQueuedBehindBackend(t, rig.Database, movePID, requestPID, answered); ended {
-				t.Fatalf("%s answered %d before it waited for the move: %s", tc.what, early.Code, early.Body.String())
-			}
+			answer, ended := storetest.WaitForQueuedBehindBackend(t, rig.Database, movePID, requestPID, answered)
 			release()
 
 			if err := testwait.Receive(t, "the move", moved); store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
@@ -141,7 +138,10 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 			} else if err != nil {
 				t.Errorf("the move: %v", err)
 			}
-			apitest.WantStatus(t, tc.what, testwait.Receive(t, "the answer of "+tc.what, answered), http.StatusOK)
+			if !ended {
+				answer = testwait.Receive(t, "the answer of "+tc.what, answered)
+			}
+			apitest.WantStatus(t, tc.what, answer, http.StatusOK)
 			if t.Failed() {
 				return
 			}

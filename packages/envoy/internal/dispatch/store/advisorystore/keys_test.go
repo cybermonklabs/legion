@@ -191,8 +191,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockDeployProgram(in["repo"], in["program"], mode)
 	case &DeployProgramSet:
 		return LockDeployProgramSet(in["repo"], mode)
-	case &DeliverySessionGroups:
-		return TakeOf(&DeliverySessionGroups, Exclusive, Transaction)
 	case &ProjectCopies:
 		if mode == Tried {
 			return TryProjectCopies(in["project"])
@@ -227,8 +225,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockMigration()
 	case &WorkflowTaskAttemptKeysFill:
 		return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
-	case &DeliveryChangeLog:
-		return TakeOf(&DeliveryChangeLog, Exclusive, Transaction)
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:
@@ -366,7 +362,7 @@ func scopeName(s Scope) string {
 // TestEveryRowTakesItsKeyAtTheBase holds each row's key to the one the build before the registry
 // took, so a build with the registry and a build without it share every lock. Each row, in each
 // mode and scope it is taken in - each statement of its take, each mode of a row that a
-// migration's SQL reaches (ReachedBy), the change log's SQL take beside its Go take, and each SQL
+// migration's SQL reaches (ReachedBy), and each SQL
 // mode's function (SQLModes) - takes the one advisory key that testdata/keys_at_base.txt records
 // for it, read from pg_locks at the commit the file names for it (KeyCapturedAt, empty for the
 // registry's original base, or the statement's own StatementCaptures entry). A key the file records
@@ -388,9 +384,6 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 					statements = append(statements, Statement{Mode: mode, Scope: Transaction})
 				}
 			}
-		}
-		if row == &DeliveryChangeLog {
-			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
 		}
 		type baseCase struct {
 			statement            Statement
@@ -425,8 +418,6 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				name += "/sql-function"
 			} else if c.statement.sql == ownerWriteLock {
 				name += "/write"
-			} else if row == &DeliveryChangeLog && c.statement.sql == "" {
-				name += "/trigger-function"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, c.statement, c.function, want) })
 		}
@@ -541,7 +532,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
-	case row == &DeliveryChangeLog && statement.sql == "":
+	case row == &DeliveryChangeLog:
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
 	case row == &PersonNodesSession || row == &PersonNodesPerson:
@@ -710,8 +701,8 @@ func LockRepositoryDefaultBranch(repo string) Take {
 
 // LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
 // statement that takes each repository's key once, its name in lower case, in the order of the
-// keys, as a pull request's head write does for its repository and the walk of stored merged pull
-// requests does for the repositories it writes, before their link-read locks.
+// keys, as a pull request's head write does for its repository and a task's pull request binding
+// does for the repositories of its pull requests, before their link-read locks.
 func LockRepositoryHeadWrites(repos []string) Take {
 	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
 	t.keys = make([]string, 0, len(repos))

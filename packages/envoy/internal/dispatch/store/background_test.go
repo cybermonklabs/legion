@@ -576,7 +576,7 @@ func TestAStepThatKnowsNoIssueYetGivesUpItsFreeLocksAfterARound(t *testing.T) {
 	holder := process.granted(process.startLocking(t, busy), "the write that keeps the busy head")
 	var beganAgain atomic.Bool
 	done := process.startStep(turnBackground(t), BackgroundStep{
-		Name: "stored-attribution",
+		Name: "project-order",
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
 			heads := []string{busy.Arg, free.Arg}
 			if most == 1 {
@@ -704,7 +704,7 @@ func newStepStore(t *testing.T, name string) stepStore {
 
 func (s stepStore) step(what string, hold time.Duration, work func(context.Context, pgx.Tx) error) BackgroundStep {
 	return BackgroundStep{
-		Name: "stored-attribution", Subject: what, Hold: hold, Opening: lockAtMost([]Owner{s.issue}),
+		Name: "project-order", Subject: what, Hold: hold, Opening: lockAtMost([]Owner{s.issue}),
 		Work: func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `insert into step_rows (what) values ($1)`, what); err != nil {
 				return err
@@ -732,7 +732,7 @@ func (s stepStore) requireCounts(t *testing.T, ended, again, passed int) {
 			continue
 		}
 		metric := "envoy_dispatch_background_" + name
-		line := fmt.Sprintf("%s{step=\"stored-attribution\"} %d\n", metric, want)
+		line := fmt.Sprintf("%s{step=\"project-order\"} %d\n", metric, want)
 		if served := string(s.registry.Text(metric)); !strings.Contains(served, line) {
 			t.Errorf("the metrics lack %q:\n%s", line, served)
 		}

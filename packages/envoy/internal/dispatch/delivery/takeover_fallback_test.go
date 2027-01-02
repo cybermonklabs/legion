@@ -270,7 +270,7 @@ func (g *dispatchGrantServer) startIntake(t *testing.T, ctx context.Context, poo
 		t.Fatalf("connect the intake as Dispatch's user: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, natsClient) })
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	intake.holdClock = holdClock
 	startIntake(t, intake)
 }

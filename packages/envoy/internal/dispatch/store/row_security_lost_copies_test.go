@@ -32,6 +32,7 @@ var itemCopies = map[string]itemCopy{
 
 // markedElsewhere names the test that stores rows without an item in a table that itemCopies cannot fill by kind.
 var markedElsewhere = map[string]string{
+	"deploys":               "TestAStoredDeployOfADeliveryRunIsForReadersOfEveryProject",
 	"going_request_sources": "TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent",
 	"issue_facts":           "TestContentOptionalIssueParentsMayBeAbsent",
 	"issue_filings":         "TestContentOptionalIssueParentsMayBeAbsent",

@@ -127,19 +127,6 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-var followHeadIssue = `
-	update delivery_pull_requests pr
-	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
-		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from (
-		select stored.repo, stored.number, h.repo as head_repo
-		from delivery_pull_requests stored
-		` + followedHeadJoin("stored") + `
-		where lower(stored.repo) = lower($1) and stored.number = $2
-	) followed
-	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
-		and pr.issue_key is distinct from $3::text`
-
 type creditBefore struct {
 	issue  *string
 	source string
@@ -147,28 +134,14 @@ type creditBefore struct {
 }
 
 func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, number int) (creditBefore, error) {
-	var headed bool
-	var headIssue, headSource, recordIssue, movedBy *string
-	var pullID int64
+	before := creditBefore{source: string(sourceNone)}
 	err := db.QueryRow(ctx, `
-		select h.repo is not null, h.issue_key, h.attribution_source, coalesce(h.pull_request_id, 0), r.issue_key,
-			(select e.payload->>'source' from events e
-			where e.issue_key = r.issue_key and e.type = $3 and e.payload->>'to' = r.issue_key
-				and lower(e.payload->>'repo') = lower(pr.repo) and e.payload->>'number' = pr.number::text
-			order by e.seq desc limit 1)
-		from (select $1::text as repo, $2::int as number) pr
-		`+followedHeadJoin("pr")+`
-		`+recordRowJoin("pr"), repoFull, number, model.IssuePullRequestAttributionChanged.Type()).Scan(&headed, &headIssue, &headSource, &pullID, &recordIssue, &movedBy)
-	if err != nil {
+		select issue_key, attribution_source, coalesce(pull_request_id, 0) from pull_request_heads
+		where lower(repo) = lower($1) and number = $2`, repoFull, number).Scan(&before.issue, &before.source, &before.pullID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return creditBefore{}, fmt.Errorf("read what %s#%d is credited to: %w", repoFull, number, err)
 	}
-	switch {
-	case headed:
-		return creditBefore{issue: headIssue, source: *headSource, pullID: pullID}, nil
-	case recordIssue != nil && movedBy != nil:
-		return creditBefore{issue: recordIssue, source: *movedBy}, nil
-	}
-	return creditBefore{issue: recordIssue, source: string(sourceNone)}, nil
+	return before, nil
 }
 
 var silentLog = slog.New(slog.DiscardHandler)

@@ -23,7 +23,7 @@ var timelineNoWriteTypes = slices.Concat(
 		model.ControllerFeedEventType, model.IssueRoleFailedEventType, "issue.role_holders_changed"},
 	// Only Dispatch or a person writes these.
 	[]string{"architecture.sync_failed", "architecture.synced", "artifact.human_edited", "ask.rewrite_failed", "check.state_changed",
-		"github_repository.invalidated", "issue.deployed", model.IssueEligibilityChangedEventType,
+		"github_repository.invalidated", model.IssueEligibilityChangedEventType,
 		"issue.pull_request_attribution_changed", "issue.pull_request_closed", "merge_bot.group_recorded",
 		"merge_window.stack_lending_changed", "pull_request.finalized", "references.published",
 		"workflow.task.github_readiness.changed"},

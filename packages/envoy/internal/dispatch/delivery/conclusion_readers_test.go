@@ -9,7 +9,7 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestTheIntakeAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
+func TestTheResultsReadUsesOneClassForEachConclusion(t *testing.T) {
 	t.Parallel()
 	classes := map[string]cievidence.ConclusionClass{
 		"success":         cievidence.ClassPass,
@@ -25,32 +25,12 @@ func TestTheIntakeAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
 		"waiting":         cievidence.ClassNotCompleted,
 		"":                cievidence.ClassNotCompleted,
 	}
-	runStores := map[string]bool{"success": true, "failure": true, "cancelled": true}
-	jobStores := map[string]bool{"success": true, "failure": true, "cancelled": true, "skipped": true, "timed_out": true}
 	proves := map[cievidence.ConclusionClass]string{
 		cievidence.ClassPass: model.CIStatePass,
 		cievidence.ClassFail: model.CIStateFail,
 	}
 
 	for raw, class := range classes {
-		run := delivery.MapRunConclusion(raw)
-		switch {
-		case runStores[raw] && (run == nil || string(*run) != raw || cievidence.Conclusion(string(*run)).Class() != class):
-			t.Errorf("the intake stores the run conclusion %q as %v, want %q of class %s", raw, run, raw, class)
-		case !runStores[raw] && run != nil:
-			t.Errorf("the intake stores the run conclusion %q as %q, which delivery_runs does not accept", raw, *run)
-		}
-		if fromReconcile := delivery.MapRunConclusionPtr(&raw); (fromReconcile == nil) != (run == nil) || (run != nil && *fromReconcile != *run) {
-			t.Errorf("the reconcile stores the run conclusion %q as %v, and the intake as %v", raw, fromReconcile, run)
-		}
-		job := delivery.MapJobConclusion(&raw)
-		switch {
-		case jobStores[raw] && (job == nil || string(*job) != raw || cievidence.Conclusion(string(*job)).Class() != class):
-			t.Errorf("the intake stores the job conclusion %q as %v, want %q of class %s", raw, job, raw, class)
-		case !jobStores[raw] && job != nil:
-			t.Errorf("the intake stores the job conclusion %q as %q, which delivery_run_jobs does not accept", raw, *job)
-		}
-
 		proof := delivery.ProofOfCheckRun(raw)
 		wantCase := ""
 		switch class {

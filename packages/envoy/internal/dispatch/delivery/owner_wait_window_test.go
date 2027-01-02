@@ -100,16 +100,12 @@ func TestAParentsPullRequestWaitsForABusyIssueBeforeItMoves(t *testing.T) {
 
 func TestADeployRecordWaitsForABusyProjectBeforeItLocksOrChangesARow(t *testing.T) {
 	t.Parallel()
-	for what, record := range map[string]func(ctx context.Context, writer *store.Pool, settings DeliverySettings) (bool, error){
-		"the record of production deploys": func(ctx context.Context, writer *store.Pool, settings DeliverySettings) (bool, error) {
-			recorded, err := RecordProductionDeploys(ctx, writer, events.NewBroker(), settings)
-			return recorded == 1, err
-		},
-		"the record of a deploy that the route receives": func(ctx context.Context, writer *store.Pool, _ DeliverySettings) (bool, error) {
+	for what, record := range map[string]func(ctx context.Context, writer *store.Pool) (bool, error){
+		"the record of a deploy that the route receives": func(ctx context.Context, writer *store.Pool) (bool, error) {
 			_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1))
 			return created, err
 		},
-		"the record of an Apply that a receipt proves": func(ctx context.Context, writer *store.Pool, _ DeliverySettings) (bool, error) {
+		"the record of an Apply that a receipt proves": func(ctx context.Context, writer *store.Pool) (bool, error) {
 			stored, err := RecordReceiptDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1), receiptOfRun("window", 1))
 			return stored.Status == ReceiptStored, err
 		},
@@ -117,11 +113,8 @@ func TestADeployRecordWaitsForABusyProjectBeforeItLocksOrChangesARow(t *testing.
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
-			settings := seedDeliverySettings(t, ctx, pool)
 			seedDeliveryProject(t, ctx, pool)
 			admitReceipts(t, ctx, pool)
-			created := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-			seedDeployRun(t, ctx, pool, 920, created, created.Add(time.Hour), DeliveryJobConclusionSuccess)
 			fence, err := duty.AdvanceGeneration(ctx, pool, deliveryReconcileLease)
 			if err != nil {
 				t.Fatalf("take the lease: %v", err)
@@ -138,7 +131,7 @@ func TestADeployRecordWaitsForABusyProjectBeforeItLocksOrChangesARow(t *testing.
 			}
 
 			requireNoChangedRowInTheWait(t, pool, holder, what, func(writer *store.Pool) error {
-				recorded, err := record(fenced, writer, settings)
+				recorded, err := record(fenced, writer)
 				if err == nil && !recorded {
 					err = errors.New("no deploy was recorded")
 				}

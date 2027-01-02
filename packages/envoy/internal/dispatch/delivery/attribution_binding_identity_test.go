@@ -38,7 +38,7 @@ func newBindingIdentityRig(t *testing.T) *bindingIdentityRig {
 			mustEncode(t, w, map[string]any{"commits": []any{}})
 		})
 	}
-	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, NewAttributor())
 	return &bindingIdentityRig{t: t, ctx: ctx, pool: pool, intake: intake}
 }
 
@@ -81,7 +81,7 @@ func (r *bindingIdentityRig) recordTitled(repo string, number int, repositoryID,
 		"updated_at":         fmt.Sprintf("2026-02-%02dT00:00:00Z", r.at),
 		"pull_repository_id": strconv.FormatInt(repositoryID, 10), "pull_request_id": strconv.FormatInt(pullID, 10),
 	}
-	if _, err := r.intake.recordPullRequestHead(r.ctx, payload, number); err != nil {
+	if err := r.intake.recordPullRequestHead(r.ctx, payload, number); err != nil {
 		r.t.Fatalf("record %s#%d: %v", repo, number, err)
 	}
 	stored := readHead(r.t, r.ctx, r.pool, repo, number)

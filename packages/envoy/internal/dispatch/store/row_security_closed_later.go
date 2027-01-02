@@ -12,7 +12,6 @@ var rowSecurityClosedLater = map[string]string{
 	"ci_lane_covers":              "a request that reads or records results of CI uses it",
 	"ci_lane_head_holds":          "a request that reads or records results of CI uses it",
 	"ci_receipt_debts":            "a request that reads or records results of CI uses it",
-	"delivery_session_groups":     "the page of deliveries reads the names of the groups there",
 	"doc_compaction_owed":         "every edit of a document owes a compaction there",
 	"doc_settlements_pending":     "every edit of a document owes a settlement there",
 	"duty_holds":                  "the command bar holds the person's short card there",

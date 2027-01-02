@@ -423,7 +423,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	}
 	a.call(t, http.MethodPost, "/api/v1/issues/TAKE-3/asks",
 		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
-	seedMergedPullRequestSettings(t, r.database)
 	seedCIReconcileHead(t, r.database)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /legion/v1/state", func(w http.ResponseWriter, _ *http.Request) {
@@ -491,7 +490,8 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 			values ('TAKE', 'acme/arch', 'main', true, 77, '{"kind":"user","id":"alice"}')`,
-		`update delivery_settings set last_reconcile_at = null, last_error = null`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
+			values ('acme/deploy', 10, lpad('10', 40, '0'), 'a-branch', 'main', 'open', now() - interval '1 hour')`,
 		`insert into comments (issue_key, author, body) values ('TAKE-1', '{"kind":"user","id":"alice"}', 'zqxpl')`,
 		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1'`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors)

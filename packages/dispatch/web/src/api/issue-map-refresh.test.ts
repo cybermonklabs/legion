@@ -168,7 +168,10 @@ test.each(["issue.claimed", "issue.released"] as const)(
 );
 
 test("a deploy leaves every map alone", () => {
-  const deployed = issueEvent("issue.deployed", "CORE-4", { number: 1, repo: "acme/widgets" });
+  const deployed = issueEvent("deploy.recorded", "CORE-4", {
+    program: "worker",
+    repo: "acme/widgets",
+  });
 
   expect(refreshedMaps(deployed)).toEqual([]);
 });

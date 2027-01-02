@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  `DISPATCH_SETTINGS` no longer has the setting `delivery`, and the declaration of a setting of the shape `object` no longer has `readOnlyFields`, which only `delivery` used. The `/api/v2` document keeps `GET` and `PUT /api/v2/settings/delivery` and their schemas.
+  `DISPATCH_SETTINGS` no longer has the setting `delivery`, and the declaration of a setting of the shape `object` no longer has `readOnlyFields` and `requiredStringFields`: each of its fields has to be a string. The `/api/v2` document no longer has `GET` and `PUT /api/v2/settings/delivery`, their schemas and the refusal codes `DELIVERY_SETTINGS_ACCESS` and `DELIVERY_SETTINGS_INPUT`, and the `/api/v1` document no longer has `GET /api/v1/settings/delivery`. The event type `issue.deployed` is gone with `IssueDeployedEventPayload` and `IssueDeployedEventPayloadSchema`: read a stored one as an event of an unknown type.
 time: 2027-01-01T08:00:00Z
 custom:
   Issue: INFRA-10519

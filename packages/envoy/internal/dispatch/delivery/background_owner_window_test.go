@@ -33,27 +33,6 @@ func TestAMoveOfAPullRequestHeadWaitsForEachBusyIssueBeforeItChangesARow(t *test
 	}
 }
 
-func TestAStoredPassWaitsForABusyIssueBeforeItChangesARow(t *testing.T) {
-	t.Parallel()
-	m := newEveryMove(t)
-	const number = 2322
-	storeFirstSourceDelivery(t, m.ctx, m.pool, number, firstSourcePull{
-		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"}, merged: true,
-	}, &m.issues.own)
-	want := m.moves()
-	want[m.issues.own]++
-	m.defaultRepository(nil)
-
-	requireNoChangedRowInTheWait(t, m.pool, holdIssueOwnerLock(t, m.ctx, m.pool, m.issues.own), "the stored pass", func(writer *store.Pool) error {
-		_, err := NewAttributor().AttributePullRequests(m.ctx, writer, m.broker, AttributionResolveBatch)
-		return err
-	})
-
-	if got := m.moves(); !sameCounts(got, want) {
-		t.Errorf("the issues hold %v attribution events, want %v: one move away from %s", got, want, m.issues.own)
-	}
-}
-
 func TestADeployFanOutWaitsForABusyIssueBeforeItLocksOrChangesARow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

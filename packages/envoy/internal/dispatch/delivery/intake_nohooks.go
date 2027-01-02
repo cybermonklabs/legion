@@ -27,10 +27,6 @@ func (*intakeHooks) runBeforeRetryWait(*heldDurable, time.Duration) {}
 
 func (*intakeHooks) runAfterCheck() {}
 
-func (*intakeHooks) runBeforeSettingsWait() {}
-
-func (*intakeHooks) runAfterSettingsPass(bool) {}
-
 func (*intakeHooks) runAfterRecordWatchAttach() {}
 
 type ciIntakeHooks struct{}

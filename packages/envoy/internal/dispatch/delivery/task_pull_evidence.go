@@ -195,12 +195,7 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return nil, err
 	}
-	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, locked)
-	if err != nil {
-		return nil, err
-	}
-	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)
-	return appended, err
+	return writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, locked)
 }
 
 const legacyTaskPullRepositoryObservation = `

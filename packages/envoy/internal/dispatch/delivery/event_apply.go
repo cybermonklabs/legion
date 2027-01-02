@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,65 +25,26 @@ func (in *Intake) eventApply() eventApply {
 	return eventApply{pullRequestWriter: in.pullRequestWriter(), pushes: in.pushes}
 }
 
-type settingsUse int
-
-const (
-	settingsUnused settingsUse = iota
-	settingsForTimeline
-	settingsRequired
-)
-
 type keptKind struct {
-	part     eventPart
-	apply    func(a eventApply, ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, failures []error)
-	settings settingsUse
+	part  eventPart
+	apply func(a eventApply, ctx context.Context, payload map[string]string) []error
 }
 
 var keptKinds = map[string]keptKind{
-	"pr":       {partPullRequest, eventApply.pullRequest, settingsForTimeline},
-	"push":     {partPush, eventApply.push, settingsUnused},
-	"checks":   {partChecks, eventApply.settlement, settingsUnused},
-	"workflow": {partDeployRun, eventApply.workflowRun, settingsRequired},
+	"pr":     {partPullRequest, eventApply.pullRequest},
+	"push":   {partPush, eventApply.push},
+	"checks": {partChecks, eventApply.settlement},
 }
 
-func kindsThatUse(uses ...settingsUse) (kinds []string) {
-	for kind, work := range keptKinds {
-		if slices.Contains(uses, work.settings) {
-			kinds = append(kinds, kind)
-		}
-	}
-	return kinds
-}
-
-func isMerge(payload map[string]string) bool {
-	return payload["action"] == "closed" && payload["merged"] == "true"
-}
-
-func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
-	repo := payload["repo"]
+func (a eventApply) pullRequest(ctx context.Context, payload map[string]string) []error {
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
-		return false, []error{fmt.Errorf("%w: the number of a pull request of %s: %w", errMalformedPayload, repo, err)}
+		return []error{fmt.Errorf("%w: the number of a pull request of %s: %w", errMalformedPayload, payload["repo"], err)}
 	}
-	if a.github != nil && payload["action"] == "edited" && payload["merged"] == "true" {
-		if err := ForgetAttributionInputs(ctx, a.pool, repo, number); err != nil {
-			return false, []error{err}
-		}
+	if err := a.recordPullRequestHead(ctx, payload, number); err != nil {
+		return []error{err}
 	}
-	messages, err := a.recordPullRequestHead(ctx, payload, number)
-	if err != nil {
-		failures = append(failures, err)
-	}
-	if payload["action"] != "closed" || a.github == nil || fencedOut(ctx) {
-		return false, failures
-	}
-	if settings != nil && isMerge(payload) {
-		wrote, err = a.storeMergedDelivery(ctx, *settings, payload, number, messages)
-		if err != nil {
-			failures = append(failures, deployRepositoryError(err, repo, *settings))
-		}
-	}
-	return wrote, failures
+	return nil
 }
 
 // push applies a push of a branch in two fenced transactions. The first is the lost-close check
@@ -101,17 +61,17 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 // A process that stops after the commit and before the import runs leaves the sources owed a
 // read, which a claim of any process reads. A read GitHub did not answer keeps a source owed until
 // its retry time, and a read GitHub answered, a refusal of its notes included, clears the owed read.
-func (a eventApply) push(ctx context.Context, _ *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
+func (a eventApply) push(ctx context.Context, payload map[string]string) (failures []error) {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {
-		return false, nil
+		return nil
 	}
 	repo, after, subject := payload["repo"], payload["after"], payload["head_subject"]
 	if commitid.Zero(after) || pushMergedNumber(subject) != 0 {
 		left, err := a.recordPushLostClose(ctx, repo, branch, after, subject)
 		switch {
 		case errors.Is(err, duty.ErrFenced):
-			return false, []error{fmt.Errorf("%w: %w", errPushNotHandedOver, err)}
+			return []error{fmt.Errorf("%w: %w", errPushNotHandedOver, err)}
 		case err != nil:
 			failures = append(failures, err)
 		case left > 0:
@@ -122,7 +82,7 @@ func (a eventApply) push(ctx context.Context, _ *DeliverySettings, payload map[s
 	if err := a.handPushOff(ctx, repo, branch); err != nil {
 		failures = append(failures, fmt.Errorf("hand the push of %s of %s to the architecture importer: %w", branch, repo, err))
 	}
-	return false, failures
+	return failures
 }
 
 func (a eventApply) recordPushLostClose(ctx context.Context, repo, branch, after, subject string) (int64, error) {
@@ -177,32 +137,15 @@ func (a eventApply) handPushOff(ctx context.Context, repo, branch string) error 
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")
 
-func (a eventApply) settlement(ctx context.Context, _ *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
+func (a eventApply) settlement(ctx context.Context, payload map[string]string) []error {
 	repo := payload["repo"]
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
-		return false, []error{fmt.Errorf("%w: the number of a settled pull request of %s: %w", errMalformedPayload, repo, err)}
+		return []error{fmt.Errorf("%w: the number of a settled pull request of %s: %w", errMalformedPayload, repo, err)}
 	}
 	if _, err := a.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
-		return false, []error{fmt.Errorf("mark the check states of the issues that hold %s#%d as owed: %w", repo, number, err)}
+		return []error{fmt.Errorf("mark the check states of the issues that hold %s#%d as owed: %w", repo, number, err)}
 	}
 	projectionCommitted(ctx, projectionCheckStatesOwed, time.Now())
-	return false, nil
-}
-
-func (a eventApply) workflowRun(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
-	if settings == nil || !strings.EqualFold(payload["repo"], settings.DeployRepo) {
-		return false, nil
-	}
-	var err error
-	switch path := payload["path"]; {
-	case workflowPathIs(path, settings.DeployWorkflowPath):
-		wrote, err = storeWorkflowDelivery(ctx, a.clock, a.pool, a.github, *settings, DeliveryRunKindDeploy, payload)
-	case workflowPathIs(path, settings.PRChecksWorkflowPath):
-		_, err = storeWorkflowDelivery(ctx, a.clock, a.pool, a.github, *settings, DeliveryRunKindPRChecks, payload)
-	}
-	if err != nil {
-		failures = append(failures, deployRepositoryError(err, settings.DeployRepo, *settings))
-	}
-	return wrote, failures
+	return nil
 }

@@ -785,11 +785,11 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `architecture_import`: the reads of the architecture sources whose rows say a read is owed. No
   timer reads a source: an event marks it owed, and each `worker` server marks, as it starts and
   each hour, a source no answer of GitHub reached for 24 hours (below).
-- `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
-  and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
+- `delivery_reconcile`: the read of pull request heads, and the work of the GitHub events that the
+  intake kept, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
   nowhere, which no event reaches.
-  The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
+  The webhook redelivery sweep recovers the event of a merge that was missed.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -836,7 +836,7 @@ A failed read by a worker using the broker reader appears in the ERROR line `dis
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
-with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
+with no source to read, or a delivery reconcile with no pull request to read
 again and no repository a project defaults to.
 
 The architecture import reads a source only when the source's row says a read is owed. A push
@@ -974,14 +974,10 @@ The second kind is a part of its read that a loop gives up:
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
-- The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (partial pull requests, pull request heads, the pull requests of a fork's
-  parent, the close of stale pull requests, the PR-checks workflow runs, the attribution inputs of
-  stored pull requests, the replay of owed deliveries, or the attribution of merged pull requests to
-  deploys); or the pass
-  gives up one row of such a step: a pull request head it cannot read again, a head it attributes
-  without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+- The delivery reconcile: a step that reads GitHub fails (pull request heads, the pull requests of a
+  fork's parent, the close of stale pull requests, or the replay of owed deliveries); or the pass
+  gives up one row of such a step: a pull request head it cannot read again, or a head it attributes
+  without its commit messages.
   The hourly App coverage check also reports default repositories with a missing or suspended installation.
   Its warnings name missing repositories in `repositories_without_app` and defaults on suspended accounts in `defaults_unchecked`.
 
@@ -994,8 +990,6 @@ These answers are not failures. The loop takes each one as data and goes on, so 
 `succeeded`:
 
 - a delivery that GitHub no longer has (the sweep marks it expired);
-- a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
-  longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
@@ -1014,9 +1008,7 @@ one point and a failure at another. It does not count a request that was cut off
 caller's time ran out or the server shut down. A failure of the database or NATS outside the
 points above is not a failure here: `db` and `nats` report those. What the files of an
 architecture source say is not a GitHub read either: the source's own error records a note larger
-than 1 MiB, a note that Dispatch cannot parse, or a model it refuses. The delivery reconcile's
-re-listings of older runs never fail its pass, but a failure of the first kind that they meet still
-counts.
+than 1 MiB, a note that Dispatch cannot parse, or a model it refuses.
 
 ## Metrics
 
@@ -1260,7 +1252,7 @@ Four series count the steps that the server starts by itself, such as the fan-ou
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
 The first count has the step `settlement` for the settlement of a document, which has limits of its own: for one that is stopped three times in a row, the server's log names the document in an error.
 `envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
-The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+The step `deploy-fan-out` works on a batch, so all its stops count as those of one item.
 `envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
@@ -2768,7 +2760,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so a query key they do
 not declare is not refused, except `as_of` (`400 AS_OF_NOT_SERVED`), and their `PUT` and `DELETE`

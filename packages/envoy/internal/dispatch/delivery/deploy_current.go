@@ -239,18 +239,3 @@ func deployPointerDisagreements(ctx context.Context, q store.Queryer) ([]DeployP
 	}
 	return disagree, pairs, rows.Err()
 }
-
-// CurrentDeployByLatest reads the greatest (deployed_at, id) of a pair, the row that the release before the switch reads
-// as current. A row of a pair that holds a same_clock or order_unresolved receipt row can be this one and not the row
-// that deploys.current names.
-func CurrentDeployByLatest(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
-	return scanCurrent(q.QueryRow(ctx, `select `+deployColumns+` from deploys where id = `+latestDeployOfPair, repo, program))
-}
-
-func scanCurrent(row pgx.Row) (model.Deploy, error) {
-	deploy, err := scanDeploy(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Deploy{}, nil
-	}
-	return deploy, err
-}

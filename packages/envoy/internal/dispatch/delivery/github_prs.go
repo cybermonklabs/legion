@@ -16,31 +16,8 @@ import (
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
-// request or its repository no longer exists, or no longer reaches this token. The reconcile takes
-// it as permanent, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
-// reconcile.completePartialPullRequest marks the row unfetchable rather than retrying it forever.
-// The work of an event is kept instead (fateOf), since the token can reach the pull request again.
+// request or its repository no longer exists, or no longer reaches this token.
 var ErrPullRequestNotFound = errors.New("pull request not found or gone")
-
-// FetchedPullRequest is one pull request's GitHub facts: everything RawPullRequest needs for the
-// population/task-label decision, plus everything model.DeliveryPullRequest needs once a PR is
-// known to belong to the population.
-type FetchedPullRequest struct {
-	Number         int
-	Title          string
-	URL            string
-	Author         string
-	Labels         []string
-	CreatedAt      time.Time
-	MergedAt       *time.Time
-	MergeCommitSHA *string
-	Additions      *int
-	Deletions      *int
-	Body           string
-	HeadRef        string
-	HeadRepo       string
-	FirstCommitAt  *time.Time
-}
 
 type githubLabel struct {
 	Name string `json:"name"`
@@ -51,23 +28,19 @@ type githubUser struct {
 }
 
 type pullRequestPayload struct {
-	ID             int64         `json:"id"`
-	Number         int           `json:"number"`
-	Title          string        `json:"title"`
-	HTMLURL        string        `json:"html_url"`
-	User           githubUser    `json:"user"`
-	Labels         []githubLabel `json:"labels"`
-	Body           string        `json:"body"`
-	State          string        `json:"state"`
-	Merged         bool          `json:"merged"`
-	CreatedAt      time.Time     `json:"created_at"`
-	UpdatedAt      *time.Time    `json:"updated_at"`
-	MergedAt       *time.Time    `json:"merged_at"`
-	MergeCommitSHA *string       `json:"merge_commit_sha"`
-	Additions      int           `json:"additions"`
-	Deletions      int           `json:"deletions"`
-	ChangedFiles   int           `json:"changed_files"`
-	Locked         bool          `json:"locked"`
+	ID             int64      `json:"id"`
+	Number         int        `json:"number"`
+	Title          string     `json:"title"`
+	HTMLURL        string     `json:"html_url"`
+	User           githubUser `json:"user"`
+	Body           string     `json:"body"`
+	State          string     `json:"state"`
+	Merged         bool       `json:"merged"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	MergedAt       *time.Time `json:"merged_at"`
+	MergeCommitSHA *string    `json:"merge_commit_sha"`
+	ChangedFiles   int        `json:"changed_files"`
+	Locked         bool       `json:"locked"`
 	Head           struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
@@ -109,75 +82,6 @@ func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
 	}
 	p.headRepositoryDeleted = string(source.Head.Repo) == "null"
 	return nil
-}
-
-type commitPayload struct {
-	SHA    string `json:"sha"`
-	Commit struct {
-		Author *struct {
-			Date time.Time `json:"date"`
-		} `json:"author"`
-		Committer *struct {
-			Date time.Time `json:"date"`
-		} `json:"committer"`
-	} `json:"commit"`
-}
-
-// FetchPullRequest fetches one pull request's complete facts: GET
-// /repos/{owner}/{repo}/pulls/{number} for everything but the first commit, then GET
-// /repos/{owner}/{repo}/pulls/{number}/commits?per_page=1 for FirstCommitAt (the first page's
-// first element's commit.author.date, or commit.committer.date when GitHub reports no author for
-// that commit). Mints its own token via client.RepositoryToken(ctx, owner, repo). A merged pull
-// request cannot have zero commits, but an empty or malformed commits answer is reported as an
-// error rather than indexed into, and every GitHub call error is wrapped with which call failed
-// and for which pull request. Both reads wait between their tries on waits (readGitHubPage).
-func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) (FetchedPullRequest, error) {
-	token, err := client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return FetchedPullRequest{}, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
-	}
-	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
-	if err != nil {
-		return FetchedPullRequest{}, err
-	}
-	commitsPath := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=1", url.PathEscape(owner), url.PathEscape(repo), number)
-	commitsBody, commitsStatus, commitsHeader, err := readGitHubPage(ctx, waits, client, token, commitsPath)
-	if err != nil {
-		return FetchedPullRequest{}, fmt.Errorf("fetch first commit of %s/%s PR #%d: %w", owner, repo, number, err)
-	}
-	if err := githubapp.CheckResponse(commitsStatus, commitsHeader, commitsBody); err != nil {
-		return FetchedPullRequest{}, fmt.Errorf("fetch first commit of %s/%s PR #%d: %w", owner, repo, number, err)
-	}
-	var commits []commitPayload
-	if err := json.Unmarshal(commitsBody, &commits); err != nil {
-		return FetchedPullRequest{}, fmt.Errorf("decode first commit of %s/%s PR #%d: %w", owner, repo, number, err)
-	}
-	if len(commits) == 0 {
-		return FetchedPullRequest{}, fmt.Errorf("fetch first commit of %s/%s PR #%d: GitHub answered no commits for a pull request", owner, repo, number)
-	}
-	firstCommitAt, err := commitDate(commits[0])
-	if err != nil {
-		return FetchedPullRequest{}, fmt.Errorf("fetch first commit of %s/%s PR #%d: %w", owner, repo, number, err)
-	}
-
-	additions := payload.Additions
-	deletions := payload.Deletions
-	return FetchedPullRequest{
-		Number:         payload.Number,
-		Title:          payload.Title,
-		URL:            payload.HTMLURL,
-		Author:         payload.User.Login,
-		Labels:         labelNames(payload.Labels),
-		CreatedAt:      payload.CreatedAt,
-		MergedAt:       payload.MergedAt,
-		MergeCommitSHA: payload.MergeCommitSHA,
-		Additions:      &additions,
-		Deletions:      &deletions,
-		Body:           payload.Body,
-		HeadRef:        payload.Head.Ref,
-		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
-		FirstCommitAt:  &firstCommitAt,
-	}, nil
 }
 
 // ReadBoundPullHead reads the current head of the same GitHub pull and source repository that the task bound.
@@ -278,35 +182,6 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 		return nil, err
 	}
 	return payloads, nil
-}
-
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
-	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	token, err := tokenSource()
-	if err != nil {
-		return attributionFacts{}, "", 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
-	}
-	payload, err := fetchPullRequestPayload(ctx, waits, client, token, owner, repo, number)
-	if err != nil {
-		return attributionFacts{}, "", 1, err
-	}
-	list, err := fetchCommitList(ctx, waits, client, tokenSource, owner, repo, number)
-	if err != nil {
-		return attributionFacts{}, "", 1 + list.Pages, err
-	}
-	facts := payloadFacts(repoFull, payload)
-	facts.CommitMessages = list.Messages
-	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
-}
-
-func commitDate(c commitPayload) (time.Time, error) {
-	if c.Commit.Author != nil {
-		return c.Commit.Author.Date, nil
-	}
-	if c.Commit.Committer != nil {
-		return c.Commit.Committer.Date, nil
-	}
-	return time.Time{}, fmt.Errorf("commit %s carries neither an author nor a committer date", c.SHA)
 }
 
 func labelNames(labels []githubLabel) []string {

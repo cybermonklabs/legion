@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -43,7 +40,9 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	seedMergedPullRequestSettings(t, pair.database)
+	migrateSQL(t, pair.database, `insert into projects (key, name, default_assignee) values ('DEPLOY', 'DEPLOY', 'alice')`)
+	migrateSQL(t, pair.database, `insert into project_repository_ids (project, repo, repository_id) values ('DEPLOY', 'acme/deploy', $1)`,
+		mergedPullRequestRepositoryID)
 	fake := newMergedPullRequestFake()
 	envFor := func(process string) map[string]string {
 		env := githubAppEnv(t, fake.serve(t, process))
@@ -183,19 +182,6 @@ const mergedPullRequestAuthor = "octocat"
 
 const mergedPullRequestRepositoryID = 4242
 
-func seedMergedPullRequestSettings(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := delivery.PutSettings(context.Background(), database.Pool, delivery.DeliverySettings{
-		DeployRepo:           "acme/deploy",
-		DeployWorkflowPath:   ".github/workflows/deploy.yaml",
-		PRChecksWorkflowPath: ".github/workflows/pr.yaml",
-		ProductionJobNames:   []string{"production"},
-		PopulationAuthors:    []string{mergedPullRequestAuthor},
-	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
-	}
-}
-
 type mergedPullRequestFake struct {
 	mu   sync.Mutex
 	done map[int][]pullRequestHandling
@@ -221,9 +207,6 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 			http.NotFound(w, r)
 			return
 		}
-		f.mu.Lock()
-		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
-		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"title":"A merged pull request","html_url":"https://github.com/acme/deploy/pull/%d",`+
 			`"user":{"login":%q},"labels":[{"name":"non-task"}],"state":"closed","merged":true,`+
@@ -232,7 +215,15 @@ func (f *mergedPullRequestFake) serve(t *testing.T, process string) string {
 			`"base":{"ref":"main","repo":{"id":%d,"full_name":"acme/deploy"}}}`, number, number, number,
 			mergedPullRequestAuthor, number, number, mergedPullRequestRepositoryID, mergedPullRequestRepositoryID)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		f.mu.Lock()
+		f.done[number] = append(f.done[number], pullRequestHandling{process: process, at: time.Now()})
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `[{"sha":"0000000000000000000000000000000000000001",`+
 			`"commit":{"message":"A change.","author":{"date":"2026-10-26T00:00:00Z"},"committer":{"date":"2026-10-26T00:00:00Z"}}}]`)
@@ -281,14 +272,13 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 			t.Fatalf("encode the payload of pull request %d: %v", number, err)
 		}
 		envelope := contracts.Envelope{
-			EventID:       id,
-			Source:        "github",
-			SourceEventID: id,
-			Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
-			DedupeKey:     id,
-			IssuedAt:      time.Now().UnixMilli(),
-			Payload:       string(payload),
-			TraceID:       id,
+			EventID:   id,
+			Source:    "github",
+			Topic:     contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
+			DedupeKey: id,
+			IssuedAt:  time.Now().UnixMilli(),
+			Payload:   string(payload),
+			TraceID:   id,
 		}
 		data, err := json.Marshal(envelope)
 		if err != nil {
@@ -366,8 +356,6 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	)
 
 	pair := newPair(t)
-	seedDeliverySettings(t, pair.database)
-	addPopulationAuthor(t, pair.database, author)
 	fake := startGitHubFake(t)
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
@@ -447,6 +435,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true",
 		"repo": owner + "/" + repo, "number": number, "author": author,
+		"head_repo": owner + "/" + repo, "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 7),
 	})
 	if err != nil {
 		t.Fatalf("encode the merged pull request's payload: %v", err)
@@ -461,14 +450,15 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("encode the merged pull request's envelope: %v", err)
 	}
 	publishedAt := time.Now()
-	if _, err := js.Publish(subject, envelope, natsgo.Context(testwait.Context(t))); err != nil {
+	stored, err := js.Publish(subject, envelope, natsgo.Context(testwait.Context(t)))
+	if err != nil {
 		t.Fatalf("publish the merged pull request on %s: %v", subject, err)
 	}
 
 	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
-		return readWith("no kept event logged by either process's intake: either no process delivered it, or its handling no longer keeps the event at the fake's 404",
-			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, subject)+intakeHandlings(pair.b, subject) > 0
+		return readWith("no answer to the message logged by either process's intake: no process delivered it",
+			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, stored.Sequence)+intakeHandlings(pair.b, stored.Sequence) > 0
 	})
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
 	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (withOutput[string], bool) {
@@ -485,6 +475,9 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 			info.NumPending, info.NumAckPending, info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream),
 			outputs{{"A", pair.a}, {"B", pair.b}}), drained
 	})
+	if !migrateRead[bool](t, pair.database, `select exists (select from pull_request_heads where repo = $1 and number = 7 and state = 'merged')`, owner+"/"+repo) {
+		t.Errorf("%s acknowledged the merged pull request published on %s and stored no merged head of it:\n%s", durable, subject, pair.buffers())
+	}
 	after := readDurableBinding(reading, pair, js, durable)
 	if after.err != nil {
 		t.Fatal(after.err)
@@ -498,7 +491,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Errorf("%s bound %s, whose hold stayed %s's through the NATS outage and after it:\n%s\n%s",
 			pair.name(standby), durable, pair.name(holder), strings.Join(bound, "\n"), pair.buffers())
 	}
-	if byHolder, byStandby := intakeHandlings(holder, subject), intakeHandlings(standby, subject); byHolder != 1 || byStandby != 0 {
+	if byHolder, byStandby := intakeHandlings(holder, stored.Sequence), intakeHandlings(standby, stored.Sequence); byHolder != 1 || byStandby != 0 {
 		t.Errorf("the one envelope published on %s after the restore was handled %d times by %s, which delivers from %s, and %d times by %s, which stands by for it, want once and none:\n%s",
 			subject, byHolder, pair.name(holder), durable, byStandby, pair.name(standby), pair.buffers())
 	}
@@ -517,19 +510,7 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 	env["DISPATCH_TEST_INTAKE_TAKE_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
-func intakeHandlings(process *dispatchProcess, subject string) int {
-	return len(process.linesMatching(logLine("dispatch delivery: saved an envelope for reconcile", "subject", subject)))
-}
-
-func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
-	t.Helper()
-	settings, err := delivery.GetSettings(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the delivery settings to add %s to the population: %v", author, err)
-	}
-	settings.PopulationAuthors = append(settings.PopulationAuthors, author)
-	if _, err := delivery.PutSettings(context.Background(), database.Pool, settings,
-		model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
-		t.Fatalf("add %s to the delivery population: %v", author, err)
-	}
+func intakeHandlings(process *dispatchProcess, sequence uint64) int {
+	return len(process.linesMatching(logLine("envoy.durable_ack", "durable", consumernames.DispatchDeliveryDurable,
+		"stream_seq", strconv.FormatUint(sequence, 10))))
 }

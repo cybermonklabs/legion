@@ -633,7 +633,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "an administrator's personal token that holds person", caller: personToken, viewer: alice, refusal: apicode.AdminRequired},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 		}},
-		{"PUT /api/v2/settings/delivery", []callerCase{
+		{"PUT /api/v2/settings/new-issue", []callerCase{
 			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
 			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
 			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},

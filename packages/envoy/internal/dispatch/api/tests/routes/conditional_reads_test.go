@@ -139,7 +139,7 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	return true
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two /api/v2 GET rows marked Undecoded that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
 // those rows out, and the other GET row marked Undecoded names NoETag
 // (TestTheLegionBoardReadCarriesNoETag).
@@ -152,7 +152,6 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
 		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
-		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
 			index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
@@ -182,8 +181,7 @@ func TestTheLegionBoardReadCarriesNoETag(t *testing.T) {
 	t.Parallel()
 	const readsApart = time.Second
 	fake := clocktest.New(apitest.FakeClockEpoch)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Register: apptest.RegisterModules})
-	apitest.SeedMeasuresSettings(t, database)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Register: apptest.RegisterModules})
 	apitest.SeedLegionProjects(t, handler, "NOETAG")
 	apitest.NameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.invalid:13370")
 	routes := testserver.ServedRoutes(served)

@@ -132,7 +132,7 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 			client := fake.newTestClient()
 			switch row.writer {
 			case "intake":
-				intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+				intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
 				action := "edited"
 				if row.merged {
 					action = "closed"
@@ -140,7 +140,7 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 				payload := envelopePayload(t, map[string]any{
 					"action": action, "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": headReadPullJSON(number, row.merged),
 				})
-				if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+				if err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 					t.Fatalf("record #%d from its envelope: %v", number, err)
 				}
 			case "refresh":
@@ -222,12 +222,13 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 		})
 		client := fake.newTestClient()
 		attributor := NewAttributor()
-		messages, err := fetchCommitMessages(ctx, attributor.waits, client, "acme", "gadgets", number)
+		token := func() (string, error) { return client.RepositoryToken(ctx, "acme", "gadgets") }
+		list, err := fetchCommitList(ctx, attributor.waits, client, token, "acme", "gadgets", number)
 		if err != nil {
 			t.Fatalf("prime #%d's conditional commit cache: %v", number, err)
 		}
-		if len(messages) != 100 || messages[99] != ownTrailer {
-			t.Fatalf("the priming read returned %d commits, want 100 ending with x's own trailer", len(messages))
+		if len(list.Messages) != 100 || list.Messages[99] != ownTrailer {
+			t.Fatalf("the priming read returned %d commits, want 100 ending with x's own trailer", len(list.Messages))
 		}
 		if full.Load() != 1 || notModified.Load() != 0 || probes.Load() != 0 {
 			t.Fatalf("the priming read made %d full reads, %d conditional hits and %d empty probes, want 1, 0 and 0",
@@ -277,14 +278,14 @@ func TestAnIntakeCommitReadThatOutlastsItsShareLeavesTheRowUnreadNotLost(t *test
 	fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d/commits", number), func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	})
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	payload := envelopePayload(t, map[string]any{
 		"action": "edited", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": headReadPullJSON(number, false),
 	})
 	bounded, cancel := context.WithTimeout(ctx, headWriteReserve+time.Second)
 	defer cancel()
 	started := time.Now()
-	if _, err := intake.handlePullRequestEnvelope(bounded, nil, payload); err != nil {
+	if err := intake.handlePullRequestEnvelope(bounded, payload); err != nil {
 		t.Fatalf("handle #%d's envelope after %v = %v, want nil: the write keeps its share of the deadline", number, time.Since(started), err)
 	}
 	var read, complete bool
@@ -314,7 +315,7 @@ func TestAnIntakeCommitReadStoresNothingItsBaseCannotName(t *testing.T) {
 		commitReads.Add(1)
 		mustEncode(t, w, []any{headReadCommit(headReadX, "feat: the work\n\nDispatch: "+own)})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	record := func(base, at string) {
 		t.Helper()
 		pull := headReadPullJSON(number, false)
@@ -323,7 +324,7 @@ func TestAnIntakeCommitReadStoresNothingItsBaseCannotName(t *testing.T) {
 		payload := envelopePayload(t, map[string]any{
 			"action": "edited", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": pull,
 		})
-		if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+		if err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 			t.Fatalf("record #%d's event on %s: %v", number, base, err)
 		}
 	}
@@ -380,7 +381,7 @@ func TestAStampAfterAnUnreadHeadMoveDoesNotKeepThePreviousHeadsRead(t *testing.T
 		}
 		mustEncode(t, w, []any{headReadCommit(head, message)})
 	})
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	record := func(action, head string) {
 		t.Helper()
 		standsAt.Store(head)
@@ -389,7 +390,7 @@ func TestAStampAfterAnUnreadHeadMoveDoesNotKeepThePreviousHeadsRead(t *testing.T
 		payload := envelopePayload(t, map[string]any{
 			"action": action, "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": pull,
 		})
-		if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+		if err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 			t.Fatalf("record #%d's %s at %s: %v", number, action, head[:4], err)
 		}
 	}
@@ -502,7 +503,7 @@ func TestBodyInputsOfAnotherParserVersionReadAsNone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	own := seedGadgetsIssue(t, ctx, pool, 1)
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
 	for _, row := range []struct {
 		name    string
 		number  int
@@ -519,7 +520,7 @@ func TestBodyInputsOfAnotherParserVersionReadAsNone(t *testing.T) {
 			t.Fatalf("%s: the listener kept #%d's whole body, want it cut", row.name, row.number)
 		}
 		payload["body_inputs"] = fmt.Sprintf(`{"version":%d,"keys":[%q],"cites":[],"trailers":["Dispatch: %s"]}`, row.version, own, own)
-		if _, err := intake.recordPullRequestHead(ctx, payload, row.number); err != nil {
+		if err := intake.recordPullRequestHead(ctx, payload, row.number); err != nil {
 			t.Fatalf("%s: record #%d: %v", row.name, row.number, err)
 		}
 		got := readHead(t, ctx, pool, "acme/gadgets", row.number)

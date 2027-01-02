@@ -981,9 +981,10 @@ export type KeptClass = "restored" | "fires" | "server";
  * A notice the restore sends at its end, as an ordinary trigger of a table it puts back would
  * send it for the restore's own deletes and inserts. The restore runs under
  * session_replication_role = replica, where no ordinary trigger fires, and a server learns of
- * some writes only by such a notice: the delivery workers, for one, read delivery_settings again
- * only when dispatch_delivery_settings arrives (internal/dispatch/delivery/settings_cache.go), so
- * without it they would keep the settings of the row before. Each entry is a pg_notify call of a
+ * some writes only by such a notice: the copy that GET /healthz answers from, for one, reads
+ * github_read_attempts again only when dispatch_github_read_attempts arrives
+ * (internal/dispatch/githubreads/githubreads.go), so without it a server would answer with the
+ * attempts of the row before. Each entry is a pg_notify call of a
  * trigger function as the catalog spells it, its whitespace folded to one space. A payload that
  * is a string literal is sent once, and only where the snapshot holds one of `tables`, the tables
  * whose ordinary triggers make the call; PostgreSQL delivers a channel's equal payloads of one
