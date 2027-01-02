@@ -65,9 +65,9 @@ In `pod-ends` the pod is deleted.
 The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
 The case does not show the other groups of the check `c-daemon-restart`: a daemon that is down for an hour, a lost acknowledgement, a lost disk, a process that is killed after each write, and a suspended pod.
 
-Every case needs `--program omp` or `--program claude-code`, because only their conversations can be read.
-`save-failure` reads no conversation, so it also takes `--program codex`.
-On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-omp.json` has the steps of each role in that run.
+Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
+`save-failure` also takes `--program codex`.
+On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-NAME.json` has the steps of each role in that run with `--program NAME`.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets a plan when it is made, `agent-restart-texts/plan-RUN.md` where that file is there and `plan.md` in each other run, so its architect only registers it.
