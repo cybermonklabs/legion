@@ -67,6 +67,9 @@ The header `Dispatch-Meaning-Vector-Arms: all` runs the vector arms of comments 
 A search of the present that runs vector arms has a shape that ends in `+vectors` with the header or without it, so no mark tells the two sides of such a run apart, and the gate refuses it.
 To measure what the header costs, time it as [Timing a request header](#timing-a-request-header) says.
 
+`on` runs the vector arms of issues and asks.
+To measure those of comments and documents too, set the value `all` in `HEADER`.
+
 `MODELS` names each model that the searches under test use, one `--model-under-test` for each, and the gate refuses a judge or a second judge of the same family as one of them.
 Production's full search uses its embedder, which step 4 prints as `Embedder: azure:…/embed-v-4-0`; if step 4 prints another model after the last `/`, set `MODELS` again with that model before step 5.
 The reranker's model is `cohere/rerank-v4.0-pro`, or `cohere/rerank-v4.0-fast` if production reranks with Fast.

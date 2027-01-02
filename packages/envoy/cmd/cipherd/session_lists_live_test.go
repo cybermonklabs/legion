@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -237,6 +239,16 @@ func (p pathSession) tokenWithAnotherList(t *testing.T, broker *brokerProcess, d
 	if answer["envoy_path"] != "native" || answer["envoy_path_problem"] != "another_list" || answer["envoy_list_differs"] != differs {
 		t.Errorf("the token of %s names the path %v, the problem %v and the parts %v, want native, another_list and %s", p.name,
 			answer["envoy_path"], answer["envoy_path_problem"], answer["envoy_list_differs"], differs)
+	}
+	own := p.listOfToken(t, token)
+	authority, err := json.Marshal(answer[oauthwire.ExtraAuthority])
+	if err != nil || !bytes.Contains(authority, []byte(`"projects"`)) {
+		t.Fatalf("the authority of %s is read as %s (%v), want the projects of its token", p.name, authority, err)
+	}
+	for _, key := range []string{project, otherProject} {
+		if bytes.Contains(authority, []byte(key)) && !slices.Contains(own.Projects, key) {
+			t.Errorf("the authority of %s names %s, which its token does not carry: %s", p.name, key, authority)
+		}
 	}
 	p.keepContext(t, token, answer)
 	delete(answer, "access_token")
