@@ -596,7 +596,7 @@ The processes whose roles include `worker` write every bm25 index of `search_ite
 A step takes up to 15 minutes, and the notes of all saves gather meanwhile.
 pg_textsearch ends such a write-out with a join where one is due, unless the index has the option below.
 Each statement of a write-out has 4 minutes (`store.searchIndexWriteOutTimeout`), so that join can be cut off, and no process ends it for an index build that waits.
-With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 1,000 notes, under the lease `search-index-write-out`.
+With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 250 notes, under the lease `search-index-write-out`.
 Before each of its passes the job `search index compaction` then sets the option `compaction` to `manual` on each bm25 index that lacks it, under the lease of the steps, so an index that was built anew gets it without a hand. Until then nothing is written out.
 Back at `writes` the option stays, and the steps make every join. A person takes it off with `alter index <name> reset (compaction)`.
 A server of an earlier release, from `legion-envoy-v74.1.0` on, leaves the option as it is and joins by its steps; an older one takes such an index for another one and builds it again, so reset the option before a roll that far back.
@@ -771,6 +771,7 @@ On a table that is closed to requests, `dispatch_other_roles` therefore names `d
 
 PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
+A `case` over columns of a row that is already read is such a condition, where `coalesce` over the same columns is not: `root.id = case when post.reply_to is null then post.id else post.reply_to end`.
 A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
