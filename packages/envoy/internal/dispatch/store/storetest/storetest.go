@@ -1422,10 +1422,18 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		timing.end = time.Now()
 		timing.create += timing.end.Sub(executing)
 	}()
-	if _, err := connection.Exec(ctx, cloneStatement(name, template)); err != nil {
+	statement := cloneStatement(name, template)
+	walCopy := strings.HasPrefix(template, openScheme.prefix)
+	if walCopy {
+		statement = strings.TrimSuffix(statement, " strategy file_copy") + " strategy wal_log"
+	}
+	if _, err := connection.Exec(ctx, statement); err != nil {
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
+	if walCopy {
+		t.Logf("storetest: WAL_LOG clone completed for %s from %s", name, template)
+	}
 	what := "the clone " + name
 	if template == emptyTemplate {
 		what = name
