@@ -79,13 +79,13 @@ func calloutSettings(nats config.NATSCallout) natscallout.Settings {
 func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, answering func(), failed func(error)) error {
 	nats := login.options.NATS
 	answering = sync.OnceFunc(answering)
-	service, err := natscallout.Start(ctx, calloutSettings(nats), deps)
+	service, err := login.start(ctx, calloutSettings(nats), deps)
 	if err != nil {
 		return err
 	}
 	s.today.Store(service)
 	if nats.NativeURLs != nil {
-		go s.answerNewServers(ctx, nats, OnNewServers(deps), answering)
+		go s.answerNewServers(ctx, login, OnNewServers(deps), answering)
 	}
 	go func() {
 		level, err := service.Answering(ctx)
@@ -95,29 +95,41 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 			}
 			return
 		}
-		deps.Log.Info("broker: the NATS auth service is answering", "servers", strings.Join(nats.URLs, ","), "services", len(nats.Services),
-			"login_level", level)
+		login.logJoined(deps.Log, nats.URLs, level)
 		answering()
 	}()
 	return nil
 }
 
+func (l *Login) logJoined(log *slog.Logger, servers []string, level int) {
+	if l.judges {
+		log.Info("the judge listens in the hub's second queue, and answers nobody", "servers", strings.Join(servers, ","))
+		return
+	}
+	log.Info("broker: the NATS auth service is answering", "servers", strings.Join(servers, ","), "services", len(l.options.NATS.Services), "login_level", level)
+}
+
 // answerNewServers starts the auth service of the new servers and calls answering once it answers there. An error of
 // it ends nothing else: today's set goes on, and the gauges of the new one say that it does not answer.
-func (s *Sets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
+func (s *Sets) answerNewServers(ctx context.Context, login *Login, deps natscallout.Deps, answering func()) {
+	nats := login.options.NATS
 	settings := calloutSettings(nats)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
-	service, err := natscallout.Start(ctx, settings, deps)
+	service, err := login.start(ctx, settings, deps)
 	if err == nil {
 		s.native.Store(service)
 		var level int
 		if level, err = service.Answering(ctx); err == nil {
-			deps.Log.Info("broker: the NATS auth service is answering", "servers", strings.Join(nats.NativeURLs, ","), "services", len(nats.Services), "login_level", level)
+			login.logJoined(deps.Log, nats.NativeURLs, level)
 			answering()
 			return
 		}
 	}
-	if ctx.Err() == nil {
+	switch {
+	case ctx.Err() != nil:
+	case login.judges:
+		deps.Log.Error("the judge does not listen at the new servers, and sees no sign-in there; it goes on at today's servers", "error", err)
+	default:
 		deps.Log.Error("broker: the NATS auth service does not answer the new servers, and nobody gets in there; today's servers go on",
 			slog.Any("error", err))
 	}

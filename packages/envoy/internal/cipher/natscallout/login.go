@@ -306,10 +306,10 @@ func (s *Service) takeLoginAnswer(answer loginAnswer) {
 
 func (s *Service) reportLogin() {
 	for _, answer := range s.login.takeUnlogged() {
-		switch judges := s.answer.reply == nil; {
-		case judges && answer.refuse != "":
+		switch silent := s.answer.reply == nil; {
+		case silent && answer.refuse != "":
 			s.answer.logAt(slog.LevelWarn, "natscallout: the hub refused the judge, which sees no sign-in until the hub accepts it", "detail", answer.refuse)
-		case judges:
+		case silent:
 			s.answer.logAt(slog.LevelInfo, "natscallout: the hub shows the judge each sign-in", "queue", natslevel.JudgeQueue)
 		case answer.refuse != "":
 			s.answer.logAt(slog.LevelError, "natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it",

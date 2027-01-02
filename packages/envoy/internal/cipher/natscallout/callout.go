@@ -176,7 +176,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	return startAs(answers, settings, deps, decide)
 }
 
-func startAs(part part, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+func startAs(as part, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
@@ -233,14 +233,14 @@ func startAs(part part, settings Settings, deps Deps, decide DecideFunc) (*Servi
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	dial, err := bus.PrepareDial(loginName(part.connection, offered), settings.URLs, lookup, options...)
+	dial, err := bus.PrepareDial(loginName(as.connection, offered), settings.URLs, lookup, options...)
 	if err != nil {
 		return nil, connectError(settings, err)
 	}
 	s := &Service{
 		hub:   hub,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide, reply: part.reply,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide, reply: as.reply,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk},
 			release: buildversion.ConnectionBuild(), decisions: newWaitingLines(rs.maxLinesLetIn, rs.maxLinesRefused)},
@@ -268,7 +268,7 @@ func startAs(part part, settings Settings, deps Deps, decide DecideFunc) (*Servi
 	s.stopLogin = stopLogin
 	go func() {
 		defer close(s.loginStopped)
-		part.join(hub, offered, clk.Now, s.takeLoginAnswer).run(ctx)
+		as.join(hub, offered, clk.Now, s.takeLoginAnswer).run(ctx)
 	}()
 	go s.beatWhileTurning()
 	go s.countWhileRunning()

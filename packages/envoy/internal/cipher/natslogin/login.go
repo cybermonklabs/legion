@@ -44,30 +44,54 @@ type Login struct {
 	Ends    *pgxpool.Pool
 	Metrics *natscallout.Metrics
 	options Options
+	judges  bool
 }
 
-// Open opens the login's database and the pools of a sign-in. It asks the login's own database nothing yet:
-// Database.Start does, and it prepares the statements of the pools that are open by then.
+// Open opens the login of the broker: it makes the login's tables, and it stores and answers what it decides. It asks
+// the login's own database nothing yet: Database.Start does, and it prepares the statements of the pools that are open
+// by then.
 func Open(ctx context.Context, options Options) (*Login, error) {
+	return open(ctx, options, true, false)
+}
+
+// OpenToAnswer opens the login of a program outside the broker, which stores and answers as the broker does, and waits
+// for the broker to make the tables.
+func OpenToAnswer(ctx context.Context, options Options) (*Login, error) {
+	return open(ctx, options, false, false)
+}
+
+// OpenToJudge opens the login of a program that waits for the tables as the one of OpenToAnswer does, answers nobody
+// (natscallout.StartJudge) and stores nothing: the database refuses each write over its pools.
+func OpenToJudge(ctx context.Context, options Options) (*Login, error) {
+	return open(ctx, options, false, true)
+}
+
+func open(ctx context.Context, options Options, makesTables, judges bool) (*Login, error) {
 	nats := options.NATS
 	if nats.LoginDatabaseURL == "" && options.Fallback == nil {
 		return nil, errors.New(config.NATSLoginDatabaseVariable + " is not set, and this program has no other database for the tables of the NATS login")
 	}
 	measured := natscallout.NewMetrics(options.Registry)
-	database, err := OpenDatabase(ctx, nats, options.Fallback, measured)
+	var pools []store.Option
+	prepare := PrepareSignIn
+	if judges {
+		pools, prepare = []store.Option{readOnly}, prepareJudge
+	}
+	database, err := openDatabase(ctx, nats, options.Fallback, measured, pools...)
 	if err != nil {
 		return nil, err
 	}
+	database.waits = !makesTables
 	pathPool := database.Pool
 	if nats.Enabled() {
-		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(database.Schema))
+		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, prepare(database.Schema))
 		if err != nil {
 			database.Close()
 			return nil, err
 		}
 	}
-	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
-	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
+	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
+	login.Paths.Store.PoolReadsByKey, login.Paths.judges = pathPool != database.Pool, judges
 	if nats.Enabled() && nats.ServerNames != nil {
 		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
 		if err != nil {
@@ -96,6 +120,13 @@ func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Conte
 		deps.Ended = ends.Store{Pool: l.Ends, Schema: l.Database.Schema}.IsEndedTogether(EndsPoolSize - connectionsOfALook)
 	}
 	return deps
+}
+
+func (l *Login) start(ctx context.Context, settings natscallout.Settings, deps natscallout.Deps) (*natscallout.Service, error) {
+	if l.judges {
+		return natscallout.StartJudge(ctx, settings, deps)
+	}
+	return natscallout.Start(ctx, settings, deps)
 }
 
 // Close closes the pools, and the database where it is not the broker's own.
