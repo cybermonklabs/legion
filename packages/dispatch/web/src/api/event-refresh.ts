@@ -890,12 +890,8 @@ const milestoneReads: RefreshTarget = {
   matchesKey: (key) => key.length === 3 && key[2] === "milestones",
 };
 
-function milestoneWaiters(matches: (ref: string) => boolean): RefreshTarget {
-  return {
-    ...milestoneReads,
-    when: (data) =>
-      rowsOf<MilestoneRead>(data).some((row) => row.waits_for?.milestones?.some(matches)),
-  };
+function milestoneRows(match: (row: MilestoneRead) => boolean): RefreshTarget {
+  return { ...milestoneReads, when: (data) => rowsOf<MilestoneRead>(data).some(match) };
 }
 
 function issueWriteTargets(
@@ -941,7 +937,13 @@ function issueWriteTargets(
     targets.push(issueSummaryOf(key, event));
   }
   if (!created && (closed || titleOrStatus || moved("closed_at"))) {
-    targets.push(milestoneWaiters((ref) => ref.startsWith(`${key}/`)));
+    targets.push(
+      milestoneRows(
+        (row) =>
+          row.issue_details?.some((member) => member.key === key) === true ||
+          row.waits_for?.milestones?.some((ref) => ref.startsWith(`${key}/`)) === true
+      )
+    );
   }
   if (created || closed || titleOrStatus) {
     targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
@@ -1529,7 +1531,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
       { exact: true, queryKey: issueMilestonesQuery(key).queryKey },
-      milestoneWaiters((ref) => ref === `${key}/${event.payload.id}`),
+      milestoneRows(
+        (row) => row.waits_for?.milestones?.includes(`${key}/${event.payload.id}`) === true
+      ),
     ];
   }
   if (event.type === "priority.updated") {

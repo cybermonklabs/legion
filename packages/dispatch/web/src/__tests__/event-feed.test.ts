@@ -2492,6 +2492,22 @@ test.each([
   expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
 });
 
+test("a milestone rereads when its member first goes in progress", () => {
+  const client = new QueryClient();
+  const withMember = ["issue", "CORE-1", "milestones"];
+  const unrelated = ["issue", "CORE-2", "milestones"];
+  client.setQueryData(withMember, [{ issue_details: [{ key: "OTHER-4", started_at: null }] }]);
+  client.setQueryData(unrelated, [{ issue_details: [{ key: "OTHER-40", started_at: null }] }]);
+  const incoming = event(
+    "issue.updated",
+    issue({ ancestors: [], changed: ["status"], key: "OTHER-4", status: "in_progress" }),
+    { issue_key: "OTHER-4", project: "OTHER" }
+  );
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  expect(client.getQueryState(withMember)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+});
+
 test.each(["check_in.changed", "check_in.reminded"] as const)(
   "%s refreshes the check-in while the thread is open",
   (type) => {
