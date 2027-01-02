@@ -44,7 +44,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Install the pinned Oh My Pi
+      - name: Install the pinned host launch tools
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$TESTED_SHA"
@@ -62,6 +62,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/omp"
           tar -xzf "$archive" -C "$RUNNER_TEMP/omp" --strip-components=1 --no-same-owner
           test -x "$RUNNER_TEMP/omp/bin/omp"
+          # shellcheck disable=SC1091
+          source .github/scripts/ci-tools.sh
+          mkdir -p "$RUNNER_TEMP/host-bin"
+          ci_tools_fetch jj "$RUNNER_TEMP/host-bin/jj"
+          chmod +x "$RUNNER_TEMP/host-bin/jj"
+          printf '%s\n' "$RUNNER_TEMP/host-bin" >> "$GITHUB_PATH"
+          if ! command -v tmux >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tmux
+          fi
       - name: Run the Case L preflight
         env:
           PROJECT_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/release-preflight
