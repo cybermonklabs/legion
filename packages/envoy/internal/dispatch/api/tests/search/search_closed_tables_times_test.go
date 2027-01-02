@@ -157,6 +157,9 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 			results[key]["owner"] = bench.measure(key, statement, closedOwner(), false)
 			results[key]["app-open"] = bench.measure(key, statement, closedApp(request.reader), false)
 			results[key]["ruled-owner"] = bench.measure(key, statement, closedRuledOwner(request.reader), true)
+			if bench.sourced {
+				results[key]["b1-source"] = bench.measure(key, statement, closedSourced(request.reader), false)
+			}
 		}
 	}
 	filterControl := map[string]string{}
@@ -167,6 +170,9 @@ func TestClosedSearchTablesTimes(t *testing.T) {
 		for index, statement := range request.statements {
 			filterControl[request.key(index)], _ = bench.rowsWithoutServerFilter(statement, closedApp(request.reader))
 		}
+	}
+	if bench.sourced {
+		bench.compareSourcedWithoutServerFilter(captured)
 	}
 
 	bench.policies(true)
@@ -208,13 +214,15 @@ type closedBench struct {
 
 	projects     []string
 	small, quiet string
-	full         closedReader
-	limited      closedReader
-	agent        closedReader
-	caller       *testserver.BrokerCaller
-	author       string
-	asOf         string
-	tables       []string
+	// sourced is whether the B1 arm's view exists.
+	sourced bool
+	full    closedReader
+	limited closedReader
+	agent   closedReader
+	caller  *testserver.BrokerCaller
+	author  string
+	asOf    string
+	tables  []string
 }
 
 type closedReader struct {
@@ -430,6 +438,15 @@ func (b *closedBench) searchItemsRule() string {
 	return strings.ReplaceAll(rule, `"s".`, "")
 }
 
+// closedSourceRule judges a search item by its source row, whose table's policy applies for a request.
+const closedSourceRule = `case s.kind
+	when 'issue' then exists (select 1 from public.issues i where i.key = s.id)
+	when 'document' then exists (select 1 from public.artifacts a where a.id = s.id::uuid)
+	when 'comment' then exists (select 1 from public.comments c where c.id = s.id::uuid)
+	when 'ask' then exists (select 1 from public.asks k where k.id = s.id::uuid)
+	when 'message' then exists (select 1 from public.messages m where m.id = s.id::uuid)
+	else false end`
+
 const closedProjectRule = `project_key in (select unnest(((select public.dispatch_viewer_projects()))::text[]))`
 
 func (b *closedBench) ruleOf(table string) string {
@@ -471,6 +488,21 @@ func (b *closedBench) installPolicies() {
 	} {
 		if _, err := b.database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("prepare the arms: %v", err)
+		}
+	}
+	// B1: each candidate is judged at its source row in the same statement. The view runs with its caller's rights, so as
+	// dispatch_app each source table's own policy judges the row with the reader's claims. A fault here leaves B1 out and
+	// says so, and the other arms run.
+	b.sourced = true
+	for _, statement := range []string{
+		`drop view if exists public.closed_bench_search_items_sourced`,
+		`create view public.closed_bench_search_items_sourced with (security_invoker = true) as select s.ctid as ctid, s.* from public.search_items s where ` + closedSourceRule,
+		`grant select on public.closed_bench_search_items_sourced, public.closed_bench_meaning_vectors_ruled to dispatch_app, dispatch_open`,
+	} {
+		if _, err := b.database.Pool.Exec(ctx, statement); err != nil {
+			t.Logf("MISSING arm=b1-source prepare error=%q", sqlStateOf(err))
+			b.sourced = false
+			break
 		}
 	}
 }
@@ -531,6 +563,20 @@ func (b *closedBench) requireControls(on bool) {
 type closedArm struct {
 	name  string
 	setUp func(ctx context.Context, tx pgx.Tx) error
+	// rewrite, where set, changes the statement the arm sends (B1 reads search_items through its source rule).
+	rewrite func(sql string) string
+}
+
+// closedSourced is B1: the request reads search_items, which has no policy, through a view that judges each
+// candidate at its source row in the same statement, and meaning_vectors by the project rule.
+func closedSourced(reader closedReader) closedArm {
+	arm := closedRole(store.RequestRole, reader)
+	arm.name = "b1-source"
+	arm.rewrite = func(sql string) string {
+		sql = closedItemsRead.ReplaceAllString(sql, "${1}${2}public.closed_bench_search_items_sourced${4}")
+		return closedVectorsRead.ReplaceAllString(sql, "${1}${2}public.closed_bench_meaning_vectors_ruled${4}")
+	}
+	return arm
 }
 
 func closedOwner() closedArm {
@@ -640,6 +686,9 @@ func (b *closedBench) runOnce(statement closedStatement, arm closedArm, ruled bo
 	if ruled {
 		sql = closedRuled(sql)
 	}
+	if arm.rewrite != nil {
+		sql = arm.rewrite(sql)
+	}
 	started := time.Now()
 	result, err := tx.Query(ctx, sql, statement.args...)
 	if err != nil {
@@ -732,6 +781,9 @@ func (b *closedBench) explain(key string, statement closedStatement, arm closedA
 	sql := statement.sql
 	if ruled {
 		sql = closedRuled(sql)
+	}
+	if arm.rewrite != nil {
+		sql = arm.rewrite(sql)
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, statement.args...).Scan(&raw); err != nil {
@@ -853,6 +905,47 @@ func (b *closedBench) rowsWithoutServerFilter(statement closedStatement, arm clo
 	return strings.Join(rows, "\n"), values
 }
 
+// compareSourcedWithoutServerFilter is the architect's test for B1: each statement of the restricted member, with the
+// server's own project checks taken out, read through the source rule; it must name no hidden item. The owner's rows
+// of the same statement without the checks are the control, which names hidden items.
+func (b *closedBench) compareSourcedWithoutServerFilter(captured []closedRequest) {
+	t := b.t
+	hidden := b.hiddenFrom(b.small)
+	var equal, differ, failed, leaked, controlLeaked int
+	for _, request := range captured {
+		if request.reader.login != closedBenchLimited {
+			continue
+		}
+		for index, statement := range request.statements {
+			key := request.key(index)
+			_, owned, err := b.runOnce(statement, closedOwner(), false, true)
+			if err != nil {
+				failed++
+				continue
+			}
+			sort.Strings(owned)
+			want := strings.Join(owned, "\n")
+			got, values := b.rowsWithoutServerFilter(statement, closedSourced(request.reader))
+			_, controlValues, controlErr := b.valuesOf(b.withoutServerFilter(statement), closedOwner())
+			hiddenControl := -1
+			if controlErr == nil {
+				hiddenControl = hiddenRows(controlValues, hidden)
+			}
+			hiddenSourced := hiddenRows(values, hidden)
+			leaked += hiddenSourced
+			controlLeaked += max(hiddenControl, 0)
+			if got == want {
+				equal++
+			} else {
+				differ++
+			}
+			t.Logf("FILTER B1 key=%s class=%s rows=%d equal=%t only_b1=%d only_server=%d hidden_rows_b1=%d hidden_rows_control=%d",
+				key, statement.class(), len(owned), got == want, onlyIn(got, want), onlyIn(want, got), hiddenSourced, hiddenControl)
+		}
+	}
+	t.Logf("FILTER B1 SUMMARY equal=%d differ=%d errors=%d hidden_rows_b1=%d hidden_rows_control=%d", equal, differ, failed, leaked, controlLeaked)
+}
+
 // valuesOf runs a statement once and answers each row printed, and its values.
 func (b *closedBench) valuesOf(statement closedStatement, arm closedArm) ([]string, [][]any, error) {
 	ctx := context.Background()
@@ -861,7 +954,11 @@ func (b *closedBench) valuesOf(statement closedStatement, arm closedArm) ([]stri
 		return nil, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	result, err := tx.Query(ctx, statement.sql, statement.args...)
+	sql := statement.sql
+	if arm.rewrite != nil {
+		sql = arm.rewrite(sql)
+	}
+	result, err := tx.Query(ctx, sql, statement.args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1047,11 +1144,17 @@ func (b *closedBench) secondRead(captured []closedRequest) {
 			for _, hit := range set.hits {
 				byKind[hit.kind] = append(byKind[hit.kind], hit.id)
 			}
-			statement := closedStatement{sql: `select (select count(*) from issues where key = any($1::text[]))
-				+ (select count(*) from comments where id::text = any($2::text[]) and deleted_at is null)
-				+ (select count(*) from asks where id::text = any($3::text[]))
-				+ (select count(*) from messages where id::text = any($4::text[]) and deleted_at is null)
-				+ (select count(*) from artifacts where id::text = any($5::text[]))`,
+			// Each source is found by its key (the uuid arrays are cast once, so the primary keys serve). A count reads the
+			// rows; a page reads every column of each row, more than it shows, so its time is an upper bound.
+			read := "count(*)"
+			if set.name == "page" {
+				read = "coalesce(sum(octet_length(x::text)), 0)"
+			}
+			statement := closedStatement{sql: `select (select ` + read + ` from issues x where x.key = any($1::text[]))
+				+ (select ` + read + ` from comments x where x.id = any($2::text[]::uuid[]) and x.deleted_at is null)
+				+ (select ` + read + ` from asks x where x.id = any($3::text[]::uuid[]))
+				+ (select ` + read + ` from messages x where x.id = any($4::text[]::uuid[]) and x.deleted_at is null)
+				+ (select ` + read + ` from artifacts x where x.id = any($5::text[]::uuid[]))`,
 				args: []any{byKind["issue"], byKind["comment"], byKind["ask"], byKind["message"], byKind["document"]}}
 			for _, arm := range []closedArm{closedOwner(), closedApp(reader)} {
 				b.measure(fmt.Sprintf("second-read/%s/%s/%d", reader.name, set.name, len(set.hits)), statement, arm, false)
@@ -1062,7 +1165,7 @@ func (b *closedBench) secondRead(captured []closedRequest) {
 
 func (b *closedBench) summary(captured []closedRequest, results map[string]map[string]closedTiming) {
 	t := b.t
-	arms := []string{"owner", "app-open", "ruled-owner", "app-policy", "open-policy"}
+	arms := []string{"owner", "app-open", "ruled-owner", "b1-source", "app-policy", "open-policy"}
 	missing := 0
 	for _, request := range captured {
 		for _, arm := range arms {
