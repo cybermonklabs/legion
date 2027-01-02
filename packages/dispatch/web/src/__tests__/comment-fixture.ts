@@ -9,6 +9,7 @@ import type {
 } from "@legion/contracts";
 import type {
   CommentReadV2,
+  CommentWithTrees as CommentWithTreesV2,
   PageOfCommentThreadLogItemV2,
 } from "@legion/contracts/dispatch-api-v2";
 
@@ -163,9 +164,14 @@ export function agentRow(read: AgentConversationRead): AgentCommentRow {
   };
 }
 
-export const commentAnswer = ({ comment, replies }: CommentRead): CommentReadV2 => ({
+const inAnswer = (comment: CommentWithTrees): CommentWithTreesV2 => ({
   ...comment,
-  replies,
+  deliveries: comment.deliveries as CommentWithTreesV2["deliveries"],
+});
+
+export const commentAnswer = ({ comment, replies }: CommentRead): CommentReadV2 => ({
+  ...inAnswer(comment),
+  replies: replies?.map(inAnswer) ?? null,
 });
 
 export function commentThreadsAnswer({
