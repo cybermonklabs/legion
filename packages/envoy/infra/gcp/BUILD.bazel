@@ -263,6 +263,7 @@ go_test(
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
+        "session_allow_test.go",
         "shell_test.go",
         "source_check_test.go",
         "tailnet_joined_test.go",

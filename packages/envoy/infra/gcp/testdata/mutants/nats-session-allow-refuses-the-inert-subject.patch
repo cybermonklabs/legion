@@ -1,0 +1,15 @@
+# nats-session-allow-refuses-the-inert-subject: sessionUser.allow may not name the subject nothing uses, so no list can admit nothing in use.
+# package: ./infra/gcp/
+# must fail: TestTheSessionUsersAllowListsStandInItsEntryAlone/the_release_render_of_the_inert_subject
+# must fail: TestTheSessionUsersAllowListsStandInItsEntryAlone/the_held_render_of_the_inert_subject
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -70,7 +70,7 @@
+ 			if bus.HoldsSeed(entry) {
+ 				return InputErrorf("sessionUser", "sessionUser %q: %w", user.Name, SeedRefusal(where))
+ 			}
+-			if entry != natsgrant.HeldNoPublish && !slices.ContainsFunc(d.grant, func(allow string) bool { return admits(allow, entry) }) {
++			if !slices.ContainsFunc(d.grant, func(allow string) bool { return admits(allow, entry) }) {
+ 				return InputErrorf("sessionUser", "sessionUser %q: %s %q is outside the session user's grant, whose allow lists sessionUser.allow may only narrow",
+ 					user.Name, where, entry)
+ 			}

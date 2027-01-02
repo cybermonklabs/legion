@@ -1,0 +1,15 @@
+# nats-session-allow-admits-by-overlap: an entry of sessionUser.allow passes when it overlaps an entry of the grant, so a wider wildcard passes.
+# package: ./infra/gcp/
+# must fail: TestTheSessionUsersAllowListsAreRefusedOutsideItsGrant/a_widening_publish_wildcard
+# must fail: TestTheSessionUsersAllowListsAreRefusedOutsideItsGrant/a_widening_subscribe_wildcard
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -82,7 +82,7 @@
+ func admits(allow, entry string) bool {
+ 	subject, queue, _ := strings.Cut(entry, " ")
+ 	allowSubject, allowQueue, queued := strings.Cut(allow, " ")
+-	return bus.SubjectContains(allowSubject, subject) && (!queued || allowQueue == queue)
++	return bus.SubjectsOverlap(allowSubject, subject) && (!queued || allowQueue == queue)
+ }
+ 
+ // HubInputNames spells the inputs that Build's refusals name where a component's schema differs
