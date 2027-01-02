@@ -65,8 +65,6 @@ type closeHooks struct {
 	docs.API
 	afterFirstPass, duringWrite func()
 	firstPass, write            sync.Once
-	preparations                atomic.Int32
-	afterPreparation            func()
 	holdSettlementOf            string
 	budgetEnds                  time.Time
 	closes                      atomic.Bool
@@ -88,14 +86,6 @@ func (h *closeHooks) SettleIssueDocuments(ctx context.Context, issueKey string) 
 	err := h.API.SettleIssueDocuments(ctx, issueKey)
 	if h.afterFirstPass != nil {
 		h.firstPass.Do(h.afterFirstPass)
-	}
-	return err
-}
-
-func (h *closeHooks) PrepareIssueClose(ctx context.Context, issueKey string, deferred []docs.CloseSnapshot) error {
-	err := h.API.PrepareIssueClose(ctx, issueKey, deferred)
-	if h.preparations.Add(1) == 2 && h.afterPreparation != nil {
-		h.afterPreparation()
 	}
 	return err
 }
@@ -211,7 +201,7 @@ const (
 	elsewhereQuestion = "elsewhere-question"
 )
 
-func (r *closeRig) prepare(t *testing.T, route closeRoute) {
+func (r *closeRig) prepare(t *testing.T) {
 	t.Helper()
 	main, lost, answered := question(mainQuestion, "Ship it?"), question(lostQuestion, "Keep it?"), question(answeredQuestion, "Which one?")
 	r.write(t, main, questionBlock)
@@ -238,29 +228,18 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 		r.typed(t, newQuestionPastTheEnd, question("question-past-the-end", "Asked last?"))
 	}
 
-	answer := func() {
-		id := apitest.RequireBlockAsk(t, r.other, r.issue, r.cases[answeredSource], answeredQuestion)
-		apitest.RequireTaken(t, "answer the question before the close", apitest.DispatchRequest(t, r.other, http.MethodPost, "/api/v1/asks/"+id+"/answer",
-			map[string]any{"selected": []string{"Yes"}, "text": decisionAnswer, "expected_edited_at": testserver.ReadBlockAsk(t, r.other, id).EditedAt}, "alice"), http.StatusOK)
-	}
 	r.hooks.duringWrite = func() {
 		r.storedAtClose = apitest.StoredUpdateCount(t, r.database, r.cases[copyDuringClose])
 		typeUnstored(t, r.second, r.cases[copyDuringClose], main, "Ship it?")
 	}
-	storeCopy := func() {
+	r.hooks.afterFirstPass = func() {
+		id := apitest.RequireBlockAsk(t, r.other, r.issue, r.cases[answeredSource], answeredQuestion)
+		apitest.RequireTaken(t, "answer the question before the close", apitest.DispatchRequest(t, r.other, http.MethodPost, "/api/v1/asks/"+id+"/answer",
+			map[string]any{"selected": []string{"Yes"}, "text": decisionAnswer, "expected_edited_at": testserver.ReadBlockAsk(t, r.other, id).EditedAt}, "alice"), http.StatusOK)
 		r.typed(t, copyAfterFirstPass, main)
 		if blocks := apitest.CountRows(t, r.database, `select count(*) from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`, r.cases[copyAfterFirstPass]); blocks != 0 {
 			t.Errorf("%s: the index holds the copy that a page wrote, %d rows, before the document settled", copyAfterFirstPass, blocks)
 		}
-	}
-	if route == stateRoute {
-		answer()
-		r.hooks.afterPreparation = storeCopy
-		return
-	}
-	r.hooks.afterFirstPass = func() {
-		answer()
-		storeCopy()
 	}
 }
 
@@ -415,30 +394,25 @@ func (r *closeRig) inOrderOfTheirAsks(t *testing.T, names []string) []string {
 	return ordered
 }
 
-func (r *closeRig) eventsOfClose(t *testing.T, route closeRoute, cases []string) []string {
+func (r *closeRig) eventsOfClose(t *testing.T, cases []string) []string {
 	t.Helper()
 	want := slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource}, settled(copyOwed))
-	withdrawn := []string{questionBlock, newQuestionElsewhere, newQuestionHeld}
-	if route == stateRoute {
-		want = slices.Concat(want, settled(answeredSource), settled(copyOfAnswered), asked(newQuestionElsewhere), asked(newQuestionHeld))
-	} else {
-		withdrawn = append(withdrawn, copyAfterLostSource)
-		want = slices.Concat(want, asked(copyAfterLostSource), asked(newQuestionElsewhere), asked(newQuestionHeld))
-		if slices.Contains(cases, newQuestionPastTheEnd) {
-			withdrawn = append(withdrawn, newQuestionPastTheEnd)
-			want = append(want, asked(newQuestionPastTheEnd)...)
-		}
-		want = append(want, "ask.answered: "+answeredSource)
+	withdrawn := []string{questionBlock, newQuestionElsewhere, newQuestionHeld, copyAfterLostSource}
+	want = slices.Concat(want, asked(copyAfterLostSource), asked(newQuestionElsewhere), asked(newQuestionHeld))
+	if slices.Contains(cases, newQuestionPastTheEnd) {
+		withdrawn = append(withdrawn, newQuestionPastTheEnd)
+		want = append(want, asked(newQuestionPastTheEnd)...)
 	}
+	want = append(want, "ask.answered: "+answeredSource)
 	for _, name := range r.inOrderOfTheirAsks(t, withdrawn) {
 		want = append(want, "ask.resolved: "+name)
 	}
 	return append(want, "issue.closed")
 }
 
-func (r *closeRig) requireEventsOfClose(t *testing.T, route closeRoute, cases []string, after int) {
+func (r *closeRig) requireEventsOfClose(t *testing.T, cases []string, after int) {
 	t.Helper()
-	want, got := r.eventsOfClose(t, route, cases), r.eventsAfter(t, after)
+	want, got := r.eventsOfClose(t, cases), r.eventsAfter(t, after)
 	if !slices.Equal(got, want) {
 		t.Errorf("the events of the close:\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
@@ -450,7 +424,7 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	r.holdNewQuestion(t)
 	apitest.RequireTaken(t, "close the issue", route.send(t, r.handler, r.issue, "done"), http.StatusOK)
 	for name, opened := range map[string]bool{
-		questionBlock: true, copyOwed: route == stateRoute, copyBlock: false, copyBehindIndex: false, copyIndexedUnreadable: false, copyAfterFirstPass: false,
+		questionBlock: true, copyOwed: false, copyBlock: false, copyBehindIndex: false, copyIndexedUnreadable: false, copyAfterFirstPass: false,
 	} {
 		state := r.storedState(t, name, mainQuestion)
 		if (state == asks.StateResolved) != opened {
@@ -460,10 +434,10 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 			t.Errorf("%s: the store shows %q right after the close, and the document owes no settlement", name, state)
 		}
 	}
-	if owes := apitest.DocumentOwesSettlement(t, r.database, r.cases[retiredOwed]); owes != (route == stateRoute) {
-		t.Errorf("%s: the document owes its settlement right after the close: %t, want %t", retiredOwed, owes, route == stateRoute)
+	if apitest.DocumentOwesSettlement(t, r.database, r.cases[retiredOwed]) {
+		t.Errorf("%s: the document owes its settlement right after the close", retiredOwed)
 	}
-	r.requireEventsOfClose(t, route, cases, before)
+	r.requireEventsOfClose(t, cases, before)
 	close(r.hooks.closeRead)
 }
 
@@ -484,22 +458,10 @@ func (r *closeRig) requireNoWorkLeft(t *testing.T) {
 func closeWithWorkOwed(t *testing.T, route closeRoute) {
 	t.Helper()
 	rig := newCloseRig(t)
-	cases := closeCases
-	if route == stateRoute {
-		cases = slices.DeleteFunc(slices.Clone(cases), func(name string) bool { return name == newQuestionPastTheEnd })
-	}
-	rig.createDocuments(t, cases)
-	rig.prepare(t, route)
+	rig.createDocuments(t, closeCases)
+	rig.prepare(t)
 	rig.hooks.holdSettlementOf = rig.cases[newQuestionHeld]
-	if route == stateRoute {
-		rig.hooks.holdSettlementOf = ""
-		for _, name := range []string{copyBeforeLostSource, copyAfterLostSource} {
-			if slices.Contains(rig.closing.ResidentRooms(), rig.cases[name]) {
-				t.Fatalf("%s: the closing process holds the document before the close", name)
-			}
-		}
-	}
-	rig.close(t, route, cases)
+	rig.close(t, route, closeCases)
 	rig.requireNoWorkLeft(t)
 
 	t.Run("a pass over every document sees an old state", func(t *testing.T) {
@@ -593,7 +555,7 @@ func closeWithADocumentThatFailsToOpen(t *testing.T, route closeRoute) {
 		cases := slices.DeleteFunc(slices.Clone(closeCases), func(name string) bool { return name == newQuestionPastTheEnd })
 		cases = slices.Insert(cases, slices.Index(cases, newQuestionHeld), failsToOpen)
 		rig.createDocuments(t, cases)
-		rig.prepare(t, route)
+		rig.prepare(t)
 		release := rig.failToOpen(t, failsToOpen)
 		rig.close(t, route, cases)
 		release()

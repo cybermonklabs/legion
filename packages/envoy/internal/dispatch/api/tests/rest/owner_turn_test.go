@@ -263,11 +263,10 @@ func requireTurnScene(t *testing.T, build func(t *testing.T, process *turnProces
 	requireTurnsSucceed(t, append(waiting, holder)...)
 }
 
-// The writers wait past the longest wait and the longest queue that a request may be refused for
-// once each write waits here. Until then none is refused.
+// As many writers as may wait for one owner wait here past the limit of a turn, and none is refused.
 func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 	t.Parallel()
-	const writers, longestWait = turnQueue + 8, 10 * time.Second
+	const writers, longestWait = turnQueue, 10 * time.Second
 	database := storetest.Open(t)
 	process := newTurnProcess(t, database, "turn-one", writers+turnPoolSize)
 	turnProject(t, process.handler, "TEST")

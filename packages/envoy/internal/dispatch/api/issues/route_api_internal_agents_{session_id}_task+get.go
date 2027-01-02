@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: agentTaskQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: report.AgentTask{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: taskLaunchTaken{}}}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, documentkit.IssueMissingRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.NoTaskIsReady, Code: apicode.NoTaskReady}, {Condition: apicode.NewestLaunchTaken, Code: apicode.TaskLaunchTaken},
 			core.ProjectNotCoveredRefusal},
 	}

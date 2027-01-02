@@ -1974,8 +1974,8 @@ func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
 const gatedAfterMergeCheck = ":::check{#k1 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
 
 // TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite clears the project's gated steps
-// while a verified close waits for the project's owner lock: after the close compared its check
-// inputs and before it writes. With the criteria gate on and no approved Verification the close
+// while a verified close waits for its issue: after the close read its check inputs and before it
+// judges them. With the criteria gate on and no approved Verification the close
 // counted no check. With the gate off the live after_merge check counts and has no result, so the
 // close is refused and the issue stays open.
 func TestAVerifiedCloseCountsAGatedStepsWriteThatLandsBeforeItsWrite(t *testing.T) {

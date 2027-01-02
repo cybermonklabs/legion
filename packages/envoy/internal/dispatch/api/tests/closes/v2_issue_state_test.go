@@ -834,16 +834,20 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	}
 	artifact := read.VerificationArtifactID
 	versions := versionHashes(t, rig.Database, artifact)
-	stored := apitest.StoredUpdateCount(t, rig.Database, artifact)
-	typeBlocks(t, documents, artifact, apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary), stamped)
-	apitest.AwaitStoredUpdates(t, rig.Database, artifact, stored+1)
 	reading := func() string {
 		markdown, _, err := documents.TextWithToken(t.Context(), artifact)
 		return fmt.Sprintf("%s (%v)", markdown, err)
 	}
-	live := reading()
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	before := apitest.DatabaseFingerprint(t, rig.Database)
+	var live string
+	var before map[string]string
+	afterSettlements(rig, 3, func() {
+		stored := apitest.StoredUpdateCount(t, rig.Database, artifact)
+		typeBlocks(t, documents, artifact, apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary), stamped)
+		apitest.AwaitStoredUpdates(t, rig.Database, artifact, stored+1)
+		live = reading()
+		testserver.AwaitBackgroundWrites(t, rig.Served)
+		before = apitest.DatabaseFingerprint(t, rig.Database)
+	})
 	response := rig.AsPerson(t, http.MethodPut, apitest.IssueStatePath(parent), map[string]any{
 		"state": "done", "include_children": true, "reason": "This must wait for the new check.",
 	})
@@ -900,6 +904,14 @@ func (m *readMove) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQu
 	}
 }
 
+func afterSettlements(rig *testserver.LegionStatusRig, issues int, run func()) {
+	rig.Served.Hooks.AfterCloseSettlement = func(context.Context, string) {
+		if issues--; issues == 0 {
+			run()
+		}
+	}
+}
+
 func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 	t.Parallel()
 	moveTo := func(t *testing.T, rig *testserver.LegionStatusRig, issue, status string) {
@@ -917,13 +929,15 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 		}
 		var held map[string]int
 		joined := 0
-		reads.Arm(core.IssueStatusReadForTest, func(issue any) {
-			if joined < issuekit.CloseCheckAttempts && issue == children[joined] {
-				joined++
-				moveTo(t, rig, children[joined], "todo")
-				held = issuestatetest.IssueLastSeqs(t, rig.Database, append(children, parent)...)
-			}
-		}, nil)
+		afterSettlements(rig, 2, func() {
+			reads.Arm(core.IssueStatusReadForTest, func(issue any) {
+				if joined < issuekit.CloseCheckAttempts && issue == children[joined] {
+					joined++
+					moveTo(t, rig, children[joined], "todo")
+					held = issuestatetest.IssueLastSeqs(t, rig.Database, append(children, parent)...)
+				}
+			}, nil)
+		})
 		requireMovingCloseRefused(t, rig, reads, parent, children, &held, http.StatusConflict, "PARENT_CONTENDED")
 		if joined != issuekit.CloseCheckAttempts {
 			t.Errorf("%d issues joined the refused close, want one in each of its %d lookups", joined, issuekit.CloseCheckAttempts)
@@ -937,16 +951,18 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 		child := rig.Issue(t, nil, parent, "todo")
 		var held map[string]int
 		lookups := 0
-		reads.Arm(core.IssueStatusReadForTest, func(issue any) {
-			if issue == child {
-				lookups++
-				moveTo(t, rig, child, "done")
-			}
-		}, func(issue any) {
-			if issue == child {
-				moveTo(t, rig, child, "todo")
-				held = issuestatetest.IssueLastSeqs(t, rig.Database, parent, child)
-			}
+		afterSettlements(rig, 2, func() {
+			reads.Arm(core.IssueStatusReadForTest, func(issue any) {
+				if issue == child {
+					lookups++
+					moveTo(t, rig, child, "done")
+				}
+			}, func(issue any) {
+				if issue == child {
+					moveTo(t, rig, child, "todo")
+					held = issuestatetest.IssueLastSeqs(t, rig.Database, parent, child)
+				}
+			})
 		})
 		requireMovingCloseRefused(t, rig, reads, parent, []string{child}, &held, http.StatusConflict, "PARENT_CONTENDED")
 		if lookups != issuekit.CloseCheckAttempts {

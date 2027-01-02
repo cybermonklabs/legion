@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,21 +86,6 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 			documents := deps.Docs.(*docs.Service)
 			issue := apitest.CreateInteractionIssue(t, handler, "ROLL", "A pending close that must roll back", "Context\n")
-			apitest.RequireTaken(t, "insert the pending block", apitest.SessionRequest(t, handler, http.MethodPost,
-				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-					"actor": apitest.SessionActor(),
-					"ops": []map[string]string{{"op": "insert", "after": "end",
-						"markdown": ":::ask{#rollback-state urgency=\"med\" multiple=\"false\"}\nMay the pending close commit?\n:::\n"}},
-				}), http.StatusOK)
-			if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "rollback-state"); id != "" {
-				t.Fatalf("pending block already has ask %s before the close", id)
-			}
-			live := apitest.LiveTree(t, documents, issue.PrimaryArtifactID)
-			versions := versionHashes(t, database, issue.PrimaryArtifactID)
-			author, recorded := apitest.RecordedAskAuthor(t, database, issue.PrimaryArtifactID, "rollback-state")
-			if !recorded || author.Kind != "session" || author.ID != apitest.SessionActor()["id"] {
-				t.Fatalf("pending author = %+v, recorded %t; want the original editing session", author, recorded)
-			}
 			trigger := "atomic_state_write_failure"
 			if readback {
 				trigger = "atomic_state_readback_failure"
@@ -120,8 +106,33 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 					create trigger atomic_state_write_failure before insert on comments
 					for each row execute function atomic_state_write_failure();`)
 			}
-			testserver.AwaitBackgroundWrites(t, served)
-			before := apitest.DatabaseFingerprint(t, database)
+			var live string
+			var versions []string
+			var author model.Actor
+			var before map[string]string
+			var typed sync.Once
+			served.Hooks.AfterCloseSettlement = func(context.Context, string) {
+				typed.Do(func() {
+					apitest.RequireTaken(t, "insert the pending block", apitest.SessionRequest(t, handler, http.MethodPost,
+						"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+							"actor": apitest.SessionActor(),
+							"ops": []map[string]string{{"op": "insert", "after": "end",
+								"markdown": ":::ask{#rollback-state urgency=\"med\" multiple=\"false\"}\nMay the pending close commit?\n:::\n"}},
+						}), http.StatusOK)
+					if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "rollback-state"); id != "" {
+						t.Fatalf("pending block already has ask %s before the close", id)
+					}
+					live = apitest.LiveTree(t, documents, issue.PrimaryArtifactID)
+					versions = versionHashes(t, database, issue.PrimaryArtifactID)
+					var recorded bool
+					author, recorded = apitest.RecordedAskAuthor(t, database, issue.PrimaryArtifactID, "rollback-state")
+					if !recorded || author.Kind != "session" || author.ID != apitest.SessionActor()["id"] {
+						t.Fatalf("pending author = %+v, recorded %t; want the original editing session", author, recorded)
+					}
+					testserver.AwaitBackgroundWrites(t, served)
+					before = apitest.DatabaseFingerprint(t, database)
+				})
+			}
 			body := map[string]any{"state": "done", "reason": "Commit this only with its pending decision."}
 			response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key), body, "alice")
 			if response.Code != http.StatusInternalServerError {

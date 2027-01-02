@@ -153,7 +153,6 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 	t.Parallel()
 	const link = "https://github.com/acme/widgets/pull/200"
 	theIssue := func(s waitedIssue) store.Owner { return store.IssueOwner(s.issue) }
-	theProject := func(waitedIssue) store.Owner { return store.ProjectOwner("TEST") }
 	for _, test := range []struct {
 		name    string
 		behind  func(waitedIssue) store.Owner
@@ -215,7 +214,7 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			},
 		},
 		{
-			name: "a write that names an older state of the issue is refused", behind: theProject, refused: "ISSUE_CHANGED",
+			name: "a write that names an older state of the issue is refused", behind: theIssue, refused: "ISSUE_CHANGED",
 			write: func(t *testing.T, s waitedIssue) turnRequest {
 				return turnPatch(s.issue, "the write", map[string]any{"status": "in_progress", "expected_sequence": s.read(t, s.issue).LastSeq})
 			},

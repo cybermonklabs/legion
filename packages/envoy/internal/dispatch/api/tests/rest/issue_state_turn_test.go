@@ -47,7 +47,7 @@ func TestAStateWriteClosesPastADocumentWhoseFailedRoomIsStillClosing(t *testing.
 	process := newTurnProcess(t, database, "turn-one", turnPoolSize)
 	var closes atomic.Pointer[turnCall]
 	process.documents.BeforeFailedEvictionForTest(func(string) {
-		for call := closes.Load(); call != nil && !call.answered() && len(goroutinetest.Running(".(*Service).AwaitRoomCleared(")) == 0; {
+		for call := closes.Load(); call != nil && !call.answered() && len(goroutinetest.Running(".(*Service).awaitRoomRecovery(")) == 0; {
 			time.Sleep(time.Millisecond)
 		}
 	})

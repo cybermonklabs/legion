@@ -147,10 +147,9 @@ func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]a
 	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
 }
 
-// CloseAcrossGatedStepsWrite sends a close while a write of the project's gated steps holds the
-// project's owner lock, as the gated-steps route takes it. The write commits steps once the close
-// waits for that lock: after the close compared its check inputs under the issue's lock and before
-// it writes.
+// CloseAcrossGatedStepsWrite sends a close while another transaction holds its issue, and commits
+// the project's gated steps in that transaction once the close waits: after the close read its check
+// inputs and before it judges them under the issue's lock.
 func (rig CloseRig) CloseAcrossGatedStepsWrite(t *testing.T, caller TourCaller, request string, revision int, steps []string) *httptest.ResponseRecorder {
 	t.Helper()
 	hold, err := rig.Database.Pool.Begin(t.Context())
@@ -158,14 +157,14 @@ func (rig CloseRig) CloseAcrossGatedStepsWrite(t *testing.T, caller TourCaller, 
 		t.Fatalf("begin the write of the gated steps of %s: %v", rig.Project, err)
 	}
 	defer func() { _ = hold.Rollback(t.Context()) }()
-	if err := store.LockOwner(t.Context(), hold, store.ProjectOwner(rig.Project)); err != nil {
-		t.Fatalf("take the owner lock of %s: %v", rig.Project, err)
+	if err := store.LockOwner(t.Context(), hold, store.IssueOwner(rig.Issue)); err != nil {
+		t.Fatalf("take the owner lock of %s: %v", rig.Issue, err)
 	}
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
 	sent := rig.Request(t, route, TourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, "")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.Serve(sent) }()
-	testwait.UntilBeforeAnswer(t, "the close waits for the owner lock of "+rig.Project, "the close", answered, func() (bool, bool) {
+	testwait.UntilBeforeAnswer(t, "the close waits for the owner lock of "+rig.Issue, "the close", answered, func() (bool, bool) {
 		var waits bool
 		err := hold.QueryRow(t.Context(), `select exists (select from pg_locks
 			where locktype = 'advisory' and not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waits)

@@ -551,6 +551,9 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
+			recovering, recovered := s.limitWait(ctx, wait)
+			_ = s.awaitRoomRecovery(recovering, room)
+			recovered()
 		}
 		if errors.Is(err, store.ErrFenceRefused) {
 			break

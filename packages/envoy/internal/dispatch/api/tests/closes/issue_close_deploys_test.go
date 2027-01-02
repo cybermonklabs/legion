@@ -351,10 +351,6 @@ func TestAnExactCloseWaitsForEachOfItsLocksPastTheAgeOfItsBranches(t *testing.T)
 		{"its issue", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
 			return apitest.HoldKeyOwner(t, rig.Database, rig.Key)
 		}},
-		{"its project", func(t *testing.T, rig closeDeployRig) *lockstep.Hold {
-			project, _, _ := strings.Cut(rig.Key, "-")
-			return lockstep.HoldOwner(t, rig.Database, &lockstep.Hold{Name: "its project"}, store.ProjectOwner(project))
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

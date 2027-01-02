@@ -3,9 +3,13 @@
 package rest_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -371,4 +376,33 @@ func TestATakeThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestATakeForATeamsIssueThatIsCreatedPastItsLocksIsRefused(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	team := waitedRig(t, source.RouteTour)
+	project, number, _ := strings.Cut(team.Issue.Key, "-")
+	last, err := strconv.Atoi(number)
+	if err != nil {
+		t.Fatalf("read the number of %s: %v", team.Issue.Key, err)
+	}
+	later, created := fmt.Sprintf("%s-%d", project, last+1), ""
+	gate := storetest.NewStatementGate()
+	config := source.Database.Pool.Config()
+	config.ConnConfig.Tracer = gate
+	_, handler, _ := testserver.OneConnectionServerOn(t, *api.ServerDepsForTest(source.Served), config)
+	take := source.RequestFor(t, http.MethodPost, "/tasks/work/take", team.Daemon,
+		apitest.OutsideTaskTakeBody(later, uuid.NewString(), source.Revision(t, "work"), "acme/source", "implementer"))
+	gate.Arm(func(statement pgx.TraceQueryStartData) bool {
+		return strings.Contains(statement.SQL, "select i.project_key, i.closed_at is null, i.last_seq, i.status")
+	}, func(context.Context, *pgx.Conn) { created = source.IssueIn(t, project).Key })
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, take)
+	if created != later {
+		t.Fatalf("while the take read its task, %q was created, want %s", created, later)
+	}
+	apitest.RequireRefused(t, response, http.StatusForbidden, apicode.RunReportForbidden.Name(), "its own team's issue")
 }
