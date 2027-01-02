@@ -12,10 +12,21 @@ This file owns the interface between those two plugins and the rules both follow
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  The goal context reader reads the selected plan and task states through the daemon and joins them with Dispatch's approved spec and last goal-check document.
   A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
   The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
   A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
   The task report sender saves the submission and its request key in the session's SQLite store so it can retry after a restart.
+  A conflict refusal gets a fresh key for the next send, so Dispatch can make a new decision.
+  After a conflict refusal, a call with the same text asks under the new key, and a call with other text saves a new report, also when the refused report was since accepted under its new key.
+  Once a newer report is saved for the same task identity, no older report of it is sent again, in the send loop or after a restart.
+  If Dispatch already holds different facts for the submission, the conflict ends the pending report.
+  When the report that Dispatch took is in the store with another verdict, the answer names that verdict and the issue's architect: only the issue's daemon can return a taken report.
+  When the store does not know the verdict that Dispatch took, a report with a verdict hears that, and to write to the architect if it is not its own.
+  An input refusal, an in-flight key response, or a send whose outcome is unknown keeps the same key for replay.
+  Startup replay includes an unanswered resend of a previously refused report.
+  When Dispatch takes a replayed report that it refused before, the sender tells the agent that the report now stands.
+  A delayed refusal notice leaves a newer send pending while its outcome is unknown.
   Changing the pull request repository or number replaces the pending report under a new key.
   An accepted response settles its own submission, and Dispatch decides which of two in-flight reports counts.
   After ten minutes of waiting for Dispatch to confirm the pull request's identity, the sender uses the host's Envoy publisher to tell the architect and records the acknowledgment in SQLite.

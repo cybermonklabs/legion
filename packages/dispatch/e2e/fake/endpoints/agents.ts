@@ -1,4 +1,4 @@
-import type { AgentStateRow } from "../../../web/src/api/types";
+import type { AgentStateRow } from "@legion/contracts";
 import { type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
 import type { AgentSession, World } from "../world";
 

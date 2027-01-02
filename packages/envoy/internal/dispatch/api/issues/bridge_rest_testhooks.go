@@ -10,7 +10,3 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 const EventFeedRouteForTest = eventFeedRoute
 
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
-
-type ResolvedCheckForTest = ResolvedCheck
-
-var ServerResolveCheckForTest = (*Server).resolveCheck

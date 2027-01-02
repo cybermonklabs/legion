@@ -130,7 +130,7 @@ func (s *Server) RosterVisibilityAfterWait(ctx context.Context, ids []string, be
 	return result, err
 }
 
-// decideRoster says which of ids the caller of ctx sees, by their projects and by the bindings of before. Without
+// decideRoster says which of ids the caller of ctx is told of (ListenerVisibleSessions), by their projects and by the bindings of before. Without
 // bindings, podCanAdd holds those of ids that a pod could show to be the caller's own.
 func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVisibility) (result RosterVisibility, podCanAdd []string, err error) {
 	viewer, err := s.RequestViewer(ctx)
@@ -138,7 +138,7 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return RosterVisibility{}, nil, err
 	}
 	result = before
-	if result.Seen, err = s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
+	if result.Seen, _, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||

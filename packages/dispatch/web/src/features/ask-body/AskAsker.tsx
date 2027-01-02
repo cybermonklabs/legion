@@ -93,9 +93,7 @@ export function AskAsker({
       label={
         <>
           {children}
-          <span className={open ? "rotate-180" : undefined}>
-            <Icon name="chevron-down" />
-          </span>
+          <Icon name={open ? "chevron-up" : "chevron-down"} />
         </>
       }
       onOpenChange={onOpenChange}

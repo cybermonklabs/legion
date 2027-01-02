@@ -276,6 +276,7 @@ _CODEX_ROLE_TESTS = {
     "bun_test_codex_role_server": [
         "tests/codex-lifecycle-end.test.ts",
         "tests/codex-phase-lock.test.ts",
+        "tests/codex-phase-reminders.test.ts",
         "tests/codex-role-outcomes.test.ts",
         "tests/codex-role-server.test.ts",
         "tests/codex-role-stale-plugin.test.ts",

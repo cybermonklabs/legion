@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -502,10 +504,7 @@ type headWritten struct {
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
-	if err := LockRepositoryHeadWrites(ctx, tx, []string{head.Repo}); err != nil {
-		return headWritten{}, err
-	}
-	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
+	if err := lockObservedPullHead(ctx, tx, head); err != nil {
 		return headWritten{}, err
 	}
 	if head.eventOnly {
@@ -1126,6 +1125,55 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number))
+}
+
+func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	return LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{{
+		Repository: head.Repo, Number: head.Number, RepositoryID: head.PullRepositoryID, PullID: head.PullRequestID,
+	}})
+}
+
+// LockPullRequestHeadWrites takes repository and named pull locks before the immutable identities
+// already stored at those names or supplied by the caller. Take it before issue owner locks.
+func LockPullRequestHeadWrites(ctx context.Context, tx pgx.Tx, pulls []report.ResultPullRequest) error {
+	if len(pulls) == 0 {
+		return nil
+	}
+	repositories := make([]string, 0, len(pulls))
+	numbers := make([]int, 0, len(pulls))
+	var repositoryIDs, pullIDs []int64
+	for _, pull := range pulls {
+		repositories = append(repositories, strings.ToLower(pull.Repository))
+		numbers = append(numbers, pull.Number)
+		if pull.RepositoryID > 0 && pull.PullID > 0 {
+			repositoryIDs = append(repositoryIDs, pull.RepositoryID)
+			pullIDs = append(pullIDs, pull.PullID)
+		}
+	}
+	if err := LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
+		return err
+	}
+	return lockNamedPullHeads(ctx, tx, repositories, numbers, repositoryIDs, pullIDs)
+}
+
+func lockNamedPullHeads(ctx context.Context, tx pgx.Tx, repositories []string, numbers []int, repositoryIDs, pullIDs []int64) error {
+	args := make([]string, len(repositories))
+	for i, repository := range repositories {
+		args[i] = store.PullRequestHeadLockArg(repository, numbers[i])
+	}
+	var storedRepositoryIDs, storedPullIDs []int64
+	if err := store.LockAdvisoriesAndRead(ctx, tx, store.PullRequestHeadAdvisoryKey, args, `
+		select coalesce(array_agg(stored.pull_repository_id), '{}'), coalesce(array_agg(stored.pull_request_id), '{}')
+		from (select distinct h.pull_repository_id, h.pull_request_id
+			from unnest($1::text[], $2::int[]) as named(repo, number)
+			join pull_request_heads h on lower(h.repo) = lower(named.repo) and h.number = named.number
+			where h.pull_repository_id > 0 and h.pull_request_id > 0) stored`,
+		[]any{repositories, numbers}, &storedRepositoryIDs, &storedPullIDs); err != nil {
+		return err
+	}
+	repositoryIDs, pullIDs = append(repositoryIDs, storedRepositoryIDs...), append(pullIDs, storedPullIDs...)
+	return store.LockAdvisories(ctx, tx, advisorystore.PullRequestHeadIdentityAdvisoryKey,
+		advisorystore.PullRequestHeadIdentityArgs(repositoryIDs, pullIDs))
 }
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
@@ -3026,9 +3074,9 @@ func (a *Attributor) servesWindow(repo string) bool {
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
-) (attributed bool, err error) {
+) (attributed, missing bool, err error) {
 	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: true, ownPullRequest: true})
-	return read.answered && read.head.AttributionComplete, err
+	return read.answered && read.head.AttributionComplete, errors.Is(read.refusal, ErrPullRequestNotFound), err
 }
 
 type headRefresh struct {

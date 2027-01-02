@@ -743,7 +743,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, probe: probe,
+			address: targetSession, subject: placed.subject, item: item, connectedOnly: request.ConnectedOnly, probe: probe,
 			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
 				var stored *keyedRepeat
 				var answered bool

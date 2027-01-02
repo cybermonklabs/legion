@@ -39,6 +39,8 @@ type realFanout struct {
 	h       *mailHub
 	log     *look.StreamLeader
 	mail    *look.StreamLeader
+	network *testnats.Proxy
+	reads   jetstream.JetStream
 	states  *state.State
 	lists   *records.Reader
 	records string
@@ -49,6 +51,7 @@ type realFanout struct {
 func mailHubForFanout(t *testing.T, started *hub) *mailHub {
 	t.Helper()
 	h := newMailHub(t, started, started)
+	h.fanoutDraws = true
 	emptyStores(t, started, started)
 	h.changes(bus.Stream, func(config *jetstream.StreamConfig) {
 		config.DenyDelete, config.DenyPurge, config.Discard = true, true, jetstream.DiscardNew
@@ -61,19 +64,23 @@ func (h *mailHub) startsFanout(holds string) *realFanout {
 	t := h.t
 	t.Helper()
 	ctx := testnats.Context(t)
-	raw, err := bus.JetStreamOn(h.admin, natsgo.MaxWait(writerHas))
-	require.NoError(t, err)
-	for _, reader := range topology.FanoutReaders() {
-		_, err := raw.AddConsumer(reader.Stream, &reader.Consumer.Config)
-		require.NoError(t, err, reader.Consumer.Config.Durable)
-	}
+	raw := h.makesFanoutsReaders()
 	kv, err := bus.OpenKeyValue(ctx, h.admin, raw, native.FanoutBucket)
 	require.NoError(t, err)
 	reads, err := natsgo.Connect(h.url, natsgo.ReconnectBufSize(-1))
 	require.NoError(t, err)
 	t.Cleanup(reads.Close)
+	network := testnats.StartProxy(t, h.store.URLs()[0])
+	readsLog, err := natsgo.Connect(network.URL(), natsgo.ReconnectBufSize(-1), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(20*time.Millisecond), natsgo.ReconnectJitter(0, 0))
+	require.NoError(t, err)
+	t.Cleanup(readsLog.Close)
+	throughIt, err := jetstream.New(readsLog, jetstream.WithDefaultTimeout(2*time.Second))
+	require.NoError(t, err)
+	leads, err := jetstream.New(h.admin, jetstream.WithDefaultTimeout(2*time.Second))
+	require.NoError(t, err)
 	f := &realFanout{
-		t: t, h: h, log: look.NewStreamLeader(h.js, bus.Stream), mail: look.NewStreamLeader(h.js, native.MailboxStream),
+		t: t, h: h, log: look.NewStreamLeader(leads, bus.Stream), mail: look.NewStreamLeader(leads, native.MailboxStream),
+		network: network, reads: throughIt,
 		states: state.New(kv), records: h.ids[recordsStream], held: &heldCopies{session: holds},
 	}
 	places := stores.NewPlaces()
@@ -96,13 +103,40 @@ func (h *mailHub) startsFanout(holds string) *realFanout {
 		slices.Wait()
 	}
 	t.Cleanup(f.stops)
-	for store := range lossStores {
+	for store, stream := range lossStores {
 		h.losses[store] = testwait.Until(t, "fan-out to draw the loss value of the "+store, func() (native.FanoutLoss, bool) {
 			loss, _, err := f.states.ReadLoss(ctx, store)
-			return loss, err == nil
+			return loss, err == nil && loss.StreamID == h.ids[stream]
 		})
 	}
 	return f
+}
+
+func (h *mailHub) makesFanoutsReaders() natsgo.JetStreamContext {
+	h.t.Helper()
+	raw, err := bus.JetStreamOn(h.admin, natsgo.MaxWait(writerHas))
+	require.NoError(h.t, err)
+	for _, reader := range topology.FanoutReaders() {
+		_, err := raw.AddConsumer(reader.Stream, &reader.Consumer.Config)
+		require.NoError(h.t, err, reader.Consumer.Config.Durable)
+	}
+	return raw
+}
+
+func (f *realFanout) readsNothing() { f.network.Cut() }
+
+func (f *realFanout) readsOn() { f.network.Restore() }
+
+func (f *realFanout) notesALoss() native.FanoutSign {
+	f.h.t.Helper()
+	return testwait.Until(f.h.t, "fan-out to note a loss", func() (native.FanoutSign, bool) {
+		for of := range native.FanoutSlices {
+			if sign, _, err := f.states.ReadSign(testnats.Context(f.h.t), of); err == nil {
+				return sign, true
+			}
+		}
+		return native.FanoutSign{}, false
+	})
 }
 
 func (f *realFanout) passes(number uint64, sessions ...string) {
@@ -141,7 +175,7 @@ func (f *realFanout) runs(ctx context.Context, number int) error {
 	sees := route.NewVisibility(func() visible.PrivateList { return visible.PrivateList{State: visible.ListWhole} }, records.ReaderOf)
 	var pass *oldlog.Pass
 	run := slice.New(cfg, slice.Dependencies{
-		Log: f.h.js, Mailboxes: f.h.js, State: f.states, Writer: holdingWriter{writer, f.held}, Lists: records.Decoder{}, Visible: sees, History: history,
+		Log: f.reads, Mailboxes: f.h.js, State: f.states, Writer: holdingWriter{writer, f.held}, Lists: records.Decoder{}, Visible: sees, History: history,
 		OwnCopies: look.NewMailboxes(f.mail, f.mail, look.Config{Loss: start.Stores.Mailboxes.Now.Loss, LeadSettles: time.Nanosecond}), Look: f.looks(start.Stores), Renew: f.renews,
 		Marked: func(session string, mark native.FanoutBehind, turn uint64) {
 			if err := pass.Join(session, mark, turn); err != nil {
@@ -151,10 +185,10 @@ func (f *realFanout) runs(ctx context.Context, number int) error {
 	})
 	pass = oldlog.New(oldlog.Config{Slice: number, LogID: start.Stores.Log.ID(), HubBlocks: 1e6, RetryEvery: fanoutTurn}, oldlog.Dependencies{
 		Open: func(ctx context.Context, from uint64) (oldlog.Reader, error) {
-			return logread.OpenDurable(ctx, f.h.js, bus.Stream, topology.FanoutOldLogReaderName(number), from)
+			return logread.OpenDurable(ctx, f.reads, bus.Stream, topology.FanoutOldLogReaderName(number), from)
 		},
 		StoredAt: func(ctx context.Context, seq uint64) (time.Time, error) {
-			return logread.StoredAt(ctx, f.h.js, bus.Stream, seq)
+			return logread.StoredAt(ctx, f.reads, bus.Stream, seq)
 		},
 		Lists: records.Decoder{}, Visible: sees, History: history, Slice: run, RightsReadable: func() bool { return true }, Lost: run.Lost,
 	})
@@ -208,6 +242,12 @@ func (w holdingWriter) Send(c route.Copy, m route.Message, done func(copywrite.R
 		return
 	}
 	w.held.waiting = append(w.held.waiting, func() { w.Writer.Send(c, m, done) })
+}
+
+func (h *heldCopies) holds(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.session = session
 }
 
 func (h *heldCopies) goOn() {

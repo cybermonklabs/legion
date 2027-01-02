@@ -126,12 +126,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
-	alone := event.outcome.reached
-	if len(event.outcome.whileHeld) != 0 {
-		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
-			return slices.Contains(event.outcome.whileHeld, subject)
-		})
-	}
+	reachedWhileHeldAlone := event.reachedWhileHeldAlone()
 	var rows []eventRecipient
 	for index, dest := range event.destinationsOf {
 		if dest.intent != nil || dest.reason == "" {
@@ -142,7 +137,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, WhileHeld: !recorded && reachedAddressee(event.outcome.whileHeld, dest) && !reachedAddressee(alone, dest)}
+			Place: index + 1, WhileHeld: reachedWhileHeldAlone(dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {
@@ -160,6 +155,20 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// reachedWhileHeldAlone returns the function that reports whether e reached a destination only by copies
+// that count while this outbox holds the lock. Call it for the event, not once for each recipient: it goes
+// through the event's subjects, and the whole batch waits for the event's rows.
+func (e *batchEvent) reachedWhileHeldAlone() func(dest destination) bool {
+	whileHeld := make(map[string]bool, len(e.outcome.whileHeld))
+	for _, subject := range e.outcome.whileHeld {
+		whileHeld[subject] = true
+	}
+	outside := slices.DeleteFunc(slices.Clone(e.outcome.reached), func(subject string) bool { return whileHeld[subject] })
+	return func(dest destination) bool {
+		return reachedAddressee(e.outcome.whileHeld, dest) && !reachedAddressee(e.destinations, dest) && !reachedAddressee(outside, dest)
+	}
 }
 
 // reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)
@@ -207,7 +216,7 @@ func unrecordedCopies(event *batchEvent) []unrecordedCopy {
 		}
 		if dest.forward != nil && dest.forward.skip != "" {
 			left.copied = "not sent: " + dest.forward.skip
-		} else if dest.forward != nil && dest.forward.keptFor != "" {
+		} else if dest.forward != nil && (dest.forward.keptFor != "" || dest.forward.storedByRoleService()) {
 			left.copied = "kept for the role's next holder"
 		}
 		copies = append(copies, left)

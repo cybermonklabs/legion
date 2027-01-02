@@ -162,10 +162,11 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
-	"the session that it reaches, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"the session that it reaches or the project of its role, or unknown while Dispatch cannot tell that a session "+
+	"stopped, which route_status= reads alike; of such a session that holds its claim, last_seen "+
 	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
 	"unknown; while Dispatch cannot tell that a session stopped (absence_unknown at GET /api/v2/agents), route_status "+
-	"and holder_state are unknown wherever no live session stands behind them, which route_status= reads alike, and "+
+	"and holder_state are unknown wherever they show the reader no live session, which route_status= reads alike, and "+
 	"claim=takeable keeps only issues with no claim; blocked_by and needs list only the blockers the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
@@ -374,16 +375,17 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
+	claimedLeftOut := unclaimed
 	var claimRoster *core.RouteRoster
 	var blockingClaimHolders []string
 	if takeable {
-		roster, ok := s.boardClaimRoster(w, r)
+		roster, ok := s.boardClaimRoster(w, r, routeStatus != "" || !viewer.Open)
 		if !ok {
 			return
 		}
 		claimRoster = &roster
 		blockingClaimHolders = roster.BlockingClaimHolders(time.Now())
-		unclaimed = roster.AbsenceUnknown()
+		claimedLeftOut = roster.AbsenceUnknown()
 	}
 	var unreadLogin *string
 	if filters.Unread {
@@ -461,7 +463,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			priorities, unsetPriority = []int16{}, false
 		}
 	}
-	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
+	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, claimedLeftOut)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.ofColumns()
@@ -513,7 +515,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		listed: claimRoster, include: include,
 	}
 	if plain.texts.board {
-		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}
+		plain.board = []any{filters.Roots, blockingClaimHolders, claimedLeftOut, unreadLogin, q}
 	}
 	if !filters.Pinned && routeStatus != "" {
 		var roster core.RouteRoster

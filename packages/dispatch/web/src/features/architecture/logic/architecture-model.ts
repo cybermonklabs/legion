@@ -7,8 +7,8 @@ import type {
   ArchitectureTreeSource,
   IssueComponentsInput,
 } from "../../../api/types";
+import { isIssueStatus, issueStatuses } from "../../../lib/issue-status";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { isIssueStatus, issueStatuses } from "../../project/board-model";
 
 export const STALE_AFTER_MS = 70 * 60_000;
 

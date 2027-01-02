@@ -1322,13 +1322,22 @@ go_test(
         "-test.parallel=8",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = existing_rule("cipherd_test_inner")["data"],
+    data = list(existing_rule("cipherd_test_inner")["data"]) + ["//packages/envoy/cmd/dispatch-loss-test"],
     deadline = 60,
     embed = [":cipherd_lib"],
     embedsrcs = ["loss_notes_live_test.go"],
     env = {
         "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
-        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES + [{
+            "binaries": [{
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
+            }],
+            "command": "dispatch-loss-test",
+        }]),
     },
     glob_test_srcs = True,
     services = ["postgres_dispatch"],
@@ -1336,7 +1345,6 @@ go_test(
     shared_inner = True,
     tags = ["cpu:2"],
     deps = existing_rule("cipherd_test_inner")["deps"] + [
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/lossdispatchtest",
     ],
 )

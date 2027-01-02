@@ -29,7 +29,13 @@ A fault that nobody ended goes away after three hours.
 |`lose-answer`|The request goes on, and the connection closes in place of the answer|
 |`status:CODE`|The client gets this status, and nobody else sees the request|
 |`hold`|The request waits until `off`, and goes on then if the client still waits|
+|`late`|The client gets the status 200 at once, and the request goes on only at `off`|
 |`refuse`|The connection closes without an answer|
+
+The door `envoy` alone takes `late`, which stands for a message that Envoy took and delivers late.
+A `hold` there cannot do that, because the daemon waits 10 seconds for the answer and then sends the message again.
+What a `late` fault holds goes on at each end of the fault: at `off`, also when a script breaks off, and after three hours.
+It is lost when the pass-through itself ends.
 
 The door `daemon` takes `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
@@ -53,8 +59,14 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
+  A role without a launch in Dispatch, such as the architect, gets it in the session that the daemon has for it.
 
 - `do ISSUE daemon stop|start|restart` acts on the daemon of the whole project, and returns when the daemon is gone or a new one serves.
+  A run that uses it must be the only one in the project.
+
+- `do ISSUE daemon pause|resume` pauses the whole project as its operator, and ends the pause.
+  The daemon refuses a second pause with the status 409, and that order then changes nothing.
+  `resume` ends the pause that stands, whoever made it, so only a run that paused the project may use it.
   A run that uses it must be the only one in the project.
 
 - `do ISSUE restart CLAIM N` ends the program of start N of an agent between two turns, so that the daemon starts it again when it has work.
@@ -108,7 +120,7 @@ Times are in Unix seconds.
 
 - `published`: each message about the issue that the daemon sent since the pass-through started, as `at`, `to`, `key`, `text`, `payload` and the `status` of Envoy's answer.
   `to` is a topic or a session.
-  A `status` of null means that the daemon got no answer.
+  A `status` of null means that the daemon got no answer, or that a `late` fault still holds the message.
 
 - `log`: the lines of the daemon's log that name the issue or its pod, from the daemon that runs now.
 

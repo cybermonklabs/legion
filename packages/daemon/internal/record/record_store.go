@@ -409,10 +409,13 @@ type Store interface {
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error)
 
 	EndRun(ctx context.Context, tx pgx.Tx, ref StepRef, endCommit string) (Run, bool, error)
+	MarkRunEnded(ctx context.Context, tx pgx.Tx, ref StepRef, at time.Time) error
 
 	OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error)
 
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	TaskRunMovements(ctx context.Context, tx pgx.Tx, issues []string) (map[string]map[string]time.Time, error)
+	ImportedTaskWorkflows(ctx context.Context, tx pgx.Tx, issues []string) (map[string]bool, error)
 
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
 
@@ -719,6 +722,8 @@ type Store interface {
 
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RetryLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) (bool, error)
+	FreeTaskFinishedClose(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 
 	NoteOutboxRefusal(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, undecidedBefore bool) error
 	DeliveryRecorded(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
@@ -766,7 +771,9 @@ type Store interface {
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 
-	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
+	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, map[int64]bool, error)
+
+	MarkNoticeFailsForItself(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
 
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
 

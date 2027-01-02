@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Issue, IssueDetails, Message, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { heldSession } from "../../__tests__/held-session";
 import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Issue, IssueDetails, Message, Project } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";

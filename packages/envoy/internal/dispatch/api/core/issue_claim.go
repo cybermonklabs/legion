@@ -33,9 +33,9 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 	return "session " + actor.ID + " (" + title + ")"
 }
 
-// ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session that the list of agents does not show them.
+// ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session that they do not see (ProjectVisibleSessions).
 func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) string {
-	if holder.Kind == "session" && !s.seesHolder(ctx, q, viewer, holder.ID) {
+	if holder.Kind == "session" && !s.SeesHolder(ctx, q, viewer, holder.ID) {
 		holder, liveTitle = hiddenHolder(viewer, holder), ""
 	}
 	return ClaimHolder(holder, liveTitle)
@@ -64,13 +64,14 @@ func (s *Server) holderInAnswer(r *http.Request, holder model.Actor) (told model
 		s.logUnjudgedHolder(r.Context(), err)
 		return hiddenHolder(viewer, holder), true
 	}
-	if !resolved || s.seesHolder(r.Context(), s.Database(), viewer, holder.ID) {
+	if !resolved || s.SeesHolder(r.Context(), s.Database(), viewer, holder.ID) {
 		return holder, false
 	}
 	return hiddenHolder(viewer, holder), true
 }
 
-func (s *Server) seesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
+// SeesHolder is whether the list of agents shows session to viewer. Where that cannot be read, it does not.
+func (s *Server) SeesHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
 	if namesHiddenDaemon(viewer, session) {
 		return false
 	}

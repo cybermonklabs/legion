@@ -85,6 +85,8 @@ var ParseIssueDueDateForTest = ParseIssueDueDate
 
 type PersonRuleForTest = PersonRule
 
+const ParentKeyReadForTest = parentKeyRead
+
 const PrioritiesLiveAtCutTermForTest = PrioritiesLiveAtCutTerm
 
 type ProgressScanForTest = ProgressScan

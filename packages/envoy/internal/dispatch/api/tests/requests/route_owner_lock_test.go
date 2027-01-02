@@ -71,8 +71,9 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 // If this test fails because it is brittle, delete it.
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	server := &ownerLockServer{ItemRowFixture: testserver.ItemRowFixture{Handler: handler, Database: database, Deps: deps, Served: served}}
+	rig := testserver.NewBrokerTokenRig(t)
+	served := rig.Served
+	server := &ownerLockServer{rig: rig, ItemRowFixture: testserver.ItemRowFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: served}}
 	for _, row := range routeOwnerLockTable {
 		t.Run(row.name, func(t *testing.T) {
 			testserver.AwaitBackgroundWrites(t, served)
@@ -105,6 +106,7 @@ func eventsAfter(t *testing.T, database *store.Store, after int64) []string {
 // ownerLockServer gives each row that uses the shared server a project and issue of its own.
 type ownerLockServer struct {
 	testserver.ItemRowFixture
+	rig      *testserver.BrokerTokenRig
 	projects int
 }
 
@@ -398,9 +400,11 @@ func readyDesignGates(t *testing.T, base *ownerLockServer) apitest.LockedItemWri
 	fixture := base.Issue(t, "Design gates")
 	return fixture.RouteWrite(t, "the issue's design gates",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.PublishDesignGatesResponse(t, handler, fixture.IssueKey, map[string]any{
-				"gates": []core.IssueDesignGateForTest{{Step: "spec", ArtifactID: fixture.ArtifactID}}, "actor": apitest.SessionActor(),
-			})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, base.rig.DesignGatesRequest(t, fixture.IssueKey, map[string]any{
+				"gates": []core.IssueDesignGateForTest{{Step: "spec", ArtifactID: fixture.ArtifactID}},
+			}))
+			return response
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {

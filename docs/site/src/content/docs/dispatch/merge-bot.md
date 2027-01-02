@@ -256,10 +256,10 @@ first merge of a landing step, and for each later unit before its merge.
 A head whose required gate does not read open stays out of the group as
 `design_gate_not_open`. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
-Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
-holds `legion-status` and proves the daemon's session). Any other publication, a shared token that
-names the daemon's session included, records one with `open` absent where the issue has none, and
-else replaces the stored gate list but keeps `open`, the daemon's closed verdict included.
+Dispatch takes a publication only from the Legion daemon of the issue's project, on the daemon's own
+broker token (it names the project, holds `legion-status` and proves the daemon's session). It refuses
+any other publication with `403` (`STEP_WRITER` where no other rule refuses it first), a shared token
+that names the daemon's session included, and the stored gate list and `open` stay as they are.
 
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)
@@ -733,16 +733,94 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 A staging tested on GitHub also has 30 minutes from its send until its run is found.
-A staging tested on the build service has no limit while every pass of its tester fails, such as
-where the bot has no build tester or the manager gives no answer: it stays in flight, and the bot
-tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
-`github`.
+A staging tested on the build service also ends while every pass of its tester fails, such as
+where the bot has no build tester or the manager gives no answer: a build that has not started ends
+stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that
+started ends as lost at its test limit (below). Set `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` to
+`build` only after every replica runs this release: a replica of the release before writes no
+stamp of a good read (`build_read_at`), so a build that only it reads can end as stalled.
+
+A staging tested on the build service has one more stall, [buildStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go).
+Each pass of any bot whose read of the push's build gives no error stamps the push with the
+database time (`merge_bot_staging_pushes.build_read_at`); the store keeps a stamp less than a
+minute old. A read that is not due counts: it gives no error only while that process's last due
+read gave none, and its watch saw no change. A pass that fails, on a push that is sent and that no
+bot stamped for **30 minutes** after the send or the last stamp, ends the staging stalled. So the
+end comes at the first such failed pass after those 30 minutes, which the staging interval and the
+longer claim below can put a few minutes later. Where the manager stops answering just after a good
+read of a Job that waits for admission, with no change for the watch to see, the stamps go on until
+that Job's next due read, at its admission limit, and the 30 minutes count from there. A bot whose
+every read fails, because it has no build tester or no worker reader, its Job template does not
+decode or the manager does not answer it, so does not end a build that another bot reads. While
+that bot's last pass on the staging failed, it waits two step intervals longer than the staging
+interval before it claims the next staging step (4 minutes at the defaults), so a bot that can read
+the build, and that reaches the repository in each of its steps, claims the step first and keeps
+stamping it. This is a priority, not a promise: a bot whose steps run long can still come after the
+failing one. The longer wait ends with the staging. The stamp and the end have one order: a stamp
+takes the staging's row until its write commits, and the end holds the row while it compares the
+stamp, so the end refuses a stamp that committed first, and a stamp that waited for an end that
+ended the staging stamps nothing. The end refuses a push whose build
+journal holds a start of a Job: the manager's admission (`job_admitted`), a worker's copy of the Job
+(`job_worker`) or a pod of it (`pod_seen`, `pod_end`). The store writes such a start of a staging
+in flight only while no end holds the staging's row, and holds the row until the write commits, so
+a start that another bot writes after the read that judged the stall still refuses the end. A start
+that a bot sees on the build service while the end holds the row is written after the end: no
+lock of the store holds the build service back. A Job that is only intended or created has not
+started. This rule does not end a started build whose reads fail.
+
+A test that started has a test limit, which the bot checks only after a pass that failed: a pass
+whose reads answer ends no test. A GitHub run bound to its push that the bot has not observed
+complete has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
+6 hours after which GitHub stops a job on its own runners. A push whose run is still unbound
+30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
+times. The first is counted from the send: for the plan Job and then for the part Jobs, the
+admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
+2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours 30 minutes** at the
+default limits. The second is 30 minutes after the last good read of any bot, so a bot whose reads
+fail does not end a build that another bot reads. The third is the time by which each Job of the
+push's journal reaches its own end, 30 minutes more for the verdict: its admission, or, where the
+journal holds no admission, its creation, or its intent where it holds no creation, and the
+admission limit; then its deadline and end grace. A deleted Job does not count. A Job counts with
+the limits its intent recorded, so a bot with other limits, or with no build tester, counts the
+Job's own. A Job whose intent recorded no limits, from a release before the intents recorded them,
+counts with the longer of the bot's limits and the default ones; a bot with no build tester has no
+limits of its own and counts the default ones, so it can lose such a Job that ran with longer
+limits at the default limit. A test that has no result at its
+limit ends as lost work with no result, and the push runs again at once. The lost work is
+`workflow (no result within its limit)` for a GitHub run and `build-service` for a build. A lost
+build records a result of none in the same transaction as the lost work, where the push's journal
+holds no result, and the bot then deletes its running Jobs where the manager answers. The bot reads the lost run no more, and the third run with no result ends the
+staging `cancelled_three_times`.
+
+Another bot can write after the bot judged the limit reached, so the store judges again in the
+loss's transaction, under the staging's row, from what the database holds then. It refuses the loss
+where another bot observed the run complete; where the staging has a verdict, as a passing staging
+that lands stays in flight; where any bot read the build within the last 30 minutes; where a Job of
+the push's journal has not reached its own end; and where the journal's first result was written,
+by the database's clock, within the last 30 minutes. A bot with a
+build tester acts on that result at its next pass, and its read renews the 30 minutes. A result
+that no bot read or acted on within 30 minutes stays the push's result, and the push runs again. A
+result, a start of a Job or a read written while the loss holds the staging's row comes after the
+lost work, and the store then refuses the push's verdict. A Job's intent and its create take the
+staging's row too, and the store refuses both, writing nothing, where the push's lost work is
+stored, a newer push replaced it, or the staging ended, as the third run with no result or a
+stalled end ends it: a bot that read the push before starts no Job of it, and deletes a Job whose
+create it made before its refused write. A main build, whose push comes after the staging's last,
+is not refused. A Job whose refused create's delete fails has its intent in the journal but no
+record of its creation, so no cleanup deletes it: it stops at its own deadline once it runs. After the loss commits, the bot
+reads the push's journal again and deletes each Job of it that the manager still runs, so a Job
+created between its first read and the loss's commit is deleted with the others. A bot with no
+build tester deletes no Job, and neither does a bot whose reads of the journal both failed, though
+the store still reads the journal in the loss's transaction: each Job stops at its own deadline (`activeDeadlineSeconds`) once
+it runs, and a suspended Job that the bot did not delete can still run later, as Kubernetes counts
+the deadline only while the Job runs.
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time, completion time, and the number of the push's stored lost works
-and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
-included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
-write requests a fresh state read instead of ending the old snapshot stalled.
+SHA, push number, run, send time, completion time, the last good read of its build, and the number
+of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
+a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
+transitions compare their expected phase. A lost conditional build write requests a fresh state
+read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 

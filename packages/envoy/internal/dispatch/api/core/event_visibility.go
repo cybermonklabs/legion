@@ -17,10 +17,8 @@ import (
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
-		defer AuthTimeOf(ctx).Span()()
-		var all bool
-		err := s.Deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
-		return err == nil && all
+		misses, err := MissesProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, viewer)
+		return err == nil && !misses
 	})
 }
 

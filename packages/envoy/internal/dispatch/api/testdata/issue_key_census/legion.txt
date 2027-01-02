@@ -415,6 +415,9 @@ report.TaskOpenInput ended[].attempt none
 report.TaskOpenInput ended[].binding_id none
 report.TaskOpenInput ended[].number none
 report.TaskOpenInput ended[].result none
+report.TaskOpenInput hand_back.attempt none
+report.TaskOpenInput hand_back.binding_id none
+report.TaskOpenInput hand_back.launch none
 report.TaskOpenInput release_id none
 report.TaskOpenInput team_run none
 report.TaskOpenInput verified_team_stop none

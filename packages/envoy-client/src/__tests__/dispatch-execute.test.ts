@@ -4302,7 +4302,7 @@ describe("executeDispatchTool", () => {
     states = { ...states, absence_unknown: true };
     const unjudged = await read();
     expect(unjudged.text).toContain(
-      "Claimed by: Live registry title since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)\n"
+      "Claimed by: Live registry title since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)\n"
     );
   });
 
@@ -4743,7 +4743,7 @@ describe("executeDispatchTool", () => {
         moreThanOneRead.map(({ claim }) =>
           claim.actor.id === "ses-0"
             ? "claimed by Running ses-0 since 2026-09-24T06:00:00Z"
-            : `claimed by ${claim.actor.id === "ses-7" ? "Stamped" : "Running"} ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so no other agent can take the claim; try again in a few minutes)`
+            : `claimed by ${claim.actor.id === "ses-7" ? "Stamped" : "Running"} ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)`
         )
       );
     });
@@ -6211,62 +6211,55 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test.each([
-    ["with", true],
-    ["without", false],
-  ] as const)(
-    "limits prints the server's bounds %s ask-specific limits",
-    async (_with, hasAskLimits) => {
-      const requests: string[] = [];
-      const bounds = {
-        block_units: DISPATCH_BLOCK_UNITS,
-        item_blocks: DISPATCH_ITEM_BLOCKS,
-        ask_options: 8,
-        ask_units: DISPATCH_EVENT_BODY_MAX,
-        ...(hasAskLimits ? { ask_question_units: 1_000, approval_summary_units: 1_000 } : {}),
-        event_body_units: DISPATCH_EVENT_BODY_MAX,
-        request_bytes: 1_048_576,
-        document_bytes: 1_048_576,
-        handoff_bytes: 32_768,
-      };
-      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        requests.push(new URL(String(url)).pathname);
-        return response(bounds);
-      };
+  test("limits prints the server's bounds, and keeps the rest of the schema read out of its details", async () => {
+    const requests: string[] = [];
+    const limits = {
+      block_units: DISPATCH_BLOCK_UNITS,
+      item_blocks: DISPATCH_ITEM_BLOCKS,
+      ask_options: 8,
+      ask_units: DISPATCH_EVENT_BODY_MAX,
+      ask_question_units: 1_000,
+      approval_summary_units: 1_000,
+      event_body_units: DISPATCH_EVENT_BODY_MAX,
+      request_bytes: 1_048_576,
+      document_bytes: 1_048_576,
+      handoff_bytes: 32_768,
+      file_bytes: 26_214_400,
+      file_too_large: "file too large",
+    };
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      requests.push(new URL(String(url)).pathname);
+      return response(routeAnswer("GET /api/v2/schema", { version: 26, limits }));
+    };
 
-      const result = await executeDispatchTool({
-        tool: "dispatch_limits",
-        args: {},
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-1",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      });
+    const result = await executeDispatchTool({
+      tool: "dispatch_limits",
+      args: {},
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
 
-      expect(requests).toEqual(["/api/v2/limit-set"]);
-      expect(result.details).toEqual(bounds);
-      expect(result.text.split("\n")).toEqual([
-        "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
-        "Blocks in one body: 32,768.",
-        "An ask's question and its options together: 32,000 characters (UTF-16 units).",
-        ...(hasAskLimits
-          ? [
-              "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
-              "An approval request's summary: 1,000 characters (UTF-16 units).",
-            ]
-          : []),
-        "Options on one ask: 8.",
-        "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
-        "One request: 1,048,576 bytes.",
-        "One markdown document: 1,048,576 bytes.",
-        "One handoff body: 32,768 bytes.",
-        "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
-      ]);
-    }
-  );
+    expect(requests).toEqual(["/api/v2/schema"]);
+    expect(result.details).toEqual(limits);
+    expect(result.text.split("\n")).toEqual([
+      "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
+      "Blocks in one body: 32,768.",
+      "An ask's question and its options together: 32,000 characters (UTF-16 units).",
+      "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
+      "An approval request's summary: 1,000 characters (UTF-16 units).",
+      "Options on one ask: 8.",
+      "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
+      "One request: 1,048,576 bytes.",
+      "One markdown document: 1,048,576 bytes.",
+      "One handoff body: 32,768 bytes.",
+      "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
+    ]);
+  });
 
   test("dispatch_whoami returns the session and the personal token's owner", async () => {
     const requests: string[] = [];
@@ -19721,7 +19714,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe(
         tool === "dispatch_follow"
           ? `Following the thread of comment ${commentUuid}: its replies reach this session directly.`
-          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`
+          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to.`
       );
     }
   );
