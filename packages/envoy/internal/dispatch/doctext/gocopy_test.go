@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -393,11 +394,16 @@ func TestAPieceReadsInItsPlace(t *testing.T) {
 		{name: "a code block that is", piece: doctext.Piece{Markdown: "a\n\n```\nb\n```\n", Place: doctext.Inside}, types: "paragraph code_block"},
 		{name: "a code block in a list item", piece: doctext.Piece{Markdown: "- a\n\n  ```\n  b\n", Place: doctext.Inside}, types: "bullet_list", open: true},
 		{name: "a typed block that is not closed", piece: doctext.Piece{Markdown: ":::callout{#c1 kind=\"note\" title=\"T\"}\na\n", Place: doctext.Inside}, open: true, refuse: pmdoc.ErrSchema},
+		{name: "front matter that is not closed before a line that is nested too deep", piece: doctext.Piece{Markdown: "---\n" + strings.Repeat("**", 101) + "a" + strings.Repeat("**", 101) + "\n", Place: doctext.Opening}, open: true, refuse: pmdoc.ErrSchema},
 		{name: "a whole document is never open", piece: doctext.Piece{Markdown: "```\nb\n", Place: doctext.Whole}, types: "code_block"},
 		{name: "a link definition", piece: doctext.Piece{Markdown: "See [a].\n\n[a]: https://example.com\n", Place: doctext.Inside}, types: "paragraph", links: true},
 		{name: "a reading of a question", piece: doctext.Piece{Markdown: questionReading, Place: doctext.Inside, Parent: "ask"}, types: "reading"},
 		{name: "and outside one", piece: doctext.Piece{Markdown: questionReading, Place: doctext.Inside}, refuse: pmdoc.ErrSchema},
 	} {
+		row.piece.Source = doctext.Stored
+		if read := readOne(t, doctext.Go(), row.piece); read.Links != row.links {
+			t.Errorf("%s: links %t in a stored text, want %t", row.name, read.Links, row.links)
+		}
 		row.piece.Source = doctext.Sent
 		read := readOne(t, doctext.Go(), row.piece)
 		types := typesOf(read.Blocks)
@@ -409,7 +415,12 @@ func TestAPieceReadsInItsPlace(t *testing.T) {
 
 func TestAPieceKeepsItsReferencesToFootnotesOutsideIt(t *testing.T) {
 	t.Parallel()
+	marks := strings.Repeat("**", 101)
 	nearTheLimit := "x[^a]\n\n" + strings.Repeat("***\n", 21840)
+	pastIt := pmdoc.WithStandInDefinitions(nearTheLimit, []string{"a", "b", "c", "d"})
+	if read := readOne(t, doctext.Go(), doctext.Piece{Markdown: pastIt, Source: doctext.Sent, Place: doctext.Inside}); read.Refused == nil {
+		t.Fatal("with a definition of each footnote, the text near the limit is still accepted, so its row shows nothing")
+	}
 	for _, row := range []struct {
 		name, markdown string
 		outside        []string
@@ -421,11 +432,17 @@ func TestAPieceKeepsItsReferencesToFootnotesOutsideIt(t *testing.T) {
 		{"beside footnotes that the piece does not name", nearTheLimit, []string{"a", "b", "c", "d"}, doctext.Sent, []string{"a"}},
 		{"beside one that the piece defines", "Text[^a] and [^b].\n\n[^b]: own\n", []string{"a", "b"}, doctext.Stored, []string{"a", "b"}},
 		{"with Markdown in its label", "See [^`x`].\n", []string{"`x`"}, doctext.Stored, []string{"`x`"}},
+		{"with more marks in its label than a text can hold", "See [^" + marks + "x" + marks + "].\n\n- one\n", []string{marks + "x" + marks}, doctext.Stored, []string{marks + "x" + marks}},
 	} {
 		read := readOne(t, doctext.Go(), doctext.Piece{Markdown: row.markdown, Source: row.source, Place: doctext.Inside, Footnotes: row.outside})
 		if read.Refused != nil || len(read.Blocks) != len(read.Starts) {
 			t.Errorf("%s: %d blocks, %d starts, refused %v", row.name, len(read.Blocks), len(read.Starts), read.Refused)
 			continue
+		}
+		for _, block := range read.Source {
+			if block.Type == "footnote_definition" && !strings.Contains(row.markdown, "]:") {
+				t.Errorf("%s: the places hold the footnote %s, which is not in the piece", row.name, block.Path)
+			}
 		}
 		var got []string
 		for _, node := range read.Blocks[0].Children {
@@ -464,6 +481,22 @@ func TestARefusedStoredPieceKeepsWhatCanBeRead(t *testing.T) {
 		if tasks := pmdoc.CountTasks(documentOf(read.Blocks)); tasks.Total != row.tasks {
 			t.Errorf("%s: %d tasks, want %d", row.name, tasks.Total, row.tasks)
 		}
+	}
+}
+
+// Not parallel: it reads how many bytes the process allocates.
+func TestARefusedStoredPieceCountsItsAddressesWithoutCopies(t *testing.T) {
+	const address, uses = 512 << 10, 1000
+	markdown := ":::unknown\n:::\n\n" + strings.Repeat("[![](i)][r]\n", uses) + "\n[r]: https://example.com/" + strings.Repeat("x", address) + "\n"
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	read := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole})
+	runtime.ReadMemStats(&after)
+	if read.Refused == nil || !read.Links {
+		t.Errorf("refused %v, links %t; want a refused text with a link definition", read.Refused, read.Links)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uses*address/4 {
+		t.Errorf("the reading allocates %d bytes, and %d links to one address of %d bytes hold %d", allocated, uses, address, uses*address)
 	}
 }
 
@@ -533,6 +566,16 @@ func TestAWritingThatReadsOtherwiseKeepsItsText(t *testing.T) {
 				t.Errorf("%q, place %d: written as %q, same %t, refused %v; want the text beside %v", markdown, place, written.Markdown, written.Same, written.Refused, want)
 			}
 		}
+	}
+	broken := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{nil}}
+	after, err := doctext.Go().Write(t.Context(), []doctext.Run{
+		{Blocks: bulletList("b"), Before: []*pmdoc.Node{broken}, Place: doctext.Inside}, {Blocks: bulletList("b"), Place: doctext.Inside},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(after[0].Refused, pmdoc.ErrSchema) || after[0].Markdown != "" || after[1].Markdown != "- b\n" {
+		t.Errorf("a run after a block with a nil child is written as %+v, and the run beside it as %+v; want the refusal %v, and a list", after[0], after[1], pmdoc.ErrSchema)
 	}
 	refused := writeOne(t, doctext.Go(), doctext.Run{Blocks: []*pmdoc.Node{{Type: "no_such_block"}}, Place: doctext.Whole})
 	if !errors.Is(refused.Refused, pmdoc.ErrUnknownElement) || refused.Markdown != "" || refused.Same {

@@ -1,6 +1,6 @@
-// Package doctext is the one way from Markdown to the blocks of a document and back. A process reads
-// and writes with one Codec: the server's Go code, or the document editor's own code. A caller is
-// given the Codec and never chooses one.
+// Package doctext is the interface between Markdown and the blocks of a document. A process has one
+// Codec: the server's Go code, or the document editor's own code. A caller is given the Codec and
+// never chooses one.
 package doctext
 
 import (
@@ -89,8 +89,8 @@ type Piece struct {
 // goes into a document pmdoc.RefuseUncreatable. Starts holds the byte of Piece.Markdown where each of
 // Blocks starts, or -1 for a block that no byte stands for. Open says that a code block, a typed block
 // or front matter at the end of the piece is not closed in it, so that the caller hands over more. It
-// is never set for a whole document, nor for a text that is nested too deep to read. Links says that
-// the piece held a link definition. Source lists each block of the piece, nested ones too, and where
+// is never set for a whole document. In a text that is nested too deep to read, only front matter sets
+// it. Links says that the piece held a link definition. Source lists each block of the piece, nested ones too, and where
 // each typed block stands, with its attributes as written.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block

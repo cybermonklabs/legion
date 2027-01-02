@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -24,12 +26,14 @@ type PieceForm struct {
 
 // PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
 // each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last construct
-// is not closed in the piece, and Links that the piece held a link definition. Open is false for a text
-// that is nested too deep to read. Elements, Nodes and Cells are what the size limits count.
+// is not closed in the piece, and Links that the piece held a link definition. In a text that
+// is nested too deep to read, only front matter is Open. Elements, Nodes and Cells are what the size
+// limits count.
 //
 // A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
-// so that a caller can count the tasks of a document that the schema refuses. Where its links would
-// add more than MaxDocumentBytes of addresses, it keeps the lists alone, without text.
+// so that a caller can count the tasks of a document that the schema refuses. Each link that names a
+// definition gets a copy of its address, so a short text can grow without a limit: where the copies
+// would add more than MaxDocumentBytes, the piece keeps its lists alone, without text.
 type PieceReading struct {
 	Blocks                 []*Node
 	Starts                 []int
@@ -53,12 +57,18 @@ type PieceWriting struct {
 // ReadPiece reads a piece of Markdown. A block has an id only where the Markdown carries one. It makes
 // none of the checks that need the live document: whether an id stands there twice (RepeatedBlockID),
 // and whether the write makes an element that this build may not create (RefuseUncreatable).
+//
+// A stored piece is read with the definitions of the footnotes outside it. The label of a footnote can
+// hold marks that are refused where it reads as text.
 func ReadPiece(markdown string, form PieceForm) PieceReading {
+	if form.Stored {
+		return form.readStored(markdown)
+	}
 	read := form.read(markdown)
 	if read.Refused != nil {
 		return read
 	}
-	referred := labelsBut(form.referred(markdown), FootnoteDefinitionLabels(documentOf(read.Blocks)))
+	referred := labelsBut(referredLabels(markdown, form.Footnotes), FootnoteDefinitionLabels(documentOf(read.Blocks)))
 	if len(referred) == 0 {
 		return read
 	}
@@ -66,30 +76,46 @@ func ReadPiece(markdown string, form PieceForm) PieceReading {
 	if referring.Refused != nil {
 		return read
 	}
-	doc := documentOf(referring.Blocks)
-	if form.Stored {
-		if !cutStandIns(doc, referred) || len(doc.Children) != len(read.Blocks) {
-			return read
-		}
-	} else if kept, ok := withoutStandIns(doc, referred); !ok || !sameButReferences(read.Blocks, kept.Children) {
+	kept, ok := withoutStandIns(documentOf(referring.Blocks), referred)
+	if !ok || !sameButReferences(read.Blocks, kept.Children) {
 		return read
 	}
-	added := form.read(WithStandInDefinitions("", referred))
-	read.Blocks = doc.Children
-	read.Elements = referring.Elements - added.Elements
-	read.Nodes = referring.Nodes - added.Nodes
-	read.Cells = referring.Cells - added.Cells
+	read.Blocks = kept.Children
+	form.countWithout(&read, referring, referred)
 	return read
 }
 
-func (form PieceForm) referred(markdown string) []string {
-	if !form.Stored {
-		return referredLabels(markdown, form.Footnotes)
-	}
+func (form PieceForm) readStored(markdown string) PieceReading {
+	alone := sync.OnceValue(func() PieceReading { return form.read(markdown) })
 	if !strings.Contains(markdown, "[^") {
-		return nil
+		return alone()
 	}
-	return KeyFootnoteLabels(form.Footnotes).Written(markdown)
+	referred := KeyFootnoteLabels(form.Footnotes).Written(markdown)
+	if len(referred) > 0 && strings.Contains(markdown, "]:") {
+		referred = labelsBut(referred, FootnoteDefinitionLabels(documentOf(alone().Blocks)))
+	}
+	if len(referred) == 0 {
+		return alone()
+	}
+	read := form.read(WithStandInDefinitions(markdown, referred))
+	doc := documentOf(read.Blocks)
+	if read.Refused != nil || !cutStandIns(doc, referred) {
+		return alone()
+	}
+	read.Blocks, read.Starts = doc.Children, read.Starts[:len(doc.Children)]
+	firstStandIn := strconv.Itoa(len(doc.Children))
+	if index := slices.IndexFunc(read.Source, func(block SourceBlock) bool { return block.Path == firstStandIn }); index >= 0 {
+		read.Source = read.Source[:index]
+	}
+	form.countWithout(&read, read, referred)
+	return read
+}
+
+func (form PieceForm) countWithout(read *PieceReading, referring PieceReading, standIns []string) {
+	added := form.read(WithStandInDefinitions("", standIns))
+	read.Elements = referring.Elements - added.Elements
+	read.Nodes = referring.Nodes - added.Nodes
+	read.Cells = referring.Cells - added.Cells
 }
 
 func documentOf(blocks []*Node) *Node { return &Node{Type: "doc", Children: blocks} }
@@ -127,6 +153,7 @@ func (form PieceForm) read(markdown string) PieceReading {
 			}
 			read.Source = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, given, rest, offsets))
 			read.Open = form.reachesPast(root, rest == 0 && form.opensFrontmatter(source))
+			read.Links = form.Stored && strings.Contains(given, "]:") && definesLink(root)
 		})
 	if err == nil && !form.Stored {
 		if err = writtenContentError(doc); err == nil {
@@ -135,7 +162,7 @@ func (form PieceForm) read(markdown string) PieceReading {
 	}
 	counts := countsOf(budget)
 	read.Elements, read.Nodes, read.Cells = counts.elements, counts.nodes, counts.cells
-	read.Links = definitions.found
+	read.Links = read.Links || definitions.found
 	if form.Stored && (err != nil || strings.Contains(markdown, "\r")) {
 		read.Source = form.storedSource(markdown)
 	}
@@ -239,12 +266,10 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	if !form.Stored {
 		return
 	}
+	read.Links = definesLink(root)
 	addresses := 0
-	for node := root; node != nil; node = nextInTree(root, node) {
-		read.Links = read.Links || node.Kind() == ast.KindLinkReferenceDefinition
-		if use, ok := referenceUseOf(node); ok {
-			addresses += len(use.destination) + len(use.title)
-		}
+	for node := root; node != nil && addresses <= MaxDocumentBytes; node = nextInTree(root, node) {
+		addresses += copiedAddress(node)
 	}
 	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
 	if front != nil {
@@ -262,15 +287,35 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	}
 }
 
+func definesLink(root ast.Node) bool {
+	for node := root; node != nil; node = nextInTree(root, node) {
+		if node.Kind() == ast.KindLinkReferenceDefinition {
+			return true
+		}
+	}
+	return false
+}
+
+func copiedAddress(node ast.Node) int {
+	switch link := node.(type) {
+	case *ast.Link:
+		if link.Reference != nil {
+			return len(link.Destination) + len(link.Title)
+		}
+	case *ast.Image:
+		if link.Reference != nil {
+			return len(link.Destination) + len(link.Title)
+		}
+	}
+	return 0
+}
+
 func refusedBlocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
 	defer recoverPanic(&root, &err, "reading the blocks of a refused text")
 	root, _, _, err = blockReader.read(source, unclosedFrontmatter, budget, 0)
 	return root, err
 }
 
-// readableText is a refused text whose blocks are read one by one. Each link that names a definition
-// gets a copy of its address, so a short text can grow without a limit: listsOnly leaves out all text
-// then, and keeps the lists with their checkboxes.
 type readableText struct {
 	source    []byte
 	labels    map[int]string
@@ -341,6 +386,14 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	}
 	if err := validateWithin(doc, form.Parent); err != nil {
 		return PieceWriting{Refused: err}
+	}
+	for _, block := range before {
+		if isList(block) {
+			continue
+		}
+		if err := validateNode(block, 1); err != nil {
+			return PieceWriting{Refused: err}
+		}
 	}
 	if !form.Whole && len(blocks) == 1 && writtenClass(blocks[0]) == blockEmptyParagraph {
 		writing := PieceWriting{Starts: []int{0}, Same: true}
