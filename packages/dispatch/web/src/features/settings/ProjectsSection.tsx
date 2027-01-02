@@ -36,16 +36,10 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  NOT_OWNER_NAME,
-  settingsFieldLabel,
-  settingsFormListTrigger,
-  settingsListText,
-  settingsListTrigger,
-} from "./classes";
+import { NOT_OWNER_NAME, settingsFieldLabel } from "./classes";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -103,6 +97,7 @@ export function ProjectsSection(): ReactNode {
       {projects.isError ? (
         <div className="mt-6">
           <QueryError
+            error={projects.error}
             message="Couldn't load projects."
             onRetry={() => projects.refetch()}
             retrying={projects.isFetching}
@@ -161,6 +156,7 @@ export function ProjectsSection(): ReactNode {
           {defaults.isError ? (
             <div className="mt-4">
               <QueryError
+                error={defaults.error}
                 message="Couldn't load the default assignees."
                 onRetry={() => defaults.refetch()}
                 retrying={defaults.isFetching}
@@ -203,10 +199,10 @@ export function ProjectsSection(): ReactNode {
               <span aria-hidden="true">Default assignee</span>
               {}
               <PersonSelect
-                className={`w-full min-w-0 ${settingsFormListTrigger}`}
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
+                sizing="fill"
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
@@ -354,9 +350,8 @@ function useProjectSettingWrite<TValue, TRows>({
     refusal:
       error === null
         ? null
-        : error instanceof SendStoppedError
-          ? stoppedWriteNote(what, "saved", { method, stopped: error })
-          : apiErrorMessage(error, `Couldn't update ${what}.`),
+        : (stoppedNote({ error, method }, what, "saved") ??
+          apiErrorMessage(error, `Couldn't update ${what}.`)),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
         | SettingSave<TValue>
@@ -406,7 +401,6 @@ function DefaultAssigneeSelect({
 }): ReactNode {
   return (
     <PersonSelect
-      className={settingsListTrigger}
       disabled={unread !== null}
       label={`Default assignee of ${project}`}
       onPick={onPick}
@@ -416,16 +410,16 @@ function DefaultAssigneeSelect({
 }
 
 function PersonSelect({
-  className,
   disabled,
   label,
   onPick,
+  sizing = "content",
   value,
 }: {
-  className: string;
   disabled: boolean;
   label: string;
   onPick: (login: string) => void;
+  sizing?: "content" | "fill";
   value: string | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -444,8 +438,7 @@ function PersonSelect({
         }}
         open={open}
         rows={(logins) => peopleWith(value, logins)}
-        triggerClassName={className}
-        triggerTextClassName={settingsListText}
+        triggerSizing={sizing}
         value={value}
         wanted={wanted}
       />

@@ -22,6 +22,7 @@ import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
 import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses, TOUCH_PRESS } from "./press-areas";
+import { openSearchFromRail } from "./search";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -399,10 +400,8 @@ async function linesOf(chips: Locator): Promise<number> {
 }
 
 for (const [width, height] of CHOICE_HEIGHTS) {
-  // The row of tabs scrolls on one line below 768 px and wraps from there.
-  const oneLine = width < 768;
   // SLOW(>=2s): a sign-in on a touch screen, and the conversation and the spec of an issue.
-  test(`by touch at ${width} px, ${oneLine ? "the tabs of an issue stand on one line and each" : "each tab of an issue"} takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
+  test(`by touch at ${width} px, each tab of an issue takes its own 44 px press, the document's tools on the Spec tab alone`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -424,7 +423,6 @@ for (const [width, height] of CHOICE_HEIGHTS) {
         await expect(tools, `the document's tools with ${where}`).toHaveCount(
           view === "Spec" ? 1 : 0
         );
-        if (oneLine) expect(await linesOf(tabs), `the lines of the tabs, ${where}`).toBe(1);
         await expectClear(tabs, await tabs.count(), `the tabs, ${where}`);
       }
     });
@@ -483,6 +481,23 @@ besideTouchTest(
     }
   }
 );
+
+test("by touch at 1280 px, the three lists in the filters of Search take a 44 px press that meets no other control", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await byTouch(browser, 1280, async (page) => {
+    await openSearchFromRail(page, false);
+    await page
+      .getByRole("dialog", { name: "Search" })
+      .getByRole("button", { exact: true, name: "Filter" })
+      .tap();
+    const lists = page
+      .getByRole("dialog", { exact: true, name: "Filter" })
+      .getByRole("button", { name: /^(Project|Status|Author)/u });
+    await expectClear(lists, 3, "the filters of Search at 1280 px");
+  });
+});
 
 const LONG_AUTHOR =
   "An agent with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";

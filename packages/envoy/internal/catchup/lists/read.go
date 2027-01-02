@@ -20,9 +20,16 @@ type call struct {
 	ask    Ask
 	now    int64
 	holder bool
+	within []string
 	gap    *mailrules.Gap
 	took   bool
 	wrote  bool
+	hand   hand
+}
+
+type hand struct {
+	store, write   string
+	since, takenUp int64
 }
 
 type reading struct {
@@ -41,12 +48,25 @@ type reading struct {
 	newest         *mailrules.ListEntry
 	landing        *mailrules.ListEntry
 	met            bool
+	firstChecked   bool
+	ordered        bool
 	bodies         map[string]listentry.List
 	logged         map[numbered]int64
 	owes           *mailrules.Gap
 	notedListLost  uint64
 	notedListAgain uint64
 }
+
+func (r *reading) hand() hand {
+	w := r.Copy.Writing
+	h := hand{store: r.CopyAt.StoreID, write: w.Write, since: w.Since}
+	if w.TakenUp != nil {
+		h.takenUp = *w.TakenUp
+	}
+	return h
+}
+
+func (c *call) holds(r *reading) bool { return r.Copy.Writing != nil && r.hand() == c.hand }
 
 type numbered struct {
 	write  string

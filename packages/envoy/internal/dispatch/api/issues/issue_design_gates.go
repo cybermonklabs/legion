@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueDesignGates struct {
@@ -89,17 +90,28 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var stored issueDesignGates
-	stored.PublishedAt, stored.Open, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
+	var moved []string
+	stored.PublishedAt, stored.Open, moved, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	appended := make([]model.Event, 0, len(moved))
+	for _, change := range issuekit.DesignGateTaskChanges(issue, moved) {
+		event, err := s.AppendEvent(r.Context(), tx, change)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.Publish(r.Context(), appended...)
 	stored.Issue, stored.Gates = issue, gates
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {

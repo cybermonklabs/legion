@@ -27,6 +27,7 @@ import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInse
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -39,7 +40,8 @@ import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { AppDialog } from "../shell/AppDialog";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
@@ -276,17 +278,15 @@ export const ConversationTab = memo(function ConversationTab({
           ),
     [phone.id, shown]
   );
-  const phoneThreadDialog = useDialog<HTMLElement>({
-    onClose: phone.leave,
-    open: phoneThread !== undefined,
-  });
+  const [threadSheet, setThreadSheet] = useState<HTMLElement | null>(null);
   const threadComposerClosed = useRef(false);
   const phoneThreadBack = useRef<HTMLButtonElement>(null);
   const phoneThreadList = useRef<HTMLOListElement>(null);
   const threadComposerLeft = useFocusHandOff(() => {
-    const view = phoneThreadDialog.containerRef.current;
-    if (view === null) return undefined;
-    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    if (threadSheet === null) return undefined;
+    const reply = firstFocusableIn(threadSheet, (control) =>
+      control.hasAttribute("data-comment-reply")
+    );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
     if (back !== null && back.getAttribute("aria-disabled") !== "true") return back;
@@ -321,15 +321,14 @@ export const ConversationTab = memo(function ConversationTab({
         <DraftOffer
           body={phone.parked.body}
           drop={{ label: "Discard my draft", press: phone.dropParked }}
-          lead={
-            <GoneReply
-              actor={phone.replyTo.actor}
-              deleted={parkedFor === "deleted"}
-              parentKind={phone.replyTo.parentKind}
-            />
-          }
           replacement={phone.parked.replacement}
-        />
+        >
+          <GoneReply
+            actor={phone.replyTo.actor}
+            deleted={parkedFor === "deleted"}
+            parentKind={phone.replyTo.parentKind}
+          />
+        </DraftOffer>
       );
   }
   const newestShown = loading ? undefined : shown.at(0);
@@ -611,13 +610,14 @@ export const ConversationTab = memo(function ConversationTab({
           ) : null}
           {}
           {phoneThread === undefined && phone.replyTo === null ? null : (
-            <section
-              aria-label="Thread"
-              aria-modal="true"
-              className={`fixed inset-0 z-20 flex flex-col ${card}`}
-              hidden={phoneThread === undefined}
-              ref={phoneThreadDialog.containerRef}
-              role="dialog"
+            <AppDialog
+              keepMounted
+              label="Thread"
+              onClose={phone.leave}
+              open={phoneThread !== undefined}
+              placement="full"
+              popupRef={setThreadSheet}
+              {...{ [PHONE_THREAD_ATTRIBUTE]: "" }}
             >
               <header className={`flex items-center border-b px-1 py-3 ${borderDefault}`}>
                 <div className="flex min-h-11 items-center">
@@ -704,7 +704,7 @@ export const ConversationTab = memo(function ConversationTab({
                   />
                 </div>
               )}
-            </section>
+            </AppDialog>
           )}
           {}
           {shown.length === 0 &&

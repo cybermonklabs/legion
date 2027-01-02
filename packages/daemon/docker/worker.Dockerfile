@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=fbc9e0361cd3f8f0b3223b0420b06d8a1fdaeafe11d29387d7432ac82fff7fc7
+ARG OMP_SHA256=f3e8312ac6a7883b757bb94596a853af9cc50570f4007be5a29ccd4a9bf194df
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -1241,7 +1241,8 @@ COPY --from=codex /out/codex /opt/legion/codex
 # Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
 # and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
 # Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
-# At launch, the selected role's staged skills are linked to the host's discovery directory.
+# At launch, the selected role's staged skills are linked to the host's discovery directory, and for
+# Claude Code its task agents beside them.
 # This has no dependency on pi-legion extensions, only its bundled community packages.
 USER root
 RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
@@ -1274,6 +1275,8 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
           --community-root "superpowers=$sp" \
           --community-root "compound-engineering=$ce"; \
       done; \
+      cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
+      test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
     done; \
     echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion

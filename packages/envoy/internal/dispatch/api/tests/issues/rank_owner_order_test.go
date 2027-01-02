@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -100,7 +99,7 @@ func TestRankWritersCoexistWithBothOwnerLockOrders(t *testing.T) {
 						rank := "N"
 						mutation := &core.GoingRouteMutation{
 							Item: moved, Sequence: &sequence, Rank: &rank,
-							Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error { return nil },
+							Keep: func(context.Context, pgx.Tx, core.GoingKept) error { return nil },
 						}
 						original := r.H
 						r.H = http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {

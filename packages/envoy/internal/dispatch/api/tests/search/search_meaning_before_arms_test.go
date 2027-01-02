@@ -459,7 +459,7 @@ func beforeArmsForms() []beforeArmsForm {
 		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", searchkit.SearchShapeMeaningAsOfForTest, true, true},
 		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
 	}
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		arm, only := searchkit.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
 		forms = append(forms,
 			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, searchkit.SearchShapeMeaningEveryForTest, false, arm},
@@ -802,9 +802,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != arms {
-				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
-			}
+			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="
@@ -831,7 +829,10 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			requireSnippet("the search by meaning alone", hit.Snippet, string(hit.SnippetTree))
 		}
 
-		response = get(t, token, "/api/v1/projects/"+apitest.BrokerTestProject+"/related?title="+query)
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches", token, map[string]any{"title": query})
+		request.Header.Set("Dispatch-Trees", "1")
+		response = rig.Serve(request)
+		apitest.RequireTaken(t, "the related check", response, http.StatusOK)
 		related := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID

@@ -160,7 +160,7 @@ func TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFail
 				t.Parallel()
 				client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.agent.>", "_INBOX.>", "$JS.API.>")
 				copies := subscribe(t, subscriber, contracts.LegacyAgentSubject(left))
-				edits := subscribe(t, subscriber, contracts.LegacyDispatchIssueSubject(relayIssue, "comment.edited"))
+				edits := subscribe(t, subscriber, contracts.DispatchIssueSubject("TT", relayIssue, "comment.edited"))
 				listener := newStandInListener(t, map[string]string{left: answersModeRefused, moved: answersStored}, map[string]string{role: left})
 				rig := newRelayRig(t, listener)
 				if recorded {

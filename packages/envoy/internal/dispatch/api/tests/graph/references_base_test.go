@@ -202,7 +202,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 		if len(findings) > 0 {
 			body["findings"] = findings
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", body, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("invoke a lens on %s: status=%d body=%s", on, response.Code, response.Body.String())
 		}

@@ -21,19 +21,18 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
-	ctx, ended := core.MarkDependencyWrites(ctx)
+	ctx, ended := core.CountTreesOfIssue(ctx, call.Key)
 	defer ended()
 	call.FirstRead = &core.FirstIssueRead{}
 	var noConnection time.Time
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil; {
-		began := s.Clock().Now()
 		written, err := s.writeIssueWithRank(ctx, call)
 		waited := errors.Is(err, store.ErrAcquireWait)
 		switch {
 		case waited && noConnection.IsZero():
-			noConnection = began
+			noConnection = s.Clock().Now()
 		case waited:
-		case errors.Is(err, core.ErrCloseBranchesOld):
+		case errors.Is(err, errCloseBranchesOld):
 		case errors.Is(err, core.ErrStaleCloseChecks):
 			changed++
 		default:
@@ -41,10 +40,10 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		}
 		if !waited {
 			noConnection = time.Time{}
-		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
+		} else if s.Clock().Now().Sub(noConnection) >= CloseSampleAge {
 			break
 		} else {
-			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
+			_ = s.Clock().Sleep(ctx, CloseConnectionRetryDelay)
 		}
 		call.CloseRead = nil
 	}
@@ -57,7 +56,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
 	move := call.Fields.Rank
 	if move == nil {
-		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
+		return s.writeIssueAttempt(ctx, call)
 	}
 	TrimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
@@ -68,7 +67,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCal
 		call.RankVisibility = access.VisibilityArgument(viewer)
 	}
 	for range rankMoveAttempts {
-		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
+		written, err := s.writeIssueAttempt(ctx, call)
 		if !errors.Is(err, boardrank.ErrPlanChanged) {
 			return written, err
 		}

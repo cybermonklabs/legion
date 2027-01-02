@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 
-import { artifactVersionPath } from "../../api/client";
-import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
+import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import {
   buildAgentLivePath,
   buildIssuePath,
@@ -1042,13 +1041,13 @@ test("a picture is a Dispatch reference only when its source parses as one, capt
   });
   expect(pictureReference({ src: "dispatch://CORE-1/artifact/notes-md" })).toEqual({
     caption: "notes-md",
-    named: { owner: { issue: "CORE-1" }, slug: "notes-md", version: undefined },
+    named: { slug: "notes-md", version: undefined },
     route: { key: "CORE-1", kind: "artifact", slug: "notes-md" },
     source: "dispatch://CORE-1/artifact/notes-md",
   });
 
   const pinned = {
-    named: { owner: { issue: "CORE-1" }, slug: "shot-png", version: 1 },
+    named: { slug: "shot-png", version: 1 },
     route: { key: "CORE-1", kind: "artifact" as const, slug: "shot-png", version: 1 },
     source: "dispatch://CORE-1/artifact/shot-png@v1",
   };
@@ -1068,16 +1067,10 @@ test("a picture and an explicit link naming a long-named document are that docum
   const picture = pictureReference({ alt: "shot", src: source });
   expect(picture).toEqual({
     caption: "shot",
-    named: { owner: { issue: "CORE-1" }, slug, version: 1 },
+    named: { slug, version: 1 },
     route: { key: "CORE-1", kind: "artifact", slug, version: 1 },
     source,
   });
-  const named = picture?.named;
-  expect(
-    named?.version === undefined
-      ? undefined
-      : artifactVersionPath(named.owner, named.slug, named.version)
-  ).toBe(`/api/v1/issues/CORE-1/artifacts/${slug}/versions/1`);
 
   const target = `dispatch://CORE-1/artifact/${slug}`;
   expect(parseDispatchReference(target)).toBeUndefined();

@@ -18,7 +18,7 @@ var WithheldAttemptsSQL = `
 		with attempt_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg),
 		withheld as materialized (
 			select m.id from messages m
-			where m.id = any($1::uuid[]) and ` + access.ViewerFlag(AttemptVisibility, "private") + ` and not ` + access.AttemptClause("m", AttemptVisibility) + `
+			where m.id = any($1::uuid[]) and not ` + access.EveryRowSeen(AttemptVisibility) + ` and not ` + access.AttemptClause("m", AttemptVisibility) + `
 		)
 	`
 

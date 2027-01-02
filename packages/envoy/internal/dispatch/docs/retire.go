@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type Retirement struct {
@@ -43,7 +44,7 @@ func (s *Service) retiredWriteRefusal(ctx context.Context, tx pgx.Tx, artifactID
 	if !owner.Retired {
 		return nil
 	}
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -193,6 +194,9 @@ func writeRetiredNode(ctx context.Context, tx pgx.Tx, refKey, project string, se
 	node.State = graphstore.StateGone
 	node.SourceEvent = graphstore.NoEvent
 	write := graphstore.PlanUncaused([]graphstore.Node{node}, stated)
+	for index := range write.Tuples {
+		write.Tuples[index].Derived = true
+	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, write)
 		return nil
@@ -207,7 +211,7 @@ func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model
 	if err != nil || approval == nil {
 		return nil, err
 	}
-	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	latest, err := versions.NewestNumber(ctx, tx, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the latest version of the document to retire: %w", err)
 	}

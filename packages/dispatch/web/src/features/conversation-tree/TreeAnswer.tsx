@@ -4,7 +4,7 @@ import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState }
 import { issueAsksQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { AskOptionList } from "../ask-body/AskOptionList";
-import { AnswerActionsSlot } from "../ask-body/answer-actions-slot";
+import { AnswerActionsSlot, QuestionWordsPlace } from "../ask-body/answer-actions-slot";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { AskCard } from "../inbox/AskCard";
 import { useAnswersSent } from "../inbox/outstanding-answers";
@@ -23,6 +23,7 @@ export function TreeAnswer({
   issueKey,
   answering,
   actionsSlot = null,
+  questionWords = null,
   change = false,
   onClose,
 }: {
@@ -31,6 +32,8 @@ export function TreeAnswer({
   readonly answering: boolean;
   /** The place the row keeps for the Answer button on a line it draws anyway. */
   readonly actionsSlot?: HTMLElement | null;
+  /** The question's words, which the row draws above the answer. */
+  readonly questionWords?: HTMLElement | null;
   readonly change?: boolean;
   readonly onClose: () => void;
 }): ReactNode {
@@ -56,6 +59,7 @@ export function TreeAnswer({
     return asks.isError ? (
       <div className="pt-1 pb-2 md:pb-1">
         <QueryError
+          error={asks.error}
           message={TREE_WORDS.answerFailed}
           onRetry={() => void asks.refetch()}
           retrying={asks.isFetching}
@@ -104,13 +108,15 @@ export function TreeAnswer({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the answer's own field or option hands the focus back to the question's row
     <div
-      className={`pt-1 pb-2 md:pb-1 ${answering ? "" : "[&_[data-control=split-button]]:invisible"}`}
+      className={answering ? undefined : "[&_[data-control=split-button]]:invisible"}
       onKeyDown={keyDown}
       ref={box}
       {...{ [ANSWERING]: ask.id }}
     >
       <AnswerActionsSlot.Provider value={actionsSlot}>
-        <AskCard ask={ask} frame="outline" onAnswered={() => setSent(true)} thread="collapsed" />
+        <QuestionWordsPlace.Provider value={questionWords}>
+          <AskCard ask={ask} frame="outline" onAnswered={() => setSent(true)} thread="collapsed" />
+        </QuestionWordsPlace.Provider>
       </AnswerActionsSlot.Provider>
     </div>
   );

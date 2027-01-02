@@ -144,10 +144,7 @@ func (w Write) walk(ctx context.Context, tx pgx.Tx, holder Holder) error {
 }
 
 func changedMode(ctx context.Context, issue string) advisorystore.Mode {
-	if sharedByFault(ctx, issue) {
-		return advisorystore.Shared
-	}
-	return advisorystore.Exclusive
+	return modeUnderFault(ctx, issue, advisorystore.Exclusive)
 }
 
 // Lock takes the deployment's dependency lock and then the trees of write, and answers them held

@@ -4,6 +4,6 @@ package pglisten
 
 type hubTestHooks struct{}
 
-func (*hubTestHooks) connected() {}
+func (*hubTestHooks) beforeRun(*Listener) {}
 
-func (*hubTestHooks) lost() {}
+func (*hubTestHooks) afterRun() {}

@@ -2,9 +2,34 @@ package access
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestALimitedMemberMissesEveryProjectThatTheyDoNotSee: a public project that a limited member doesn't see is hidden from them
+// with its role, and a full member misses nothing then.
+func TestALimitedMemberMissesEveryProjectThatTheyDoNotSee(t *testing.T) {
+	database := seedAccess(t)
+	for kind, viewer := range map[string]string{
+		"a limited member": `{"person": "bob@other.example", "sees": ["PRIV"], "open": false, "private": false}`,
+		"a full member":    `{"person": "alice@example.com", "sees": ["PRIV"], "open": true, "private": false}`,
+	} {
+		var role bool
+		if err := database.Pool.QueryRow(t.Context(), `select `+RoleProjectClause("'PUB'", "$1"), viewer).Scan(&role); err != nil {
+			t.Fatal(err)
+		}
+		if role != (kind == "a full member") {
+			t.Errorf("%s finds a role of another project: %t", kind, role)
+		}
+	}
+}
+
+// TestEveryClauseAnswersTrueOrFalseNeverNull asks each rule as the server does, and once more as a request whose policies
+// hide what its reader may not see: both get one answer. A rule whose tables are closed to requests is asked as their owner.
 func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()
@@ -26,8 +51,16 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"RoleClause over a role nobody holds":                     RoleClause("'reviewer'", "$1"),
 		"RoleProjectClause over a private key":                    RoleProjectClause("'PRIV'", "$1"),
 		"HiddenPrivateProjectClause over a private key":           HiddenPrivateProjectClause("'PRIV'", "$1"),
+		"HiddenProjectClause over a missing key":                  HiddenProjectClause("null::text", "$1"),
+		"HiddenProjectClause over a hidden key":                   HiddenProjectClause("'OTHER'", "$1"),
 		"HiddenSessionClause over a missing session":              HiddenSessionClause("null::text", "$1"),
 		"HiddenSessionClause over another session":                HiddenSessionClause("'session-of-nobody'", "$1"),
+		"SessionLoginClause over a missing session":               SessionLoginClause("null::text", "$1"),
+		"SessionLoginClause over another session":                 SessionLoginClause("'session-of-nobody'", "$1"),
+		"HiddenSessionOfRequestClause over a missing session":     HiddenSessionOfRequestClause("null::text", "$1"),
+		"HiddenSessionOfRequestClause over another session":       HiddenSessionOfRequestClause("'session-of-nobody'", "$1"),
+		"AddressedSessionClause over a missing session":           AddressedSessionClause("null::text", "$1"),
+		"AddressedSessionClause over another session":             AddressedSessionClause("'session-of-nobody'", "$1"),
 		"UnfoundSessionClause over a missing session":             UnfoundSessionClause("null::text", "$1"),
 		"UnfoundSessionClause over another session":               UnfoundSessionClause("'session-of-nobody'", "$1"),
 		"PartyClause over no parties":                             PartyClause("null::text[]", "$1"),
@@ -83,12 +116,35 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		(select 'lens' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) unplaced_node,
 		(select 'lens' as kind, null::text as project_key, '{}'::text[] as parties, null::jsonb as made_by) node_of_empty_parties,
 		(select 'interaction' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
+	readAsOwner := []string{"HiddenSessionClause", "UnfoundSessionClause"}
+	requests := storetest.Request(t, database)
 	for viewerName, viewer := range viewers {
+		reader, err := ArgumentViewer([]byte(viewer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		asRequest := store.WithViewer(ctx, store.Viewer{Person: reader.Person, Sees: reader.Sees, Open: reader.Open})
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {
 				var answer *bool
 				if err := database.Pool.QueryRow(ctx, `select `+form+rows, viewer).Scan(&answer); err != nil {
 					t.Fatalf("%s for %s: %v", clauseName, viewerName, err)
+				}
+				var asked *bool
+				ask := func(q store.Queryer) error {
+					return q.QueryRow(asRequest, `select `+form+rows, viewer).Scan(&asked)
+				}
+				var err error
+				if rule, _, _ := strings.Cut(clauseName, " "); slices.Contains(readAsOwner, rule) {
+					err = store.AsOwnerIn(asRequest, requests.Pool, store.OwnerReadsAccess, ask)
+				} else {
+					err = ask(requests.Pool)
+				}
+				if err != nil {
+					t.Fatalf("%s for %s, asked by a request: %v", clauseName, viewerName, err)
+				}
+				if answer != nil && (asked == nil || *asked != *answer) {
+					t.Errorf("%s for %s answers a request otherwise than the server, which gets %t from `%.20s…`", clauseName, viewerName, *answer, form)
 				}
 				if answer == nil {
 					t.Errorf("%s for %s answers NULL as `%.20s…`: a negation of it passes no row and fails nothing", clauseName, viewerName, form)

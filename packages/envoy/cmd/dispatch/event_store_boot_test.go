@@ -387,7 +387,7 @@ func awaitEveryEventPublished(t testing.TB, database *pgx.Conn) {
 	t.Helper()
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
 		var unpublished int
-		if err := database.QueryRow(context.Background(), "select count(*) from events where "+unpublishedEventPredicate).Scan(&unpublished); err != nil {
+		if err := database.QueryRow(context.Background(), "select count(*) from event_delivery where "+unpublishedEventPredicate).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
 		return unpublished, unpublished == 0
@@ -398,7 +398,7 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 	t.Helper()
 	rows, err := database.Query(context.Background(), `
 		select id, type, coalesce(issue_key, ''), artifact_id is not null
-		from events where published_at is not null order by id`)
+		from event_delivery where published_at is not null order by id`)
 	if err != nil {
 		t.Fatalf("read the published events: %v", err)
 	}
@@ -426,7 +426,7 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 		var want []string
 		switch {
 		case e.issue != "" && !e.document:
-			want = []string{contracts.LegacyDispatchIssueSubject(e.issue, e.kind), contracts.DispatchIssueSubject(project, e.issue, e.kind)}
+			want = []string{contracts.DispatchIssueSubject(project, e.issue, e.kind)}
 		case e.document:
 			if len(subjects) == 1 && strings.HasPrefix(subjects[0], envoybustest.DispatchTopicPrefix+"document."+project+".") {
 				want = subjects

@@ -17,15 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
@@ -145,7 +144,7 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 // IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
 // blockers. A write that can change what they wait for locks their owners with its own: a closed one
 // that reopens beside it then reads the blocker after this write, or gets its notice.
-func IssuesWaitingOn(ctx context.Context, q core.Queryer, blockers []string) ([]string, error) {
+func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
 	rows, err := q.Query(ctx, `
 		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
 	`, blockers)
@@ -175,10 +174,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.BlockerAdds, read.BlockerRemoves, err = normalizeNeedsChange(input.NeedsAdd, input.NeedsRemove); err != nil {
 		return core.IssueWriteRead{}, err
 	}
+	_, limited := core.RestrictedPersonViewer(ctx)
+	read.AdvancesRevisionProvided = input.AdvancesRevision != nil && !limited
 	if input.Advances != nil {
 		if read.Advances, err = normalizeIssueAdvances(*input.Advances); err != nil {
 			return core.IssueWriteRead{}, err
 		}
+		read.AdvancesProvided = !limited
 	}
 	if input.Title != nil {
 		*input.Title = strings.TrimSpace(lineending.ToLF(*input.Title))
@@ -279,9 +281,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if read.MayLockTrees(call.Fields) {
-		MarkDependencyWrite(ctx)
-	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -362,7 +361,7 @@ func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *core.Issue
 	call.Close.Cancelled, call.Close.Record = false, nil
 	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
 	if err == nil && read != nil {
-		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+		checkkit.Of(s.Server).SettleCheckDefectsOfForAPI(ctx, call.Key, read.checks)
 	}
 	if err != nil || !read.readsExactBranches() {
 		return read, err
@@ -391,13 +390,15 @@ func (s *Server) writeIssueTransaction(
 		if err != nil {
 			return err
 		}
-		opening, err = s.openIssueWrite(ctx, tx, call, read, lone)
-		return err
+		if opening, err = s.openIssueWrite(ctx, tx, call, read, lone); err != nil {
+			return err
+		}
+		return s.lockLoneIssueWrite(ctx, tx, call, read, &opening)
 	}
 	var tx pgx.Tx
 	var err error
 	if verifiedRead.readsExactBranches() {
-		tx, err = s.OpenWhileBranchesAreFresh(ctx, branchesConfirmed, open)
+		tx, err = s.openWhileBranchesAreFresh(ctx, branchesConfirmed, open)
 	} else {
 		tx, err = s.BeginInTurnAt(ctx, pgx.ReadCommitted, open)
 	}
@@ -436,6 +437,7 @@ type issueWriteOpening struct {
 	named, chain                      []string
 	before                            model.Issue
 	rankProjects                      []string
+	feed                              core.ControllerFeed
 }
 
 func (s *Server) openIssueWrite(
@@ -444,7 +446,7 @@ func (s *Server) openIssueWrite(
 	input, status, fold := call.Fields, read.Status, read.Fold
 	mutation := core.GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
-	waitsProvided, changesBlockers, priorityProvided := read.Waits.Provided, read.ChangesBlockers, read.PriorityProvided
+	priorityProvided := read.PriorityProvided
 	parent, parentProvided, closes, p0 := read.Parent, read.ParentProvided, read.Closes, read.P0()
 	key, parentKey, targets, callerProject := call.Key, read.ParentKey, read.Targets, call.Writer.CallerProject
 	if err := s.nameIssueWrite(ctx, tx); err != nil {
@@ -617,12 +619,15 @@ func (s *Server) openIssueWrite(
 			return opening, err
 		}
 	}
-	if opening.before, err = s.LoadIssue(ctx, tx, key); err != nil || !scope.commits() {
-		return opening, err
-	}
-	before := opening.before
-	statusChanged := input.Status != nil && before.Status != status
-	reopens := input.Status != nil && !closes && (before.ClosedAt != nil || before.Status == "done")
+	opening.before, err = s.LoadIssue(ctx, tx, key)
+	return opening, err
+}
+
+func (s *Server) lockLoneIssueWrite(
+	ctx context.Context, tx pgx.Tx, call core.IssueWriteCall, read core.IssueWriteRead, opening *issueWriteOpening,
+) (err error) {
+	input, key, before := call.Fields, call.Key, opening.before
+	closes, reopens := read.Closes, input.Status != nil && !read.Closes && (before.ClosedAt != nil || before.Status == "done")
 	var changesAsks []string
 	if closes || reopens {
 		changesAsks = append(changesAsks, key)
@@ -631,11 +636,12 @@ func (s *Server) openIssueWrite(
 		changesAsks = append(changesAsks, opening.chain...)
 	}
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
-		return opening, err
+		return err
 	}
-	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || waitsProvided || changesBlockers ||
-		parentProvided && !core.StringPointersEqual(before.Parent, parent) {
-		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.Targets, opening.rankPlan.Owners)
+	mutation := core.GoingMutation(ctx)
+	restoreRank := mutation != nil && mutation.Rank != nil
+	if movesDeliveryOrder(input, read, before, restoreRank) {
+		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, opening.rankPlan.Owners)
 		if reopens {
 			seeds = append(seeds, opening.chain...)
 		}
@@ -643,26 +649,37 @@ func (s *Server) openIssueWrite(
 			seeds = append(seeds, below.Key)
 		}
 		if opening.rankProjects, err = s.LockRankProjects(ctx, tx, seeds); err != nil {
-			return opening, err
+			return err
 		}
 	}
-	var feed core.ControllerFeed
+	feed := core.ControllerFeed{Projects: opening.rankProjects}
 	if closes {
 		feed.Closed = []string{key}
 	}
-	if priorityProvided || input.Advances != nil || parentProvided && !core.StringPointersEqual(before.Parent, parent) {
+	if read.PriorityProvided || input.Advances != nil || movesParent(read, before) {
 		feed.Changed = []string{key}
 	}
-	if err := feed.LockProjects(ctx, tx); err != nil {
-		return opening, err
+	if closes || reopens || call.Comment != nil {
+		opening.feed = feed
+	} else if err := feed.LockProjects(ctx, tx); err != nil {
+		return err
 	}
 	if input.Rank != nil {
-		return opening, boardrank.Lock(ctx, tx, opening.rankPlan.RankProjects...)
+		return boardrank.Lock(ctx, tx, opening.rankPlan.RankProjects...)
 	}
 	if restoreRank {
-		return opening, boardrank.Lock(ctx, tx, project)
+		return boardrank.Lock(ctx, tx, before.Project)
 	}
-	return opening, nil
+	return nil
+}
+
+func movesParent(read core.IssueWriteRead, before model.Issue) bool {
+	return read.ParentProvided && !core.StringPointersEqual(before.Parent, read.Parent)
+}
+
+func movesDeliveryOrder(input core.UpdateIssueInput, read core.IssueWriteRead, before model.Issue, restoresRank bool) bool {
+	return input.Status != nil && before.Status != read.Status || input.Rank != nil || restoresRank || read.PriorityProvided ||
+		read.Waits.Provided || read.ChangesBlockers || movesParent(read, before)
 }
 
 func (s *Server) prepareOpenedIssue(
@@ -830,7 +847,7 @@ func (s *Server) prepareOpenedIssue(
 		}
 	}
 	var heldAdvances []string
-	if input.Advances != nil {
+	if read.AdvancesProvided {
 		heldAdvances = OwnAdvances(before.Advances)
 		if err := RefuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return IssueWriteResult{}, err
@@ -913,7 +930,7 @@ func (s *Server) prepareOpenedIssue(
 		set("due_date", dueDate)
 	}
 	linksMoved := needsChange != nil && needsChange.Moved()
-	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || read.AdvancesProvided
 	var closingAsks *asking.Withdrawal
 	var restored asking.Restoration
 	switch {
@@ -928,7 +945,7 @@ func (s *Server) prepareOpenedIssue(
 	restoredEvents := restored.Events
 	var above reopenAbove
 	if reopening && s.Deps.ParentStatusRule.On() {
-		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain); err != nil {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.Deps.ParentStatusRule, key, chain, actor); err != nil {
 			return IssueWriteResult{}, err
 		}
 		if err := scope.prepareReopenAbove(documentCtx, tx, &above); err != nil {
@@ -961,7 +978,7 @@ func (s *Server) prepareOpenedIssue(
 		}
 	}
 	var rankOrdersBefore rankOrders
-	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
+	if movesDeliveryOrder(input, read, before, restoreRank) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, above.keys())
 		for _, position := range rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
@@ -982,6 +999,9 @@ func (s *Server) prepareOpenedIssue(
 		}
 	}
 	return prepared(func() (IssueWriteResult, error) {
+		if err := opening.feed.LockProjects(ctx, tx); err != nil {
+			return IssueWriteResult{}, err
+		}
 		p0Role, err := RecheckPatchP0(ctx, tx, core.LockProjectP0ControllerMatch, p0Decision, before.Project, key, actor.ID, p0, move)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -1017,7 +1037,7 @@ func (s *Server) prepareOpenedIssue(
 		}
 		ledger.IssueOpenChanged(above.keys()...)
 		if previousClaim != nil {
-			if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
+			if err := clearIssueClaim(ctx, tx, key); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1041,7 +1061,7 @@ func (s *Server) prepareOpenedIssue(
 				return IssueWriteResult{}, err
 			}
 		}
-		if input.Advances != nil {
+		if read.AdvancesProvided {
 			if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.Clock().Now().UTC()); err != nil {
 				return IssueWriteResult{}, err
 			}
@@ -1070,13 +1090,22 @@ func (s *Server) prepareOpenedIssue(
 				return IssueWriteResult{}, core.ErrStaleCloseChecks
 			}
 		}
+		var gateEvents []*model.Event
 		if call.Gates != nil {
 			publication := DesignGatePublication{By: actor}
 			if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
 				publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 			}
-			if _, _, err := WriteDesignGates(ctx, tx, key, call.Gates, publication); err != nil {
+			_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
+			if err != nil {
 				return IssueWriteResult{}, err
+			}
+			for _, change := range DesignGateTaskChanges(key, moved) {
+				event, err := s.QueueEvent(ledger, change)
+				if err != nil {
+					return IssueWriteResult{}, err
+				}
+				gateEvents = append(gateEvents, event)
 			}
 		}
 		if !changed {
@@ -1087,12 +1116,17 @@ func (s *Server) prepareOpenedIssue(
 					return IssueWriteResult{}, err
 				}
 			}
+			current := before
 			if scope.commits() {
 				if err := ledger.CommitReading(ctx, s.GoingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
 					return IssueWriteResult{}, err
 				}
+				if len(gateEvents) > 0 {
+					current.LastSeq = appendedIssueLastSeq(key, gateEvents)
+					s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(gateEvents...)...)
+				}
 			}
-			return IssueWriteResult{Issue: before, Advice: advice, PreviousLastSeq: before.LastSeq, NeedsChange: needsChange}, nil
+			return IssueWriteResult{Issue: current, Advice: advice, PreviousLastSeq: before.LastSeq, Appended: gateEvents, NeedsChange: needsChange}, nil
 		}
 		owners := []model.Event{core.IssueOwner(key).Event(actor)}
 		ownerKeys := map[string]bool{key: true}
@@ -1125,7 +1159,7 @@ func (s *Server) prepareOpenedIssue(
 				blockers = append(blockers, move.before.Key)
 			}
 		}
-		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers)
+		eligibility, err := scope.eligibilityNotices(ctx, tx, blockers, actor)
 		if err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -1145,6 +1179,20 @@ func (s *Server) prepareOpenedIssue(
 		if closing {
 			if appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 				return IssueWriteResult{}, err
+			}
+		}
+		appended = append(appended, gateEvents...)
+		reopened := above.keys()
+		if reopening {
+			reopened = append([]string{key}, reopened...)
+		}
+		for _, issue := range reopened {
+			released, err := s.settleReopenedTaskCI(ctx, tx, issue, call.Writer.CallerProject, actor)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			for i := range released {
+				appended = append(appended, &released[i])
 			}
 		}
 		after, err := s.LoadIssue(ctx, tx, key)
@@ -1410,7 +1458,7 @@ func (s *Server) prepareOpenedIssue(
 					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
 						return appendedIssueLastSeq(key, appended)
 					})
-					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
+					return step.Point.QueueStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
 				}); err != nil {
 					return IssueWriteResult{}, err
 				}
@@ -1487,7 +1535,7 @@ func (s *Server) prepareOpenedIssue(
 						point.EventIDs = append(point.EventIDs, event.ID)
 					}
 				}
-				return core.BindRequestKeyRecovery(ctx, tx, point)
+				return call.Admission.Bind(ctx, tx, point)
 			}
 		}
 		if err := ledger.CommitReading(ctx, goingCommit); err != nil {
@@ -1497,7 +1545,7 @@ func (s *Server) prepareOpenedIssue(
 		for index, moved := range movedAbove {
 			movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 		}
-		s.Publish(ctx, core.AppendedEvents(appended...)...)
+		s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 		if input.ExternalLinks != nil {
 			s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks)
 		}
@@ -1526,6 +1574,13 @@ func writeReopenedAbove(ctx context.Context, tx pgx.Tx, above reopenAbove) error
 		return fmt.Errorf("reopen the closed issues above %s: %w", above.cause, err)
 	}
 	return nil
+}
+
+func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
+	if tasks, err := workflowstore.HasTaskSlots(ctx, tx, issue); err != nil || !tasks {
+		return nil, err
+	}
+	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
 }
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
@@ -1719,10 +1774,6 @@ func githubLinkForms(linkURL string) (githubExternalLink, bool) {
 // githubIssueLockKey names the reservation shared by imports and patches of one GitHub number.
 func githubIssueLockKey(repo, number string) string {
 	return strings.ToLower(repo) + "#" + number
-}
-
-func lockGitHubIssueLink(ctx context.Context, tx pgx.Tx, key string) error {
-	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('external-link:' || $1, 0)`, Arg: key})
 }
 
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.

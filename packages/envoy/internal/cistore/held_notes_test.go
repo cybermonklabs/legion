@@ -337,7 +337,7 @@ func TestAttributedDroppedNoteDecisionComesFromTheAcceptedRetry(t *testing.T) {
 	putRecord(t, s, h, func(*State) {})
 	observation := droppedRun(h, h.number, 500)
 	calls := 0
-	s.casHook = func(key string) {
+	s.testHooks.casHook = func(key string) {
 		if key != h.key() {
 			return
 		}

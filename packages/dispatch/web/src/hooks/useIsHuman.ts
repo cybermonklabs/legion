@@ -1,7 +1,6 @@
+import type { AuthenticatedUser } from "@legion/contracts";
 import { type QueryStatus, useQuery } from "@tanstack/react-query";
-
 import { whoAmIQuery } from "../api/queries";
-import type { AuthenticatedUser } from "../api/types";
 
 type FocusRule = (query: { readonly state: { readonly status: QueryStatus } }) => "always" | false;
 export type EventFreshness = Readonly<{ refetchOnWindowFocus: FocusRule; staleTime: number }>;

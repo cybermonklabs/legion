@@ -621,10 +621,9 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	addresses := map[string]bool{}
 	for _, id := range moved {
 		addresses[document.address(id)] = true
-		at := slices.IndexFunc(two.parts, func(block part) bool { return block.id == id })
-		if row, stored := rows[id]; !stored || row.position < 0 || row.position == at {
-			t.Fatalf("block %s is stored: %t, at position %d, and version 2 has it at %d: this test proves nothing", id, stored, row.position, at)
-		}
+	}
+	if want := []string{"m1", "m2", "listed", "m3", "m4", "m5", "drop1", "drop2", "drop3"}; !slices.Equal(inOrder(t, rows), want) {
+		t.Fatalf("version 1 stands in the order %v, want %v: this test proves nothing", inOrder(t, rows), want)
 	}
 	if len(links) != len(moved) {
 		t.Fatalf("version 1 stored the links %v, want one of each block that moves", slices.Sorted(maps.Keys(links)))
@@ -649,11 +648,11 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	two.lastBatch(t, two.prepare(t))
 
 	now := document.storedRows(t)
-	for position, block := range two.parts {
-		row, stored := now[block.id]
-		if !stored || row.position != position {
-			t.Errorf("block %s is stored: %t, at position %d, want %d: %s", block.id, stored, row.position, position, rule)
-		}
+	if want := partIDs(two.parts); !slices.Equal(inOrder(t, now), want) {
+		t.Errorf("the blocks stand in the order %v, want %v: %s", inOrder(t, now), want, rule)
+	}
+	for _, block := range two.parts {
+		row := now[block.id]
 		if !slices.Contains(moved, block.id) {
 			continue
 		}
@@ -675,7 +674,7 @@ func TestBatchesKeepBlocksThatOnlyMoved(t *testing.T) {
 	for _, stated := range document.tuplesAfter(t, document.database.Pool, tuple) {
 		if stated.FromKind == BlockNodeKind && addresses[stated.FromID] {
 			t.Errorf("the pass stated %s %s %s/%s (asserted: %t), want no tuple of a block that only moved: %s",
-				stated.FromID, stated.Kind, stated.ToKind, stated.ToID, stated.Asserted, rule)
+				stated.FromID, stated.Name(), stated.ToKind, stated.ToID, stated.Asserted, rule)
 		}
 	}
 }
@@ -692,7 +691,7 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 	dropped := citingPart("dropped", "paragraph", "CORE-4")
 	one := document.writeBatched(t, 1, kept, retyped, target, dropped)
 	one.pointers = []Pointer{{
-		Block: "retyped", BlockType: "decision", Kind: "shaped",
+		Block: "retyped", BlockType: "decision", Kind: graphstore.LinkShaped,
 		Target:  text.Ref{Kind: "block", IssueKey: document.issue, ID: "spec", Block: "target"},
 		Targets: []string{"check"},
 	}}
@@ -772,7 +771,7 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 		if stated.FromID == document.address("kept") || stated.FromID == document.address("retyped") {
 			t.Errorf("the pass appended a tuple of a kept link or a pointer whose target types alone changed: %+v", stated)
 		}
-		if stated.FromID == document.address("dropped") && stated.Kind == "mentions" &&
+		if stated.FromID == document.address("dropped") && stated.Kind == graphstore.LinkMentions &&
 			stated.ToKind == "issue" && stated.ToID == "CORE-4" && !stated.Asserted &&
 			stated.SourceEvent == two.record.event && stated.At.Equal(two.record.at) {
 			retracted = true
@@ -914,10 +913,10 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 		pair  func(int) blockPair
 	}{
 		{"many blocks to one target", chosen, func(n int) blockPair {
-			return blockPair{blockID: fmt.Sprintf("hot-%d%s", n, suffix), kind: "mentions", target: Target{Kind: "issue", ID: "HOT"}}
+			return blockPair{blockID: fmt.Sprintf("hot-%d%s", n, suffix), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: "HOT"}}
 		}},
 		{"many targets in one block", dense, func(n int) blockPair {
-			return blockPair{blockID: "dense" + suffix, kind: "mentions", target: Target{Kind: "issue", ID: fmt.Sprintf("DENSE-%d", n)}}
+			return blockPair{blockID: "dense" + suffix, kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("DENSE-%d", n)}}
 		}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
@@ -926,7 +925,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 				indexing.pairs = append(indexing.pairs, shape.pair(n))
 			}
 			indexing.pairs = append(indexing.pairs, shape.pair(1),
-				blockPair{blockID: "absent", kind: "mentions", target: Target{Kind: "issue", ID: "HOT"}}, shape.pair(1))
+				blockPair{blockID: "absent", kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: "HOT"}}, shape.pair(1))
 			for _, pair := range indexing.pairs {
 				link := indexedLink{blockPair: pair}
 				indexing.planned = append(indexing.planned, link)
@@ -1025,7 +1024,7 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 					want, got := map[[5]string]bool{}, map[[5]string]bool{}
 					for n := 1; n <= shape.count; n++ {
 						pair := shape.pair(n)
-						want[[5]string{document.artifact, pair.blockID, pair.target.Kind, pair.target.ID, pair.kind}] = true
+						want[[5]string{document.artifact, pair.blockID, pair.target.Kind, pair.target.ID, pair.kind.String()}] = true
 					}
 					for _, key := range written {
 						got[key] = true

@@ -178,7 +178,7 @@ func TestARemovalOfAllNamesNoRoleThatItsCallerMayNotKnowOf(t *testing.T) {
 				return rig.callShared(t, http.MethodPost, "/v1/interests/unsubscribe", jsonOf(t, map[string]any{"session_id": sidesHolder, "topics": topics, "client_instance_id": "epoch-1"}))
 			}
 			all := outsider()
-			requireTryAgain(t, all, "a removal of all by a caller who may not know of the role", listenerwire.CodeBusUnanswered, "one of the session's roles cannot be released now. Nothing was stored or changed.", "")
+			requireTryAgain(t, all, "a removal of all by a caller who may not know of the role", listenerwire.CodeBusUnanswered, "one of the session's roles cannot be checked or released now. Nothing was stored or changed.", "")
 			if strings.Contains(all.Body.String(), "PRIV") {
 				t.Errorf("a removal of all names the private role: %s", all.Body)
 			}
@@ -337,7 +337,7 @@ func TestTheRemovalOfASessionsInterestsNamesNoRoleThatItsCallerMayNotKnowOf(t *t
 	rig.makePrivate(t, "PRIV")
 	rig.serve(t, onListener(sidesSmall), movingFrom(roles.GroupService))
 	outsider := rig.callShared(t, http.MethodDelete, "/v1/interests/"+sidesHolder, "")
-	requireTryAgain(t, outsider, "a removal by a caller who may not know of the role", listenerwire.CodeBusUnanswered, "one of the session's roles cannot be released now", "")
+	requireTryAgain(t, outsider, "a removal by a caller who may not know of the role", listenerwire.CodeBusUnanswered, "one of the session's roles cannot be checked or released now", "")
 	if strings.Contains(outsider.Body.String(), "PRIV") {
 		t.Errorf("the removal names the private role: %s", outsider.Body)
 	}

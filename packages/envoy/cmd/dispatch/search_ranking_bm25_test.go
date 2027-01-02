@@ -65,6 +65,9 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('RANK-1', 'RANK', 1, 'Lantern on the harbor wall', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into comments (issue_key, author, body) values ('RANK-1', '{"kind":"user","id":"alice"}', 'The lantern needs a new wick.')`,
 		`insert into messages (id, issue_key, author, body) values ('`+message+`', 'RANK-1', '{"kind":"user","id":"alice"}', 'The lantern was lit at dusk.')`)
+	const noted = "saved-before-the-boot"
+	execForTest(t, session, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		values ('message', '`+noted+`', now(), 'message', '`+noted+`', 'a note', to_tsvector('english', 'a note'))`)
 	items := []rankedItem{{Kind: "issue", ID: "RANK-1"}, {Kind: "message", ID: message}}
 
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey})
@@ -73,8 +76,12 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "wide", "narrow")
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
-	if notes, _ := notesForTest(t, session); notes == 0 {
-		t.Error("a worker with the lists of each kind cleared the notes of the saved rows, want them left")
+	var stands bool
+	if err := session.QueryRow(testwait.Context(t), `select exists (select from search_items_unwritten where id = $1)`, noted).Scan(&stands); err != nil {
+		t.Fatal(err)
+	}
+	if !stands {
+		t.Error("the first pass of a worker with the lists of each kind cleared the note of a row saved before it, want it left")
 	}
 	testwait.Until(t, "no transaction as old as a saved row's to run, which would keep its note", func() (int, bool) {
 		_, held := notesForTest(t, session)

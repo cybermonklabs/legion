@@ -4,13 +4,9 @@ package rest_test
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"net/http"
-	"sync"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -18,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -130,19 +125,6 @@ func TestAStatusWriteThatWaitedLocksTheParentItsIssueGotMeanwhile(t *testing.T) 
 	}
 }
 
-func (p *turnProcess) holdOwner(t *testing.T, owner store.Owner) (release func()) {
-	t.Helper()
-	held, err := p.store.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, owner)
-	})
-	if err != nil {
-		t.Fatalf("hold %s %s: %v", owner.Kind, owner.Key, err)
-	}
-	release = sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
-	testcleanup.Add(t, release)
-	return release
-}
-
 type waitedIssue struct {
 	process      *turnProcess
 	issue, other string
@@ -248,7 +230,7 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			turnProject(t, s.process.handler, "TEST")
 			s.issue, s.other = turnIssue(t, s.process.handler, "TEST", "The issue", "").Key, turnIssue(t, s.process.handler, "TEST", "The other", "").Key
 			write := test.write(t, s)
-			release := s.process.holdOwner(t, test.behind(s))
+			release := storetest.HoldInTurn(t, s.process.store, test.behind(s))
 			call := s.process.send(t, write)
 			if place := s.process.awaitPlaces(t, "the write to answer or to wait", call); place.InMemory != 1 {
 				t.Fatalf("the write is not in memory while its owner is busy: %s", place)
@@ -290,14 +272,14 @@ func TestAStatusWriteFollowsAnIssueThatMovesAtEachWait(t *testing.T) {
 				apitest.SeedExec(t, process.seen, "move the child", `update issues set parent_key = $1 where key = $2`, parent, child)
 			}
 			moveUnder(parents[0])
-			release := process.holdOwner(t, store.IssueOwner(child))
+			release := storetest.HoldInTurn(t, process.store, store.IssueOwner(child))
 			write := process.send(t, test.write(child, "the status write", map[string]any{"status": "in_progress"}))
 			for _, parent := range parents[1:] {
 				if place := process.awaitPlaces(t, "the status write to answer or to wait", write); place.InMemory != 1 {
 					t.Fatalf("the status write is not in memory before the child's move under %s: %s", parent, place)
 				}
 				moveUnder(parent)
-				next := process.holdOwner(t, store.IssueOwner(parent))
+				next := storetest.HoldInTurn(t, process.store, store.IssueOwner(parent))
 				process.observer.forgetWait(write)
 				release()
 				release = next

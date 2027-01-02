@@ -29,23 +29,9 @@ import (
 
 const openAPICacheControl = "max-age=300"
 
-var routeCacheControls = map[string]string{
-	"GET /api/v2/projects/{key}/controller":   "private, no-store",
-	"GET /api/internal/openapi":               openAPICacheControl,
-	"GET /api/v2/openapi":                     openAPICacheControl,
-	"GET /api/v2/request-keys/{key}/received": "private, no-store",
-}
+var routeCacheControls = map[string]string{}
 
-var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments":      true,
-	"GET /api/v2/comments/{id}/body":           true,
-	"GET /api/v2/issues/{key}/comments":        true,
-	"GET /api/v2/issues/{key}/comment-threads": true,
-	"GET /api/v2/issues/{key}/events":          true,
-	"GET /api/v2/issues/{key}/references":      true,
-	"GET /api/v2/me/inbox":                     true,
-	"GET /api/v2/reference-targets":            true,
-}
+var routesWithTheirOwnValidator = map[string]bool{}
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
 
@@ -152,9 +138,9 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	return true
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other GET row marked OfINFRA979 names NoETag
+// those rows out, and the other GET row marked Undecoded names NoETag
 // (TestTheLegionBoardReadCarriesNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
@@ -185,7 +171,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked OfINFRA979 that names
+// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked Undecoded that names
 // NoETag, which the route tour leaves out with the rest of those rows: the Legion board. Its answer
 // holds computed_at, the moment its handler computed it, so it moves with the clock: no two reads
 // send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and its

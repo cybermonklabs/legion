@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
+import type { Issue, IssueDetails, UserIssueState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { settle } from "../../__tests__/fake-clock";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
-import type { Issue, IssueDetails, UserIssueState } from "../../api/types";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { narrowIssue } from "./issue-fixtures";
 import {

@@ -12,14 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -28,7 +26,7 @@ import (
 // the five above, that names an issue as above, and of that source's issues the first that is held
 // for the repository the pull request is in (attributionCandidateHeld). pull_request_heads.attribution_rule records
 // the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
-// rule that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go).
+// rule that judged it is older than this one (StalePullRequestHeads, pull_request_heads.go).
 // 0 is what a row written before that column has: the rule that took the first candidate
 // outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
@@ -56,7 +54,7 @@ import (
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
-// row a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), a
+// row a read has stamped again only when a write leaves it unread (StalePullRequestHeads), a
 // merged row is written once more at most, and the walk of the stored rows (AttributePullRequests)
 // judges only the delivery population's merged pull requests, from their stored inputs — so a
 // change made without raising it leaves every other pull request judged before it by the rule of
@@ -102,7 +100,7 @@ import (
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
 // issue key, or no project had recorded its repository's id, so its commits were not read. The
-// reconcile judges each again once the id is recorded (ListStalePullRequestHeads).
+// reconcile judges each again once the id is recorded (StalePullRequestHeads).
 // attributionRuleUnidentified on a row with no issue waits for nothing: the row owes a read.
 //
 // An id counts as recorded after the row's last read by facts_at and not by checked_at, which a read
@@ -625,7 +623,7 @@ func attributionStoredIdentity(column string) string {
 		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
 }
 
-func attributionRowTerms(subjects string) string {
+func attributionRowTerms() string {
 	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.HeldRepositoryID + ` as pr_repo_id,
 				f.key, f.source, f.rank, f.n
@@ -633,7 +631,7 @@ func attributionRowTerms(subjects string) string {
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
 			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
 			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
-		), ` + subjects + `, ` + refs.IssueRepoTerms
+		), ` + candidateAndStoredSubjects + `, ` + refs.IssueRepoTerms
 }
 
 func attributionBatchQuery() string {
@@ -649,7 +647,7 @@ func attributionBatchQuery() string {
 		), stored as (
 			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
 			from batch src ` + followedHeadJoin("src") + `
-		), ` + attributionRowTerms(candidateAndStoredSubjects) + `, unidentified as (
+		), ` + attributionRowTerms() + `, unidentified as (
 			select src.repo, src.number
 			from batch src
 				join stored s on s.repo = src.repo and s.number = src.number
@@ -728,54 +726,27 @@ func deliveryRowJoin(alias, only, order string) string {
 			) r on true`
 }
 
-func resolvedCandidatesQuery() string {
-	return `
-		with recursive batch as (
-			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
-				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys
-			from unnest($1::text[], $2::int[]) as given(repo, number)
-			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
-			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms(attributionSubjects) + `
-		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
-			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
-			` + refs.IssueRepoTooDeep + `,
-			coalesce(c.rank in (` + declaredRanks + `), false) and ` + attributionProjectHeld("c.pr_repo", "c.pr_repo_id") + `
-		from candidates c
-			left join issues i on i.key = c.key
-			` + refs.IssueRepoJoin + `
-		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
-}
-
 // Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
 // heads an issue's results are compared with, its linked pull requests' included
 // (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
 // NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
-// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
+// (api.NewDeps). WithMergeWindow selects the repositories the window observes.
 type Attributor struct {
-	mergeWindow        []string
-	mergeBotClaims     []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	batchQuery         string
-	resolvedQuery      string
-	headQuery          string
-	windowQuery        string
-	windowClaimsQuery  string
-	waits              pageClock
+	mergeWindow       []string
+	mergeBotClaims    []string
+	batchQuery        string
+	headQuery         string
+	windowQuery       string
+	windowClaimsQuery string
+	waits             pageClock
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
 		batchQuery:        attributionBatchQuery(),
-		resolvedQuery:     resolvedCandidatesQuery(),
 		headQuery:         headAttributedQuery(),
 		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", false),
 		windowClaimsQuery: windowPullRequestsQuery("null::text", true),
@@ -801,35 +772,6 @@ func (a *Attributor) WithMergeBotClaims(repos []string) *Attributor {
 
 func (a *Attributor) readsMergeBotClaims(repo string) bool {
 	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
-}
-
-// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
-// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
-// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
-// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
-// its tries rather than their seconds; the waits themselves are held by delivery's own tests
-// (askGitHubPage). waits is a clock, never nil. It answers a.
-func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
-	a.waits = waits
-	return a
-}
-
-// WithApprovalCheck gives a the merge window's approval check: the boot's
-// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
-// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
-// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
-// reconcile for a read of it where a settlement names a run of it (Intake.route,
-// recordWindowChecks). It answers a.
-func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
-	a.approvalCheck = check
-	return a
-}
-
-// WithMergeableReadSince makes evaluator snapshots require an affirmative mergeability read
-// begun at or after this process's database-clock start. Zero leaves ordinary readers unchanged.
-func (a *Attributor) WithMergeableReadSince(since time.Time) *Attributor {
-	a.mergeableReadSince = since
-	return a
 }
 
 type attributionCandidate struct {
@@ -916,73 +858,4 @@ const AttributionResolveBatch = 1000
 type PullRequestKey struct {
 	Repo   string
 	Number int
-}
-
-// ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
-// answers it: the issue's key and its project ("" where no issue row holds the key); the
-// repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
-// nearest ancestor of its project that names one), as it is stored, "" where none does,
-// so the issue resolves to its project's default repository; whether that repository is the pull
-// request's, as attributionHeld compares them; whether the chain's walk ran out of depth,
-// which every reader of a resolved repository refuses; and whether the candidate is an external
-// link's, the head branch's or the title's single key that its project holds for the pull request
-// whatever repository the issue resolves to (attributionProjectHeld), which holds it as OwnedHere
-// does.
-type ResolvedCandidate struct {
-	Key, Project, Owned             string
-	OwnedHere, TooDeep, ProjectHeld bool
-}
-
-// ResolvedCandidates reads through q, from the database alone, the ranked candidates of each of
-// pulls whose attribution inputs are stored (resolvedCandidatesQuery), by pull request: every
-// candidate the first of its sources that names an issue names, best first, with what its holding
-// is made of (ResolvedCandidate). A pull request whose inputs name no issue has no candidate, and
-// one whose inputs are not stored, or that no row holds, is not in the answer.
-// AttributePullRequests picks an issue using the project's current default repository.
-// ResolvedCandidates returns the information a caller needs to make the pick against a different
-// set of project defaults, without rewriting stored attribution. A citation and a branch's or a
-// mention's key are held before the first source is chosen, by the current defaults
-// (attributionCitedHeld, attributionKeysHeld; a branch's and the title's single key by any repository
-// id its project recorded too), so that pick is the caller's for the links and the
-// trailers' keys alone. One statement, whatever the number of pull requests: one walk resolves
-// every candidate's issue together, as the batch's does.
-func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
-	resolved := map[PullRequestKey][]ResolvedCandidate{}
-	if len(pulls) == 0 {
-		return resolved, nil
-	}
-	repos, numbers := make([]string, 0, len(pulls)), make([]int32, 0, len(pulls))
-	named := make(map[PullRequestKey]bool, len(pulls))
-	for _, pull := range pulls {
-		if !named[pull] {
-			named[pull] = true
-			repos, numbers = append(repos, pull.Repo), append(numbers, int32(pull.Number))
-		}
-	}
-	rows, err := q.Query(ctx, a.resolvedQuery, repos, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var pull PullRequestKey
-		var key, project *string
-		var candidate ResolvedCandidate
-		if err := rows.Scan(&pull.Repo, &pull.Number, &key, &project, &candidate.Owned, &candidate.OwnedHere, &candidate.TooDeep, &candidate.ProjectHeld); err != nil {
-			return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
-		}
-		if key == nil {
-			resolved[pull] = nil
-			continue
-		}
-		candidate.Key = *key
-		if project != nil {
-			candidate.Project = *project
-		}
-		resolved[pull] = append(resolved[pull], candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
-	}
-	return resolved, nil
 }

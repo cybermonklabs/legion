@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,6 +27,7 @@ type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	inherited     string
 	callerProject core.ProjectTie
+	locked        []string
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -79,13 +81,17 @@ func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, call
 	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
 	preview := slices.Clone(tasks)
 	prepareSlots(preview)
-	for _, task := range preview[:until] {
+	for i, task := range preview[:until] {
 		if task.PullRequest == 0 {
 			continue
 		}
 		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
 		if _, duplicate := reads.observed[ref]; duplicate {
-			return reads, core.Errorf(apicode.PlanInput, "task %s duplicates the binding of pull request %s#%d", task.ID, ref.Repository, ref.Number)
+			prior := slices.IndexFunc(preview[:i], func(other workflowstore.PlanTask) bool {
+				return other.Repository == ref.Repository && other.PullRequest == ref.Number
+			})
+			return reads, core.Errorf(apicode.PlanInput, "%s",
+				workflowstore.DuplicateTaskPullBindingReason(task.ID, preview[prior].ID, ref.Repository, ref.Number))
 		}
 		if reads.observed == nil {
 			reads.observed = make(map[report.ResultPullRequest]*delivery.PullRequestHead)
@@ -145,33 +151,27 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	return store.LockAdvisories(ctx, tx, store.PullRequestHeadAdvisoryKey, args)
 }
 
-func (reads taskPullReads) toldOwners(ctx context.Context, tx pgx.Tx) (owners []store.Owner, err error) {
+func (reads taskPullReads) issuesToTell(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
 	if len(reads.observed) == 0 {
-		return nil, nil
+		return issuekit.IssuesWaitingOn(ctx, tx, []string{key})
 	}
 	pulls := make([]delivery.PullRequestHead, 0, len(reads.observed))
 	for ref, observed := range reads.observed {
-		pull := delivery.PullRequestHead{Repo: ref.Repository, Number: ref.Number}
-		if observed != nil {
-			pull.State, pull.BaseRef, pull.HeadSHA = observed.State, observed.BaseRef, observed.HeadSHA
+		if observed == nil {
+			observed = &delivery.PullRequestHead{Repo: ref.Repository, Number: ref.Number}
 		}
-		pulls = append(pulls, pull)
+		pulls = append(pulls, *observed)
 	}
-	err = store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
-		landed, err := delivery.IssuesLandedThrough(ctx, tx, pulls)
+	var waiting []string
+	err := store.AsOwnerIn(ctx, tx, store.OwnerAttributesTaskPulls, func(q store.Queryer) error {
+		merged, err := delivery.IssuesMergedThrough(ctx, q, pulls)
 		if err != nil {
 			return err
 		}
-		notices, err := events.IssueEligibilityNotices(ctx, tx, landed, delivery.FinalizedEventActor)
-		if err != nil {
-			return err
-		}
-		for _, notice := range notices {
-			owners = append(owners, store.IssueOwner(*notice.IssueKey))
-		}
-		return nil
+		waiting, err = issuekit.IssuesWaitingOn(ctx, q, append([]string{key}, merged...))
+		return err
 	})
-	return owners, err
+	return waiting, err
 }
 
 func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker, plan *workflowstore.Plan, reads taskPullReads) ([]model.Event, error) {
@@ -268,7 +268,10 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return nil, err
 	}
 	err = store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
-		attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue)
+		attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.locked)
+		if errors.Is(err, delivery.ErrIssueNotLocked) {
+			return core.ErrReportStale
+		}
 		appended = append(appended, attributed...)
 		return err
 	})

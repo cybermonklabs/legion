@@ -104,6 +104,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
+                self.assert_probed_before_upload(run, "worker_image_test")
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
                 self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "")])
                 self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "10.1.2", selected, "")])
@@ -145,6 +146,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 self.assertEqual(order, sorted(order))
                 self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
         world.missing = {}
+        self.assert_probe_changes_refused("worker_image_test", ("disabled", "after upload"), event="workflow_dispatch", source_commit=selected)
         run = WorkflowRun("rollback-target", world, event="workflow_dispatch", source_commit=selected, rollback_target="legion-v9.8.7")
         self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "legion-v9.8.7")])
         self.assertEqual(run.ledger("daemon-rollback"), [("daemon-rollback", "9.8.7", selected, "")])
@@ -323,10 +325,10 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
             groups = () if public else (*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra")
             run.assert_published(*groups, "nats", "postgres")
             if public:
-                before = len(run.ledger("npm", "release", "image", "index", "pin"))
+                before = len(run.ledger("npm", "release", "image", "index"))
                 for caller in ("envoy_publish", "infra_publish", "publish"):
                     run.rerun_call(caller)
-                self.assertEqual(run.ledger("npm", "release", "image", "index", "pin")[before:],
+                self.assertEqual(run.ledger("npm", "release", "image", "index")[before:],
                                  expected_effects(run.sha)["nats"] + expected_effects(run.sha)["postgres"])
         for family, stopped in (("legion", ("worker", *LEGION_GROUPS)), ("pi_envoy", ("pi_envoy", "worker", *LEGION_GROUPS)),
                                 ("pi_legion", ("pi_legion", "worker", *LEGION_GROUPS)), ("claude_envoy", (*CLAUDE_GROUPS, "worker", *LEGION_GROUPS))):
@@ -503,7 +505,8 @@ esac
         matrix = job["strategy"]["matrix"]["include"]
         # packages/envoy/cmd/merge-bot-check/README.md: each legion-envoy release holds
         # merge-bot-check-amd64.tar.gz and merge-bot-check-arm64.tar.gz (INFRA-7964).
-        self.assertEqual(sorted(row["arch"] for row in matrix), ["amd64", "arm64"])
+        listed = json.loads((WORKFLOWS.parent / "go-release-targets.json").read_text())["envoy"]
+        self.assertEqual(sorted(row["arch"] for row in matrix), sorted(listed))
         for row in matrix:
             self.assertEqual(row["runner"].endswith("-arm"), row["arch"] == "arm64")
         [build] = [step for step in job["steps"] if "./cmd/merge-bot-check" in step.get("run", "")]

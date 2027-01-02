@@ -190,11 +190,50 @@ func TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered(t *testing.T)
 	r.h.Reconcile()
 	next := r.h.Pass()
 	_, snapshot := r.last(t)
-	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0])
-	if got.Unread != mergewindow.PendingMergeability(1) || got.ResultsUnread {
+	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0], mergewindow.BaseHeads(snapshot)[snapshot.PullRequests[0].BaseRef])
+	if got.Take || got.Unread != "the mergeable of #1" || got.ResultsUnread {
 		t.Fatalf("precondition: WouldTake = %+v, want #1 to wait for its mergeability alone", got)
 	}
 	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {
 		t.Fatalf("a pass that waits for mergeability alone is due again in %s, want no retry", next.Sub(r.h.Clock.Now()))
+	}
+}
+
+// TestMergeWindowJudgesPastAKnownRefusalWhileMergeabilityIsUnread: #1 ranks first and changes the
+// file that #2 changes, and GitHub drops its conflict result for #1, as it does at each push to the
+// base. Where #1's required check failed, or its issue's results do not pass, no conflict result
+// makes #1 hold, so #2 is free. The control is #1 with nothing else against it. The evaluator asks
+// the merge bot about #1 only if it takes a head whose conflict result is unread for a possible
+// holder, which a direct call of WouldTake cannot show.
+func TestMergeWindowJudgesPastAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refused func(r *verdictRig, head string)
+		free    bool
+	}{
+		{"control: nothing else against it", func(*verdictRig, string) {}, false},
+		{"its required check failed", func(r *verdictRig, head string) { r.h.Settle(1, head, "ci-ok") }, true},
+		{"a result of its issue failed", func(r *verdictRig, _ string) { r.results.fail("ACME-1") }, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStillVerdictRig(t)
+			r.issue("ACME-1", "ACME", 1, "A")
+			r.issue("ACME-2", "ACME", 2, "M")
+			head := r.open(1, "ACME-1", true, "s.txt")
+			r.open(2, "ACME-2", true, "s.txt")
+			row.refused(r, head)
+			r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+			r.h.Reconcile()
+			r.h.Pass()
+			if row.free {
+				r.requireFree(t, "with GitHub's conflict result for #1 unread", 2)
+				return
+			}
+			if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged || v.Asked["GitHub's conflict result for #1"] != 1 {
+				t.Fatalf("#2's verdict is %+v (judged %t), want not judged, with #1 named as the one that may hold it", v, ok)
+			}
+		})
 	}
 }

@@ -162,7 +162,7 @@ func testCrossRankContention(t *testing.T) {
 		a, b, moved := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("PP", "z", 3)
 		r.Issue("TAIL", "zz", 4)
 		before := r.Snapshot()
-		waitsFor, other := "BB", "AA"
+		waitsFor, other := "BB", "PP"
 		holder := r.HoldRankKey(waitsFor)
 		ctx, cancel := crossRankContext(t)
 		defer cancel()
@@ -326,13 +326,12 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 
 func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
 	for _, naming := range []struct {
-		field string
-		value func(unborn string) any
-		names func(issue model.Issue, unborn string) bool
+		field, code string
+		value       func(unborn string) any
 	}{
-		{"parent", func(unborn string) any { return unborn }, func(issue model.Issue, unborn string) bool { return issue.Parent != nil && *issue.Parent == unborn }},
-		{"blocked_by", func(unborn string) any { return []string{unborn} }, func(issue model.Issue, unborn string) bool { return slices.Contains(issue.BlockedBy, unborn) }},
-		{"needs_add", func(unborn string) any { return []string{unborn} }, func(issue model.Issue, unborn string) bool { return slices.Contains(issue.Needs, unborn) }},
+		{"parent", "PARENT_INPUT", func(unborn string) any { return unborn }},
+		{"blocked_by", "BLOCKED_BY_INPUT", func(unborn string) any { return []string{unborn} }},
+		{"needs_add", "BLOCKED_BY_INPUT", func(unborn string) any { return []string{unborn} }},
 	} {
 		t.Run(naming.field, func(t *testing.T) {
 			r := testserver.NewCrossRankRig(t, nil)
@@ -351,11 +350,7 @@ func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
 			if err := holder.Commit(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			placed := apitest.DecodeBody[model.Issue](t, requireCrossRank(t, "equal move", move, http.StatusOK))
-			if !naming.names(placed, unborn) {
-				t.Errorf("the move that waited does not name %s in %s, which came meanwhile: %+v", unborn, naming.field, placed)
-			}
-			r.Between(moved, a, b, true)
+			apitest.RequireRefused(t, testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
 		})
 	}
 }

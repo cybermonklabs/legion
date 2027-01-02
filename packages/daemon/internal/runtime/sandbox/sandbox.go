@@ -75,7 +75,7 @@ type Runtime struct {
 	dispatchURL                              string
 	dispatch                                 DispatchCredential
 	listenerBroker                           bool
-	natsURLs                                 []string
+	natsURLs, nativeNATSURLs                 []string
 	tools                                    Tools
 	pod                                      Pod
 	issueRoles                               []claim.Role
@@ -133,6 +133,7 @@ type Runtime struct {
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
+	tellPodFailed                            func(context.Context, runtime.PodFailure) error
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
 	cacheConfig                              RepositoryCache
@@ -399,7 +400,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, nativeNATSURLs: opts.NativeNATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
@@ -410,7 +411,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused, tellPodFailed: opts.PodFailed,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
@@ -479,6 +480,7 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
+	r.logUnprobedPods()
 	go r.refreshGitHubCredentialsEvery(ctx, r.clock.NewTimer(r.gitHubRefresh), r.gitHubRefresh)
 	go r.keepWarmPoolEvery(ctx, warmPoolInterval)
 	return nil
@@ -894,7 +896,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 		return nil
 	}
 	pod := r.storedPod(loc.Sandbox.Name)
-	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) {
+	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) || endAskedFor(s, loc) {
 		r.forgetIf(loc)
 		return nil
 	}
@@ -1024,17 +1026,6 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
-}
-
-const issueRoleReleaseGrace = 3 * time.Second
-
-func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
-	stop := r.stopFrame(s.Generation)
-	if s.Container == runtime.IssuePodContainer {
-		stop.ID = "release-" + stop.ID
-		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
-	}
-	return stop
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
@@ -1359,8 +1350,14 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
 		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
-		// issue's tree (ensureSandbox), which it carries from then on.
+		// issue's tree (ensureSandbox), which it carries from then on. One an issue adopted whose
+		// launch neither labelled nor settled it is settled here (settleStrandedGuest).
 		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
+			if u.GetLabels()[labelIssue] != "" && r.now().Sub(u.GetCreationTimestamp().Time) >= grace {
+				if err := r.settleStrandedGuest(ctx, u); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
 		r.warnPodDrift(u)
@@ -1471,25 +1468,22 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if live {
 		return nil
 	}
-	home, err := r.store.IssueSandboxHome(ctx, r.project, issue)
+	home, held, _, err := r.sandboxHome(ctx, issue, tree)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
-	if home == tree {
+	if home != "" && (labelValue(home) == tree || held != "") {
 		return nil
-	}
-	if storedOwnsScopedVolume(u) {
-		kept, err := r.liveOtherSandboxHome(ctx, tree, home)
-		if err != nil {
-			return fmt.Errorf("reconcile orphans: %w", err)
-		}
-		if kept {
-			return nil
-		}
 	}
 	s, err := decodeSandbox(u)
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: decode Sandbox %s: %w", name, err)
+	}
+	if home != "" {
+		if err := r.relabelForHome(ctx, s, home); err != nil {
+			return fmt.Errorf("reconcile orphans: %w", err)
+		}
+		return nil
 	}
 	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)

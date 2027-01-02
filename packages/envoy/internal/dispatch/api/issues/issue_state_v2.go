@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
-func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueStateRecovery]) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
 	if !ok {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", ")))
@@ -57,6 +57,7 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		callerName:  StatusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
+		recovery:    recovery,
 		facts:       checkkit.IssueGitHubFacts{},
 	}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +99,7 @@ type issueStateRun struct {
 	callerName  string
 	outliving   context.Context
 	adviceRoute string
+	recovery    core.RecoveryHandle[core.IssueStateRecovery]
 	facts       checkkit.IssueGitHubFacts
 }
 
@@ -133,7 +135,6 @@ func (run *issueStateRun) planContended() error {
 }
 
 func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, error) {
-	issuekit.MarkDependencyWrite(ctx)
 	preparation := &issueStatePreparation{
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]requestkit.IssueStateCheck),
@@ -210,6 +211,7 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 type issueStatePlan struct {
 	plan     StatusChangePlan
 	joined   *issuekit.IssueWriteTransaction
+	feed     core.ControllerFeed
 	noOp     bool
 	message  *conversationkit.StoredMessagePlan
 	summary  *conversationkit.PreparedIssueComment
@@ -249,7 +251,7 @@ func (run *issueStateRun) attempt(
 	if err != nil {
 		return core.StatusChangeAnswer{}, nil, err
 	}
-	run.publish(ctx, planned)
+	run.publish(ctx, ledger.CommittedAt(), planned)
 	return answer, nil, nil
 }
 
@@ -260,6 +262,7 @@ type issueStateOpening struct {
 	provenSessions map[string]bool
 	trees          *treelocks.Trees
 	rankProjects   []string
+	feed           core.ControllerFeed
 }
 
 func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation) (opening issueStateOpening, err error) {
@@ -323,7 +326,10 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 		if opening.rankProjects, err = issuekit.Of(run.server).LockRankProjects(ctx, tx, seeds); err != nil {
 			return opening, err
 		}
-		if err := locks.feed.LockProjects(ctx, tx); err != nil {
+		locks.feed.Projects = opening.rankProjects
+		if len(locks.changesAsks) > 0 || run.reason != nil || change.IncludeChildren || change.UnlinkChildren {
+			opening.feed = locks.feed
+		} else if err := locks.feed.LockProjects(ctx, tx); err != nil {
 			return opening, err
 		}
 	}
@@ -391,12 +397,12 @@ func (run *issueStateRun) plan(
 		Trees: opening.trees, ProvenSessions: provenSessions, RankProjects: opening.rankProjects,
 	}
 	planned := &issueStatePlan{
-		plan: plan, joined: joined, checks: preparation.checks,
+		plan: plan, joined: joined, feed: opening.feed, checks: preparation.checks,
 		displays: make(map[string][]string),
 	}
 	discovery := &requestkit.IssueStateDiscovery{Projections: make(map[string]*checkkit.IssueStateVerification)}
 	for _, step := range steps {
-		if !step.ChangesStatus() || *step.StatusAfter != "done" {
+		if !step.Closes() {
 			continue
 		}
 		var projection *checkkit.IssueStateVerification
@@ -601,10 +607,13 @@ func (run *issueStateRun) apply(
 	}
 	if body := adapter.NamedComment(); body != "" {
 		var err error
-		planned.summary, err = conversationkit.Of(s).PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
+		planned.summary, err = conversationkit.Of(s).PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor.After(run.writer.Actor), body)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
+	}
+	if err := planned.feed.LockProjects(ctx, tx); err != nil {
+		return core.StatusChangeAnswer{}, err
 	}
 	for _, apply := range applies {
 		written, err := apply()
@@ -620,7 +629,7 @@ func (run *issueStateRun) apply(
 			planned.displays[key] = append(planned.displays[key], body)
 		}
 	}
-	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor)
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, issuekit.IssueEligibilityActor.After(run.writer.Actor))
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -664,7 +673,7 @@ func (run *issueStateRun) apply(
 		return core.StatusChangeAnswer{}, err
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		return core.QueueRequestKeyRecovery(ctx, b, core.IssueStateRecovery{
+		return run.recovery.Queue(ctx, b, core.IssueStateRecovery{
 			Finished: true, Answer: planned.answer,
 		})
 	}); err != nil {
@@ -704,11 +713,11 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 	return nil
 }
 
-func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) {
+func (run *issueStateRun) publish(ctx context.Context, committed time.Time, planned *issueStatePlan) {
 	s := run.server
-	s.Publish(ctx, core.AppendedEvents(planned.appended...)...)
+	s.PublishAt(ctx, committed, core.AppendedEvents(planned.appended...)...)
 	if planned.message != nil {
-		s.Publish(ctx, planned.message.Event)
+		s.PublishAt(ctx, committed, planned.message.Event)
 		if payload, ok := planned.message.Event.Payload.(model.MessageEventPayload); ok && payload.BodyTruncated {
 			conversationkit.Of(s).StoreBodyDisplayTrees(ctx, planned.message.Message.ID, planned.message.Message.Body)
 		}

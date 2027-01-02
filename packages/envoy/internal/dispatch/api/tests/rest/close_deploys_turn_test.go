@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,7 +83,7 @@ func (rig deployCloses) requireDone(t *testing.T) {
 	}
 }
 
-func TestClosesThatWaitForOneRepositorysDeploysHoldAtMostEightConnections(t *testing.T) {
+func TestClosesThatWaitForOneRepositorysDeploysHoldOneConnection(t *testing.T) {
 	t.Parallel()
 	rig := newDeployCloses(t, turnPoolSize+2)
 	process := rig.process(t, "turn-one")
@@ -98,9 +97,9 @@ func TestClosesThatWaitForOneRepositorysDeploysHoldAtMostEightConnections(t *tes
 		return turnState(key, "the state write that closes "+key, done)
 	}))
 	count := process.awaitPlaces(t, "each close to wait somewhere", waiting...)
-	if count.AtLock > turnPlaces || count.ForConnection != 0 || count.AtLock+count.InMemory != len(waiting) {
-		t.Errorf("of %d closes that wait for the deploys of one repository, %s; want at most %d at a lock and the others in memory",
-			len(waiting), count, turnPlaces)
+	if count.AtLock > 1 || count.ForConnection != 0 || count.AtLock+count.InMemory != len(waiting) {
+		t.Errorf("of %d closes that wait for the deploys of one repository, %s; want at most one at a lock and the others in memory",
+			len(waiting), count)
 	}
 	release()
 	requireTurnsSucceed(t, waiting...)
@@ -135,7 +134,7 @@ func TestAnUndoInLineForItsRunAndACloseUnderThatRunBothEnd(t *testing.T) {
 			BeforeIssue: func(ctx context.Context, tx pgx.Tx) error {
 				return errors.Join(going.LockGoingWrites(ctx, tx, run), tx.QueryRow(ctx, `select last_seq from issues where key = $1`, undone).Scan(&sequence))
 			},
-			Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error { return nil },
+			Keep: func(context.Context, pgx.Tx, core.GoingKept) error { return nil },
 		}), undoes, undone)
 	})
 	rig.awaitWaiters(t, "the undo to stand in line for its run and the deploys", 1)

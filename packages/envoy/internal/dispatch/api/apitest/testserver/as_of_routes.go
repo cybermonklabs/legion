@@ -4,11 +4,14 @@ package testserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,27 +41,49 @@ func Declared(name string) core.RouteDeclForTest {
 
 func v2AnswersRows() map[string]core.RouteDeclForTest {
 	rows := map[string]core.RouteDeclForTest{}
-	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if row.Method == http.MethodGet && row.Versions == core.OnlyV2ForTest && row.Read.AsOf == core.AsOfAnswersForTest {
-			pattern := core.VersionPrefixForTest(core.ApiV2ForTest) + row.Pattern
-			rows[row.Method+" "+pattern] = core.RouteDeclForTest{
-				Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read, AbsentFields: row.AbsentFields,
+	routes := append(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), MadeUpRoutes()...)
+	for route := range core.AnsweringRoutes(routes) {
+		if route.Method == http.MethodGet && route.Columns && route.Versions == core.OnlyV2ForTest && !route.AtSecondAddress() && route.Read.AsOf == core.AsOfAnswersForTest {
+			rows[route.Method+" "+route.Pattern] = core.RouteDeclForTest{
+				Method: route.Method, Pattern: route.Pattern, Caller: route.Caller, Read: route.Read, AbsentFields: route.AbsentFields,
 			}
 		}
 	}
 	return rows
 }
 
+// RowAnswersAsOf reports whether the declaration of route, or of one of its cases, answers a past
+// time.
 func RowAnswersAsOf(route core.ApiRouteForTest) bool {
+	if route.HasCases() {
+		return slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return RowAnswersAsOf(entry.Route) })
+	}
 	return route.Method == http.MethodGet && DeclaredClass(route).AsOf == core.AsOfAnswersForTest
 }
 
 func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
-	target := ReadOnlyProbePath(route.Pattern)
-	if query != "" {
+	return asOfProbe(route, route.Method, ReadOnlyProbePath(route.Pattern), query, RouteProbeBody(route), reader)
+}
+
+// AsOfProbeAt is AsOfProbe sent to the address where table serves route (AtPublicAddress).
+func AsOfProbeAt(t testing.TB, table []core.ApiRouteForTest, route core.ApiRouteForTest, query, reader string) *http.Request {
+	t.Helper()
+	asked := AtPublicAddress(t, table, route, ReadOnlyProbePath(route.Pattern), json.RawMessage(RouteProbeBody(route)))
+	body, err := json.Marshal(asked.Body)
+	if err != nil {
+		t.Fatalf("encode the body of a request to %s: %v", asked.Target, err)
+	}
+	return asOfProbe(route, asked.Method, asked.Target, query, string(body), reader)
+}
+
+func asOfProbe(route core.ApiRouteForTest, method, target, query, body, reader string) *http.Request {
+	switch {
+	case query != "" && strings.Contains(target, "?"):
+		target += "&" + query
+	case query != "":
 		target += "?" + query
 	}
-	request := httptest.NewRequest(route.Method, target, strings.NewReader(RouteProbeBody(route)))
+	request := httptest.NewRequest(method, target, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	switch route.Caller.Kind {
 	case core.CallerProjectRepositoryReaderForTest:
@@ -77,5 +102,5 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 var coveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: core.ServiceAccountCredentialForTest}})
 
 var exclusionRosterReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.ExclusionRosterService), Credential: &model.Credential{
-	ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: apitest.ExclusionRosterService,
+	ReadOnly: true, ProjectScope: cipheroauth.ProjectScopeNone, Session: apitest.ExclusionRosterService,
 }}})

@@ -98,10 +98,7 @@ func TestANewIssueHoldsNeitherItsProjectNorTheBoardWhileItWaitsForTheOther(t *te
 				t.Fatalf("take the first lock of the move: %v", err)
 			}
 			creates := process.sendAll(t, turnRequests(turnWriters, func(i int) turnRequest { return turnCreate("TEST", fmt.Sprintf("New issue %d", i), nil) }))
-			count := process.awaitPlaces(t, "each create to wait", creates...)
-			if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != len(creates)-1 {
-				t.Errorf("of %d creates behind the move, %s; want one at the lock and the others in memory", len(creates), count)
-			}
+			process.awaitOneAtLock(t, "one create to wait at the lock of the move, and the others in memory", creates...)
 			if err := test.second(ctx, move); err != nil {
 				t.Fatalf("the move cannot take its second lock while the creates wait for its first: %v", err)
 			}
@@ -156,9 +153,7 @@ func TestANewIssueWaitsForItsProjectWithoutTheLockOfItsOwnKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	create := process.send(t, turnCreate("TEST", "The new issue", nil))
-	if place := process.awaitPlaces(t, "the create to wait for the board", create); place.AtLock != 1 {
-		t.Fatalf("the create does not wait for the board: %s", place)
-	}
+	process.awaitOneAtLock(t, "the create to wait at the board's lock", create)
 	var next int
 	if err := store.LockOwnerAndRead(ctx, older, store.ProjectOwner("TEST"), `select next_number from projects where key = $1`, []any{"TEST"}, &next); err != nil {
 		t.Fatal(err)
@@ -170,8 +165,9 @@ func TestANewIssueWaitsForItsProjectWithoutTheLockOfItsOwnKey(t *testing.T) {
 		waiting, _ := storetest.OwnerLockWaiters(t, process.seen)
 		return waiting == 1
 	})
-	if err := store.LockOwner(ctx, older, store.IssueOwner(fmt.Sprintf("TEST-%d", next))); err != nil {
-		t.Fatalf("a create of another process, which holds the project, cannot lock its new issue: %v", err)
+	created := store.IssueOwner(fmt.Sprintf("TEST-%d", next))
+	if held, err := store.TryLockOwners(ctx, older, created); err != nil || len(held) != 1 {
+		t.Fatalf("a create of another process, which holds the project, locks %v of its new issue (%v), want %v: the create that waits for the project holds it", held, err, created)
 	}
 	if err := older.Commit(ctx); err != nil {
 		t.Fatal(err)

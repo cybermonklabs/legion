@@ -253,7 +253,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if cursor == nil {
 			t.Fatal("resident room has no cursor")
 		}
-		slot, repairUpdate, err := pair.taskA.applySuppressed(ctx, pair.artifactID, live, func(doc *crdt.Doc, origin any) error {
+		slot, repairUpdate, err := pair.taskA.applyHeld(ctx, pair.artifactID, live, func(doc *crdt.Doc, origin any) error {
 			marks := doc.GetMap("marks")
 			doc.Transact(func(txn *crdt.Transaction) {
 				marks.Set(txn, "repair-mark", map[string]any{"kind": "comment"})
@@ -261,7 +261,7 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("applySuppressed repair: %v", err)
+			t.Fatalf("apply the repair: %v", err)
 		}
 		defer pair.taskA.finishSuppressedPersistence(slot, repairUpdate)
 
@@ -457,9 +457,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		V := storedHead(t, pair.database, pair.artifactID)
 		writeRoomStateRow(t, pair.database.Pool, pair.artifactID, replacedGeneration, V)
 		alice := pair.openReader(t, pair.serverA, "alice")
-		handler := newRoomSync(pair.taskA).handlers().catchUps
-		lane := newRoomSyncLane(handler)
-		handler.attach(lane)
+		lane := newRoomSync(pair.taskA).catchUpLane()
 		laneCtx, cancelLane := context.WithCancel(context.Background())
 		laneDone := make(chan struct{})
 		go func() {
