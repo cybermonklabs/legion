@@ -406,6 +406,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 					if notify != nil {
 						notify()
 					}
+				case owner:
+					w.keepObservedTotals(pg.ForConcurrentWorker(ctx), record.LaunchKey{Claim: launch.token, Generation: launch.generation},
+						record.LaunchRead{Totals: shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}, At: launch.at}, sup.dispatchProject, nil, true)
 				case launch.totals.Covers(observed.boundary) && finalsFollow(launch.err):
 					observed.observe(key, nil)()
 				}
