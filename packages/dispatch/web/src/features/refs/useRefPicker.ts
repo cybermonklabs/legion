@@ -1,6 +1,7 @@
 import type { ArtifactWithTrees, GraphReferences } from "@legion/contracts";
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { useListboxRows } from "@legion/design/ui";
 import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -8,12 +9,7 @@ import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import { issueProject } from "../../lib/issue-key";
 import { readRecents } from "../search/recents";
-import {
-  searchResultKind,
-  searchResultProse,
-  searchResultTitle,
-  stepActive,
-} from "../search/search-model";
+import { searchResultKind, searchResultProse, searchResultTitle } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
 import { useAgentRows } from "./agent-registry";
@@ -300,16 +296,8 @@ export function useRefPicker({
   if (dismissed !== undefined && !dismissedHere) setDismissed(undefined);
   const open = trigger !== undefined && !dismissedHere;
   const query = open ? trigger.query : "";
-  const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [arrowMoves, setArrowMoves] = useState(0);
-  const [selectionQuery, setSelectionQuery] = useState(query);
-  const sameQuery = selectionQuery === query;
-  if (!sameQuery) {
-    setSelectionQuery(query);
-    setActiveId(undefined);
-  }
   const [openedId, setOpenedId] = useState<string | undefined>(undefined);
-  if (!open && activeId !== undefined) setActiveId(undefined);
   if (!open && openedId !== undefined) setOpenedId(undefined);
   const standing = open ? `${trigger.chars}@${trigger.start}` : undefined;
   const [stretch, setStretch] = useState({ count: 0, standing });
@@ -514,16 +502,19 @@ export function useRefPicker({
   }, [documents.data, drawn, opened, openedParts, parts.data, words.parts]);
 
   const ordered = rows.filter((row) => !row.held);
-  const active = (sameQuery ? ordered.find((row) => row.id === activeId) : undefined) ?? ordered[0];
   const hasAnswer = searching && !typing && !search.isPlaceholderData && search.data !== undefined;
-  if (
-    sameQuery &&
-    active !== undefined &&
-    active.id !== activeId &&
-    (activeId !== undefined || hasAnswer)
-  ) {
-    setActiveId(active.id);
+  const list = useListboxRows({
+    hold: hasAnswer,
+    onMark: () => setArrowMoves((count) => count + 1),
+    rows: ordered.map((row) => row.id),
+  });
+  const openQuery = open ? query : undefined;
+  const [markedFor, setMarkedFor] = useState(openQuery);
+  if (markedFor !== openQuery) {
+    setMarkedFor(openQuery);
+    list.setActive(undefined);
   }
+  const active = ordered.find((row) => row.id === list.active);
   const reads = [
     {
       asked: searching,
@@ -578,15 +569,7 @@ export function useRefPicker({
       setDismissed(trigger);
       return { action: "closed" };
     }
-    if (key === "ArrowDown" || key === "ArrowUp") {
-      if (ordered.length === 0) return { action: "ignored" };
-      const index = ordered.findIndex((row) => row.id === active?.id);
-      setActiveId(
-        ordered[stepActive(index < 0 ? 0 : index, key === "ArrowDown" ? 1 : -1, ordered.length)]?.id
-      );
-      setArrowMoves((count) => count + 1);
-      return { action: "moved" };
-    }
+    if (list.move(key)) return { action: "moved" };
     if (key === "ArrowRight" && active?.parts !== undefined) {
       setOpenedId(active.id);
       return { action: "opened-parts" };
@@ -603,7 +586,7 @@ export function useRefPicker({
     activeId: visible ? active?.id : undefined,
     arrowMoves,
     door: visible ? door : undefined,
-    highlight: setActiveId,
+    highlight: list.setActive,
     instruction:
       visible && door !== "parties" && rows.length === 0 && query.length < minimumLength
         ? words.instruction
