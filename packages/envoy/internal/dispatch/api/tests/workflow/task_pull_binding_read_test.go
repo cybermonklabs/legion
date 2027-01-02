@@ -1488,13 +1488,6 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 				t.Helper()
 				apitest.SeedExec(t, rig.Database, "credit it", `update pull_request_heads set issue_key = $1, attribution_source = 'branch' where number = 73`, issue)
 			}
-			refused := func(answer *httptest.ResponseRecorder) {
-				t.Helper()
-				apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)
-				if !strings.Contains(answer.Body.String(), "already belongs to other work") {
-					t.Errorf("the refusal does not say that the pull request is another issue's: %s", answer.Body)
-				}
-			}
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 			want, moves := rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
 			if tc.race {
@@ -1504,7 +1497,7 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 				if err := branchWriter.Commit(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				refused(apitest.AwaitResponse(t, answers))
+				wantAnotherIssuesPullRefused(t, apitest.AwaitResponse(t, answers))
 			} else {
 				credit(want)
 				rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
@@ -1522,6 +1515,14 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 				t.Errorf("the recorded moves are %q, %v; want %q", got, err, moves)
 			}
 		})
+	}
+}
+
+func wantAnotherIssuesPullRefused(t *testing.T, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)
+	if !strings.Contains(answer.Body.String(), "already belongs to other work") {
+		t.Errorf("the refusal does not say that the pull request is another issue's: %s", answer.Body)
 	}
 }
 
