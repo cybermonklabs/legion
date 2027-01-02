@@ -52,6 +52,10 @@ spec:
       labels:
         app.kubernetes.io/name: codegraph-query
         app.kubernetes.io/component: forwarder
+      annotations:
+        # The SHA-256 of this file as rendered (deploy-dispatch.sh): HAProxy reads haproxy.cfg only
+        # as it starts, so a new configuration rolls the pods.
+        codegraph-query/forwarder-sha256: "@FORWARDER_SHA256@"
     spec:
       serviceAccountName: default
       automountServiceAccountToken: false

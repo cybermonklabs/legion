@@ -32,7 +32,7 @@ esac
 # Succeeds for an RFC 1918 IPv4 address alone: an internal load balancer has no other kind, so any other
 # address means the load balancer is not internal. test/deploy-dispatch.test.mjs runs these one-line functions.
 lb_address_ok() { local a=$1 IFS=.; local -a o; [[ $a =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1; read -ra o <<< "$a"; for x in "${o[@]}"; do [ "$((10#$x))" -le 255 ] || return 1; done; [ "${o[0]}" = 10 ] || { [ "${o[0]}" = 172 ] && [ "$((10#${o[1]}))" -ge 16 ] && [ "$((10#${o[1]}))" -le 31 ]; } || { [ "${o[0]}" = 192 ] && [ "${o[1]}" = 168 ]; }; }
-render_forwarder() { sed -e "s|@UPSTREAM@|$2|g" "$1"; }
+render_forwarder() { local s; s=$(sed -e "s|@UPSTREAM@|$2|g" "$1" | sha256sum | cut -d' ' -f1); sed -e "s|@UPSTREAM@|$2|g" -e "s|@FORWARDER_SHA256@|$s|g" "$1"; }
 
 in_ctx() { local ctx=$1; shift; kubectl --context "$ctx" --namespace "$NAMESPACE" "$@"; }
 apply_in() { local ctx=$1; shift; in_ctx "$ctx" apply --server-side --force-conflicts --field-manager="$FIELD_MANAGER" "$@"; }

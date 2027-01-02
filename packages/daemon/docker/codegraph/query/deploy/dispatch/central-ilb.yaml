@@ -17,7 +17,10 @@ metadata:
     networking.gke.io/internal-load-balancer-allow-global-access: "true"
 spec:
   type: LoadBalancer
-  externalTrafficPolicy: Cluster
+  # Local: the load balancer sends a connection only to the node of the server's pod (its
+  # health-check node port says which). With Cluster it sent each one to any of the cluster's
+  # ~1,900 nodes, and about 1 in 8 new connections hung there (2027-01-02, fresh-connection probe).
+  externalTrafficPolicy: Local
   selector:
     app.kubernetes.io/name: codegraph-query
     app.kubernetes.io/component: server

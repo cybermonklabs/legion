@@ -53,13 +53,13 @@ test("only an RFC 1918 IPv4 address passes as the load balancer's", () => {
   ]);
 });
 
-test("the forwarder's rendering fills its one placeholder with the upstream address and leaves none", () => {
+test("the forwarder's rendering fills its placeholders (the upstream address, its own SHA-256) and leaves none", () => {
   assert.equal(
     fs
       .readFileSync(FORWARDER, "utf8")
       .match(/@[A-Z_0-9]*@/g)
       ?.join(),
-    "@UPSTREAM@"
+    "@FORWARDER_SHA256@,@UPSTREAM@"
   );
   const r = runFunctions(["render_forwarder"], 'render_forwarder "$FORWARDER" 10.112.2.54:8080', {
     FORWARDER,
@@ -67,6 +67,24 @@ test("the forwarder's rendering fills its one placeholder with the upstream addr
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /@[A-Z_0-9]*@/);
   assert.match(r.stdout, /- name: UPSTREAM\n\s+value: "10\.112\.2\.54:8080"/);
+});
+
+// HAProxy reads haproxy.cfg only as it starts: a new configuration must roll the forwarder's pods.
+test("a change of haproxy.cfg changes the forwarder pods' template, so the Deployment rolls", () => {
+  const edited = path.join(tmpdir("cgq-forwarder."), "forwarder.yaml");
+  const original = fs.readFileSync(FORWARDER, "utf8");
+  fs.writeFileSync(edited, original.replace("timeout connect 10s", "timeout connect 5s"));
+  assert.notEqual(fs.readFileSync(edited, "utf8"), original, "the test's edit did not apply");
+  const annotation = (file, upstream) => {
+    const r = runFunctions(["render_forwarder"], `render_forwarder "$F" ${upstream}`, { F: file });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.match(/codegraph-query\/forwarder-sha256: "([0-9a-f]{64})"/)?.[1];
+  };
+  const first = annotation(FORWARDER, "10.112.2.54:8080");
+  assert.ok(first, "the pod template carries no forwarder SHA-256");
+  assert.equal(annotation(FORWARDER, "10.112.2.54:8080"), first, "one rendering gives one SHA-256");
+  assert.notEqual(annotation(edited, "10.112.2.54:8080"), first, "a haproxy.cfg change left the pod template as it was");
+  assert.notEqual(annotation(FORWARDER, "10.112.2.55:8080"), first, "a new upstream address left the pod template as it was");
 });
 
 test("with no dispatch context, or the server's own cluster as it, the script changes nothing", () => {
