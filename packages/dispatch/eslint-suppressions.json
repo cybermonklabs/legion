@@ -429,12 +429,6 @@
   "packages/dispatch/web/src/features/agents/AgentsPage.tsx": {
     "react-hooks/purity": {
       "count": 2
-    },
-    "react-hooks/refs": {
-      "count": 5
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
     }
   },
   "packages/dispatch/web/src/features/agents/BroadcastPage.tsx": {
@@ -444,6 +438,19 @@
   },
   "packages/dispatch/web/src/features/agents/BroadcastSends.tsx": {
     "react-hooks/refs": {
+      "count": 1
+    }
+  },
+  "packages/dispatch/web/src/features/agents/ui/WindowedList.tsx": {
+    "react-hooks/refs": {
+      "count": 4
+    }
+  },
+  "packages/dispatch/web/src/features/agents/ui/useListWindow.ts": {
+    "react-hooks/refs": {
+      "count": 1
+    },
+    "react-hooks/set-state-in-effect": {
       "count": 1
     }
   },
