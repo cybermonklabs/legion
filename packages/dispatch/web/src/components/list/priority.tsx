@@ -120,16 +120,6 @@ export function PriorityEditor({
       : priority === null
         ? `${pagePaneBg} ${pageQuietText}`
         : pageLabelChip;
-  const trigger =
-    variant === "design"
-      ? page === null
-        ? dsGhostTrigger
-        : dsPageGhostTrigger
-      : variant === "header"
-        ? badgeSelectHeaderTrigger
-        : page === null
-          ? badgeSelectTrigger
-          : badgeSelectPageTrigger;
   const label =
     priority === null
       ? variant === "badge" && page === null
@@ -163,15 +153,7 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={
-          variant === "design"
-            ? "inline-flex min-w-0 shrink-0 items-center"
-            : variant === "header"
-              ? badgeSelectHeaderWrapper
-              : page === null
-                ? badgeSelectWrapper
-                : badgeSelectPageWrapper
-        }
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -197,7 +179,17 @@ export function PriorityEditor({
           options={PRIORITY_OPTIONS}
           restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priorities"
-          triggerClassName={`${trigger} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+          triggerClassName={
+            variant === "design"
+              ? page === null
+                ? dsGhostTrigger
+                : dsPageGhostTrigger
+              : variant === "header"
+                ? badgeSelectHeaderTrigger
+                : page === null
+                  ? badgeSelectTrigger
+                  : badgeSelectPageTrigger
+          }
           triggerDescribedBy={levelWords === null ? undefined : sourceId}
           triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
