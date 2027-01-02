@@ -151,24 +151,24 @@ func flagValue(cmd *cobra.Command, name string) string {
 }
 
 func (x *commandExec) prepareWrite(ctx context.Context, step tools.Step, request *dispatchclient.Request) error {
-	if x.mode == "" {
+	compound := x.compoundWrite()
+	if compound && x.mode == "" {
 		mode, err := x.client.Mode(ctx)
 		if err != nil {
 			return err
 		}
 		x.mode = mode
 	}
-	compound := x.compoundWrite()
 	if x.key == "" {
 		id, key := flagValue(x.cmd, "invocation-id"), flagValue(x.cmd, "idempotency-key")
 		if id != "" && key != "" {
 			return clikit.Usage("Give only one of --idempotency-key and --invocation-id.")
 		}
-		if id != "" && x.mode != dispatchclient.Invocations {
-			return clikit.Usage("This server does not support --invocation-id.")
-		}
 		if id != "" && !compound {
 			return clikit.Usage("Use --invocation-id for a command that makes several writes.")
+		}
+		if id != "" && x.mode != dispatchclient.Invocations {
+			return clikit.Usage("This server does not support --invocation-id.")
 		}
 		if key != "" && compound && x.mode == dispatchclient.Invocations {
 			return clikit.Usage("Use --invocation-id for a command that makes several writes.")

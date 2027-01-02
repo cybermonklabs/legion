@@ -19,9 +19,10 @@ import (
 func NewIndex(opts Options) Index { return newRouteIndex(opts.defaults()) }
 
 type routeIndex struct {
-	opts Options
-	mu   sync.Mutex
-	kept map[tools.Document]*cachedDocument
+	opts    Options
+	mu      sync.Mutex
+	kept    map[tools.Document]*cachedDocument
+	fetched map[tools.Document]bool
 }
 
 type cachedDocument struct {
@@ -32,7 +33,7 @@ type cachedDocument struct {
 }
 
 func newRouteIndex(opts Options) *routeIndex {
-	return &routeIndex{opts: opts, kept: make(map[tools.Document]*cachedDocument)}
+	return &routeIndex{opts: opts, kept: make(map[tools.Document]*cachedDocument), fetched: make(map[tools.Document]bool)}
 }
 
 func (i *routeIndex) Check(ctx context.Context, route tools.Route, queryKeys, bodyMembers []string) error {
@@ -95,6 +96,7 @@ func (i *routeIndex) refresh(ctx context.Context, name tools.Document, kept *cac
 	switch answer.Status {
 	case http.StatusNotModified:
 		if kept != nil && kept.ETag != "" {
+			i.remember(name, kept)
 			return kept, nil
 		}
 		return nil, localError("INVALID_OPENAPI", http.StatusBadGateway, NotApplied, false, "the server returned 304 for an OpenAPI document without a cached validator")
@@ -125,6 +127,16 @@ func (i *routeIndex) remember(name tools.Document, doc *cachedDocument) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.kept[name] = doc
+	i.fetched[name] = true
+}
+
+func (i *routeIndex) served(name tools.Document) *cachedDocument {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.fetched[name] {
+		return nil
+	}
+	return i.kept[name]
 }
 
 func (i *routeIndex) load(name tools.Document) *cachedDocument {
