@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `dispatch` command asks `GET /api/v2/me` who its credential acts for, and reads and writes a
+  project's spec sources on the `/api/v2` routes of Dispatch. It needs a Dispatch server that serves
+  those routes: `legion-envoy-v79.0.0` or later. What the command prints stays the same, with two
+  exceptions. For a project that does not exist, `dispatch spec-source` and `dispatch config` of
+  `spec-sources` print `PROJECT_NOT_FOUND`. `dispatch config set` of a spec source to the branch it
+  already has writes nothing, so it prints the time of the last real change and names no event.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-10470
