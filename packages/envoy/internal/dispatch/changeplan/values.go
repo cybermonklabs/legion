@@ -263,10 +263,15 @@ func (p *planner) askLabel(asked intent, unlabelled []string) error {
 	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && asked.odds["label_add"] <= clearly {
 		return nil
 	}
-	if p.grouped {
-		return ask("Which label should I add to these issues?")
+	question := "Which label should I add to these issues?"
+	if !p.grouped {
+		question = "Which label should I add to " + listed(unlabelled) + "?"
 	}
-	return ask("Which label should I add to %s?", listed(unlabelled))
+	if len(p.changes) != 0 {
+		p.labelLeft = true
+		return p.source.Note(p.ctx, "Left out: a label, as I still need to know: "+question)
+	}
+	return ask("%s", question)
 }
 
 func (p *planner) ownQuestions(asked intent, key string) map[string]agentloop.Question {

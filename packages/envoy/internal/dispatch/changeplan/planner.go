@@ -295,6 +295,7 @@ type planner struct {
 	selected  []string
 	unseen    []string
 	known     map[int]string
+	labelLeft bool
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {

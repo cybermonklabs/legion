@@ -120,7 +120,8 @@ func (p *planner) readTexts() error {
 func (p *planner) noteUnplanned(asked intent) error {
 	var missing []string
 	for _, operation := range operations {
-		if asked.odds[operation.id] <= firmly || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" {
+		if asked.odds[operation.id] <= firmly || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" ||
+			operation.id == "label_add" && p.labelLeft {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 {
