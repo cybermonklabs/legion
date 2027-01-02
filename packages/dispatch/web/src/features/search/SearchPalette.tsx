@@ -1482,7 +1482,7 @@ function PaletteContents({
         </div>
       ) : null}
       <div className={`shrink-0 border-t empty:hidden ${borderDefault}`}>
-        {listed ? newIssue?.said : null}
+        {listed ? newIssue?.said(changeBar.controls?.mode.sent) : null}
         {listed && searchText.length >= 2 && capabilityRead.isError && capability === undefined ? (
           <div className="shrink-0 p-3" data-testid="search-capability-failed">
             <QueryError

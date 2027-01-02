@@ -1,18 +1,20 @@
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
+import { type MouseEvent, type ReactNode, useEffect } from "react";
 
 import { keepFiling } from "../going/page/filing-store";
 import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
-import type { ApprovalMode } from "../going/RunControls";
+import { type ApprovalMode, MODE_LABELS } from "../going/RunControls";
 import { issueKeyParts } from "../refs/issue-key-parts";
 import { buildIssuePath } from "../refs/page-routes";
+import { isKeyOfAnotherRequest } from "../writes/keyed-write";
 import {
   type FileNewIssue,
   filedIssue,
   fileNewIssue,
   MAY_HAVE_BEEN_MADE,
+  modeSentAgain,
   notFiledYetWords,
   unfiledReason,
   useFiling,
@@ -34,8 +36,12 @@ type OfferState =
   | { readonly kind: "filing"; readonly run: string; readonly words: string }
   | UnconfirmedPress;
 
-export interface NewIssueOffer extends Offer<ReactNode> {
+export interface NewIssueOffer extends Offer<(shown: ApprovalMode | undefined) => ReactNode> {
   readonly file: (mode: ApprovalMode | undefined) => void;
+}
+
+function modeWords(mode: ApprovalMode | undefined): string {
+  return mode === undefined ? "your saved setting" : MODE_LABELS[mode];
 }
 
 export function useNewIssueOffer({
@@ -79,11 +85,12 @@ export function useNewIssueOffer({
     if (filed) onFiled?.();
   }, [filed, onFiled]);
   const filing = useFiling(file);
-  const lastMode = useRef<ApprovalMode | undefined>(undefined);
+  const { lost } = filing;
+  const first =
+    lost !== undefined && lost.login === login && lost.words === words ? lost : undefined;
   const accept = (mode: ApprovalMode | undefined) => {
     const sent = filing.send({ context, login, mode, words });
     if (sent === undefined) return;
-    lastMode.current = mode;
     setState({ kind: "making", words });
     sent.then(
       (started) => {
@@ -91,21 +98,37 @@ export function useNewIssueOffer({
         keepFiling({ ...started.write, place, project: project ?? "", run: started.id });
       },
       (error: unknown) => {
-        setState(unconfirmedPress(error, words, "The request did not reach Dispatch."));
+        setState(
+          isKeyOfAnotherRequest(error) && first !== undefined
+            ? {
+                kind: "refused",
+                refusal: `Dispatch already has the first filing, sent with ${modeWords(first.mode)}, and ran nothing new.`,
+                words,
+              }
+            : unconfirmedPress(error, words, "The request did not reach Dispatch.")
+        );
       }
     );
   };
-  const again = () => accept(lastMode.current);
-  const said = filed ? null : (
-    <FilingSaid
-      onOpen={onOpen}
-      onPlan={run === undefined || onPlan === undefined ? undefined : () => onPlan(run)}
-      onRetry={offered && project !== undefined ? again : undefined}
-      reason={unfiledReason(live.run)}
-      state={working ? undefined : here}
-      waiting={waiting}
-    />
-  );
+  const againWords = (shown: ApprovalMode | undefined) => {
+    if (first === undefined || shown === undefined) return undefined;
+    const sends = modeSentAgain(first.mode, shown);
+    return sends === shown
+      ? undefined
+      : `Try again sends it with ${modeWords(sends)}, the mode it was first sent with.`;
+  };
+  const said = (shown: ApprovalMode | undefined) =>
+    filed ? null : (
+      <FilingSaid
+        again={againWords(shown)}
+        onOpen={onOpen}
+        onPlan={run === undefined || onPlan === undefined ? undefined : () => onPlan(run)}
+        onRetry={offered && project !== undefined ? () => accept(shown) : undefined}
+        reason={unfiledReason(live.run)}
+        state={working ? undefined : here}
+        waiting={waiting}
+      />
+    );
   if (!offered || project === undefined) {
     return here === undefined ? undefined : { file: accept, row: undefined, said };
   }
@@ -160,9 +183,11 @@ function KeyedReason({
 }
 
 function Failed({
+  again,
   children,
   onRetry,
 }: {
+  readonly again?: string | undefined;
   readonly children: ReactNode;
   readonly onRetry: (() => void) | undefined;
 }): ReactNode {
@@ -170,6 +195,7 @@ function Failed({
     <div className={`${barNoteClassName} flex items-center justify-between gap-2`}>
       <p data-testid="search-new-issue-said" role="alert">
         {children}
+        {again === undefined || onRetry === undefined ? null : ` ${again}`}
       </p>
       {onRetry === undefined ? null : (
         <Button onClick={onRetry} variant="secondary">
@@ -181,6 +207,7 @@ function Failed({
 }
 
 function FilingSaid({
+  again,
   onOpen,
   onPlan,
   onRetry,
@@ -188,6 +215,7 @@ function FilingSaid({
   state,
   waiting,
 }: {
+  readonly again: string | undefined;
   readonly onOpen: (key: string) => void;
   readonly onPlan?: (() => void) | undefined;
   readonly onRetry: (() => void) | undefined;
@@ -199,10 +227,18 @@ function FilingSaid({
     return null;
   }
   if (state.kind === "refused") {
-    return <Failed onRetry={onRetry}>Could not make the issue. {state.refusal}</Failed>;
+    return (
+      <Failed again={again} onRetry={onRetry}>
+        Could not make the issue. {state.refusal}
+      </Failed>
+    );
   }
   if (state.kind === "unanswered") {
-    return <Failed onRetry={onRetry}>{MAY_HAVE_BEEN_MADE}</Failed>;
+    return (
+      <Failed again={again} onRetry={onRetry}>
+        {MAY_HAVE_BEEN_MADE}
+      </Failed>
+    );
   }
   if (waiting !== undefined) {
     return (

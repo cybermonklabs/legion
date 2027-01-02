@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { screen } from "@testing-library/react";
 
 import { realClock } from "../../__tests__/fake-clock";
@@ -350,6 +351,94 @@ test("a start whose answer is lost still sends the same key on Try again after t
   } finally {
     bar.restore();
     getIssue.mockRestore();
+  }
+});
+
+function startsSent(bar: Bar): readonly { readonly key: unknown; readonly mode: unknown }[] {
+  return bar.sent
+    .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")
+    .map((one) => ({ key: one.key, mode: Reflect.get(one.body as object, "mode") }));
+}
+
+async function chooseMode(bar: Bar, mode: "Ask" | "Auto-review"): Promise<void> {
+  await bar.user.click(screen.getByRole("button", { name: /Approvals/u }));
+  await bar.user.click(screen.getByRole("radio", { name: new RegExp(`^${mode}`, "u") }));
+  await flush();
+}
+
+async function lostWith(
+  saved: "ask" | "auto_review",
+  then: (bar: Bar, start: ((body: unknown) => unknown) | undefined) => void
+): Promise<Bar> {
+  const bar = openBar({ approvalMode: () => Promise.resolve({ mode: saved }) });
+  const start = bar.answers.get("POST /api/v2/going-runs");
+  bar.answers.set("POST /api/v2/going-runs", () => {
+    throw new TypeError("the connection was lost");
+  });
+  await flush();
+  await pressFile(bar);
+  expect(said()).toContain("files no second one");
+  then(bar, start);
+  return bar;
+}
+
+test("a filing whose answer was lost under Auto-review goes again with Ask under its key once the bar shows Ask", async () => {
+  const bar = await lostWith("auto_review", (bar, start) => {
+    if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
+  });
+  try {
+    await chooseMode(bar, "Ask");
+    expect(said(), "no other mode is named").not.toContain("first sent with");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, second] = startsSent(bar);
+    expect(second?.key, "the key sent again").toBe(first?.key);
+    expect([first?.mode, second?.mode], "the modes sent").toEqual(["auto_review", "ask"]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a filing whose answer was lost under Ask goes again with Ask when the bar shows Auto-review, and says so beside Try again", async () => {
+  const bar = await lostWith("ask", (bar, start) => {
+    if (start !== undefined) bar.answers.set("POST /api/v2/going-runs", start);
+  });
+  try {
+    await chooseMode(bar, "Auto-review");
+    expect(said()).toContain("Try again sends it with Ask, the mode it was first sent with.");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, second] = startsSent(bar);
+    expect(second?.key, "the key sent again").toBe(first?.key);
+    expect([first?.mode, second?.mode], "the modes sent").toEqual(["ask", "ask"]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a first filing that reached Dispatch under Auto-review refuses the Ask sent again under its key, and no new key goes out", async () => {
+  const bar = await lostWith("auto_review", (bar) => {
+    bar.answers.set("POST /api/v2/going-runs", () => {
+      throw new ApiError(422, {
+        code: IDEMPOTENCY_KEY_REUSED,
+        error: "Idempotency-Key was already used for a different request",
+      });
+    });
+  });
+  try {
+    await chooseMode(bar, "Ask");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    expect(said()).toContain(
+      "Dispatch already has the first filing, sent with Auto-review, and ran nothing new."
+    );
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const keys = startsSent(bar).map((one) => one.key);
+    expect(keys).toHaveLength(3);
+    expect(new Set(keys).size, "the keys sent").toBe(1);
+  } finally {
+    bar.restore();
   }
 });
 
