@@ -29,7 +29,9 @@ func (w editedStageAnswer) Stage(ctx context.Context, req conflicts.StageRequest
 // answers stay wrong, with no departure. Here the third member is a stack layer on the second, so
 // the worker leaves it out with the second and names only the second: an answer that names the
 // layer as a conflict of its own, which would hold its head as a conflict, is refused too, and so
-// is an answer in the form of the release before that names no member.
+// is an answer in the form of the release before that names no member, that does not give the
+// commit of the member before its conflict, or that gives a staging commit, which no worker of the
+// release before gives with a conflict.
 func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMembers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -45,6 +47,14 @@ func TestMergeBotStagingRecordsNothingFromAConflictAnswerThatDoesNotMatchItsMemb
 		}},
 		{"an answer of the release before that names no member", func(a *conflicts.StageAnswer) {
 			a.Conflicts, a.Conflict, a.Commits, a.SHA, a.Tree = nil, &conflicts.StageConflict{Number: 9, Files: []string{"a.txt"}, FileCount: 1}, nil, "", ""
+		}},
+		{"an answer of the release before with no commit of the member before its conflict", func(a *conflicts.StageAnswer) {
+			named := a.Conflicts[0]
+			a.Conflicts, a.Conflict, a.Commits, a.SHA, a.Tree = nil, &named, nil, "", ""
+		}},
+		{"an answer of the release before with a staging commit", func(a *conflicts.StageAnswer) {
+			named := a.Conflicts[0]
+			a.Conflicts, a.Conflict = nil, &named
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
