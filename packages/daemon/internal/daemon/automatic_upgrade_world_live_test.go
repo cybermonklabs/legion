@@ -38,6 +38,8 @@ type upgradeAction struct {
 	holdEnd       bool
 	publishAll    bool
 	discardCommit string
+	command       string
+	background    bool
 }
 
 type upgradeRequest struct {
@@ -186,7 +188,11 @@ func (m *upgradeModel) tool(r *upgradeRequest, act upgradeAction) anthropicBlock
 	m.issued[id] = act
 	r.toolUse = id
 	m.mu.Unlock()
-	return anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)})
+	input := map[string]any{"command": m.command(act)}
+	if act.background {
+		input["async"] = true
+	}
+	return anthropicToolUse(id, "bash", input)
 }
 
 func (m *upgradeModel) next() (upgradeAction, bool) {
@@ -214,7 +220,7 @@ func (m *upgradeModel) clearHold(seq int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.heldSeq == seq {
-		m.held = nil
+		m.held, m.heldSeq = nil, 0
 	}
 }
 
@@ -231,6 +237,17 @@ func (m *upgradeModel) holding() int {
 		return 0
 	}
 	return m.heldSeq
+}
+
+func (m *upgradeModel) holdingResult(id string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.held != nil {
+		if _, found := m.requests[m.heldSeq-1].results[id]; found {
+			return m.heldSeq
+		}
+	}
+	return 0
 }
 
 func (m *upgradeModel) let(seq int, action *upgradeAction) bool {
@@ -296,6 +313,9 @@ func (m *upgradeModel) output(seq int) (string, string, bool) {
 }
 
 func (m *upgradeModel) command(act upgradeAction) string {
+	if act.command != "" {
+		return act.command
+	}
 	var lines []string
 	lines = append(lines, `cd "${LEGION_WORKSPACE:-$PWD}" || exit 1`)
 	for _, commit := range act.held {
@@ -312,6 +332,8 @@ func (m *upgradeModel) command(act upgradeAction) string {
 		if act.publishAll {
 			lines = append(lines, m.push())
 		}
+	case "successor":
+		lines = append(lines, `printf 'UPGRADE-POD-UID %s\n' "${POD_UID:?the provider tool has no pod UID}"`)
 	}
 	return strings.Join(lines, "\n")
 }

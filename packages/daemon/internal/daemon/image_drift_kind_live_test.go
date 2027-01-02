@@ -79,7 +79,20 @@ func TestImageDriftKind(t *testing.T) {
 				r.step("due-update-keeps-original-pod-while-the-turn-runs", func(s *upgradeStep) {
 					observeImageDriftHold(s, kube, "working", "", traceStart)
 				})
-				r.step("the-original-turn-ends", r.resume)
+				if state.dirty {
+					r.step("original-plugin-starts-a-real-background-writer", startImageDriftWriter)
+					r.step("due-update-records-the-writer-hold-after-the-turn-ends", func(s *upgradeStep) {
+						observeImageDriftHold(s, kube, "background", "working", traceStart)
+					})
+					r.step("writer-ends-without-replacing-the-unfinished-worker", func(s *upgradeStep) {
+						clearing := time.Now()
+						imageDriftWriterStatus(s, `touch /tmp/image-drift-writer-stop`, false)
+						imageDriftWriterStatus(s, `test "$(cat /tmp/image-drift-writer)" = done`, true)
+						observeImageDriftHold(s, kube, "unfinishedTask", "background", clearing)
+					})
+				} else {
+					r.step("the-original-turn-ends", r.resume)
+				}
 			}
 			betweenTurns := time.Now()
 			r.step("due-update-keeps-original-pod-between-turns-with-an-unfinished-task", func(s *upgradeStep) {
@@ -166,7 +179,8 @@ func observeImageDriftHold(s *upgradeStep, kube *imageDriftKubernetes, present, 
 			stamp, _ := line["time"].(string)
 			at, err := time.Parse(time.RFC3339Nano, stamp)
 			if err == nil && !at.Before(since) && line["pod"] == r.pod1.UID &&
-				line[present] != nil && (absent == "" || line[absent] == nil) {
+				line[present] != nil && (absent == "" || line[absent] == nil) &&
+				(present != "background" || strings.Contains(fmt.Sprint(line[present]), "async-job")) {
 				return true, fmt.Sprint(line)
 			}
 		}
@@ -177,6 +191,40 @@ func observeImageDriftHold(s *upgradeStep, kube *imageDriftKubernetes, present, 
 	}
 	r.sameProcess(s)
 	s.note("original pod %s is held with no eviction request: %s", r.pod1.UID, line)
+}
+
+func startImageDriftWriter(s *upgradeStep) {
+	r := s.r
+	act := upgradeAction{kind: "writer", background: true, command: `
+set -eu
+until test -f /tmp/image-drift-writer-stop; do
+	printf '%s\n' writing >/tmp/image-drift-writer
+	sleep 1
+done
+printf '%s\n' done >/tmp/image-drift-writer`}
+	if !r.model.let(r.heldRequest, &act) {
+		s.fail("the original turn ended before the plugin could start its background writer")
+	}
+	r.awaitTurnEnd(s)
+	imageDriftWriterStatus(s, `test "$(cat /tmp/image-drift-writer)" = writing`, true)
+	s.note("the worker plugin started a writer in the original pod %s and ended its turn", r.pod1.UID)
+}
+
+func imageDriftWriterStatus(s *upgradeStep, command string, retry bool) {
+	r := s.r
+	check := func() (bool, string) {
+		ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
+			"exec", r.pod1.Name, "-c", runtime.IssuePodContainer, "--", "sh", "-ec", command)
+		out, err := cmd.CombinedOutput()
+		return err == nil, fmt.Sprintf("%v: %s", err, out)
+	}
+	if retry {
+		s.await(time.Minute, "the writer's marker in the original pod", check)
+	} else if ok, detail := check(); !ok {
+		s.fail("release the writer running in pod %s: %s", r.pod1.UID, detail)
+	}
 }
 
 func completeImageDriftIssue(s *upgradeStep) {
