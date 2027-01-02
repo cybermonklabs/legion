@@ -1277,7 +1277,10 @@ func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testi
 }
 
 // A pull request keeps its number when its repository is renamed, so what Dispatch knows of it can be stored under several
-// names. A name that another repository uses since then says nothing of it.
+// names. A name that another repository uses since then says nothing of it, and a row under another name than the asked one
+// opens nothing, since it can be of a repository that had that name before. A name that is empty is no other name's. The
+// function that a request asks answers as the server does, and by the asked name alone it would show a pull request that a
+// hidden issue links.
 func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1296,6 +1299,8 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, repo) values
+			('HUSH-1', 'HUSH', 1, 'Hidden work too', 'todo', '{"kind":"system","id":"test"}', '00000001', 'acme/taken')`,
 		`insert into issue_external_links (issue_key, url, kind) values
 			('HIDE-1', 'https://github.com/acme/new/pull/7', 'url'),
 			('HIDE-1', 'https://github.com/acme/moved/pull/7', 'url'),
@@ -1307,7 +1312,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
 			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),
 			('github_delivery', 'left', 10, 'acme/moved', 'acme/reused', 'renamed', '2026-12-01', '2026-12-01'),
-			('github_delivery', 'opened', 14, 'acme/opened', 'acme/closed', 'renamed', '2026-12-01', '2026-12-01')`,
+			('github_delivery', 'opened', 14, 'acme/opened', 'acme/closed', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'first', 15, 'acme/gone', 'acme/before', 'renamed', '2026-12-01', '2026-12-01'),
+			('github_delivery', 'second', 16, 'acme/taken', 'acme/before', 'renamed', '2026-12-02', '2026-12-02')`,
 		`insert into github_repository_observations
 			(source, source_key, repository_id, queried_repository, visibility, observed_at, last_observed_at) values
 			('repository_authority_rest', 'reused', 12, 'acme/reused', 'PUBLIC', '2026-12-02', '2026-12-02'),
@@ -1332,6 +1339,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/opened", 9, "", false},
 		{"acme/opened", 12, "PUB-1", true},
 		{"acme/opened", 14, "", false},
+		{"acme/before", 7, "PUB-1", true},
 	} {
 		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
 		exec(fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
@@ -1348,18 +1356,17 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatalf("settle the claims of the fixture: %v", err)
 	}
-	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}} {
+	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}, "acme/before": {7}} {
 		storetest.StoreWholeRead(t, database.Pool, repo, numbers...)
 	}
 	hidden := GitHubItemUse{Hidden: true}
 	const linked, unlinked = true, false
 	itemProvesRead := map[string]bool{
-		"linked by a hidden issue under the new name":                                        linked,
-		"of an issue the outsider sees":                                                      unlinked,
-		"stored and read under the old name alone, where a hidden project uses the new name": unlinked,
-		"of a repository that GitHub answered for under both names":                          linked,
-		"linked by a hidden issue under the old name":                                        linked,
-		"a branch of an issue the outsider sees, by the new name":                            unlinked,
+		"linked by a hidden issue under the new name":               linked,
+		"of an issue the outsider sees":                             unlinked,
+		"of a repository that GitHub answered for under both names": linked,
+		"linked by a hidden issue under the old name":               linked,
+		"a branch of an issue the outsider sees, by the new name":   unlinked,
 	}
 	items := []struct {
 		name     string
@@ -1371,7 +1378,8 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"of an issue the outsider sees", PullRequestKey{Repo: "acme/old", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
 		{"whose words nobody read, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 9}, hidden, nil},
 		{"not stored, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
-		{"stored and read under the old name alone, where a hidden project uses the new name", PullRequestKey{Repo: "acme/new", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
+		{"stored and read under the old name alone, where a hidden project uses the new name", PullRequestKey{Repo: "acme/new", Number: 8}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
+		{"of another repository that had the old name before, where a hidden project uses the new one", PullRequestKey{Repo: "acme/taken", Number: 7}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
 		{"of a hidden issue, asked for by the old name", PullRequestKey{Repo: "acme/old", Number: 11}, hidden, []string{"HIDE"}},
 		{"of the repository that uses the old name since", PullRequestKey{Repo: "acme/reused", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
 		{"of a repository that GitHub answered for under both names", PullRequestKey{Repo: "acme/was", Number: 7}, hidden, []string{"HIDE", "PUB"}},
@@ -1385,6 +1393,26 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	pulls := make([]PullRequestKey, len(items))
 	for index, item := range items {
 		pulls[index] = item.pull
+	}
+	requests := storetest.Request(t, database).Pool
+	admitted := func(sees []string) map[PullRequestKey][]string {
+		t.Helper()
+		repositories, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+		for index, pull := range pulls {
+			repositories[index], numbers[index] = pull.Repo, pull.Number
+		}
+		rows, err := requests.Query(store.WithViewer(ctx, store.Viewer{Person: "reader@example.com", Sees: sees, Open: true}),
+			`select repo, number, target_project_keys from public.pull_request_items_admission($1::text[], $2::integer[]) where admitted`, repositories, numbers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := map[PullRequestKey][]string{}
+		var pull PullRequestKey
+		var targets []string
+		if _, err := pgx.ForEachRow(rows, []any{&pull.Repo, &pull.Number, &targets}, func() error { answer[pull] = targets; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return answer
 	}
 	for _, reader := range []struct{ everyProject, unfilled bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 		everyProject, sees := reader.everyProject, []string{"PUB"}
@@ -1407,6 +1435,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		if q.queries != 1 {
 			t.Errorf("%s: sent %d statements, want 1", who, q.queries)
 		}
+		asked := admitted(sees)
 		for index, item := range items {
 			want, targets := item.outsider, item.targets
 			if link, proven := itemProvesRead[item.name]; reader.unfilled && proven {
@@ -1422,6 +1451,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			}
 			if got := uses[index]; got.GitHubItemUse != want || !slices.Equal(got.TargetProjectKeys, targets) {
 				t.Errorf("%s: a pull request %s answers %+v, want %+v for %v", who, item.name, got, want, targets)
+			}
+			if got, shown := asked[item.pull]; shown != (want == GitHubItemUse{}) || !slices.Equal(got, targets) {
+				t.Errorf("%s: the function of a request admits a pull request %s: %t for %v, want %t for %v", who, item.name, shown, got, want == GitHubItemUse{}, targets)
 			}
 		}
 		for _, head := range []struct {
@@ -1449,6 +1481,17 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 				t.Errorf("%s: %s answers %+v, %v; want %+v", who, head.name, got, err, want)
 			}
 		}
+	}
+
+	var names int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from public.pull_request_repository_names(array[''])`).Scan(&names); err != nil || names != 1 {
+		t.Errorf("an empty name has %d names, %v; want itself alone", names, err)
+	}
+
+	exec(`create or replace function public.pull_request_repository_names(p_repos text[]) returns table (asked text, name text, present boolean)
+		language sql stable as $$ select repo, repo, true from unnest(p_repos) repo $$`)
+	if _, shown := admitted([]string{"PUB"})[PullRequestKey{Repo: "acme/was", Number: 7}]; !shown {
+		t.Error("control: by the asked name alone the function still hides a pull request that a hidden issue links under another name")
 	}
 }
 

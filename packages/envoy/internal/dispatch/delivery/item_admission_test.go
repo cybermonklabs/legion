@@ -13,7 +13,10 @@ import (
 func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
-	for _, function := range []string{"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])"} {
+	for _, function := range []string{
+		"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])",
+		"public.pull_request_repository_names(text[])",
+	} {
 		var stable, definer, pinned bool
 		var grantees []string
 		if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,

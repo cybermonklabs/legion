@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Where a repository on GitHub was renamed, Dispatch now treats a pull request the same under every
+  name that it has stored for that repository.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-10020
