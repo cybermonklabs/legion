@@ -74,3 +74,7 @@
 20270101190416_merge_bot_marks_first_group_at.up.sql
 20270101190417_pull_request_heads_readiness_history_incomplete.up.sql
 20270101222820_search_tables_closed.up.sql
+20270103000000_refs_server_only.up.sql
+20270103000001_block_refs_server_only.up.sql
+20270103000002_comment_block_refs_server_only.up.sql
+20270103000003_ask_block_refs_server_only.up.sql
