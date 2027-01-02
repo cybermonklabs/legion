@@ -284,7 +284,7 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 			`the key fill cannot run its step guarded_parent: SQLSTATE 42703: column "no_such_column" does not exist`, pgerrcode.UndefinedColumn, 3, 0},
 		{"a value that quotes a row", `select fail_step('invalid_text_representation'), 0, 0 where $1::tid < $2::tid`,
 			"the key fill cannot run its step guarded_parent: SQLSTATE 22P02", pgerrcode.InvalidTextRepresentation, 3, 0},
-		{"control: a row error after a query cancellation", `select fail_step(case when nextval('key_fill_attempt') = 1 then 'query_canceled' else 'invalid_text_representation' end), 0, 0 where $1::tid < $2::tid`,
+		{"control: a row error after a query cancellation", `select fail_step(case when is_called then 'invalid_text_representation' else 'query_canceled' end), 0, 0 from key_fill_attempt where $1::tid < $2::tid`,
 			"the key fill cannot run its step guarded_parent: SQLSTATE 22P02", pgerrcode.InvalidTextRepresentation, 3, 1},
 		{"control: a full disk", `select fail_step('disk_full'), 0, 0 where $1::tid < $2::tid`, "", pgerrcode.DiskFull, 1, 0},
 		{"control: a deadlock", `select fail_step('deadlock_detected'), 0, 0 where $1::tid < $2::tid`, "", pgerrcode.DeadlockDetected, 1, 0},
@@ -310,6 +310,9 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 					tries++
 				case state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == "the words of a row":
 					cancellations++
+					if step.cancellations != 0 {
+						changeRow(t, database, `select setval('key_fill_attempt', 1)`)
+					}
 				case state.Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout):
 				default:
 					t.Errorf("an unexpected error from the batch: %v", err)
