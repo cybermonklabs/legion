@@ -1,0 +1,16 @@
+Fault: the daemon skips the start of a new task whose assigned agent already holds a claim, so the assigned start never happens.
+Expect: the planned task verify started no launch within \S+, want one start of its assigned agent
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index b4cce3b028a7..34f77f7398f3 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -951,6 +951,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
+ 			return err
+ 		}
+ 	}
++	if _, held := sup.Machine(worker); held && !found && queued.ID == "" && attempt.Definition.Agent != "" {
++		return nil
++	}
+ 	s := &taskStart{
+ 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
+ 		issue: issue, tree: tree, agent: agent, role: role, kind: start, outside: outsideTask, newAttempt: !found && queued.ID == "",

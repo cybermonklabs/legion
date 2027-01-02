@@ -1,0 +1,16 @@
+Fault: a check step that follows a delivery never runs in the agent its task assigns, so the daemon starts a second tester for it.
+Expect: started 2 tester agents .*, want the one agent the plan assigns
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 298b2c5ceb00..e3b902559468 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -368,8 +368,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
+ 		}
+ 	}
+ 	if key != "" && attempt.Definition.Check != nil && attempt.Definition.Role != "acceptance" {
+-		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil &&
+-			taskAgentAuthoredDelivery(snapshot, delivery.Attempt, key) {
++		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil {
+ 			key = ""
+ 		}
+ 	}
