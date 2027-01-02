@@ -17,6 +17,8 @@ import (
 
 const testAirlockPlaceholder = "agent-secrets-placeholder-aBcD1234aBcD1234aBcD1234aBcD1234"
 
+const testAirlockProxyPassword = "airlock-aBcD1234aBcD1234aBcD1234aBcD1234"
+
 const testAirlockCertificate = "-----BEGIN CERTIFICATE-----\nMIIAIRLOCKPROXYCERTIFICATE\n-----END CERTIFICATE-----\n"
 
 func testRelease(name string, hosts []string, slots map[string]string) *AirlockRelease {
@@ -883,8 +885,12 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 		t.Fatal("HTTPS_PROXY does not carry the broker's HTTP proxy and its credential")
 	}
 	requireAirlockCaller(t, parsed.User.Username(), "fixture-legion-session")
-	if password, _ := parsed.User.Password(); password != testAirlockPlaceholder {
+	password, _ := parsed.User.Password()
+	if password != testAirlockProxyPassword {
 		t.Fatal("HTTPS_PROXY does not carry the grant's proxy password")
+	}
+	if credential := parsed.User.Username() + ":" + password; len(credential) > 57 {
+		t.Errorf("HTTPS_PROXY holds a %d-byte Basic credential; want at most 57 bytes, one Base64 line in a client that wraps at 76 characters", len(credential))
 	}
 	for key, want := range map[string]string{
 		"AIRLOCK_ME":         testAirlockPlaceholder,
