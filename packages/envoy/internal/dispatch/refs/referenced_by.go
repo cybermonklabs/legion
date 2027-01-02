@@ -269,15 +269,11 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 		readable = ` and ` + sourceReadable("e.other_kind", "e.other_id", false, viewer)
 	}
 	counted, drawn := query.counted(), `e.kind = any(`+bind(slices.Sorted(maps.Keys(query.EdgeKinds.held)))+`)`
-	rest := append(referencedByCountArms(false), `select * from of_blocks where other_kind <> '`+BlockNodeKind+`'`)
-	return `with of_blocks (kind, other_kind, other_id, item) as materialized (` + strings.Join(referencedByCountArms(true), `
-		union all
-		`) + `)
-		select (select count(*) from (` + strings.Join(rest, `
+	return `with links (kind, other_kind, other_id, item) as materialized (select * from (` + strings.Join(referencedByCountArms(), `
 		union all
 		`) + `) as e (kind, other_kind, other_id, item)
-			where ` + gatedEnd("e.other_kind", "e.other_id", false, "$2") + readable + `
-			and ` + drawn + ` and ` + counted.condition(bind) + `) + ` + counted.documentBlocks(drawn, viewer), args, nil
+			where ` + drawn + ` and ` + gatedEnd("e.other_kind", "e.other_id", false, "$2") + `)
+		select (select count(*) from links e where e.other_kind <> '` + BlockNodeKind + `'` + readable + ` and ` + counted.condition(bind) + `) + ` + counted.documentBlocks(viewer), args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
@@ -368,10 +364,8 @@ func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) 
 		order by created_at desc, kind, from_kind, from_id`
 }
 
-func referencedByCountArms(ofBlocks bool) []string {
-	return referencedByArms(func(arm referencedByArm) (string, bool) {
-		return arm.row, ofBlocks == (arm.literalKind == "" || arm.literalKind == BlockNodeKind)
-	}, func(arm referencedByArm) []string {
+func referencedByCountArms() []string {
+	return referencedByArms(func(arm referencedByArm) (string, bool) { return arm.row, true }, func(arm referencedByArm) []string {
 		return []string{arm.kind, arm.fromKind, arm.fromID, cmp.Or(arm.item, `null::uuid`)}
 	})
 }
@@ -568,14 +562,14 @@ func referencedByArtifactTest(func() string) string {
 	return `exists (select 1 from ` + store.RowByKey(`artifacts`, `x`, `id`, store.CanonicalUUID(`e.other_id`)) + `)`
 }
 
-func (c *countedRows) documentBlocks(drawn string, viewer func() string) string {
+func (c *countedRows) documentBlocks(viewer func() string) string {
 	if !slices.Contains(c.sourceKinds, BlockNodeKind) {
 		return `0`
 	}
 	return `(select coalesce(sum(d.links), 0)::bigint from (
 			select x.artifact_id, split_part(e.other_id, '#', 1) as address, count(*) as links
-			from of_blocks e join document_blocks x on x.node_id = e.other_id
-			where e.other_kind = '` + BlockNodeKind + `' and ` + drawn + ` and ` + gatedEnd("e.other_kind", "e.other_id", false, "$2") + `
+			from links e join document_blocks x on x.node_id = e.other_id
+			where e.other_kind = '` + BlockNodeKind + `'
 			group by 1, 2 offset 0) d
 		join artifacts source_document on source_document.id = d.artifact_id
 		where ` + documentKept("d") + ` and source_document.ref_key = d.address` + documentAccess("source_document", viewer) + `)`

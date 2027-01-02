@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -18,7 +19,7 @@ import (
 // comment_block_refs_to_source are the only indexes by target of their tables. Neither index serves
 // a comparison in the database's own order, and a scan then only filters by the target. A read that counts links or
 // orders them takes of each link what its index holds, and no row of the table, and the list of an issue and its count
-// read each table once, not once for each link.
+// read each table once, not once for each link. All of it holds for the tables' owner and for the role of requests.
 func TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -78,38 +79,48 @@ func TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources(t *testing.T) 
 	if _, err := citedBlocks(ctx, counts, document, []string{"b0"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, recorder := range []*statementRecorder{edges, counts, list} {
-		settings := []string{"set local enable_seqscan = off"}
-		if recorder != edges {
-			settings = append(settings, "set local enable_bitmapscan = off")
-		}
-		keyed := 0
-		for _, sent := range recorder.statements {
-			if !strings.Contains(sent.sql, "to_id") {
-				continue
+	request := storetest.Request(t, database)
+	for _, login := range []struct {
+		name string
+		ctx  context.Context
+		pool *store.Pool
+	}{
+		{"the owner", ctx, database.Pool},
+		{"the role of requests", store.WithViewer(ctx, store.Viewer{Person: reader.Viewer.Person, Sees: reader.Viewer.Sees, Open: reader.Viewer.Open}), request.Pool},
+	} {
+		for _, recorder := range []*statementRecorder{edges, counts, list} {
+			settings := []string{"set local enable_seqscan = off"}
+			if recorder != edges {
+				settings = append(settings, "set local enable_bitmapscan = off")
 			}
-			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, sent.sql, settings, sent.args...)
-			for _, node := range explaintest.Nodes(t, plan) {
-				if node.Relation != "refs" && node.Relation != "comment_block_refs" {
+			keyed := 0
+			for _, sent := range recorder.statements {
+				if !strings.Contains(sent.sql, "to_id") {
 					continue
 				}
-				bound := strings.Contains(node.IndexCond+node.RecheckCond, "to_id")
-				if bound {
-					keyed++
-				}
-				if bound && recorder != edges && node.Type != "Index Only Scan" {
-					t.Errorf("%s reads a row for each link, in\n%s", node, firstLines(sent.sql, 3))
-				}
-				if recorder == list && node.Loops > 1 {
-					t.Errorf("%s runs %.0f times, in\n%s", node, node.Loops, firstLines(sent.sql, 3))
-				}
-				if node.Type == "Seq Scan" || !bound && comparesTarget.MatchString(node.Filter) {
-					t.Errorf("%s, Index Cond `%s`, Filter `%s`, in\n%s", node, node.IndexCond, node.Filter, firstLines(sent.sql, 3))
+				plan := explaintest.AnalyzedPlanUnder(t, login.ctx, login.pool, sent.sql, settings, sent.args...)
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation != "refs" && node.Relation != "comment_block_refs" {
+						continue
+					}
+					bound := strings.Contains(node.IndexCond+node.RecheckCond, "to_id")
+					if bound {
+						keyed++
+					}
+					if bound && recorder != edges && node.Type != "Index Only Scan" {
+						t.Errorf("as %s, %s reads a row for each link, in\n%s", login.name, node, firstLines(sent.sql, 3))
+					}
+					if recorder == list && node.Loops > 1 {
+						t.Errorf("as %s, %s runs %.0f times, in\n%s", login.name, node, node.Loops, firstLines(sent.sql, 3))
+					}
+					if node.Type == "Seq Scan" || !bound && comparesTarget.MatchString(node.Filter) {
+						t.Errorf("as %s, %s, Index Cond `%s`, Filter `%s`, in\n%s", login.name, node, node.IndexCond, node.Filter, firstLines(sent.sql, 3))
+					}
 				}
 			}
-		}
-		if keyed == 0 {
-			t.Errorf("none of the %d statements reads a link by its target", len(recorder.statements))
+			if keyed == 0 {
+				t.Errorf("as %s, none of the %d statements reads a link by its target", login.name, len(recorder.statements))
+			}
 		}
 	}
 }

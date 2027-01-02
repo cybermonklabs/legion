@@ -547,10 +547,11 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 }
 
 var lastAskEdits = `edit as materialized (
-			select distinct on (e.payload->>'id') e.payload->>'id' as ask, e.payload->'edited_by' as edited_by from events e
-			where e.type = 'ask.edited' and e.id = any(array(select found.id from public.dispatch_ask_event_keys(array(
+			select distinct on (e.payload->>'id') e.payload->>'id' as ask, e.payload->'edited_by' as edited_by
+			from public.dispatch_ask_event_keys(array(
 				select edited.id::text from asks edited where edited.id = any(` + listedUUIDs + `) and edited.edited_at is not null
-			)) found))
+			)) found cross join lateral ` + store.RowByKey(`events`, `e`, `id`, `found.id`) + `
+			where e.type = 'ask.edited'
 			order by e.payload->>'id', e.id desc
 		)`
 

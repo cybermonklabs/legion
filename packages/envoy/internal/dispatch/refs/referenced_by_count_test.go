@@ -38,7 +38,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a test for each kind the registry resolves that writes a link to an issue", func(t *testing.T) {
+	t.Run("each kind the registry resolves that writes a link to an issue is counted", func(t *testing.T) {
 		var linksAnIssue []string
 		for _, arm := range backlinkArms["issue"] {
 			if len(arm.storedFrom) > 0 {

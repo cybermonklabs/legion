@@ -303,7 +303,7 @@ func referencedByStoredArmName(kind, fromKind string) string {
 // to_kind is a column or an issue (graphViewArms, which
 // TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow holds to the view's own text), and each
 // arm of the store alone backlinkArms declares for an issue, by each kind it reads. An arm out of a
-// kind the count holds no test for is left out: no write links that kind to an issue. The seed
+// kind the count neither tests nor counts by its documents is left out: no write links that kind to an issue. The seed
 // writes one edge of each (newReferencedByArmsFixture), and each is a row of the joined pages; an
 // arm either list gains with no edge seeded there fails the case, naming the arm.
 func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T) {
@@ -331,8 +331,8 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 	}
 }
 
-// Of the tuples of each relation the store holds (TupleKinds) into an issue, out of each kind of source the count holds
-// a test for, the list and its count hold the ones graph_edges answers. The candidates and the count state the view's
+// Of the tuples of each relation the store holds (TupleKinds) into an issue, out of each kind of source the count counts,
+// the list and its count hold the ones graph_edges answers. The candidates and the count state the view's
 // classes of tuples by hand (edgeTuple, edgeTupleStands). A block is in a document and an ask is followed by a session,
 // so neither relation ends at an issue, and the one relation the store states out of a document ends at an interaction.
 // A link whose newest tuple withdraws it is in neither.

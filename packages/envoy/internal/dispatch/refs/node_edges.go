@@ -74,12 +74,12 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 			where x.id = ` + key + ` and named.to_id is not null`,
 		}
 	case "from artifact":
-		return `g.kind = 'attached_to'`, []string{
+		return `g.kind = 'attached_to' or g.kind = 'part_of' and g.to_kind = 'issue'`, []string{
 			`select 'artifact', x.id::text, 'attached_to', 'issue', x.issue_key, x.created_at, null, null
 			from artifacts x where x.issue_key is not null and x.id = ` + key,
 		}
 	case "from component":
-		return `g.kind in ('part_of', 'depends_on')`, []string{
+		return `g.kind in ('part_of', 'depends_on', 'needs')`, []string{
 			`select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null, null
 			from ` + componentByAddress(`components`, `c`, id) + `
 			join architecture_snapshots s on s.id = c.snapshot_id
@@ -115,7 +115,7 @@ func keyedEdges(end, kind, id string) (replaced string, arms []string) {
 			blocksOf(ItemMessage),
 		}
 	case "to component":
-		return `g.from_kind = 'component' and g.kind in ('part_of', 'depends_on') or g.from_kind = 'issue' and g.kind = 'affects'`, []string{
+		return `g.from_kind = 'component' and g.kind in ('part_of', 'depends_on', 'needs') or g.from_kind = 'issue' and g.kind = 'affects'`, []string{
 			`select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null, null
 			from public.dispatch_component_child_keys(array[` + id + `::text]) found
 			join components c on c.project_key = found.project_key and c.id = found.id
