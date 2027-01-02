@@ -150,7 +150,7 @@ import (
 )
 
 // rollbackReplayComment is the comment that the database has now, or null.
-const rollbackReplayComment = "shobj_description((select oid from pg_database where datname = current_database()), 'pg_database')"
+const rollbackReplayComment = "shobj_description((select oid from pg_database where datname = current_database()), 'pg_class')"
 
 type rollbackReplayWayBack struct {
 	Version     int
