@@ -140,14 +140,14 @@ interface HeldClockRig {
 
 export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClockRig = {}) {
   let now = Date.now()
-  let followedAt: number | undefined
+  let offset: number | undefined
   let waits: readonly HeldWait[] = []
   const looks = new Map<unknown, HeldLook>()
   const current = (): number =>
-    followedAt === undefined ? now : now + performance.now() - followedAt
+    offset === undefined ? now : Math.floor(performance.now() + offset)
   const moves = (ms: number): void => {
-    now = current() + ms
-    if (followedAt !== undefined) followedAt = performance.now()
+    if (offset === undefined) now += ms
+    else offset += ms
   }
   const time = spyOn(Date, "now").mockImplementation(current)
   onTestFinished(() => {
@@ -187,11 +187,11 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
           waits = waits.filter((each) => each !== wait)
           reject(new Error("the wait was aborted"))
         })
-      } else if (followedAt !== undefined) {
+      } else if (offset !== undefined) {
         setTimeout(resolve, ms)
       } else {
         setImmediate(() => {
-          now = Math.max(now, due)
+          if (offset === undefined) now = Math.max(now, due)
           resolve()
         })
       }
@@ -200,13 +200,14 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
   }
   const passes = (ms: number): void => {
     moves(ms)
-    const over = waits.filter(({ due }) => due <= now)
-    waits = waits.filter(({ due }) => due > now)
+    const at = current()
+    const over = waits.filter(({ due }) => due <= at)
+    waits = waits.filter(({ due }) => due > at)
     for (const { wake } of over) wake()
     for (const [timer, each] of looks) {
-      if (each.due > now) continue
+      if (each.due > at) continue
       if (each.every === undefined) looks.delete(timer)
-      else each.due = now + each.every
+      else each.due = at + each.every
       each.look()
     }
   }
@@ -217,8 +218,8 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
     passes,
     follows(): void {
-      if (followedAt !== undefined) return
-      followedAt = performance.now()
+      if (offset !== undefined) return
+      offset = now - performance.now()
       const ticks = setInterval(() => passes(0), FOLLOWING_TICK_MS)
       onTestFinished(() => {
         clearInterval(ticks)

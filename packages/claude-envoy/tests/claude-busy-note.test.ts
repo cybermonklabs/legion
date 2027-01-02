@@ -1833,26 +1833,38 @@ test.each([
     })
     let isGivenUp = false
     let hasTakenOver = false
-    const jumps: boolean[] = []
+    const jumps: { readonly isConnected: boolean; readonly jumpedMs: number }[] = []
     server.onGivenUp(() => {
       if (jumpsAMinute && !isGivenUp) {
         queueMicrotask(() => {
-          jumps.push(server.connected())
+          const isConnected = server.connected()
+          const at = Date.now()
           passes(A_MINUTE_MS)
+          jumps.push({ isConnected, jumpedMs: Date.now() - at })
         })
       }
       isGivenUp = true
       running.session.modGivenUp()
     })
     server.onConnected(() => {
-      if (!isGivenUp || hasTakenOver) return
+      if (!isGivenUp) return
       hasTakenOver = true
       follows()
     })
     let isShown = false
+    let sleeping = 0
     const second = await startMod({
       version,
-      clock,
+      clock: {
+        async sleep(ms, options) {
+          sleeping += 1
+          try {
+            await clock.sleep(ms, options)
+          } finally {
+            sleeping -= 1
+          }
+        },
+      },
       beside: first,
       async submit({ text }, { enters }) {
         const uuid = crypto.randomUUID()
@@ -1873,13 +1885,19 @@ test.each([
 
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
+    const runsAhead = (): void => {
+      if (!hasTakenOver && sleeping > 0) passes(A_SECOND_MS)
+    }
+    const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
+    await until("the end of the first send", () => {
+      runsAhead()
+      return isOver(sent)
+    })
+    const last = sent.state.failed ? running.send(FIRST) : sent
     await until("the other terminal at the link", () => {
-      if (!hasTakenOver) passes(A_SECOND_MS)
+      runsAhead()
       return hasTakenOver
     })
-    const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    await until("the end of the first send", () => isOver(sent))
-    const last = sent.state.failed ? running.send(FIRST) : sent
     await until("the message in the other terminal", () => isShown || isOver(last))
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
@@ -1888,7 +1906,7 @@ test.each([
     expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), jumps }).toEqual({
       isDone: true,
       repeats: [isRepeat],
-      jumps: jumpsAMinute ? [false] : [],
+      jumps: jumpsAMinute ? [{ isConnected: false, jumpedMs: A_MINUTE_MS }] : [],
     })
   },
 )

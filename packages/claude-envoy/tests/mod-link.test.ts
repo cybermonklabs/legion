@@ -58,7 +58,15 @@ import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { comesWithinAMinute, heldClock, holdsRequest, losesOnePost, startMod } from "./started-mod"
+import {
+  A_MINUTE_MS,
+  A_SECOND_MS,
+  comesWithinAMinute,
+  heldClock,
+  holdsRequest,
+  losesOnePost,
+  startMod,
+} from "./started-mod"
 
 const scratch: string[] = []
 const links: ModLink[] = []
@@ -995,15 +1003,16 @@ test("a seat with no way of its own to stop timers stops a held poll's timer wit
   const timer = setTimeout(() => undefined, MOD_POLL_HOLD_MS)
   const answers: (readonly ModRequest[])[] = []
   seat.holder.polls.add({ answer: (requests) => void answers.push(requests), timer })
-  let stopped: boolean[] = []
   const stops = spyOn(globalThis, "clearTimeout")
   try {
     seat.answersPolls()
-    stopped = stops.mock.calls.map(([each]) => each === timer)
+    expect({ stopped: stops.mock.calls.map(([each]) => each === timer), answers }).toEqual({
+      stopped: [true],
+      answers: [[]],
+    })
   } finally {
     stops.mockRestore()
   }
-  expect({ stopped, answers }).toEqual({ stopped: [true], answers: [[]] })
 })
 
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
@@ -1243,6 +1252,14 @@ test("a request that no poll took is not sent where its limit passes on the link
   const error = await gone
   expect(error).toBeInstanceOf(ModRequestNotSentError)
   expect(String(error)).toContain(`was not sent before its ${limit} ms timeout`)
+
+  const answered = link.request("session.model", undefined)
+  const requests = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+  expect(requests.map(({ call: name }) => name)).toEqual(["session.model"])
+  await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+    results: [{ id: requests[0]?.id ?? "", ok: true, value: "claude-opus-5" }],
+  })
+  expect(await answered).toBe("claude-opus-5")
 })
 
 test("the link reports the first poll of a mod that never said hello, and only the first", async () => {
@@ -1353,6 +1370,27 @@ test("the test's held clock, moved past a store's wait, leaves that wait to real
   answer.resolve({ kind: "found" })
   expect(await asked).toEqual({ kind: "found" })
   expect(refusals).toEqual([])
+})
+
+test("the test's held clock, once it follows real time, reads it in whole milliseconds at every call and wakes a due wait on its own", async () => {
+  const { clock, follows, passes } = heldClock()
+  passes(A_MINUTE_MS)
+  const held = Date.now()
+  follows()
+  const switched = Date.now() - held
+  const started = performance.now()
+  while (performance.now() - started < 5) {}
+  const read = Date.now()
+  const woke: boolean[] = []
+  void clock.sleep(A_SECOND_MS).then(() => void woke.push(true))
+  passes(A_SECOND_MS - 100)
+  await Bun.sleep(300)
+  expect({
+    isSmooth: switched >= 0 && switched < A_SECOND_MS,
+    isRead: read - held >= 5,
+    isWhole: Number.isInteger(read),
+    woke,
+  }).toEqual({ isSmooth: true, isRead: true, isWhole: true, woke: [true] })
 })
 
 test("a batch that the link took is not refused where its repeat comes after the link gave its mod up", async () => {
