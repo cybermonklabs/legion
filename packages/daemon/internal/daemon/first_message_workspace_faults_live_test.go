@@ -3,28 +3,173 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const workspaceLauncherCheckout = "WORKSPACE_PROOF_LAUNCHER_CHECKOUT"
+
+type workspaceTraceTransport struct {
+	http.RoundTripper
+	namespace string
+	sandbox   string
+}
+
+func (p *podWorkspaceProof) traceRuntimeConfig(rc *rest.Config) *rest.Config {
+	scoped := rest.CopyConfig(rc)
+	namespace := p.r.cfg.Runtime.Kubernetes.Namespace
+	name := sandbox.SandboxName(p.token("implementer"))
+	scoped.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return workspaceTraceTransport{RoundTripper: next, namespace: namespace, sandbox: name}
+	})
+	return scoped
+}
+
+func (t workspaceTraceTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	path := layoutSandboxPath(req)
+	if len(path) < 4 || path[2] != t.namespace || req.Body == nil {
+		return t.RoundTripper.RoundTrip(req)
+	}
+	var rewrite func([]byte) ([]byte, error)
+	switch {
+	case req.Method == http.MethodPost && len(path) == 4:
+		rewrite = t.workspaceTraceSandboxCreate
+	case req.Method == http.MethodPatch && len(path) == 5 && path[4] == t.sandbox &&
+		strings.HasPrefix(req.Header.Get("Content-Type"), string(types.JSONPatchType)):
+		rewrite = workspaceTraceTemplatePatch
+	default:
+		return t.RoundTripper.RoundTrip(req)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err = errors.Join(err, req.Body.Close()); err != nil {
+		return nil, err
+	}
+	patch, err := rewrite(body)
+	if err != nil {
+		return nil, fmt.Errorf("configure the workspace Pod's Git trace: %w", err)
+	}
+	out := req.Clone(req.Context())
+	out.Body = io.NopCloser(bytes.NewReader(patch))
+	out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(patch)), nil }
+	out.ContentLength = int64(len(patch))
+	out.Header.Del("Content-Length")
+	return t.RoundTripper.RoundTrip(out)
+}
+
+func (t workspaceTraceTransport) workspaceTraceSandboxCreate(body []byte) ([]byte, error) {
+	var object, spec map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil {
+		return nil, err
+	}
+	var metadata struct{ Name string }
+	if err := json.Unmarshal(object["metadata"], &metadata); err != nil {
+		return nil, err
+	}
+	if metadata.Name != t.sandbox {
+		return body, nil
+	}
+	if err := json.Unmarshal(object["spec"], &spec); err != nil {
+		return nil, err
+	}
+	template, err := workspaceTraceTemplate(spec["podTemplate"])
+	if err != nil {
+		return nil, err
+	}
+	spec["podTemplate"] = template
+	if object["spec"], err = json.Marshal(spec); err != nil {
+		return nil, err
+	}
+	return json.Marshal(object)
+}
+
+func workspaceTraceTemplatePatch(body []byte) ([]byte, error) {
+	var operations []json.RawMessage
+	if err := json.Unmarshal(body, &operations); err != nil {
+		return nil, err
+	}
+	for i, raw := range operations {
+		var operation map[string]json.RawMessage
+		var action, path string
+		if err := json.Unmarshal(raw, &operation); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(operation["path"], &path); err != nil {
+			return nil, err
+		}
+		if path != "/spec/podTemplate" {
+			continue
+		}
+		if err := json.Unmarshal(operation["op"], &action); err != nil {
+			return nil, err
+		}
+		if action != "add" && action != "replace" {
+			continue
+		}
+		template, err := workspaceTraceTemplate(operation["value"])
+		if err != nil {
+			return nil, err
+		}
+		operation["value"] = template
+		if operations[i], err = json.Marshal(operation); err != nil {
+			return nil, err
+		}
+		return json.Marshal(operations)
+	}
+	return body, nil
+}
+
+func workspaceTraceTemplate(raw json.RawMessage) (json.RawMessage, error) {
+	var template map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &template); err != nil {
+		return nil, err
+	}
+	var pod corev1.PodSpec
+	if err := json.Unmarshal(template["spec"], &pod); err != nil {
+		return nil, err
+	}
+	for i := range pod.Containers {
+		container := &pod.Containers[i]
+		if container.Name != runtime.IssuePodContainer {
+			continue
+		}
+		trace := corev1.EnvVar{Name: "GIT_TRACE2_EVENT", Value: workspaceProofGit}
+		container.Env = slices.DeleteFunc(container.Env, func(env corev1.EnvVar) bool { return env.Name == trace.Name })
+		container.Env = append(container.Env, trace)
+		spec, err := json.Marshal(pod)
+		if err != nil {
+			return nil, err
+		}
+		template["spec"] = spec
+		return json.Marshal(template)
+	}
+	return nil, errors.New("the Sandbox template has no roles container")
+}
 
 func workspaceFaultSetup(fault string) []string {
 	if fault != "launcher-checkout" {
@@ -307,20 +452,76 @@ func (p *podWorkspaceProof) unchangedWorkspaceOrder(start podWorkspaceStart, tas
 
 func (p *podWorkspaceProof) verifyIssueDirectoryRefusal(client *dispatch.HTTPClient) {
 	p.t.Helper()
-	var start podWorkspaceStart
-	p.r.await("the installed launcher refuses the issue directory used as a task copy", 3*time.Minute, func() bool {
-		start = p.startOf("left")
-		return start.err != nil || start.locator.Sandbox != nil
-	})
+	reason := "whose working copy " + p.dir + " is provisioned with the issue"
+	refusals, generations := p.awaitWorkspaceRefusals("left", reason, true)
+	start := p.startOf("left")
 	p.attached(client, "right")
 	right := p.processRead("right", "before")
-	var refusal launcherconn.StartRefusal
-	reason := "whose working copy " + p.dir + " is provisioned with the issue"
-	p.mustExec("test", "!", "-e", workspaceProofState+"/left-before")
-	p.verify([]string{podWorkspaceCheck}, "issue-directory", start.locator.Sandbox == nil && errors.As(start.err, &refusal) &&
-		errors.Is(start.err, runtime.ErrNoProcessStarted) && strings.Contains(refusal.Error(), reason) &&
-		p.faultPodRoles()["left"] == 0 && p.matchesAssignedWorkspace(right, "right", firstMessagePodRepository.head),
-		"substitution %s for the assigned task directory returned locator=%+v and error=%v", p.dir, start.locator, start.err)
+	p.verify([]string{podWorkspaceCheck}, "issue-directory", len(refusals) == p.r.cfg.LaunchFailureLimit &&
+		slices.Equal(generations, []int{1, 2, 3}) && start.after != nil &&
+		start.after.Name == claim.IssueBranch(p.issue) && start.after.Revision == firstMessagePodRepository.base &&
+		p.workspaceProcessReceipt("left") == "absent" && p.faultPodRoles()["left"] == 0 &&
+		p.matchesAssignedWorkspace(right, "right", firstMessagePodRepository.head),
+		"role-init refused issue directory %s before the shim in generations %v: %v; other task remained in %s",
+		p.dir, generations, refusals, right.dir)
+}
+
+func (p *podWorkspaceProof) workspaceProcessReceipt(task string) string {
+	p.t.Helper()
+	return p.mustExec("sh", "-eu", "-c", `if [ -e "$1" ]; then printf present; else printf absent; fi`,
+		"checkout-refusal-receipt", workspaceProofState+"/"+task+"-before")
+}
+
+func (p *podWorkspaceProof) awaitWorkspaceRefusals(task, reason string, setupFailure bool) ([]string, []int) {
+	p.t.Helper()
+	var refusals []string
+	var generations []int
+	p.r.await(task+" to refuse its checkout in role initialization before starting a shim", 3*time.Minute, func() bool {
+		raw, err := p.kubectl("-n", p.pod.Namespace, "logs", p.pod.Name, "-c", p.pod.Container, "--prefix")
+		if err != nil {
+			return false
+		}
+		refusals, generations = workspaceRoleInitRefusals(raw, task, reason)
+		return len(refusals) >= p.r.cfg.LaunchFailureLimit && (!setupFailure || len(generations) >= p.r.cfg.LaunchFailureLimit)
+	})
+	return refusals, generations
+}
+
+func workspaceRoleInitRefusals(raw, task, reason string) ([]string, []int) {
+	const noProcess = "role-init: its setup failed; it ended every process of the role that still ran, 0 in all, before reporting the failure"
+	const prepare = "role-init: prepare the assigned task worktree: "
+	var refusals []string
+	var generations []int
+	cleaned, refused := false, false
+	for row := range strings.Lines(raw) {
+		if strings.HasPrefix(row, "[pod/") {
+			_, row, _ = strings.Cut(row, "] ")
+		}
+		text, ok := strings.CutPrefix(strings.TrimSpace(row), task+": ")
+		if !ok {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(text, "[worker-shim]") || text == "agent_start":
+			return nil, nil
+		case strings.HasPrefix(text, "role-init: its setup failed"):
+			cleaned, refused = text == noProcess, false
+		case strings.HasPrefix(text, prepare):
+			refused = cleaned && strings.Contains(text, reason)
+			cleaned = false
+			if refused {
+				refusals = append(refusals, strings.TrimPrefix(text, prepare))
+			}
+		case refused && strings.HasPrefix(text, "launcher: generation "):
+			rest := strings.TrimPrefix(text, "launcher: generation ")
+			number, _, ok := strings.Cut(rest, " of role "+task+": role-init failed before it started the shim;")
+			if generation, err := strconv.Atoi(number); ok && err == nil {
+				generations = append(generations, generation)
+				refused = false
+			}
+		}
+	}
+	return refusals, generations
 }
 
 func (p *podWorkspaceProof) verifyWorkspaceWaitFault(client *dispatch.HTTPClient, writer workspaceProcessRead) {
@@ -397,7 +598,8 @@ func workspaceFaultGitCommand(raw, fault string, argv []string) (bool, error) {
 		if err := json.Unmarshal([]byte(row), &event); err != nil {
 			return false, err
 		}
-		if event.Event == "start" && strings.HasPrefix(event.SID, parent) && slices.Equal(event.Argv, argv) {
+		if event.Event == "start" && strings.HasPrefix(event.SID, parent) && len(event.Argv) > 0 && len(argv) > 0 &&
+			filepath.Base(event.Argv[0]) == filepath.Base(argv[0]) && slices.Equal(event.Argv[1:], argv[1:]) {
 			sid = event.SID
 		}
 		if sid != "" && event.SID == sid && event.Event == "exit" && event.Code != nil {
@@ -480,16 +682,20 @@ func (p *podWorkspaceProof) workspaceTraceFaults() {
 		out, err := exec.CommandContext(testwait.Context(p.t), "tmux", append([]string{"-L", server, "-f", "/dev/null"}, args...)...).CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
-	paneFormat := "#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}"
+	paneFormat := "#{window_id}|#{pane_id}|#{pane_pid}|#{pane_current_path}"
 	pane, err := tmux("new-session", "-d", "-P", "-F", paneFormat, "-s", "workspace-proof", "sleep 30")
 	if err != nil {
 		p.verify(checks, "tmux-only", false, "could not collect a tmux start trace: %v: %s", err, pane)
 		return
 	}
 	defer func() { _, _ = tmux("kill-session", "-t", "workspace-proof") }()
-	fields := strings.Split(pane, "\t")
-	if len(fields) != 4 || !strings.HasPrefix(fields[0], "@") || !strings.HasPrefix(fields[1], "%") || fields[2] == "" || fields[3] == "" {
+	fields := strings.SplitN(pane, "|", 4)
+	if len(fields) != 4 || !strings.HasPrefix(fields[0], "@") || !strings.HasPrefix(fields[1], "%") || fields[3] == "" {
 		p.verify(checks, "tmux-only", false, "tmux returned no parseable window, pane, process ID and directory: %q", pane)
+		return
+	}
+	if pid, err := strconv.Atoi(fields[2]); err != nil || pid < 1 {
+		p.verify(checks, "tmux-only", false, "tmux returned an invalid pane process ID: %q", fields[2])
 		return
 	}
 	locator := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: p.token("left"), Incarnation: server,

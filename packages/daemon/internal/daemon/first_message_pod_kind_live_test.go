@@ -135,6 +135,7 @@ func runFirstMessageInIssuePod(t *testing.T, fault string) {
 	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false, proof.tasks()...)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
 	if proof != nil {
+		rc = proof.traceRuntimeConfig(rc)
 		defer proof.captureEarlyPodFailure(implementer)
 	}
 	for _, token := range []claim.Token{tester, reviewer} {

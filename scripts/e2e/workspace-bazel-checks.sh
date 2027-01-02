@@ -91,9 +91,18 @@ run_bazel() {
 
   git fetch --no-tags --no-write-fetch-head --depth=1 --filter=blob:none origin "$map_head"
   git show "$map_head:$source_dir/$check.tsv" > "$source"
-  awk -F '\t' -v check="$check" '
+  awk -F '\t' -v OFS='\t' -v check="$check" '
     NR == 1 { print; next }
     $2 != "bazel" || $4 == "TestFirstMessageInIssuePod" { next }
+    check == "v-pod-workspace" && $6 == "control" && $7 == "4" {
+      $3 = "//packages/daemon/internal/daemon:daemon_test_shard_36"
+      $4 = "TestNativeTaskLaunchUsesSeparateWorkingCopies"
+      $5 = "-"
+    }
+    check == "v-pod-workspace" && $3 == "//packages/daemon/internal/runtime/sandbox:sandbox_test_shard_3" &&
+      $4 == "TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod" {
+      $3 = "//packages/daemon/internal/runtime/sandbox:sandbox_task_worktree_test"
+    }
     check != "v-parallel" || $6 == "treatment" || $7 ~ /^[1-4]$/ { print }
   ' "$source" > "$selected"
 

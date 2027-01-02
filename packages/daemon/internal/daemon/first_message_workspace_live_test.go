@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -180,7 +179,6 @@ func newPodWorkspaceProof(t *testing.T, r *rig, client *kubernetes.Clientset, ho
 	configureKindPodModel(t, r, client, p.model.url, "workspace", files...)
 	pod := &r.cfg.Runtime.Kubernetes.Pod
 	pod.Volumes[len(pod.Volumes)-1].ConfigMap.DefaultMode = new(int32(0o555))
-	pod.Env["GIT_TRACE2_EVENT"] = workspaceProofGit
 	r.cfg.Runtime.Kubernetes.Setup = append(r.cfg.Runtime.Kubernetes.Setup, workspaceFaultSetup(fault)...)
 	return p
 }
@@ -486,18 +484,21 @@ func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Clai
 	}
 	p.verify([]string{parallelWorkspaceCheck}, "concurrent-distinct-worktrees", assigned, "both installed tasks read their own directories in pod %s", p.pod.PodUID)
 
-	var missed podWorkspaceStart
-	p.r.await("the installed launcher answers the inaccessible worktree", 3*time.Minute, func() bool {
-		missed = p.startOf("obstructed")
-		return missed.err != nil || missed.locator.Sandbox != nil
+	refusals, _ := p.awaitWorkspaceRefusals("obstructed", filepath.Join(badDir, ".git")+": not a directory", false)
+	var rejected supervise.Claim
+	p.r.await("the daemon to keep the obstructed role's checkout failure", time.Minute, func() bool {
+		var found bool
+		rejected, found = firstMessageRecordedClaim(p.t, p.r, p.token("obstructed"))
+		return found && rejected.Budgets.LaunchFailures == p.r.cfg.LaunchFailureLimit
 	})
-	var unavailable runtime.MissingCheckout
-	receipt := p.mustExec("sh", "-eu", "-c", `if [ -e "$1" ]; then printf present; else printf absent; fi`,
-		"checkout-refusal-receipt", workspaceProofState+"/obstructed-before")
-	p.verify([]string{podWorkspaceCheck}, "refused-checkout", missed.locator.Sandbox == nil &&
-		errors.As(missed.err, &unavailable) && unavailable.CheckoutMismatchRevision() == firstMessagePodRepository.base &&
-		errors.Is(missed.err, runtime.ErrNoProcessStarted) && receipt == "absent" && p.faultPodRoles()["obstructed"] == 0,
-		"path=%s returned locator=%+v error=%v process-receipt=%s", badDir, missed.locator, missed.err, receipt)
+	missed := p.startOf("obstructed")
+	p.verify([]string{podWorkspaceCheck}, "refused-checkout", len(refusals) == p.r.cfg.LaunchFailureLimit &&
+		missed.after != nil && missed.after.Name == workspace.NativeTaskWorktree(p.issue, p.issue+"/default/obstructed") &&
+		missed.after.Revision == firstMessagePodRepository.base && p.workspaceProcessReceipt("obstructed") == "absent" &&
+		p.faultPodRoles()["obstructed"] == 0 && rejected.EndedWork.Death == runtime.DeathMissingCheckout &&
+		rejected.EndedWork.Generation == rejected.Generation,
+		"assigned checkout %s at %s reported %s on generation %d and refused before any shim in all %d attempts: %v",
+		badDir, firstMessagePodRepository.base, rejected.EndedWork.Death, rejected.EndedWork.Generation, len(refusals), refusals)
 	p.mustExec("touch", workspaceProofState+"/read-again")
 	leftAfter, rightAfter := p.processRead("left", "after"), p.processRead("right", "after")
 	leftWrites := filepath.Join(left.dir, ".proof-left-writes")
@@ -558,12 +559,13 @@ func (p *podWorkspaceProof) assignedDir(id string) string {
 
 func (p *podWorkspaceProof) sandboxTraceStart() string {
 	p.t.Helper()
-	if got := p.mustExec("git", "-C", p.dir, "rev-parse", "--show-toplevel"); got != p.dir {
+	argv := []string{"git", "-C", p.dir, "rev-parse", "--show-toplevel"}
+	if got := p.mustExec(append([]string{"env", "GIT_TRACE2_PARENT_SID=workspace-proof-sandbox-trace"}, argv...)...); got != p.dir {
 		p.t.Fatalf("Git trace probe returned workspace %q, want %q", got, p.dir)
 	}
 	trace := p.mustExec("cat", workspaceProofGit)
-	if commands, _, err := workspaceGitActions(trace); err != nil || commands == 0 {
-		p.t.Fatalf("no readable pod-wide Git trace after the trace probe: commands=%d err=%v", commands, err)
+	if matched, err := workspaceFaultGitCommand(trace, "sandbox-trace", argv); err != nil || !matched {
+		p.t.Fatalf("the pod-wide Git trace did not record the tagged sandbox probe and its successful exit: %v", err)
 	}
 	return trace
 }
