@@ -538,13 +538,20 @@ func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 
 func (s *supervision) legacyTaskHoldsPod(ctx context.Context, c supervise.Claim) (bool, error) {
 	if c.Session == "" || c.ProcessGone || !runsInItsPod(c) || s.supervisor.store == nil ||
-		c.Pending != nil && c.Pending.TaskLaunch != nil {
+		c.ServingGeneration == 0 || c.Pending != nil && c.Pending.TaskLaunch != nil {
 		return false, nil
 	}
-	role := c.ServedRole()
-	c.Pending = nil
-	generation, entry := c.ServingRun(), c.ServingEntry(role)
-	if generation == 0 || entry <= 0 {
+	generation := c.ServingGeneration
+	entries := make(map[claim.Role]int64, len(c.RoleEntries)+1)
+	if c.ServedEntry > 0 {
+		entries[c.Role] = c.ServedEntry
+	}
+	for role, entry := range c.RoleEntries {
+		if role != c.Role && entry.Served > 0 {
+			entries[role] = entry.Served
+		}
+	}
+	if len(entries) == 0 {
 		return false, nil
 	}
 	records := ProjectRecords(s.supervisor.dispatchProject)
@@ -553,21 +560,49 @@ func (s *supervision) legacyTaskHoldsPod(ctx context.Context, c supervise.Claim)
 		if err != nil || issue == nil || issue.Generation != generation {
 			return false, err
 		}
-		run, found, err := records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, entry)
-		if err != nil || !found || run.Mark != record.RunOpen || run.StartedAt.IsZero() {
-			return false, err
+		var plan *record.StoredPlan
+		for role, entry := range entries {
+			run, found, err := records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, entry)
+			if err != nil {
+				return false, err
+			}
+			if !found || run.Mark != record.RunOpen || run.StartedAt.IsZero() ||
+				run.Kept.Session != nil && *run.Kept.Session != "" && *run.Kept.Session != c.Session {
+				continue
+			}
+			if plan == nil {
+				plan, err = records.Plan(ctx, tx, c.Issue, generation)
+				if err != nil || plan == nil {
+					return false, err
+				}
+			}
+			if legacyRunStillCurrent(plan, run.Ref) {
+				return true, nil
+			}
 		}
-		if run.Kept.Session != nil && *run.Kept.Session != "" && *run.Kept.Session != c.Session {
-			return false, nil
-		}
-		tasks, err := records.PlanTasksOfIssue(ctx, tx, c.Issue)
-		if err != nil {
-			return false, err
-		}
-		return slices.ContainsFunc(tasks, func(task record.PlanTask) bool {
-			return task.ID == run.Ref.Task() && task.State.RunningOrHeld() && task.Place.StepPlace(task.Task) == run.Ref.Place()
-		}), nil
+		return false, nil
 	})
+}
+
+func legacyRunStillCurrent(plan *record.StoredPlan, run record.StepRef) bool {
+	place := run.Place()
+	task, ok := plan.TaskOf(place.Task)
+	if !ok || task.ID != run.Task() || !task.State.RunningOrHeld() ||
+		place.Kind == record.PlaceStep && slices.Contains(task.JoinReported, place.Place) {
+		return false
+	}
+	if task.Place.StepPlace(task.Task) == place {
+		return true
+	}
+	if task.Place.Kind != record.PlaceStep || place.Kind != record.PlaceStep ||
+		task.Place.Position < 1 || place.Place <= task.Place.Position {
+		return false
+	}
+	steps := plan.Steps[task.Task]
+	last := stepplan.JoinEnd(len(steps), task.Place.Position, func(pos int) bool {
+		return steps[pos-1].Position == pos && steps[pos-1].Together
+	})
+	return place.Place <= last
 }
 
 type roundClock struct {

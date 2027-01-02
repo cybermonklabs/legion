@@ -270,6 +270,125 @@ func TestALegacyServedPlanEntryHoldsItsPodBetweenTurns(t *testing.T) {
 	wantHeld(worker, false)
 }
 
+func TestALegacyJoinedStepHoldsItsPodAfterTheLeadReports(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleTester, claim.RoleReviewer, claim.RoleImplementer}
+	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]), readyWorker(roles[2]))
+	const generation, entry = 1, int64(7)
+	workers := make([]supervise.Claim, len(roles))
+	steps := make([]record.PlanStep, len(roles))
+	runs := make([]record.Run, len(roles))
+	now := rig.clock.Now()
+	version := record.PlanVersion{Issue: podUpdateIssue, Generation: generation, Version: 1, GivenAt: now,
+		Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)}
+	task := record.PlanTask{Issue: podUpdateIssue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Finish the task.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.IssueBranch(podUpdateIssue)}
+	for i, role := range roles {
+		worker := rig.claimOf(role)
+		worker.UpdateRound = podUpdateRound
+		worker.ServingGeneration, worker.ServedEntry, worker.Pending = generation, entry, nil
+		workers[i] = worker
+		steps[i] = record.PlanStep{Issue: podUpdateIssue, Generation: generation, Task: task.Task, Position: i + 1,
+			Role: string(role), Type: record.BuiltinDeployment.Roles[string(role)].Type, Agent: claim.RoleAgentName(role), Together: i == 1}
+	}
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		id := storedTaskID(t, tx, rig.records, podUpdateIssue, generation, task.Task)
+		for i, worker := range workers {
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}
+			run, err := rig.records.StartRun(ctx, tx, id, place, record.RunStart{
+				Claim: worker.Token, StartedAt: now, Entry: record.RunEntry{Entry: entry, Task: task.BlockText},
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: task.Task, Step: place.Position, Kind: place.Kind, Role: string(worker.Role),
+						Agent: string(worker.Token), Generation: generation, StartedAt: &now, Session: &worker.Session}
+				},
+			})
+			if err != nil {
+				return err
+			}
+			runs[i] = run
+		}
+		if err := rig.records.ReportJoinedStep(ctx, tx, podUpdateIssue, generation, task.Task, 1, 0); err != nil {
+			return err
+		}
+		_, _, err := rig.records.EndRun(ctx, tx, runs[0].Ref, "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(worker supervise.Claim, want bool) {
+		t.Helper()
+		reading := rig.s.readReplacement(rig.ctx, []supervise.Claim{worker}, podUpdateRound, rig.s.roundClockNow())
+		if got := reading.wait == waitsForHolds && len(reading.holds.tasks) == 1; got != want {
+			t.Errorf("%s's retained entry holds the pod = %t, want %t (wait=%v, tasks=%v)", worker.Role, got, want, reading.wait, reading.holds.tasks)
+		}
+	}
+	check(workers[0], false)
+	check(workers[1], true)
+	check(workers[2], false)
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.ReportJoinedStep(ctx, tx, podUpdateIssue, generation, task.Task, 2, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(workers[1], false)
+}
+
+func TestALegacyNamedStepHoldsThePodOfTheClaimThatServedIt(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{stepChecker, claim.RoleTester} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(role))
+			worker := rig.claimOf(role)
+			const generation, entry = 1, int64(7)
+			worker.UpdateRound = podUpdateRound
+			worker.ServingGeneration, worker.ServedEntry, worker.Pending = generation, entry, nil
+			if role != stepChecker {
+				worker.RoleEntries = supervise.RoleEntries{stepChecker: {Given: entry, Served: entry}}
+			}
+			now := rig.clock.Now()
+			version := record.PlanVersion{Issue: worker.Issue, Generation: generation, Version: 1, GivenAt: now,
+				Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, worker.Issue, claim.RoleArchitect)}
+			task := record.PlanTask{Issue: worker.Issue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Check the task.",
+				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Branch: claim.IssueBranch(worker.Issue)}
+			step := record.PlanStep{Issue: worker.Issue, Generation: generation, Task: task.Task, Position: 1,
+				Role: string(stepChecker), Type: "testing", Agent: claim.RoleAgentName(role)}
+			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := rig.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+					return err
+				}
+				id := storedTaskID(t, tx, rig.records, worker.Issue, generation, task.Task)
+				_, err := rig.records.StartRun(ctx, tx, id, task.Place, record.RunStart{
+					Claim: worker.Token, StartedAt: now, Entry: record.RunEntry{Entry: entry, Task: task.BlockText},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: task.Task, Step: 1, Kind: record.PlaceStep, Role: string(stepChecker),
+							Agent: string(worker.Token), Generation: generation, StartedAt: &now, Session: &worker.Session}
+					},
+				})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(c supervise.Claim, want bool) {
+				t.Helper()
+				reading := rig.s.readReplacement(rig.ctx, []supervise.Claim{c}, podUpdateRound, rig.s.roundClockNow())
+				if got := reading.wait == waitsForHolds && len(reading.holds.tasks) == 1; got != want {
+					t.Errorf("%s's served checker entry holds the pod = %t, want %t (wait=%v, tasks=%v)", c.Role, got, want, reading.wait, reading.holds.tasks)
+				}
+			}
+			check(worker, true)
+			worker.RoleEntries = supervise.RoleEntries{stepChecker: {Given: entry}}
+			if role == stepChecker {
+				worker.GivenEntry, worker.ServedEntry = entry, 0
+			}
+			check(worker, false)
+		})
+	}
+}
+
 func TestPodUpdateWaitsForTheCurrentLauncherTurnState(t *testing.T) {
 	t.Parallel()
 	const role = claim.RoleImplementer
