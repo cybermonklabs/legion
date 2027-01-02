@@ -151,6 +151,10 @@ func askFor(ctx context.Context, client *Client, direct *Direct, one Asked, time
 	return direct.Ask(ctx, direct.Sent(one.List.Statement, one.Target.ID))
 }
 
+func (a Asked) mustShow() bool {
+	return a.List.Statement == "" && a.Target.Largest && a.Target.sessions == nil
+}
+
 func (a Asked) key() string { return string(a.List.Name) + "/" + a.Target.Place }
 
 func (b *Bench) seeOnce(ctx context.Context, one Asked) (seen Seen, whole bool, err error) {
@@ -161,7 +165,7 @@ func (b *Bench) seeOnce(ctx context.Context, one Asked) (seen Seen, whole bool, 
 	} else if sent = b.own(b.Tap.During(func() { rows, _, err = b.ask(ctx, one) })); err != nil {
 		return Seen{}, false, err
 	}
-	if one.List.Statement == "" && one.Target.Largest && one.Target.sessions == nil && rows == 0 {
+	if one.mustShow() && rows == 0 {
 		return Seen{}, false, Refuse("the list has no row for its largest item, so it would show nothing")
 	}
 	explained, err := b.Tap.Explain(ctx, sent)

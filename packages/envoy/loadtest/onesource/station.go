@@ -377,6 +377,16 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time, st
 		if err != nil {
 			return nil, err
 		}
+		if largest := (Asked{list, targets[0]}); lacks != nil && largest.mustShow() {
+			rows, _, err := askFor(ctx, client, nil, largest, chosen.Times)
+			if err != nil {
+				return nil, Fail("the number of rows of "+list.Name, err)
+			}
+			if rows == 0 {
+				lacks(list.Name)
+				continue
+			}
+		}
 		for _, target := range targets {
 			chosen.Asked = append(chosen.Asked, Asked{list, target})
 			taken = append(taken, target.ID)

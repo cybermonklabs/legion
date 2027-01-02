@@ -183,26 +183,59 @@ func TestEachRankingOfTheCheckRunsOnTheTablesThatTheOriginalBuildHas(t *testing.
 	}
 }
 
+func oneRowEach(t *testing.T, none func(*http.Request) bool) *httptest.Server {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := `[{}]`
+		if none(r) {
+			rows = `[]`
+		}
+		for _, object := range []string{"/v2/", "/me/answers", "/people/", "/agents/", "/asks/open"} {
+			if strings.Contains(r.URL.Path, object) {
+				rows = fmt.Sprintf(`{"items": %[1]s, "rows": %[1]s, "asks": %[1]s}`, rows)
+				break
+			}
+		}
+		_, _ = io.WriteString(w, rows)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
 func TestOnlyATrialLeavesOutAListWithoutARow(t *testing.T) {
 	t.Parallel()
 	conn := connected(t)
 	mustExec(t, conn, `set session_replication_role = replica;
 		insert into people (email) values ('reader@example.invalid');
 		insert into comments (author, body, artifact_id) values ('{"kind": "user", "id": "reader@example.invalid"}', 'x', gen_random_uuid())`)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		answer := `[{}]`
-		if strings.Contains(r.URL.Path, "/v2/") {
-			answer = `{"items": [{}]}`
-		}
-		_, _ = io.WriteString(w, answer)
-	}))
-	defer server.Close()
+	server := oneRowEach(t, func(*http.Request) bool { return false })
 	for lacking, want := range map[bool]string{false: "no row for the questions of an issue", true: "no open issue for the writes"} {
 		var log bytes.Buffer
 		station := &onesource.Station{Log: onesource.NewLog(&log, time.Now), Now: time.Now, Lacking: lacking}
 		err := onesource.ChooseOn(t.Context(), station, conn, onesource.NewClient(server.URL, "", &signin.People{}))
 		if fmt.Sprint(err) != want || strings.Contains(log.String(), `"this copy has no row for a list, so the trial leaves it out","list":"the questions of a document"`) != lacking {
 			t.Errorf("a trial %v: %v, want %q; the log says %s", lacking, err, want, log.String())
+		}
+	}
+}
+
+func TestATrialLeavesOutAListWhoseLargestItemShowsNothing(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `set session_replication_role = replica;
+		insert into people (email) values ('reader@example.invalid');
+		insert into comments (author, body, artifact_id) values ('{"kind": "user", "id": "reader@example.invalid"}', 'x', gen_random_uuid());
+		insert into asks (issue_key, project_key, author, question, created_at)
+			select 'BAR-1', 'BAR', '{"kind": "session", "id": "s"}', 'x', now() - age from unnest(array['60 days', '0 days']::interval[]) age`)
+	server := oneRowEach(t, func(r *http.Request) bool { return r.URL.Query().Has("as_of") })
+	var log bytes.Buffer
+	station := &onesource.Station{Log: onesource.NewLog(&log, time.Now), Now: time.Now, Lacking: true}
+	err := onesource.ChooseOn(t.Context(), station, conn, onesource.NewClient(server.URL, "", &signin.People{}))
+	if fmt.Sprint(err) != "no open issue for the writes" {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]bool{"the open questions of a project": false, "the open questions of a project, 14 days ago": true} {
+		if strings.Contains(log.String(), `"list":"`+list+`"`) != want {
+			t.Errorf("%s is left out: want %v; the log says %s", list, want, log.String())
 		}
 	}
 }
