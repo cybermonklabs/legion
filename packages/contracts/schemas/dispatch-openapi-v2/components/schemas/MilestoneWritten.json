@@ -190,12 +190,7 @@
     "status",
     "status_note",
     "status_set_at",
-    "status_set_by",
-    "missing_tasks",
-    "issue_details",
-    "ask_details",
-    "omitted_issues",
-    "waits_for"
+    "status_set_by"
   ],
   "type": "object"
 }

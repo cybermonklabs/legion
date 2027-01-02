@@ -40,8 +40,8 @@
     "reason": {
       "type": "string"
     },
-    "reason_message": {
-      "description": "The id of the message that holds the reason given with a change of the state, or null.",
+    "reason_comment": {
+      "description": "The id of the comment that holds the reason given with a change of the state, or null.",
       "type": [
         "null",
         "string"
@@ -80,7 +80,7 @@
     "blockers",
     "disposition",
     "close_request_id",
-    "reason_message",
+    "reason_comment",
     "request"
   ],
   "type": "object"
