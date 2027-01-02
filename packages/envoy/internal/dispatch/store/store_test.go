@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
@@ -71,6 +74,16 @@ func letSitIdle(t testing.TB, s *Store) *Store {
 	t.Helper()
 	config := s.Pool.Config()
 	config.ConnConfig.RuntimeParams[idleTransactionSetting] = "0"
+	if t.Name() == "TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy" ||
+		t.Name() == "TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded/a_write_holds_the_project" ||
+		t.Name() == "TestAMigrationCancelsTheGraphInItsWayAndNoOther" {
+		trace := &graphPoolTrace{fixture: t.Name(), borrowers: map[*pgx.Conn]graphPoolBorrower{}}
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, trace)
+		s.graphPoolProbe = func(ctx context.Context, branch, graph string) (context.Context, func(error)) {
+			return trace.observe(s.Pool.pgxFor(ctx), ctx, branch, graph)
+		}
+		t.Logf("GRAPH_POOL_ARMED database=%s max=%d", config.ConnConfig.Database, config.MaxConns)
+	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open the test's pool without the idle limit: %v", err)
@@ -78,6 +91,123 @@ func letSitIdle(t testing.TB, s *Store) *Store {
 	s.Pool.pool.Close()
 	s.Pool.pool = pool
 	return s
+}
+
+type graphPoolAcquisitionKey struct{}
+type graphPoolAcquireStartKey struct{}
+type graphPoolSnapshot struct {
+	Max, Acquired, Idle, Constructing int32
+	Canceled, New                     int64
+}
+
+func takeGraphPoolSnapshot(pool *pgxpool.Pool) graphPoolSnapshot {
+	stats := pool.Stat()
+	return graphPoolSnapshot{stats.MaxConns(), stats.AcquiredConns(), stats.IdleConns(), stats.ConstructingConns(), stats.CanceledAcquireCount(), stats.NewConnsCount()}
+}
+
+type graphPoolAcquisition struct {
+	At, Elapsed        time.Duration
+	Backend            uint32
+	Deadline, Canceled bool
+	SamePool           bool
+	Before, After      graphPoolSnapshot
+}
+type graphPoolSpan struct {
+	pool         *pgxpool.Pool
+	Started      time.Time
+	Before       graphPoolSnapshot
+	Acquisitions []graphPoolAcquisition
+}
+type graphPoolAcquireStart struct {
+	when     time.Time
+	snapshot graphPoolSnapshot
+}
+type graphPoolBorrower struct {
+	pool    *pgxpool.Pool
+	backend uint32
+	since   time.Time
+	stack   []uintptr
+}
+type graphPoolTrace struct {
+	fixture   string
+	mu        sync.Mutex
+	borrowers map[*pgx.Conn]graphPoolBorrower
+}
+
+func (*graphPoolTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+func (*graphPoolTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*graphPoolTrace) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if _, ok := ctx.Value(graphPoolAcquisitionKey{}).(*graphPoolSpan); !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, graphPoolAcquireStartKey{}, graphPoolAcquireStart{time.Now(), takeGraphPoolSnapshot(pool)})
+}
+func (trace *graphPoolTrace) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	now := time.Now()
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	var backend uint32
+	if data.Conn != nil {
+		backend = data.Conn.PgConn().PID()
+		stack := make([]uintptr, 32)
+		count := runtime.Callers(2, stack)
+		trace.borrowers[data.Conn] = graphPoolBorrower{pool, backend, now, stack[:count]}
+	}
+	if span, _ := ctx.Value(graphPoolAcquisitionKey{}).(*graphPoolSpan); span != nil {
+		start, _ := ctx.Value(graphPoolAcquireStartKey{}).(graphPoolAcquireStart)
+		span.Acquisitions = append(span.Acquisitions, graphPoolAcquisition{
+			At: now.Sub(span.Started), Elapsed: now.Sub(start.when), Backend: backend,
+			Deadline: errors.Is(data.Err, context.DeadlineExceeded), Canceled: errors.Is(data.Err, context.Canceled),
+			SamePool: pool == span.pool, Before: start.snapshot, After: takeGraphPoolSnapshot(pool),
+		})
+	}
+}
+func (trace *graphPoolTrace) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	delete(trace.borrowers, data.Conn)
+}
+func (trace *graphPoolTrace) observe(pool *pgxpool.Pool, ctx context.Context, branch, graph string) (context.Context, func(error)) {
+	span := &graphPoolSpan{pool: pool, Started: time.Now(), Before: takeGraphPoolSnapshot(pool)}
+	return context.WithValue(ctx, graphPoolAcquisitionKey{}, span), func(err error) {
+		now := time.Now()
+		type holder struct {
+			Backend uint32
+			Held    time.Duration
+			Stack   []string
+		}
+		trace.mu.Lock()
+		holders := make([]holder, 0, len(trace.borrowers))
+		for _, borrower := range trace.borrowers {
+			if borrower.pool != pool {
+				continue
+			}
+			item := holder{Backend: borrower.backend, Held: now.Sub(borrower.since)}
+			frames := runtime.CallersFrames(borrower.stack)
+			for {
+				frame, more := frames.Next()
+				item.Stack = append(item.Stack, fmt.Sprintf("%s:%d", frame.Function, frame.Line))
+				if !more {
+					break
+				}
+			}
+			holders = append(holders, item)
+		}
+		acquisitions := slices.Clone(span.Acquisitions)
+		after := takeGraphPoolSnapshot(pool)
+		trace.mu.Unlock()
+		data, _ := json.Marshal(struct {
+			Fixture, Branch, Graph, Database, ErrorType string
+			Elapsed                                     time.Duration
+			Before, After                               graphPoolSnapshot
+			Acquisitions                                []graphPoolAcquisition
+			Holders                                     []holder
+		}{trace.fixture, branch, graph, pool.Config().ConnConfig.Database, fmt.Sprintf("%T", err),
+			now.Sub(span.Started), span.Before, after, acquisitions, holders})
+		fmt.Printf("GRAPH_POOL_ACQUIRE %s\n", data)
+	}
 }
 
 func withTestDeadline(t testing.TB, s *Store) *Store {

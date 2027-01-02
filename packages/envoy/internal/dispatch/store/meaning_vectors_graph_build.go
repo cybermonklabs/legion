@@ -428,11 +428,18 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		return graphLaunch{}, err
 	}
 	worker := poolguard.ForConcurrentWorker(ctx)
+	var probe func(error)
+	if p.s.graphPoolProbe != nil {
+		worker, probe = p.s.graphPoolProbe(worker, "build-session", build.Index)
+	}
 	waiting, cancel := p.s.clk().WithTimeout(worker, p.s.lockTimeout())
 	pooled, err := p.s.Pool.Acquire(waiting)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			if probe != nil {
+				probe(err)
+			}
 			return graphLaunch{stop: graphStopConnection}, nil
 		}
 		return graphLaunch{}, fmt.Errorf("take a connection for meaning graph %s: %w", build.Index, err)

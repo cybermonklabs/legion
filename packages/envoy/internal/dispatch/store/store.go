@@ -34,7 +34,8 @@ import (
 )
 
 type Store struct {
-	Pool *Pool
+	Pool           *Pool
+	graphPoolProbe func(context.Context, string, string) (context.Context, func(error))
 	storeSettings
 	ranking                    atomic.Pointer[SearchRanking]
 	searchItemsQueueRows       atomic.Int64

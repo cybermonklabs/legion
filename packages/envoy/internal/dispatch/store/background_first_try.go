@@ -170,6 +170,10 @@ const meaningGraphFirstTryWait = time.Second
 var errFirstTryNoConnection = errors.New("no connection of the shared pool came for the first try of a meaning graph")
 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
+	var probe func(error)
+	if s.graphPoolProbe != nil {
+		ctx, probe = s.graphPoolProbe(ctx, "first-try", graph)
+	}
 	var opened bool
 	err = s.Pool.InBackground(ctx, BackgroundStep{
 		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
@@ -187,6 +191,9 @@ func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partiti
 	})
 	switch {
 	case errors.Is(err, ErrStepWaited) && !opened:
+		if probe != nil {
+			probe(err)
+		}
 		return false, errFirstTryNoConnection
 	case errors.Is(err, ErrStepWaited):
 		return false, errMeaningVectorProjectBusy
