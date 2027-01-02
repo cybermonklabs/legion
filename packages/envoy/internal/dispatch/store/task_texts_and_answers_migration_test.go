@@ -87,12 +87,16 @@ func TestTheTextsAndAnswersMoveWhole(t *testing.T) {
 		if strings.Count(before, `"request_key"`) != 3 || strings.Count(before, `"plan_id"`) != 2 {
 			t.Fatalf("the seed stored %s, want two texts and three answers", before)
 		}
-		migrateThrough(t, db, math.MaxInt)
+		migrateThrough(t, db, taskTextsViewsVersion)
 		if stands := readOneText(t, db, textsAndAnswersWhereTheyStand); stands != before {
 			t.Errorf("after the move the starts and the answers hold\n%s\nwant\n%s", stands, before)
 		}
 		if named := readOneText(t, db, textsAndAnswersByTheirOldNames); named != before {
 			t.Errorf("after the move the old names show\n%s\nwant\n%s", named, before)
+		}
+		migrateThrough(t, db, math.MaxInt)
+		if stands := readOneText(t, db, textsAndAnswersWhereTheyStand); stands != before {
+			t.Errorf("once the old names are gone the starts and the answers hold\n%s\nwant\n%s", stands, before)
 		}
 	})
 
@@ -189,7 +193,8 @@ func strongestTableLocks(t *testing.T, tx pgx.Tx, standing map[string]bool) map[
 // the other order, and a foreign key reaches a table that the text of the statement does not name.
 func TestTheMovesOpenWithEachLockThatTheyTake(t *testing.T) {
 	t.Parallel()
-	for version, file := range map[int]string{taskTextsCopyVersion: taskTextsCopyFile, taskTextsViewsVersion: taskTextsViewsFile} {
+	for version, file := range map[int]string{taskTextsCopyVersion: taskTextsCopyFile, taskTextsViewsVersion: taskTextsViewsFile,
+		dropOldNameViewsVersion: dropOldNameViewsFile, dropAttemptKeysVersion: dropAttemptKeysFile} {
 		t.Run(file, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -246,7 +251,7 @@ func TestTheMovesOpenWithEachLockThatTheyTake(t *testing.T) {
 func TestADeletedTaskTextLeavesItsStart(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := openMigratedTestStore(t, latestVersion)
+	db := openMigratedTestStore(t, migrationBefore(t, dropOldNameViewsVersion))
 	execScript(t, ctx, db, "seed the starts", seedTaskTextStarts)
 	execScript(t, ctx, db, "save the texts as an older build", seedTaskTextsAndAnswers)
 	remove := func() int64 {

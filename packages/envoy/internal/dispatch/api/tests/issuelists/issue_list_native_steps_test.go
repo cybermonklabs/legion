@@ -122,8 +122,6 @@ func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returne
 	var visits float64
 	for _, node := range nodes {
 		switch {
-		case node.Relation == "workflow_task_attempt_keys":
-			t.Errorf("%s %s plan reads the copied attempt keys as %s", path, phase, node.Alias)
 		case node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias:
 			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 			metadata[node.Alias] = true

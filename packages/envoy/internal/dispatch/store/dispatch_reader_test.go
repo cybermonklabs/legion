@@ -75,7 +75,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld, readerColumnsOfTheOldNames)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
@@ -94,21 +94,6 @@ var readerTaskWorkflowWithheld = slices.Concat([]string{
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
 }, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
-
-var readerColumnsOfTheOldNames = []string{
-	"workflow_launch_task_texts.bound_at", "workflow_launch_task_texts.issue_key",
-	"workflow_launch_task_texts.launch", "workflow_launch_task_texts.plan_id",
-	"workflow_launch_task_texts.plan_version", "workflow_launch_task_texts.read_at",
-	"workflow_launch_task_texts.run_id", "workflow_launch_task_texts.text",
-	"workflow_run_report_acceptances.key_owner", "workflow_run_report_acceptances.original_reply",
-	"workflow_run_report_acceptances.receipt_id", "workflow_run_report_acceptances.request_digest",
-	"workflow_run_report_acceptances.request_key", "workflow_run_report_acceptances.submitter_session",
-	"workflow_run_report_refusals.code", "workflow_run_report_refusals.issue_key",
-	"workflow_run_report_refusals.key_owner", "workflow_run_report_refusals.launch",
-	"workflow_run_report_refusals.reason", "workflow_run_report_refusals.request_digest",
-	"workflow_run_report_refusals.request_key", "workflow_run_report_refusals.run_id",
-	"workflow_run_report_refusals.status", "workflow_run_report_refusals.submitter_session",
-}
 
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')

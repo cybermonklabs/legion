@@ -48,7 +48,6 @@ const tables = [
   "applied_deliveries",
   "delivery_owed_envelopes",
   "branch_commits",
-  "ci_merged_head_runs",
   "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
@@ -529,11 +528,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the singleton that migration inserts to track the step order fill. Readiness requires this row to say the fill is done",
   },
-  workflow_task_attempt_keys_fill: {
-    class: "server",
-    reason:
-      "the singleton that migration inserts to track the attempt key fill of an earlier release. That release's fill stops without this row",
-  },
   anchor_artifact_spelling_fill: {
     class: "server",
     reason:
@@ -758,8 +752,6 @@ const rebuiltByTriggers: Readonly<Record<string, string>> = {
     "each issue's key and title folded as q= reads them (migration 20261224090108_issue_folds), written by the ALWAYS triggers issue_folds_insert, _update, _delete and _truncate on issues",
   issues_never_appended:
     "the keys of the issues whose last_seq is 0 (migration 20261224163837_issues_never_appended), written by the ALWAYS triggers issues_never_appended_insert, _update, _delete and _truncate on issues",
-  workflow_task_attempt_keys:
-    "each workflow task attempt's keys, which the issue lists of an earlier release count and pick before they fetch the bodies (migration 20261229120045_workflow_task_attempt_keys), written by the ALWAYS triggers workflow_task_attempt_keys_insert, _update and _delete on workflow_task_attempts",
 };
 
 export const rebuiltTables: readonly string[] = Object.keys(rebuiltByTriggers);

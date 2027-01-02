@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -31,13 +30,10 @@ type runReportRefusal struct {
 }
 
 // IsReportAnswerKey says that the claim of a request key failed because Dispatch keeps an answer to a
-// report with that key. The trigger raises the first two names, which an older build looks for. The third
-// stands for both kinds, so that a later migration can raise it while this build still runs.
+// report with that key.
 func IsReportAnswerKey(err error) bool {
 	var refused *pgconn.PgError
-	return errors.As(err, &refused) && slices.Contains([]string{
-		"workflow_run_report_refusal_key", "workflow_run_report_acceptance_key", "workflow_run_report_answer_key",
-	}, refused.ConstraintName)
+	return errors.As(err, &refused) && refused.ConstraintName == "workflow_run_report_answer_key"
 }
 
 func reportKeyOf(claim core.RequestKeyClaim) workflowstore.ReportKey {

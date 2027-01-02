@@ -69,7 +69,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"check_states_owe_verification_approval":               {},
 	"check_states_rekey_former_heads":                      {},
 	"ci_check_map_heads_owe":                               {},
-	"clear_launch_task_text":                               {},
 	"comment_list_mark":                                    {},
 	"comment_list_mark_below":                              {},
 	"comment_list_mark_document":                           {},
@@ -267,7 +266,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"refs_store_forms_relay":                               {},
 	"request_key_steps_row_security_propagate":             {},
 	"role_holders_mirror":                                  {},
-	"save_launch_task_text":                                {},
 	"search_coverage_artifact_versions_refresh":            {},
 	"search_coverage_artifacts_refresh":                    {},
 	"search_coverage_count_embeddings":                     {},
@@ -307,7 +305,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"workflow_sync_step":                                   {},
 	"workflow_sync_step_link":                              {},
 	"workflow_sync_step_node":                              {},
-	"workflow_task_attempt_keys_write":                     {},
 	"workflow_truncate_step_order":                         {},
 }
 

@@ -1,0 +1,14 @@
+kind: Removed
+body: |-
+  Dispatch drops what earlier releases read and nothing reads any more: the table
+  `ci_merged_head_runs` with its rows, the tables `workflow_task_attempt_keys` and
+  `workflow_task_attempt_keys_fill`, and the views `workflow_launch_task_texts`,
+  `workflow_run_report_refusals` and `workflow_run_report_acceptances`. The attempts stand in
+  `workflow_task_attempts`, the text of a start in `workflow_run_launches`, and each answer to a
+  report in `workflow_run_report_answers`.
+
+  This release needs the release that made those views as the rollback floor: an earlier one fails on
+  the missing names. A program of your own that reads one of these names reads the named table instead.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-10506
