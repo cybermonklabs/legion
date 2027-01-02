@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Actor, ReferenceTarget } from "../../api/types";
+import type { Actor, ReferenceTarget } from "@legion/contracts";
 import { plainReferenceNames, referenceSeed } from "../priorities/description-titles";
 import { parseNodeReference } from "../refs/routes";
 import { drawnTarget } from "./drawn-titles";

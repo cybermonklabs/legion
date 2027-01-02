@@ -103,6 +103,18 @@ for (const scheme of SCHEMES) {
           roles["badge-danger-ink"],
         ],
       ]);
+      const signs = row(page, set, "kinds").locator("[data-sign]");
+      expect(
+        await signs.evaluateAll((drawn) =>
+          drawn.map((sign) => {
+            const { height, stroke, width } = getComputedStyle(sign);
+            return [sign.getAttribute("data-sign"), width, height, stroke];
+          })
+        )
+      ).toEqual([
+        ["question", "16px", "16px", roles["page-question"]],
+        ["question", "16px", "16px", roles["page-paper"]],
+      ]);
       expect(await looks(row(page, set, "stated"))).toEqual([
         ["3 new replies", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
         ["Owner Ada", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
