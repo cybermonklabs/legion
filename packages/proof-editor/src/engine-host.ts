@@ -9,6 +9,7 @@ export interface UploadPart {
   readonly markdown: string;
   readonly opens: boolean;
   readonly footnotes?: readonly string[];
+  readonly whole?: boolean;
 }
 
 export interface EditPart extends UploadPart {
@@ -179,6 +180,7 @@ export class EngineHost {
   }
 
   #readPart(part: UploadPart): { blocks: ProseMirrorNode[]; open: boolean } {
+    if (part.whole) return { blocks: childrenOf(this.read(part.markdown)), open: false };
     const notes = part.footnotes ?? [];
     const before = !part.opens && /^(?:---|\ufeff)/.test(part.markdown);
     const after = [...notes.map((label) => `[^${label}]: ${LAST}`), LAST];

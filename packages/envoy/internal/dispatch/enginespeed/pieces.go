@@ -141,6 +141,10 @@ func comparePieces(engine *mdengine.Engine, count int) {
 				}
 				whole, refused := ask(engine, wholeCall)
 				alone, aloneRefused := ask(engine, pieceCall)
+				if refused != nil && strings.HasPrefix(refused.Error(), "the quote stands") {
+					uncovered["edit: the quote stands two times in the paragraph"]++
+					continue
+				}
 				if refused != nil || aloneRefused != nil {
 					if (refused == nil) != (aloneRefused == nil) {
 						wrong[key+": a refusal"] = append(wrong[key+": a refusal"], difference{key, stored, wholeCall.Parts[0].Markdown + "\u2192" + with, pieceCall.Parts[0].Markdown, fmt.Sprint(refused), fmt.Sprint(aloneRefused)})

@@ -13,6 +13,9 @@ type subject struct {
 	valid    pmdoc.ValidDocument
 	rendered *pmdoc.RenderedDocument
 	tops     []span
+	topLines []span
+	lines    []int
+	notes    []string
 }
 
 func (s *subject) text(block int) string {
@@ -44,6 +47,7 @@ func newSubject(markdown string) *subject {
 		}
 		s.tops = append(s.tops, place)
 	}
+	s.index()
 	return s
 }
 
@@ -59,4 +63,20 @@ func (s *subject) withText(block int, text string) string {
 	out.WriteString(text)
 	out.WriteString(s.rendered.Markdown[s.tops[block].to:])
 	return out.String()
+}
+
+func (s *subject) index() {
+	s.lines = lineStarts(s.rendered.Markdown)
+	s.notes = pmdoc.FootnoteDefinitionLabels(s.tree)
+	line := 0
+	for _, top := range s.tops {
+		for line+1 < len(s.lines) && s.lines[line+1] <= top.from {
+			line++
+		}
+		first := line
+		for line+1 < len(s.lines) && s.lines[line+1] <= top.to {
+			line++
+		}
+		s.topLines = append(s.topLines, span{first, line + 1})
+	}
 }

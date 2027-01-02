@@ -18,6 +18,9 @@ func main() {
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
+	skip := flag.String("skip", "", "a rule of the changed parts to leave out: definitions, colons, lists, neighbours")
+	seed := flag.Uint64("seed", 1, "seed of the generated uploads")
+	show := flag.Int("show", 3, "differing texts to print")
 	raw := flag.String("raw", "", "file of every time taken")
 	flag.Parse()
 	if *raw != "" {
@@ -48,6 +51,8 @@ func main() {
 				measureBatches(one, four, plan, changes, *around, *count)
 			}
 		}
+	case "parts":
+		compareUploads(engine, *count, *skip, *seed, *show)
 	case "pieces":
 		comparePieces(engine, *count)
 	default:

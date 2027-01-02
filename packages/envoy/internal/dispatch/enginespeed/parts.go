@@ -1,0 +1,363 @@
+package main
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+type stretch struct {
+	first, end int
+	from, to   int
+	table      []int
+}
+
+func lineStarts(text string) []int {
+	starts := []int{0}
+	for at := 0; ; {
+		next := strings.IndexByte(text[at:], '\n')
+		if next < 0 {
+			return starts
+		}
+		at += next + 1
+		starts = append(starts, at)
+	}
+}
+
+func lineOf(text string, starts []int, index int) string {
+	end := len(text)
+	if index+1 < len(starts) {
+		end = starts[index+1] - 1
+	}
+	return text[starts[index]:end]
+}
+
+func matchLines(old, next []string) []int {
+	matched := make([]int, len(old))
+	for index := range matched {
+		matched[index] = -1
+	}
+	head := 0
+	for head < len(old) && head < len(next) && old[head] == next[head] {
+		matched[head] = head
+		head++
+	}
+	tail := 0
+	for tail < len(old)-head && tail < len(next)-head && old[len(old)-1-tail] == next[len(next)-1-tail] {
+		matched[len(old)-1-tail] = len(next) - 1 - tail
+		tail++
+	}
+	matchUnique(old, next, head, len(old)-tail, head, len(next)-tail, matched)
+	return matched
+}
+
+func matchUnique(old, next []string, a, b, c, d int, matched []int) {
+	if a >= b || c >= d {
+		return
+	}
+	type seen struct{ old, next, olds, nexts int }
+	lines := map[string]*seen{}
+	for index := a; index < b; index++ {
+		at := lines[old[index]]
+		if at == nil {
+			at = &seen{}
+			lines[old[index]] = at
+		}
+		at.old, at.olds = index, at.olds+1
+	}
+	for index := c; index < d; index++ {
+		if at := lines[next[index]]; at != nil {
+			at.next, at.nexts = index, at.nexts+1
+		}
+	}
+	var pairs [][2]int
+	for index := a; index < b; index++ {
+		if at := lines[old[index]]; at.olds == 1 && at.nexts == 1 {
+			pairs = append(pairs, [2]int{at.old, at.next})
+		}
+	}
+	chain := longestRising(pairs)
+	if len(chain) == 0 {
+		return
+	}
+	lastOld, lastNext := a, c
+	for _, pair := range append(chain, [2]int{b, d}) {
+		from, to := lastOld, lastNext
+		for from < pair[0] && to < pair[1] && old[from] == next[to] {
+			matched[from] = to
+			from++
+			to++
+		}
+		endOld, endNext := pair[0], pair[1]
+		for endOld > from && endNext > to && old[endOld-1] == next[endNext-1] {
+			endOld--
+			endNext--
+			matched[endOld] = endNext
+		}
+		if from < endOld && to < endNext {
+			matchUnique(old, next, from, endOld, to, endNext, matched)
+		}
+		if pair[0] < b {
+			matched[pair[0]] = pair[1]
+		}
+		lastOld, lastNext = pair[0]+1, pair[1]+1
+	}
+}
+
+func longestRising(pairs [][2]int) [][2]int {
+	var ends []int
+	before := make([]int, len(pairs))
+	for index, pair := range pairs {
+		at, _ := slices.BinarySearchFunc(ends, pair[1], func(end, next int) int { return pairs[end][1] - next })
+		before[index] = -1
+		if at > 0 {
+			before[index] = ends[at-1]
+		}
+		if at == len(ends) {
+			ends = append(ends, index)
+		} else {
+			ends[at] = index
+		}
+	}
+	if len(ends) == 0 {
+		return nil
+	}
+	chain := make([][2]int, len(ends))
+	for at, index := len(ends)-1, ends[len(ends)-1]; at >= 0; at, index = at-1, before[index] {
+		chain[at] = pairs[index]
+	}
+	return chain
+}
+
+var (
+	definition = regexp.MustCompile(`^[\s>\-+*\d.)]*\[[^\]]*\]:`)
+	colons     = regexp.MustCompile(`^[\s>]*(:{3,})(.*)$`)
+	reference  = regexp.MustCompile(`\[\^([^\]\s]+)\]`)
+)
+
+func colonLines(lines []string) []string {
+	var out []string
+	for _, line := range lines {
+		if found := colons.FindStringSubmatch(line); found != nil {
+			kind := found[1] + "/"
+			if strings.TrimSpace(found[2]) != "" {
+				name, _, _ := strings.Cut(strings.TrimSpace(found[2]), "{")
+				kind += name
+			}
+			out = append(out, kind)
+		}
+	}
+	return out
+}
+
+func isList(block *pmdoc.Node) bool {
+	return block.Type == "bullet_list" || block.Type == "ordered_list"
+}
+
+// findStretches answers the places where text differs from the stored text, each from the end of
+// the last block before it that stands to the start of the next one that does, or why the whole
+// text must be read.
+func (s *subject) findStretches(text string, skip string) ([]stretch, string) {
+	stored := s.rendered.Markdown
+	oldStarts, nextStarts := s.lines, lineStarts(text)
+	head := commonPrefix(stored, text)
+	old := make([]string, len(oldStarts))
+	for index := range oldStarts {
+		old[index] = lineOf(stored, oldStarts, index)
+	}
+	next := make([]string, len(nextStarts))
+	for index := range nextStarts {
+		next[index] = lineOf(text, nextStarts, index)
+	}
+	if head == len(stored) && head == len(text) {
+		return nil, ""
+	}
+	matched := matchLines(old, next)
+	back := make([]bool, len(next))
+	for index, at := range matched {
+		if at >= 0 {
+			back[at] = true
+		} else if skip != "definitions" && definition.MatchString(old[index]) {
+			return nil, "a definition changes"
+		}
+	}
+	for index, kept := range back {
+		if !kept && skip != "definitions" && definition.MatchString(next[index]) {
+			return nil, "a definition changes"
+		}
+	}
+	kept := make([]bool, len(s.tops))
+	for block := range s.tops {
+		first, last := s.topLines[block].from, s.topLines[block].to
+		kept[block] = true
+		for line := max(first-1, 0); line <= min(last, len(old)-1) && kept[block]; line++ {
+			if matched[line] < 0 || (line > max(first-1, 0) && matched[line] != matched[line-1]+1) {
+				kept[block] = false
+			}
+		}
+		if kept[block] && first == 0 && matched[0] != 0 {
+			kept[block] = false
+		}
+		if kept[block] && last >= len(old)-1 && matched[len(old)-1] != len(next)-1 {
+			kept[block] = false
+		}
+	}
+	var out []stretch
+	for block := 0; block <= len(s.tops); {
+		start := block
+		for block < len(s.tops) && !kept[block] {
+			block++
+		}
+		from, to := 0, len(text)
+		if start > 0 {
+			from = nextStarts[matched[s.topLines[start-1].to-1]+1] - 1
+		}
+		if block < len(s.tops) {
+			to = nextStarts[matched[s.topLines[block].from]]
+		}
+		gap := ""
+		switch {
+		case start == 0 && block == 0:
+		case start == len(s.tops):
+			gap = stored[s.tops[start-1].to:]
+		case start > 0:
+			gap = "\n\n"
+		}
+		if start < block || from > to || text[from:to] != gap {
+			if from > to {
+				return nil, "the places overlap"
+			}
+			place := stretch{first: start, end: block, from: from, to: to}
+			if skip != "colons" {
+				before := ""
+				if start < block {
+					before = stored[s.tops[start].from:s.tops[block-1].to]
+				}
+				if !slices.Equal(colonLines(strings.Split(before, "\n")), colonLines(strings.Split(text[from:to], "\n"))) {
+					return nil, "a ::: line changes"
+				}
+			}
+			out = append(out, place)
+		}
+		block++
+	}
+	return out, ""
+}
+
+func commonPrefix(a, b string) int {
+	size := min(len(a), len(b))
+	at := 0
+	for at+4096 <= size && a[at:at+4096] == b[at:at+4096] {
+		at += 4096
+	}
+	for at < size && a[at] == b[at] {
+		at++
+	}
+	return at
+}
+
+type given struct {
+	text       string
+	first, end int
+	lead, tail int
+	standLead  bool
+	standTail  bool
+	notes      int
+}
+
+func standsIn(block *pmdoc.Node) bool { return !isList(block) && block.Type != "footnote_definition" }
+
+// partOf is a stretch with its neighbours: whole blocks as the stored text has them, or a paragraph
+// of one letter that stands for a neighbour which ends and begins by itself.
+func (s *subject) partOf(text string, place stretch, before, after int, stand bool, skip string) given {
+	p := given{first: place.first, end: place.end}
+	middle := text[place.from:place.to]
+	var out strings.Builder
+	p.lead = min(before, place.first)
+	if skip != "lists" {
+		for p.lead > 0 && p.lead < place.first && isList(s.tree.Children[place.first-p.lead]) && isList(s.tree.Children[place.first-p.lead-1]) {
+			p.lead++
+		}
+	}
+	if p.lead > 0 {
+		if stand && p.lead == 1 && standsIn(s.tree.Children[place.first-1]) {
+			out.WriteString("z")
+			p.standLead = true
+		} else {
+			out.WriteString(s.rendered.Markdown[s.tops[place.first-p.lead].from:s.tops[place.first-1].to])
+		}
+	}
+	out.WriteString(middle)
+	last := len(s.tops)
+	p.tail = min(after, last-place.end)
+	if skip != "lists" {
+		for p.tail > 0 && place.end+p.tail < last && isList(s.tree.Children[place.end+p.tail-1]) && isList(s.tree.Children[place.end+p.tail]) {
+			p.tail++
+		}
+	}
+	if p.tail > 0 {
+		if stand && p.tail == 1 && standsIn(s.tree.Children[place.end]) {
+			out.WriteString("z")
+			p.standTail = true
+		} else {
+			out.WriteString(s.rendered.Markdown[s.tops[place.end].from:s.tops[place.end+p.tail-1].to])
+		}
+	}
+	p.text = out.String()
+	if strings.Contains(p.text, "[^") && len(s.notes) > 0 {
+		var named []string
+		for _, found := range reference.FindAllStringSubmatch(p.text, -1) {
+			if slices.Contains(s.notes, found[1]) && !slices.Contains(named, found[1]) && !strings.Contains(p.text, "[^"+found[1]+"]:") {
+				named = append(named, found[1])
+			}
+		}
+		for _, label := range named {
+			p.text += "\n\n[^" + label + "]: z"
+		}
+		p.notes = len(named)
+	}
+	return p
+}
+
+type readPart struct {
+	blocks []*pmdoc.Node
+	texts  []string
+	err    error
+}
+
+// holds says whether the neighbours of the part came out as they are stored, and the blocks between.
+func (s *subject) holds(p given, got readPart) (lead, tail bool, blocks []*pmdoc.Node, text string) {
+	count := len(got.blocks)
+	if got.err != nil || count < p.lead+p.tail+p.notes {
+		return false, false, nil, ""
+	}
+	lead, tail = true, true
+	for index := range p.lead {
+		want := s.tree.Children[p.first-p.lead+index]
+		if p.standLead {
+			lead = lead && isStand(got.blocks[index])
+		} else if !got.blocks[index].Equal(want) || got.texts[index] != s.text(p.first-p.lead+index) {
+			lead = false
+		}
+	}
+	for index := range p.notes {
+		if got.blocks[count-p.notes+index].Type != "footnote_definition" {
+			tail = false
+		}
+	}
+	own := count - p.notes - p.tail
+	for index := range p.tail {
+		if p.standTail {
+			tail = tail && isStand(got.blocks[own+index])
+		} else if !got.blocks[own+index].Equal(s.tree.Children[p.end+index]) || got.texts[own+index] != s.text(p.end+index) {
+			tail = false
+		}
+	}
+	return lead, tail, got.blocks[p.lead:own], strings.Join(got.texts[p.lead:own], "\n\n")
+}
+
+func isStand(block *pmdoc.Node) bool {
+	return block.Type == "paragraph" && len(block.Children) == 1 && block.Children[0].Text == "z" && len(block.Children[0].Marks) == 0
+}

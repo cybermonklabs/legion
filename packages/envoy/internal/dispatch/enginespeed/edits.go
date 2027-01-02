@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -105,9 +104,7 @@ func engineCall(engine *mdengine.Engine, r request, c *clock) answer {
 		got, err = decodeAnswer(text)
 		check(err)
 	})
-	for name, took := range got.Steps {
-		c.parts["(in engine) "+name] += time.Duration(took * float64(time.Millisecond))
-	}
+	c.steps(got.Steps)
 	return got
 }
 
@@ -181,6 +178,12 @@ func pieceAround(block *pmdoc.Node, markdown, find string) (piece, string) {
 			key += " "
 		}
 		at := strings.Index(markdown, key)
+		if p.starts && at > 0 {
+			at = -1
+		}
+		if p.ends && at >= 0 && at+len(key) != len(markdown) {
+			at = -1
+		}
 		if at < 0 {
 			return piece{}, "the old text is written otherwise"
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,6 +26,18 @@ type clock struct {
 	notes map[string]int
 }
 
+func newClock() *clock {
+	return &clock{parts: map[string]time.Duration{}, notes: map[string]int{}}
+}
+
+func (c *clock) ctx() context.Context { return context.Background() }
+
+func (c *clock) steps(steps map[string]float64) {
+	for name, took := range steps {
+		c.parts["(in engine) "+name] += time.Duration(took * float64(time.Millisecond))
+	}
+}
+
 func (c *clock) part(name string, work func()) {
 	start := time.Now()
 	work()
@@ -44,7 +57,7 @@ func (c *clock) count(name string) { c.notes[name]++ }
 func timed(work func(c *clock)) sample {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	c := &clock{parts: map[string]time.Duration{}, notes: map[string]int{}}
+	c := newClock()
 	before := processorTime()
 	work(c)
 	return sample{wall: c.wall, cpu: processorTime() - before, parts: c.parts, notes: c.notes}

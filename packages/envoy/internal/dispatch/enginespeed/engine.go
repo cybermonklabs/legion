@@ -17,6 +17,7 @@ type part struct {
 	Footnotes []string `json:"footnotes,omitempty"`
 	Find      string   `json:"find,omitempty"`
 	With      string   `json:"with,omitempty"`
+	Whole     bool     `json:"whole,omitempty"`
 }
 
 type request struct {
