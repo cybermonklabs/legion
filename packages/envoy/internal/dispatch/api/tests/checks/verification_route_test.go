@@ -109,20 +109,20 @@ func TestTheVerificationRouteIsOffUntilTheSettingIsOn(t *testing.T) {
 }
 
 // TestTheVerificationRouteAnswersADecision decides an ordinary pull request at its stored head:
-// the check's pass at the head counts under the check's id and names the session that recorded
-// it, and the decision fails while no acceptance names the pull request. The assignee's
+// the check's pass at the head counts under the check's id and the result's, and names the session
+// that recorded it, and the decision fails while no acceptance names the pull request. The assignee's
 // acceptance at the head passes it, a fail of the check at the head fails it again, and a repo
 // spelled in other case reads the same row.
 func TestTheVerificationRouteAnswersADecision(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
-	r.Pass(t, "k1", apitest.HeadCommit)
+	k1 := r.Pass(t, "k1", apitest.HeadCommit)
 	answer := readVerification(t, r.handler, "alice", r.repo, 70)
 	if answer.Repo != r.repo || answer.Number != 70 || answer.Head != apitest.HeadCommit || answer.Issue == nil || *answer.Issue != r.issue ||
 		answer.Revision != 0 || answer.LegionPR || answer.Pass {
 		t.Fatalf("the decision of #70 = %+v; want %s#70 at %s of %s, revision 0, not Legion, not passing", answer, r.repo, apitest.HeadCommit, r.issue)
 	}
-	wantCheck := []string{"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
+	wantCheck := []string{"k1/" + k1 + " at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
 	if got := answer.counted("check"); !slices.Equal(got, wantCheck) {
 		t.Fatalf("counted checks = %q; want %q", got, wantCheck)
 	}
@@ -338,9 +338,9 @@ func TestTheVerificationRouteAnswersAFailedDecisionToAHiddenCallerWithNoDetail(t
 func TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead(t *testing.T) {
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
-	r.Pass(t, "k1", apitest.HeadCommit)
+	k1 := r.Pass(t, "k1", apitest.HeadCommit)
 	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
-	want := []string{"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
+	want := []string{"k1/" + k1 + " at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
 	if open := readVerification(t, r.handler, "alice", r.repo, 70); !open.Pass || !slices.Equal(open.counted("check"), want) {
 		t.Fatalf("#70 open: %+v; want it passing with k1 counted", open)
 	}
@@ -360,11 +360,11 @@ func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *
 	t.Parallel()
 	r := newVerificationRig(t, gateBranchCheck+"\n"+gateBranchCICheck)
 	r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
-	r.Pass(t, "k1", apitest.HeadCommit)
+	k1 := r.Pass(t, "k1", apitest.HeadCommit)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 	want := []string{
-		"c1 at " + apitest.HeadCommit + " by ci job go-checks: run go-checks (ci-run:81) in " + r.repo + ", App github-actions",
-		"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)",
+		"c1/ci-run:81 at " + apitest.HeadCommit + " by ci job go-checks: run go-checks (ci-run:81) in " + r.repo + ", App github-actions",
+		"k1/" + k1 + " at " + apitest.HeadCommit + " by session ses-implementer (implementer)",
 	}
 	decided := func(when string) {
 		t.Helper()
@@ -400,7 +400,7 @@ func TestTheVerificationRouteNamesEachRunOfAMappedCICheck(t *testing.T) {
 	apitest.StoreCIChecksMap(t, api.ServerDepsForTest(r.served).Store, r.repo, apitest.CiMapCommit, nil, nil, map[string][]string{job: {unit, race}})
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(62, unit, "success"), apitest.CompletedRun(61, race, "success"))
 	answer := readVerification(t, r.handler, "alice", r.repo, 70)
-	want := []string{"c1 at " + apitest.HeadCommit + " by ci job " + job + ": run " + unit + " + " + race + " (ci-run:62+61) in " + r.repo}
+	want := []string{"c1/ci-run:62+61 at " + apitest.HeadCommit + " by ci job " + job + ": run " + unit + " + " + race + " (ci-run:62+61) in " + r.repo}
 	if got := answer.counted("check"); !slices.Equal(got, want) || answer.Counted[0].Detail != "pass" {
 		t.Fatalf("the decision of #70 with c1 mapped to two passing jobs counted %+v; want %q with the detail pass", answer.Counted, want)
 	}
