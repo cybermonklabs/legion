@@ -104,8 +104,8 @@ func ReadModelFallback(ctx context.Context, img Image) (string, error) {
 	return bootprobe.ModelFallbackOff, nil
 }
 
-// ReadOmpVersion reads the first non-blank line that the image's omp --version prints, without its
-// ANSI control sequences (such as colours).
+// ReadOmpVersion reads the first non-blank line that the image's omp --version prints, after it
+// removes each complete CSI sequence (ESC [ ... final byte), such as a colour.
 func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	const args = "--version"
 	r, err := img.answer(ctx, args)
