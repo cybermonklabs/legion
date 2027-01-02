@@ -639,13 +639,15 @@ func goTestEvent(t *testing.T, pkg, name, action, output string) string {
 }
 
 // TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise compares replay runs whose record package fails
-// on both schemas. It wants each case's refusal in full, wants the output to hold the lines and the
-// counts that the case names, and wants exactly the not-covered lines that the case names. Each run
-// holds a store logger record in the store package, the same on both schemas, so most cases compare
-// the record package's records; a case that gives the store package records of its own compares
-// those too. In outcomes, replies is {C, U} on the untouched schema and then on the
-// candidate-migrated schema, and each side of lostDiffer is {C, U, the last number of its range}:
-// each case writes these out, so the helpers do not compute them with the check's formula.
+// on both schemas. It wants each case's refusal in full, and wants the output to hold the lines and
+// the counts that the case names. Of the lines that leave a test or a package out because it fails
+// on the untouched schema, it wants exactly those that the case names; it does not check the two
+// lines that leave the catalog tests out, which each run prints. Each run holds a store logger
+// record in the store package, the same on both schemas, so most cases compare the record package's
+// records; a case that gives the store package records of its own compares those too. In outcomes,
+// replies is {C, U} on the untouched schema and then on the candidate-migrated schema, and each
+// side of lostDiffer is {C, U, the last number of its range}: each case writes these out, so the
+// helpers do not compute them with the check's formula.
 func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
