@@ -125,6 +125,26 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 	if err != nil {
 		return nil, err
 	}
+	return s.settleHeldCI(ctx, tx, workflow, actor, announced, ends...)
+}
+
+// SettleEndedMergeDutyCI settles CI only when the ended launch belonged to a merger or a
+// retrospective with a validated source.
+func (s *Server) SettleEndedMergeDutyCI(ctx context.Context, tx pgx.Tx, issue string, callerProject core.ProjectTie, actor model.Actor, end report.LaunchEnd) ([]model.Event, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	attempt := workflow.Attempt(end.Attempt)
+	if attempt == nil || attempt.Definition.Role != "merger" && !workflowstore.GeneratedMerger(attempt.TaskKey) &&
+		!workflowstore.GeneratedRetro(attempt.TaskKey) && !workflow.HasRetroOrigin(attempt) {
+		return nil, nil
+	}
+	return s.settleHeldCI(ctx, tx, workflow, actor, "", end)
+}
+
+func (s *Server) settleHeldCI(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
+	issue := workflow.Issue
 	basis := workflow.TaskNoticeBasis()
 	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
 	if err != nil || len(tasks) == 0 {

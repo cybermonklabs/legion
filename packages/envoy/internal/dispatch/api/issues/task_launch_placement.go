@@ -276,6 +276,17 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if production {
 			currentHead = merge
 		}
+		if currentHead == "" && (pull == nil || pull.Head == "") && assigned.RepositoryID == 0 && assigned.PullID == 0 &&
+			(mayTakeNewTaskPlace(a, turn) || sameLaunchBinding) {
+			if original := workflow.ImportedRetroSource(a); original != nil && original.Report != nil {
+				recorded := workflow.RecordedResultPull(original)
+				if recorded != nil && recorded.Number == assigned.Number && strings.EqualFold(recorded.Repository, assigned.Repository) &&
+					recorded.RepositoryID == 0 && recorded.PullID == 0 {
+					// The original result supplies a revision without claiming a current pull by name.
+					currentHead = original.Report.Commit
+				}
+			}
+		}
 	}
 	placementRepository := strings.ToLower(currentRepository)
 	if assigned != nil {
