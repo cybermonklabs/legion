@@ -252,7 +252,7 @@ func (s *Server) keepCallReversal(ctx context.Context, id string, person model.A
 		id, l.Plan, l.Row).Scan(&kept); err != nil {
 		return line, true, err
 	}
-	if kept != nil {
+	if kept != nil && false {
 		return *kept, true, nil
 	}
 	reason := keptGoingReason(line)
