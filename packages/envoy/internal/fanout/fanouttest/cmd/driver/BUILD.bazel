@@ -35,7 +35,7 @@ go_test(
         ]),
     },  # keep
     services = ["postgres"],  # keep
-    shards = 3,  # keep
+    shards = 8,  # keep
     tagged = "natslive",  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
