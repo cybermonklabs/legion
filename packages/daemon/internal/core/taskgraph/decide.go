@@ -222,7 +222,7 @@ func decideReturn(issue Issue, id string) *Retry {
 		retry.Round = round.ID
 		for _, member := range round.Members {
 			result, exists := issue.FailureAttempts[member]
-			if !exists || !roundMemberSettled(round, member, result) {
+			if exists && result.Receipt != "" && !roundMemberSettled(round, member, result) {
 				if len(retry.CI) == 0 {
 					return nil
 				}
