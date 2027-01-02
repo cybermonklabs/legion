@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -12,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
-
-const pushedHead = "5555555555555555555555555555555555555555"
 
 type changingPull struct {
 	*unreadRemovalRig

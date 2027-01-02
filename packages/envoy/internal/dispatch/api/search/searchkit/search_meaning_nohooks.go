@@ -51,3 +51,5 @@ func (*meaningQueue) aroundWalkSettings(settings []core.MeaningSetting) []core.M
 func (*meaningQueue) beforeFilteredItem(*meaningItem, time.Duration) {}
 
 func (*meaningQueue) afterFilteredPass(*meaningFilteredPassState) {}
+
+func (SearchParameters) leavesTheCountOut() bool { return false }

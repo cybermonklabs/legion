@@ -29,7 +29,7 @@ func TestTheDocumentStatesEachMemberThatAnOperationWrites(t *testing.T) {
 	for _, set := range sets {
 		for _, facts := range set.Operations() {
 			switch {
-			case facts.Policy.TestHook:
+			case facts.Policy.TestHook.Marked():
 				hooks = append(hooks, facts)
 			case facts.Policy.Versions == routing.OnlyInternal:
 				internal = append(internal, facts)

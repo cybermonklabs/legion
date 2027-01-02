@@ -20,19 +20,18 @@ type ruleSet struct {
 	version         int
 	rules           map[string]rule
 	post            postBodyRead
-	history         bool
 	types, askTypes []string
 }
 
-func newRuleSet(version int, rules map[string]rule, post postBodyRead, history bool) ruleSet {
+func newRuleSet(version int, rules map[string]rule, post postBodyRead) ruleSet {
 	types := slices.Sorted(maps.Keys(rules))
 	asks := slices.DeleteFunc(slices.Clone(types), func(eventType string) bool {
 		return !strings.HasPrefix(eventType, "ask.")
 	})
-	return ruleSet{version: version, rules: rules, post: post, history: history, types: types, askTypes: asks}
+	return ruleSet{version: version, rules: rules, post: post, types: types, askTypes: asks}
 }
 
-var currentRules = newRuleSet(RulesVersion, versionRules, postBody, true)
+var currentRules = newRuleSet(RulesVersion, versionRules, postBody)
 
 var rulesAdded = map[int][]string{
 	2: {"comment.deleted", "message.deleted", "message.edited"},

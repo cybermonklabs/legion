@@ -13,13 +13,6 @@ import (
 // PullRequestHeadLockKey is the key of the pull request $1, pr.number that each lock of a head takes.
 const PullRequestHeadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 
-// PullRequestHeadLockKeyOf is PullRequestHeadLockKey for the repository that the SQL expression repo names, as it is
-// spelled, in lower case. Every running build and the lock registry (store/advisorystore) take this key, so a trailing
-// .git stays in it.
-func PullRequestHeadLockKeyOf(repo string) string {
-	return strings.Replace(PullRequestHeadLockKey, "$1", repo, 1)
-}
-
 // PullRequestHeadLockOf is the lock of PullRequestHeadLockKey as LockAdvisory takes it, and
 // PullRequestHeadAdvisoryKey with PullRequestHeadLockArg as LockAdvisories does.
 func PullRequestHeadLockOf(repo string, number int) AdvisoryLock {

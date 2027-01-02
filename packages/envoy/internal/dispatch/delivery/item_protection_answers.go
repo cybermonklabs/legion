@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -14,26 +16,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type itemHeadEvidence struct {
-	check       headAttributionCheck
-	inputs      AttributionInputs
-	body        attributiontext.BodyInputs
-	commitsRead bool
-	whole       bool
+type itemEvidenceSource struct {
+	check headAttributionCheck
+	body  attributiontext.BodyInputs
 }
 
-func (e *itemHeadEvidence) ownInputs(head itemAnswerHead) itemOwnInputs {
-	inputs := e.inputs
-	inputs.TitleOnlyKeys, inputs.TitleKeys = nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys)
-	inputs.CitedIssues, inputs.BranchKeys = nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys)
-	inputs.BodyTrailerKeys = nonNil(inputs.BodyTrailerKeys)
-	if e.commitsRead {
-		inputs.CommitKeys, inputs.CommitTrailerKeys = nonNil(inputs.CommitKeys), nonNil(inputs.CommitTrailerKeys)
-	}
-	return itemOwnInputs{
-		Version: attributiontext.Version, Head: head.HeadSHA, Base: head.BaseRef, Branch: head.HeadRef,
-		Title: head.Title, URL: head.URL, EventAt: head.EventAt, Inputs: inputs,
-	}
+func itemEvidenceSourceOf(facts, own attributionFacts, headRepo string, attributor *Attributor) itemEvidenceSource {
+	held, body := ownedBodyInputs(facts), ownedBodyInputs(own)
+	facts.Body, facts.CommitMessages, facts.commits = "", nil, nil
+	facts.body = &held
+	return itemEvidenceSource{check: headAttributionCheck{attributor: attributor, facts: facts, headRepo: headRepo}, body: body}
+}
+
+type itemAnswerList struct {
+	itemAnswers []itemHeadAnswer
+	itemPlaces  map[pullRequestKey]int
 }
 
 type itemHeadAnswer struct {
@@ -81,21 +78,6 @@ type itemAnswerHead struct {
 	CommitTrailerKeys   []string   `json:"commit_trailer_keys"`
 }
 
-func itemEvidenceOf(facts, own attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
-	held, body := ownedBodyInputs(facts), ownedBodyInputs(own)
-	own.CommitMessages, own.commits = facts.CommitMessages, facts.commits
-	inputs := attributionInputsFrom(own)
-	inputs.CommitKeys, inputs.CommitTrailerKeys = slices.Clone(inputs.CommitKeys), slices.Clone(inputs.CommitTrailerKeys)
-	commitsRead := facts.CommitMessages != nil || facts.commits != nil
-	inputs.HeadRepo = &headRepo
-	facts.Body, facts.CommitMessages, facts.commits = "", nil, nil
-	facts.body = &held
-	return &itemHeadEvidence{
-		check:  headAttributionCheck{attributor: attributor, facts: facts, headRepo: headRepo},
-		inputs: inputs, body: body, commitsRead: commitsRead, whole: whole,
-	}
-}
-
 func ownedBodyInputs(facts attributionFacts) attributiontext.BodyInputs {
 	body := facts.bodyInputs()
 	body.Keys, body.Cites, body.Trailers = slices.Clone(body.Keys), slices.Clone(body.Cites), slices.Clone(body.Trailers)
@@ -122,7 +104,7 @@ func itemAnswerOf(head PullRequestHead, stamp bool) itemHeadAnswer {
 	}
 }
 
-func (a *HeadAnswers) addItemAnswer(head PullRequestHead, stamp bool) {
+func (a *itemAnswerList) addItemAnswer(head PullRequestHead, stamp bool) {
 	answer := itemAnswerOf(head, stamp)
 	key := pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}
 	if at, found := a.itemPlaces[key]; found && a.itemAnswers[at].sameClaims(&answer) {
@@ -197,7 +179,10 @@ func (a HeadAnswers) itemArgs(ctx context.Context, q store.Queryer, pulls []Pull
 				}
 				row.Head.IssueKey, row.Head.AttributionSource = before.issue, before.source
 			}
-			words := evidence.ownInputs(row.Head)
+			words := evidence.ownInputs(PullRequestHead{
+				HeadSHA: row.Head.HeadSHA, BaseRef: row.Head.BaseRef, HeadRef: row.Head.HeadRef,
+				Title: row.Head.Title, URL: row.Head.URL, EventAt: row.Head.EventAt,
+			})
 			if commitsRead {
 				row.Head.CommitKeysHead, row.Head.CommitKeysBase = &row.Head.HeadSHA, &row.Head.BaseRef
 				version := attributiontext.Version

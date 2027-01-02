@@ -1953,7 +1953,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An event with no reason names none, because the event store's public view leaves out each event whose cause is a status write on a private issue.
   The view decides by the cause and not by the reason, since the outbox sends a copy without a long reason when an event is too large.
   Each path that knows its reader applies that rule.
-  The API's event lists and its live socket, the listener and `envoy-dispatch issue-records` take `contracts.DispatchEventProjection`, `issue-records` takes `contracts.DispatchEventRelationships` for the event of a check result, and both redactors apply it in one function (`redactDispatchIssueEvent`).
+  The API's event lists and its live socket, the listener and `envoy-dispatch issue-records` take `contracts.DispatchEventProjection`, which applies it in `redactDispatchIssueEvent`.
   Neither reaches the event store's public view, which applies the rule in its own SQL.
   The message on an issue's own subject has neither where the cause is an issue of a private project other than its own (`core.Server.OwnSubjectEvents`), so a session that may see both issues reads the reason in Dispatch.
 
@@ -1967,16 +1967,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
   The check-in parts of `PATCH /api/v2/issues/{key}` declare none and keep the rule themselves: in the write, and again before a kept answer, they answer an issue that the caller may not read as an issue that does not exist.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
-
-- One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
-  A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
-  An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
-  Of a rule that is a function, it compares only whether both rows state one.
-  The switch asks the gates of the cases before it looks anything up or reads the body.
-  Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.
-  A delegated token keeps the caller's view where a case that the request can reach states `DelegationRead`.
-  A limited token that only some cases admit gets one refusal for each thing that is not for it, whether the thing is missing, hidden or of another kind.
-  The limits are those of `RefuseLimitedToken`: a caller whom another rule refuses gets the refusal of that rule once the case is known.
 
 - Dispatch judges the answer and the reason of a check's `pass_stands` on every result, for every reader, and takes the roles, the results and the commit that it names from the results the reader is shown.
   So a yes can come with no result named.
@@ -2765,9 +2755,8 @@ The six share one module, which pins their dependency versions, and one image; t
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
 
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
-  An address with cases states none: each case is paged in the orders of its own entry.
   The server opens the page that the query names in such an order before the handler runs, whether its decoder or Huma read the query, and refuses a `page_token` of another list or other filters (`OpenPage` in `internal/dispatch/api/core`).
-  A list of an operation takes that page in its handler (`internal/dispatch/platform/resource`).
+  Only the test build holds the code with which the handler of an operation takes that page (`internal/dispatch/platform/resource`), since no operation of the server is such a list.
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
   `OwnPage` on the row or the operation names the queries whose page the list reads itself: an issue list's `changed_after`, the token of a continued list, and every page of a person's credential requests.
   The secrets broker orders and cuts those pages, and their `page_token` is the broker's: it names a place alone, so a page with another `sort` or `state` starts behind that place and is not refused.
@@ -5887,7 +5876,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   None of them reads a file that needs a build tag, such as `testhooks`: such a file may import test support.
   revive also reads no file that carries Go's generated-code line, so a generator writes no import of test support: golangci-lint 2.15.0 sets this in its own code, and the configuration cannot change it.
 
-- Two checks refuse new dead code in Dispatch's server: `bazel test //packages/envoy/checks/dead-code:deadcode_test //packages/envoy/checks/dead-code:unused_test`.
+- Two checks refuse new dead code in Dispatch's server (`cmd/dispatch`, `dispatchops` and `internal/dispatch`): `bazel test //packages/envoy/checks/dead-code:deadcode_test //packages/envoy/checks/dead-code:unused_test`.
   Both checks read the Linux build with no tag and without the test files, so code that only a test or a file under `testhooks` uses counts as dead.
   `deadcode` reads each package of the server that a program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) imports, and names each function there that none of those programs can reach.
   It does not find a package that none of them imports.
@@ -5896,8 +5885,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
   golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
   Both leave out generated files.
-  `_PENDING` in `checks/dead-code/BUILD.bazel` lists the packages whose dead code is still on `main`: a line goes with the last finding of its package, and none is added.
-  `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   A route is a row of package `api` or an operation on Huma, which a package under `dispatchops` declares and a module binds to its handler.

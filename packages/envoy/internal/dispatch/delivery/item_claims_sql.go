@@ -88,7 +88,7 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
 -- needs none of GitHub's ids. Where it finds nothing, the claims stay unread.
 select picked.key, picked.source
 from (
-with recursive ` + attributionCandidatesOf(itemClaimPickColumns()) + `
+with recursive ` + attributionCandidatesOf(itemClaimPickColumns(), issueHoldByName{}) + `
 ) picked
 where picked.held
 order by picked.n, picked.key collate "C"
@@ -298,9 +298,19 @@ func namedKeysSQL(words string) string {
             where octet_length(r.m[1]) <= 1024 group by r.m[1]) t)`
 }
 
+type issueHoldByName struct{}
+
+func (issueHoldByName) held(repo, _ string) string { return attributionNamed(repo) }
+
+func (issueHoldByName) projectHeld(_, _ string) string { return "false" }
+
+func (issueHoldByName) candidateHeld(repo, _, _ string) string { return attributionNamed(repo) }
+
+func (issueHoldByName) bindings(attributionColumns) string { return "" }
+
 func itemClaimPickColumns() attributionColumns {
 	columns := attributionOneColumns
-	columns.Number, columns.HeldRepositoryID, columns.CheckRepo, columns.ByName = "0", "0", columns.Repo, true
+	columns.Number, columns.HeldRepositoryID, columns.CheckRepo = "0", "0", columns.Repo
 	return columns
 }
 
