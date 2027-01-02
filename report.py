@@ -3,7 +3,7 @@ import json,sys
 head=sys.argv[1]
 how=("The implementer recorded no pass of the six checks at this head: its latest passes stand at b1fcddedd96e, 1eecbb7781de and 33750b9a145f. "
 "The architect ruled in comment ecd4f371-bb6f-4065-b28e-a826f41fa3f8 that the tester's runs count instead. This says nothing against the change: "
-"I ran all six afresh at this head, each with a control that broke it, and carried none.")
+"I ran all six afresh at e085f9c16bf4, which this head only joins with main, each check with controls that broke it, there or at its first parent, and carried them.")
 note=(sys.argv[2].strip()+" "
 "None of the six runs the tests of internal/rolestore or packages/claude-envoy: read CI for them. "
 "Known limits: comments 86c040da, afac12eb and c382eb05 on INFRA-8535, and lc-v-private's result. "

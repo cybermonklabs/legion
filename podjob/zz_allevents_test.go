@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,12 +45,12 @@ func TestZZEveryKnownEventIsPushedWhereItIsRead(t *testing.T) {
 				text = string(payload)
 			}
 			for _, issue := range []string{"ACME-4", "PRIV-4"} {
-				events["type: "+kind+" on "+issue] = `{"event":` + eventOn(issue, kind, text) + `}`
+				events["type: "+kind+" on "+issue] = eventOn(issue, kind, text)
 			}
 		}
 	}
 	every := []string{"ACME", "ALPHA", "INFRA", "OTHER", "PRIV", "PUB", "ROOM"}
-	differ, read := 0, 0
+	differ, read, kinds, unread := 0, 0, 0, []string{}
 	for _, name := range slices.Sorted(maps.Keys(events)) {
 		for _, row := range []struct {
 			who      string
@@ -85,12 +86,22 @@ func TestZZEveryKnownEventIsPushedWhereItIsRead(t *testing.T) {
 				shown += fmt.Sprintf(" %x", sha256.Sum256([]byte(c.Body)))[:13]
 			}
 			read += len(s.copies)
+			if row.who == "all, nothing private" && strings.HasPrefix(name, "type: ") {
+				kinds++
+				if len(s.copies) == 0 {
+					unread = append(unread, name)
+				}
+			}
 			t.Logf("LINE %s | %s | %s | reads %d%s", name, row.who, answer.Result, len(s.copies), shown)
 			if (pushes > 0) != (len(s.copies) > 0) {
 				differ++
 				t.Errorf("DIFFER %s | %s: %d pushes and %d copies read", name, row.who, pushes, len(s.copies))
 			}
 		}
+	}
+	t.Logf("FACT of %d events made from the known types, the holder who sees everything reads all but %d: %q", kinds, len(unread), unread)
+	if len(unread)*10 > kinds {
+		t.Errorf("most made events have to be read by a holder who sees everything, or nothing is compared")
 	}
 	t.Logf("FACT %d events for four holders, %d reads, %d where push and read differ", len(events), read, differ)
 }

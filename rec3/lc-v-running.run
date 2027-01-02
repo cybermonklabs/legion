@@ -1,1 +1,1 @@
-$LEGION_REMOTE_TEST --ref f87af28df6995e4c63c6b6aa62b3c0e00f92a505 --bazel //packages/envoy/rolescenarios:rolescenarios_test (one Job with the ten labels of the six checks, run 20270102T023740Z-f87af28df699-9030)
+$LEGION_REMOTE_TEST --ref e085f9c16bf4b15a33e9af0d12fa8885219edde0 --bazel //packages/envoy/rolescenarios:rolescenarios_test (one Job with the ten labels of the six checks, run 20270102T052420Z-e085f9c16bf4-8602)
