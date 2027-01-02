@@ -310,6 +310,23 @@ func ownTemporary(stmt *pgquery.Node, changes []columnChange, temporary map[stri
 		if relation := typed.RenameStmt.GetRelation(); len(changes) == 1 && own(relation.GetSchemaname(), relation.GetRelname()) {
 			mark(&changes[0])
 		}
+	case *pgquery.Node_AlterTableStmt:
+		relation := typed.AlterTableStmt.GetRelation()
+		if !own(relation.GetSchemaname(), relation.GetRelname()) {
+			return
+		}
+		dropped := make(map[string]bool)
+		for _, command := range typed.AlterTableStmt.GetCmds() {
+			if cmd := command.GetAlterTableCmd(); cmd.GetSubtype() == pgquery.AlterTableType_AT_DropColumn {
+				dropped[cmd.GetName()] = true
+			}
+		}
+		table := tableOf(relation)
+		for i := range changes {
+			if changes[i].column.relation == table && dropped[changes[i].column.name] {
+				mark(&changes[i])
+			}
+		}
 	}
 }
 

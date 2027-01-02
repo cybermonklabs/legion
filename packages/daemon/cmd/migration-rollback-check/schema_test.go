@@ -1038,12 +1038,13 @@ func TestAPartialIndexAfterADropIfExistsOfItsNameRefusesOnlyForItsPredicate(t *t
 
 // TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses runs check on a migration that makes a
 // temporary table or view claims, where the previous release reads claims.token, and then drops or
-// renames it, or renames a column of it. Named with no schema or in pg_temp, the statement finds the
-// migration's own temporary relation, which the previous release cannot read and which ends with the
-// session, so it passes. In the controls the DROP finds public's claims and refuses, with no finding: a
-// DROP of public.claims, one with no temporary claims, a second DROP after the first ended the
-// temporary table, one after DISCARD TEMP, one after a rename of the temporary table, and one past a
-// temporary enum claims, which is no relation.
+// renames it, or drops or renames a column of it. Named with no schema or in pg_temp, the statement
+// finds the migration's own temporary relation, which the previous release cannot read and which ends
+// with the session, so it passes. In the controls the DROP finds public's claims and refuses, with no
+// finding: a DROP of public.claims, one with no temporary claims, a second DROP after the first ended
+// the temporary table, one after DISCARD TEMP, one after a rename of the temporary table, and one past
+// a temporary enum claims, which is no relation; and a DROP of the column of public.claims, and one
+// with no temporary claims.
 func TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses(t *testing.T) {
 	const (
 		temp    = "create temp table claims (token text);\n"
@@ -1058,6 +1059,8 @@ func TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses(t *testing.T) {
 		{"a DROP of the migration's temporary table as pg_temp.claims", temp + "drop table pg_temp.claims;", nil, ""},
 		{"a rename of the migration's temporary table", temp + "alter table claims rename to claims_old;", nil, ""},
 		{"a rename of a column of the migration's temporary table", temp + "alter table claims rename column token to token_old;", nil, ""},
+		{"a DROP of a column of the migration's temporary table", temp + "alter table claims drop column token;", nil, ""},
+		{"a DROP CASCADE of a column of the migration's temporary table", temp + "alter table claims drop column token cascade;", nil, ""},
 		{"a DROP of the migration's temporary view", "create temp view claims as select 'a'::text as token;\ndrop view claims;", nil, ""},
 		{"control: a DROP of public.claims past the migration's temporary table", temp + "drop table public.claims;", nil, dropped},
 		{"control: a DROP of claims with no temporary table", "drop table claims;", nil, dropped},
@@ -1065,6 +1068,8 @@ func TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses(t *testing.T) {
 		{"control: a DROP of claims after DISCARD TEMP ended the temporary table", temp + "discard temp;\ndrop table claims;", [][2]string{{"DISCARD", "discard temp;"}}, dropped},
 		{"control: a DROP of claims after a rename of the temporary table", temp + "alter table claims rename to claims_old;\ndrop table claims;", nil, dropped},
 		{"control: a DROP of claims past a temporary enum claims", "create type pg_temp.claims as enum ('a');\ndrop table claims;", nil, dropped},
+		{"control: a DROP of the column of public.claims past the migration's temporary table", temp + "alter table public.claims drop column token;", nil, "drops public.claims.token"},
+		{"control: a DROP of the column of claims with no temporary table", "alter table claims drop column token;", nil, "drops public.claims.token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sql := tc.sql + "\n"
