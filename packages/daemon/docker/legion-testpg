@@ -10,12 +10,16 @@ psql_gave_up_format='%s: psql lost its initial connection, giving up after %s at
 probe_retry_format='%s: new setsid() refusal in %s, trying pg_isready again, %s of %s\n'
 start_retry_format='%s: pg_ctl could not start a server whose setsid() failed, trying pg_ctl start again, %s of %s\n'
 dir=${LEGION_TESTPG_DIR:-/var/run/legion/roles/testpg}
-data=$dir/data
+cluster_paths() {
+	data=$dir/data
+	aside=$dir/data.reset
+	init=$dir/data.init
+	broken=$dir/data.broken
+	log=${LEGION_TESTPG_LOG:-$dir/server.log}
+}
+cluster_paths
+# Keep the configured socket spelling within the kernel's Unix socket path limit.
 sockets=$dir/sockets
-aside=$dir/data.reset
-init=$dir/data.init
-broken=$dir/data.broken
-log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
 max_connections=1183
@@ -30,6 +34,32 @@ say() {
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
 	exit 1
+}
+
+resolve_cluster() {
+	physical=$(CDPATH='' cd -P "$dir" 2> /dev/null && pwd -P && printf .) ||
+		die "cannot resolve the physical directory of $dir"
+	dir=${physical%??}
+	cluster_paths
+	if [ -L "$data" ]; then
+		physical=$(realpath -P -- "$data" && printf .) ||
+			die "cannot resolve the physical directory of $data"
+		target=${physical%??}
+		case "$target" in
+		/ | "$init" | "$init"/* | "$aside" | "$aside"/* | "$broken" | "$broken"/*)
+			die "data directory $target overlaps a cluster staging path"
+			;;
+		esac
+		case "$dir/" in
+		"$target/"*) die "data directory $target contains the cluster directory $dir" ;;
+		esac
+		if [ -e "$target" ] && { [ ! -f "$target/PG_VERSION" ] || [ ! -f "$target/global/pg_control" ]; }; then
+			[ -d "$target" ] || die "data path $target is not a directory"
+			entries=$(find "$target" -mindepth 1 -maxdepth 1 -printf x -quit) ||
+				die "cannot inspect data directory $target"
+			[ -z "$entries" ] || die "data directory $target has contents but no complete PostgreSQL cluster"
+		fi
+	fi
 }
 
 collation=en_US.UTF-8
@@ -135,7 +165,7 @@ socket_query() {
 			remaining=${remaining#*&}
 		fi
 		case $pair in
-		host=*) given=$(printf '%s\n' "${pair#host=}" | sed 's/%2[Ff]/\//g') ;;
+		host=*) given=$(printf '%s\n' "${pair#host=}" | sed 's/%2[Ff]/\//g; s/%20/ /g') ;;
 		port=*) port=${pair#port=} ;;
 		*) die "DSN with no host names ${pair%%=*} in its query, which this script does not take: libpq would read it as a setting of the connection" ;;
 		esac
@@ -211,24 +241,155 @@ answering() {
 	probe || [ $? -ne 2 ]
 }
 
-ownmnt=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || ownmnt=
-
-ours() {
-	[ -n "$ownmnt" ] || return 0
-	[ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]
+directory_identity() {
+	identity=$(LC_ALL=C stat --cached=always -Lc '%d:%i' -- "$1" 2> /dev/null) || return 1
+	case $identity in
+	'' | :* | *: | *:*:* | *[!0-9:]*) return 1 ;;
+	*:*) printf '%s\n' "$identity" ;;
+	*) return 1 ;;
+	esac
 }
 
+postmaster_here() {
+	postmaster=$(head -n 1 "$data/postmaster.pid" 2> /dev/null) || return 1
+	case $postmaster in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	here=$(directory_identity "$data") || return 1
+	postmaster_cwd=/proc/$postmaster/cwd
+	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$stat_watchdog" "$postmaster_cwd") || return 1
+	[ "$match" = "$postmaster_cwd
+scanned 1" ]
+}
+
+# Keep the batch deadline independent of reaping the metadata reader.
+stat_watchdog='
+import os
+import subprocess
+import sys
+
+reader = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+try:
+    records, _ = reader.communicate(timeout=5)
+except subprocess.TimeoutExpired:
+    reader.kill()
+    os._exit(124)
+sys.stdout.buffer.write(records)
+sys.exit(reader.returncode)
+'
+
+# Each batch reads device and inode through the proc magic links with cached statx metadata.
+# It never opens paths taken from those links. The self link must succeed and every input must
+# have exactly one result. Only the two ordinary proc errors count as observed non-matches.
+# The watchdog owns the reader's pipe, so a stalled stat cannot hold the caller's pipe open.
+# shellcheck disable=SC2016 # the batch's shell and awk expand their own arguments
+holders_batch='
+parser=$1
+watchdog=$2
+shift 2
+status=0
+records=$(LC_ALL=C python3 -I -S -c "$watchdog" stat --cached=always -Lc "%d:%i %n" -- /proc/self/cwd "$@") || status=$?
+if [ "$status" -gt 1 ]; then
+	printf "legion-testpg: holder scan: stat reader exited with status %s\n" "$status" >&2
+	exit 255
+fi
+printf "%s\n" "$records" | LC_ALL=C awk -v target="$0" -v status="$status" "$parser" "$@" || exit 255
+'
+# shellcheck disable=SC2016 # awk expands these field names
+holders_records='
+function refuse(reason, detail) {
+	gsub(/[^[:print:]]/, "?", detail)
+	printf "legion-testpg: holder scan: %s: %s\n", reason, substr(detail, 1, 240) > "/dev/stderr"
+	bad = 1
+	exit 1
+}
+BEGIN {
+	quote = sprintf("%c", 39)
+	pending["/proc/self/cwd"] = 1
+	for (arg = 1; arg < ARGC; arg++) {
+		link = ARGV[arg]
+		delete ARGV[arg]
+		if (link !~ /^\/proc\/[0-9]+\/cwd$/ || link in pending)
+			refuse("invalid or repeated metadata input", link)
+		pending[link] = 1
+		prefix = "stat: cannot statx " quote link quote ": "
+		missing[prefix "No such file or directory"] = link
+		missing[prefix "Permission denied"] = link
+		count++
+	}
+}
+/^[0-9]+:[0-9]+ \/proc\/([0-9]+|self)\/cwd$/ && $2 in pending {
+	delete pending[$2]
+	if ($2 != "/proc/self/cwd" && $1 == target)
+		print $2
+	next
+}
+status == 1 && $0 in missing && missing[$0] in pending {
+	delete pending[missing[$0]]
+	errors++
+	next
+}
+{ refuse("unrecognized or repeated stat record", $0) }
+END {
+	if (bad) exit 1
+	for (link in pending) refuse("missing stat record", link)
+	if (status == 1 && !errors)
+		refuse("stat exited with status 1 without a recognized error", "/proc")
+	print "scanned " count
+}
+'
+
+# A missing data directory can be recreated after a cut reset. Look up the entry
+# directly so a searchable parent need not be listable. Only find's exact
+# missing-entry diagnostic establishes absence.
+target_absent() (
+	case $1 in
+	*/*) parent=${1%/*} ;;
+	*) parent=. ;;
+	esac
+	leaf=${1##*/}
+	case $leaf in "" | . | ..) exit 1 ;; esac
+	CDPATH='' cd -P "${parent:-/}" 2> /dev/null || exit 1
+	diagnostic=$(LC_ALL=C find "./$leaf" -maxdepth 0 -print 2>&1) && exit 1
+	[ "$?" -eq 1 ] && [ "$diagnostic" = "find: './$leaf': No such file or directory" ]
+)
+
 holders() {
-	target=$(cd "$1" 2> /dev/null && pwd -P) || return 1
-	for entry in /proc/[0-9]*; do
-		[ "${entry#/proc/}" != "$$" ] || continue
-		cwd=$(readlink "$entry/cwd" 2> /dev/null) || continue
-		[ "$cwd" = "$target" ] || continue
-		ours "${entry#/proc/}" || continue
-		holder=${entry#/proc/}
+	if ! { [ -d "$1" ] && [ -x "$1" ] && target=$(directory_identity "$1"); }; then
+		if target_absent "$1"; then
+			return 1
+		fi
+		holder="unknown (the physical path of $1 could not be read)"
 		return 0
-	done
-	return 1
+	fi
+	# The links are listed here, before the scan's subshells start: they share this shell's cwd,
+	# and listed after they started they could read as holders of it. Small batches keep a
+	# large process table from consuming the deadline of one metadata call.
+	set -- /proc/[0-9]*/cwd
+	# The scan counts only when the batches' counts add up to every link listed, so a batch, a
+	# shell or a writer that failed or died, whatever status reaches this shell, leaves it short.
+	listed=$(printf '%s\n' "$@" | xargs -n 128 sh -c "$holders_batch" "$target" "$holders_records" "$stat_watchdog" || :)
+	scanned=0
+	found=
+	while IFS= read -r entry; do
+		case $entry in
+		"scanned "*) scanned=$((scanned + ${entry#scanned })) ;;
+		/proc/*/cwd)
+			[ -z "$found" ] || continue
+			entry=${entry%/cwd}
+			[ "${entry#/proc/}" != "$$" ] || continue
+			found=${entry#/proc/}
+			;;
+		esac
+	done <<-EOF
+		$listed
+	EOF
+	if [ "$scanned" -ne $# ]; then
+		holder="unknown (the scan of /proc read $scanned of $# links)"
+		return 0
+	fi
+	[ -n "$found" ] || return 1
+	holder=$found
 }
 
 super() {
@@ -318,14 +479,17 @@ start_cluster() {
 	if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
 		if ! answering; then
 			! holders "$data" ||
-				die "a process still runs in $data, so the server that left $data/postmaster.pid is not gone: refusing to clear it"
+				die "cannot establish that the server that left $data/postmaster.pid is gone (holder $holder): refusing to clear it"
 			rm -f "$data/postmaster.pid" "$sockets/.s.PGSQL.$port.lock" ||
 				die "removing $data/postmaster.pid and $sockets/.s.PGSQL.$port.lock, which a server that is gone left, failed"
 		fi
 	fi
+	# pg_ctl passes --options through the shell when it starts postgres.
+	socket_option=$(python3 -I -S -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$sockets") ||
+		die "cannot quote the socket directory $sockets"
 	# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
 	start_pg_ctl "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
-		--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
+		--options "-p $port -k $socket_option -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 		start >> "$log" 2>&1
 }
 
@@ -359,30 +523,25 @@ start() {
 			echo "$name: deleting $broken, the cluster it replaced, failed; a later start deletes it" >&2
 		printf '%s\n' "$replaced"
 	fi
-	super -d template1 -c 'create extension if not exists vector' >> "$log" 2>&1 ||
-		die "create extension vector in template1 failed; $log holds its output"
-	super -d template1 -c 'create extension if not exists pg_textsearch' >> "$log" 2>&1 ||
-		die "create extension pg_textsearch in template1 failed; $log holds its output"
-	super -tA -d postgres -c "select 1 from pg_roles where rolname = '$user'" 2>> "$log" |
-		grep -q 1 ||
-		super -d postgres -c "create role $user login createdb createrole nosuperuser" >> "$log" 2>&1 ||
-		die "create role $user failed; $log holds its output"
-	super -d postgres -c "grant pg_signal_backend to $user" >> "$log" 2>&1 ||
-		die "grant pg_signal_backend to $user failed; $log holds its output"
-	super -d postgres -c "grant pg_monitor to $user" >> "$log" 2>&1 ||
-		die "grant pg_monitor to $user failed; $log holds its output"
-	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
-		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
-	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
-		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
-	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
-		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
-	if [ "$database" != postgres ]; then
-		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
-			grep -q 1 ||
-			super -d postgres -c "create database $database owner $user" >> "$log" 2>&1 ||
-			die "create database $database failed; $log holds its output"
-	fi
+	# One psql process runs every step, switching databases with \connect: a process per step made
+	# each start cost a dozen process starts. ON_ERROR_STOP ends it at the first failed step; with
+	# -f - psql's error line in $log names that step's line of standard input, and --echo-errors
+	# writes the failed statement beside it.
+	super -v ON_ERROR_STOP=1 --echo-errors -d template1 -f - >> "$log" 2>&1 <<-EOF ||
+		create extension if not exists vector;
+		create extension if not exists pg_textsearch;
+		\connect postgres
+		select 'create role $user login createdb createrole nosuperuser' where not exists (select from pg_roles where rolname = '$user') \gexec
+		grant pg_signal_backend to $user;
+		grant pg_monitor to $user;
+		grant set on parameter session_replication_role to $user;
+		grant set on parameter deadlock_timeout to $user;
+		\connect template1
+		grant usage on schema pg_toast to $user;
+		\connect postgres
+		select 'create database $database owner $user' where '$database' <> 'postgres' and not exists (select from pg_database where datname = '$database') \gexec
+	EOF
+		die "setting up the cluster (extensions vector and pg_textsearch in template1, role $user and its grants, database $database) failed; $log holds psql's output, whose error line names the step"
 }
 
 locked() {
@@ -439,24 +598,21 @@ reset_locked() {
 	else
 		held="the server answered but the list of its databases failed, so it read none"
 	fi
-	here=$(cd "$data" 2> /dev/null && pwd -P) || here=
-	postmaster=$(head -n 1 "$data/postmaster.pid" 2> /dev/null) || postmaster=
-	case $postmaster in
-	'' | *[!0-9]*) ;;
-	*)
-		if [ -n "$here" ] && [ "$(readlink "/proc/$postmaster/cwd" 2> /dev/null)" = "$here" ] && ours "$postmaster"; then
-			"$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop > /dev/null ||
-				"$bin/pg_ctl" --pgdata "$data" --mode immediate --wait --timeout 60 stop > /dev/null ||
-				echo "$name: reset: neither a fast nor an immediate stop ended the server $data/postmaster.pid names; waiting for its processes all the same" >&2
-		fi
-		;;
-	esac
+	if postmaster_here &&
+		! "$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop > /dev/null &&
+		postmaster_here &&
+		! "$bin/pg_ctl" --pgdata "$data" --mode immediate --wait --timeout 60 stop > /dev/null; then
+		echo "$name: reset: neither a fast nor an immediate stop ended the server $data/postmaster.pid names; waiting for its processes all the same" >&2
+	fi
 	deadline=$(($(date +%s) + 60))
 	while holders "$data"; do
 		[ "$(date +%s)" -lt "$deadline" ] ||
 			die "reset: process $holder ($(head -c 256 "/proc/$holder/cmdline" 2> /dev/null | tr '\0' ' ' | tr -c '[:print:]' '?')) still runs in $data 60 s after the server stopped, so the cluster is left where it is and nothing is renamed"
 		sleep 1
 	done
+	if answering; then
+		die "reset: cannot establish that $where is clear, so the cluster is left where it is and nothing is renamed"
+	fi
 	line="$name: reset of the cluster in $data: $(human "${LEGION_TESTPG_FREE_BYTES:-}") free of $(human "${LEGION_TESTPG_SIZE_BYTES:-}") on its disk, under the floor of $(human "${LEGION_TESTPG_FLOOR_BYTES:-}"); $held"
 	printf '%s\n' "$line"
 	rm -rf -- "$aside" "$broken" || die "reset: removing $aside and $broken, which an earlier reset or start left, failed"
@@ -475,6 +631,7 @@ ensure)
 	;;
 start-locked)
 	parse_dsn "${LEGION_TEST_PG_DSN:?}"
+	resolve_cluster
 	serving || start
 	;;
 reset)
@@ -482,10 +639,13 @@ reset)
 	;;
 reset-locked)
 	parse_dsn "${LEGION_TEST_PG_DSN:?}"
+	resolve_cluster
 	reset_locked
 	;;
 stop)
+	resolve_cluster
 	bin=$(bindir)
+	postmaster_here || die "stop: cannot identify a server in $data"
 	"$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop
 	;;
 check)

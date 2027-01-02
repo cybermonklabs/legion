@@ -125,7 +125,13 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 	dir := testPGDir(cfg.RolesDir)
 	aside := filepath.Join(dir, testPGSetAsideName)
 	if _, err := os.Lstat(aside); err == nil {
-		if err := os.RemoveAll(aside); err != nil {
+		data, err := os.Lstat(filepath.Join(dir, "data"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.linef("launcher: test database: inspect data before deleting %s: %v", aside, err)
+		} else if err == nil && data.Mode()&os.ModeSymlink != 0 {
+			// The locked reset checks whether the link points into the stage before cleaning it.
+			log.linef("launcher: test database: leaving %s for the locked reset because data is a link", aside)
+		} else if err := os.RemoveAll(aside); err != nil {
 			log.linef("launcher: test database: delete %s, the old cluster a reset moved aside and did not delete: %v", aside, err)
 		} else {
 			log.linef("launcher: test database: deleted %s, the old cluster a reset moved aside and did not delete", aside)

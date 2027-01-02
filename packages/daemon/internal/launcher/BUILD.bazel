@@ -296,6 +296,7 @@ go_test(
         "workspaceread_admin_test.go",
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
+        "zz_testpg_socket_test.go",
     ],
     args = [
         "-test.skip",
