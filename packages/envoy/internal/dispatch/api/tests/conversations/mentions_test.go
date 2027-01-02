@@ -840,7 +840,7 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 			url.QueryEscape(row.DismissedAt.Format(time.RFC3339Nano)+","+retired.ID)
 		f.Request(t, login, http.MethodGet, positions[login], nil, http.StatusOK)
 	}
-	document := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	document := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	f.Request(t, apitest.MentionBob, http.MethodGet, document, nil, http.StatusOK)
 	check(apitest.MentionBob, 1)
 	apitest.AccessWrite(t, database, "remove Bob from the access list", func(tx pgx.Tx) error {
