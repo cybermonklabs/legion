@@ -243,15 +243,6 @@ export class LegionDaemonApiError extends Error {
   }
 }
 
-export function routeNotServed(error: unknown): boolean {
-  return (
-    error instanceof LegionDaemonApiError &&
-    error.status === 404 &&
-    error.code === undefined &&
-    error.refusalShape
-  );
-}
-
 function retiredClaimRefusal(error: unknown): boolean {
   return (
     error instanceof LegionDaemonApiError && error.status === 409 && error.code === "CLAIM_RETIRED"
