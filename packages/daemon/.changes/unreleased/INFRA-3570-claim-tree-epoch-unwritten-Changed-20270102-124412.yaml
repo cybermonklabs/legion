@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The daemon no longer writes `claims.tree_epoch`, which no decision has read since the release
+  that added `claims.operator_tree` and `claims.tree_left`, and it reads `claims` by named columns,
+  never with `*`. The column stays, so a rollback to the release before keeps working, and a later
+  release can drop it.
+time: 2027-01-02T12:44:12Z
+custom:
+  Issue: INFRA-3570

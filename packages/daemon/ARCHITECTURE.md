@@ -458,13 +458,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `store`'s `upsertClaim`, which every write of a whole claim goes through, refuses a launch generation lower than the row's, and a tree that is neither the row's nor the one that the claim's issue is in.
   The leader epoch holds two daemons apart, and this rule holds two writers of one daemon apart, such as a machine that missed the answer to its own admission.
   The machine that made such a write reads its claim again from the row, also where the write would have taken over a recovered process.
-  It compares no tree epoch: no decision reads `claims.tree_epoch`, and `claims.tree_left` marks a claim whose tree was opened again since the claim joined it.
+  It compares no tree epoch: the daemon neither reads nor writes `claims.tree_epoch`, and `claims.tree_left` marks a claim whose tree was opened again since the claim joined it.
   A write of a lower generation that runs no process is the exception in `Store.PutClaim`, `Store.AdmitClaim` and the replay of a pause's stop: they answer it as done and leave the newer launch's state as it is.
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
+  A read of `claims` names each column it takes and selects no `*`: the rollback check (`cmd/migration-rollback-check`) counts a `*` as a use of every column and a write as a use of the column it writes, so a release can drop a column of `claims` only after the published release before it names that column nowhere.
 
 - The rules of `internal/classify` are pure functions.
 
