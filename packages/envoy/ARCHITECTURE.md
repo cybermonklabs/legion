@@ -71,7 +71,7 @@ The six share one module, which pins their dependency versions, and one image; t
   GitHub sends no message for a copied job, so a copy reaches the record only through a listing, which brings every job of the rerun.
   Where the record holds nothing of a rerun, it shows no sign of it, with a late skipped job or without one.
   Where all messages of a rerun that began within those 10 seconds are lost, the sign can also be missing where GitHub counts a run that `lacksAttempt` does not, such as a job of the attempt before that the record lacks, a check that a workflow posted in that run, or a run that the listener dropped by the verdict rule (`DroppedRuns`).
-  A partly folded listing can leave such a count, and a dropped verdict run can leave it after a complete listing.
+  A partly folded listing can leave such a count, and a posted check or a dropped verdict run can leave it after a complete listing.
   A settlement in either state can name a failure as replaced too early.
   `ENVOY_CI_VERIFY` asks Dispatch to read the head before publication, but a verify request is still answered when GitHub refuses the workflow-run listing, so verification does not rule these states out.
 

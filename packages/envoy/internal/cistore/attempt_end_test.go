@@ -683,6 +683,7 @@ func TestASkippedJobThatGitHubStartsAfterItsRunsEndKeepsNoOldFailure(t *testing.
 		{"beside another job of its name", "failure", []job{{"skipped", "02:59", "02:59"}, {"skipped", "03:03", "02:59"}}, nil, 0, true},
 		{"beside another late job of its name", "failure", []job{{"skipped", "03:03", "02:59"}, {"skipped", "03:07", "02:59"}}, nil, 0, true},
 		{"beside another job of its name, one more than GitHub counts", "failure", []job{{"skipped", "02:59", "02:59"}, {"skipped", "03:03", "02:59"}}, nil, 1, false},
+		{"beside another late job of its name, one more than GitHub counts", "failure", []job{{"skipped", "03:03", "02:59"}, {"skipped", "03:07", "02:59"}}, nil, 1, false},
 		{"after the end of an older run in which GitHub counts no job", "failure", []job{{"skipped", "03:03", "02:59"}}, nil, 2, false},
 		{"eleven seconds after the older run's end", "failure", []job{{"skipped", "03:11", "02:59"}}, nil, 0, false},
 		{"twenty minutes after it, as a rerun's copy", "failure", []job{{"skipped", "23:00", "02:59"}}, nil, 0, false},
