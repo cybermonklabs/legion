@@ -20,6 +20,7 @@ import { QueryError } from "../../components/QueryError";
 import { estimateWords } from "../../lib/estimate";
 import { pageHairBorder, textMutedOnCanvas } from "../../theme/classes";
 import { pageMutedText, pressClearance } from "../../theme/shell-classes";
+import { useSetFocusedNode, watchFocusLeaving } from "../issue-page/focused-node";
 import { PageButton } from "../issue-page/PageButton";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
@@ -63,7 +64,7 @@ function taskHref(task: Pick<PlanTask, "reference">): string | undefined {
 function useTaskWords(task: PlanTask, targets: Targets): string {
   const target = targets.get(task.reference);
   const words = useBlockWords(task.reference, target);
-  return task.words ?? (target === undefined ? "" : (words ?? ""));
+  return target === undefined ? "" : (words ?? "");
 }
 
 function TaskWords({ task, targets }: { task: PlanTask; targets: Targets }): ReactNode {
@@ -227,7 +228,7 @@ function RunDetails({
 }): ReactNode {
   const { expanded, press } = useRunsFold(arrival, false);
   return (
-    <div className="min-w-0 space-y-2" data-plan-runs="">
+    <div className="min-w-0 space-y-2 pt-2" data-plan-runs="">
       <div className="flex text-sm font-medium">
         <DisclosureButton onClick={press} open={expanded} size="page">
           Steps and runs
@@ -288,7 +289,7 @@ function TaskRuns({
         <StepReadNotice issueKey={issueKey} query={runs} />
       ) : (
         <AddressedRuns acts={acts} arrival={arrival}>
-          <TaskSection task={rows} />
+          <TaskSection historyBelow task={rows} />
           {others === undefined ? null : <TaskSection standalone task={others} />}
         </AddressedRuns>
       )}
@@ -353,7 +354,8 @@ export default function PlanPanel({
     [kept, own]
   );
 
-  const ownIds = useMemo(() => new Set(own.map((task) => task.id)), [own]);
+  const ownTasks = useMemo(() => new Map(own.map((task) => [task.id, task])), [own]);
+  const ownIds = useMemo(() => new Set(ownTasks.keys()), [ownTasks]);
   const { cardRuns, otherTasks } = useMemo(
     () => planRuns(runs.data, plan, ownIds),
     [ownIds, plan, runs.data]
@@ -390,6 +392,24 @@ export default function PlanPanel({
     setTaken(revealed);
     setView(next);
   };
+  const setFocusedNode = useSetFocusedNode();
+  const factsShown = useRef(false);
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (body === null || view !== "chart") return undefined;
+    const watching = new AbortController();
+    const letGo = () => {
+      if (!factsShown.current) return;
+      factsShown.current = false;
+      setFocusedNode(undefined);
+    };
+    const chart = (to: Element) => body.contains(to) && to.closest("[data-timeline]") !== null;
+    watchFocusLeaving(body, chart, letGo, watching.signal);
+    return () => {
+      watching.abort();
+      letGo();
+    };
+  }, [body, setFocusedNode, view]);
 
   const newest =
     fromSteps && addressed === undefined && runs.data !== undefined
@@ -437,6 +457,26 @@ export default function PlanPanel({
         holdsEscape={false}
         issueKey={issue.key}
         land={landing ? revealedTask?.id : undefined}
+        nodeOf={(task) =>
+          slug !== undefined && task.issue_key === undefined && ownIds.has(task.key)
+            ? { id: blockNodeId(slug, task.key), type: "plan_task" }
+            : undefined
+        }
+        onFocusRow={(task) => {
+          const planned = task.issue_key === undefined ? ownTasks.get(task.key) : undefined;
+          if (planned === undefined && !factsShown.current) return;
+          factsShown.current = planned !== undefined;
+          setFocusedNode(
+            planned === undefined || slug === undefined
+              ? undefined
+              : {
+                  id: blockNodeId(slug, planned.id),
+                  reference: planned.reference,
+                  text: task.label,
+                  type: "plan_task",
+                }
+          );
+        }}
         onLand={(row) => {
           setTaken(revealed);
           landOnRow(row, landingHold, acts.current?.signal);
@@ -507,6 +547,7 @@ export default function PlanPanel({
       aria-busy={waiting || runsAgain || undefined}
       className="mt-3 flex w-full min-w-0 flex-col"
       data-plan-body=""
+      ref={setBody}
     >
       {plan !== undefined && blocks.failed ? (
         <div className="mb-3" data-plan-unreadable="plan">
@@ -616,7 +657,7 @@ function StepRow({
           arrival={arrival}
           issueKey={issueKey}
           others={others}
-          rows={rows === undefined ? emptyRuns(task.id) : { ...rows, runsInHistory: false }}
+          rows={rows ?? emptyRuns(task.id)}
           runs={runs}
         />
       ) : null}

@@ -7,6 +7,8 @@ import { childrenSection } from "./issue-page-i";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+test.use({ conversation: "rule" });
+
 const PROJECT = "KIDS";
 
 interface Seeded {

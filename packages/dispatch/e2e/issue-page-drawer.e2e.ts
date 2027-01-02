@@ -55,6 +55,8 @@ const test = dispatchTest.extend({
   },
 });
 
+test.use({ conversation: "rule" });
+
 const BESIDE_THE_BODY = [
   { height: 900, width: 1440 },
   { height: 720, width: 1280 },
@@ -593,7 +595,7 @@ test(ROWS.retries, async ({ page }) => {
     async (route) => (refuse.collaborators ? route.fulfill(REFUSED_READ) : route.fallback())
   );
   await page.route(
-    (url) => url.pathname === `/api/v1/issues/${key}/subscribers`,
+    (url) => url.pathname === `/api/v2/issues/${key}/subscribers`,
     async (route) =>
       route.request().method() === "GET" && refuse.subscribers
         ? route.fulfill(REFUSED_READ)

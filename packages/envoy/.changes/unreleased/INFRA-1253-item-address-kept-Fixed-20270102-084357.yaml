@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  On the one issue page, a move to the address of a comment or question of the same issue keeps the
+  page drawn while the item is read, so the Conversation tree keeps its folded rows. An issue
+  address under Decisions that names a question with ?ask= stays on Decisions when Decisions draws
+  that question, and waits for the decisions read before it goes to the document that draws an
+  item Decisions does not draw.
+time: 2027-01-02T08:43:57Z
+custom:
+  Issue: INFRA-1253

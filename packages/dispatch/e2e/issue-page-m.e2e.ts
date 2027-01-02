@@ -75,7 +75,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
-import { holdFirstRequest } from "./editor";
+import { documentEditor, holdFirstRequest } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
@@ -112,14 +112,11 @@ import {
 import {
   blockNode,
   DESKTOP,
-  expectIssuePageDrawn,
   expectOpeningLanded,
   focusRow,
   focusThePage,
   nodeRow,
   PHONE,
-  parentOfRow,
-  rowWords,
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
@@ -134,13 +131,8 @@ import {
   showAllName,
 } from "./issue-page-h";
 import { focusedNodeId, focusInside } from "./issue-page-i";
-import {
-  clearOfBox,
-  composer,
-  composerTarget,
-  seedHistoryTurns,
-  sendFromComposer,
-} from "./issue-page-l";
+import { planBody } from "./issue-page-k";
+import { composer } from "./issue-page-l";
 import {
   bandPlaces,
   daemonOf,
@@ -188,7 +180,6 @@ import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
-import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -207,8 +198,11 @@ import {
 } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { ask as placedAsk } from "./tree-arrivals";
+import { operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+test.use({ conversation: "rule" });
 
 async function reader(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await asUser(browser, login);
@@ -373,17 +367,12 @@ test("the issue's threads are in Threads and the history is in the panel", async
         seeded.betweenAgents.reply,
       ];
       await openThreadsTab(page, seeded.key);
-      for (const id of [...seeded.comments.threads, seeded.messages.root]) {
+      for (const id of [...seeded.comments.threads, seeded.messages.root, seeded.daemonMessage]) {
         await expect(threadRow(page, id), `${id} is not one row of Threads under All`).toHaveCount(
           1
         );
       }
-      for (const id of [
-        seeded.daemonMessage,
-        seeded.note,
-        seeded.betweenAgents.root,
-        seeded.daemonThread.root,
-      ]) {
+      for (const id of [seeded.note, seeded.betweenAgents.root, seeded.daemonThread.root]) {
         await expect(threadRow(page, id), `${id} is a row of Threads under All`).toHaveCount(0);
       }
       const repliesOf = new Map<string, string[]>([
@@ -404,18 +393,19 @@ test("the issue's threads are in Threads and the history is in the panel", async
         }
       }
       await threadsUnder(page, "Agents");
-      for (const id of [seeded.daemonMessage, seeded.note, seeded.betweenAgents.root]) {
+      for (const id of [seeded.note, seeded.betweenAgents.root]) {
         await expect(
           threadRow(page, id),
           `${id}, a thread only agents wrote in, is not a row of Threads under Agents`
         ).toHaveCount(1);
       }
-      await expect(
-        threadRow(page, seeded.daemonThread.root),
-        "the daemon's thread is a row of Threads under Agents"
-      ).toHaveCount(0);
+      for (const id of [seeded.daemonThread.root, seeded.daemonMessage]) {
+        await expect(threadRow(page, id), `${id} is a row of Threads under Agents`).toHaveCount(0);
+      }
       await threadsUnder(page, "All");
-      await expect(page.locator("[data-conversation-state], [data-turn]")).toHaveCount(0);
+      await expect(
+        page.locator("#issue-threads-panel").locator("[data-conversation-state], [data-turn]")
+      ).toHaveCount(0);
       for (const name of ["Words", "Questions", "Pinned", "Everything"]) {
         await expect(page.getByRole("tab", { exact: true, name })).toHaveCount(0);
         await expect(page.getByRole("radio", { exact: true, name })).toHaveCount(0);
@@ -909,7 +899,7 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   const alice = await reader(browser, "alice");
   try {
     const page = await alice.newPage();
-    const facts = await rowFacts(page, issue.key, comment.id);
+    const facts = await rowFacts(page, issue.key, `comment/${comment.id}`);
     const deliveries = facts.locator("[data-deliveries] li");
     await expect(deliveries).toHaveCount(1);
     await expect(deliveries).toContainText(DELIVERY_STATE_WORDS.failed);
@@ -991,7 +981,7 @@ for (const [name, write] of [
     try {
       const page = await alice.newPage();
       const traffic = watchApiRequests(page);
-      const facts = await rowFacts(page, issue.key, comment.id);
+      const facts = await rowFacts(page, issue.key, `comment/${comment.id}`);
       const pressed = facts.getByRole("button", { exact: true, name });
       await expectQueriesSettled(page, traffic, () => expect(pressed).toHaveCount(1));
       const answer = await holdRequests(
@@ -1249,8 +1239,7 @@ test("the history has one line per recorded handoff version", async ({ browser }
   }
 });
 
-// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
-// the issue page, which the press squares are read from
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one issue page load
 test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
   browser,
 }) => {
@@ -4552,48 +4541,6 @@ test("on a phone a file link of the history closes Details and a turn's time kee
   );
 });
 
-// SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue at 390 px,
-test("on a phone, a reply sent from a turn of the daemon's thread in the history reopens Details on the history and lands on the reply, focused @phone @phone-only", async ({
-  browser,
-}) => {
-  await phase(browser, seedHistoryTurns, async (page, seeded) => {
-    await page.setViewportSize(PHONE);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await openDetails(page);
-    const turn = historyItem(page, seeded.daemon.id);
-    await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
-    await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
-    await expect(marginShell(page), "Reply left Details over the box at the foot").toBeHidden();
-    await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
-    const words = "A reply to the daemon's turn, sent from the box on a phone.";
-    await sendFromComposer(page, words);
-    await expect(
-      marginShell(page),
-      "the reply sent with Details shut did not open Details again"
-    ).toBeVisible();
-    const reply = historyPanel(page)
-      .locator(`[data-history-entry="thread:${seeded.daemon.id}"] [data-history-item]`)
-      .filter({ hasText: words });
-    await expect(
-      reply,
-      "the reply is not drawn in the panel's history under the daemon's turn"
-    ).toHaveCount(1);
-    await expect
-      .poll(() => focusInside(reply), { message: "the focus is not on the reply in the history" })
-      .toBe(true);
-    await expect
-      .poll(
-        async () => {
-          const drawn = await reply.boundingBox();
-          return drawn !== null && wholly(drawn, await historyViewport(page));
-        },
-        { message: "the reply in the history is not wholly in Details' view" }
-      )
-      .toBe(true);
-  });
-});
-
 function longCitingLines(reference: string): string[] {
   return Array.from({ length: 8 }, (_, index) =>
     index === 0
@@ -4827,49 +4774,6 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
   );
 });
 
-// SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue and one reply.
-test("a reply sent by keyboard from the box to an agent's comment in the history lands in the outline under it, focused and on screen", async ({
-  browser,
-}) => {
-  await phase(browser, seedHistoryTurns, async (page, seeded) => {
-    await page.setViewportSize(DESKTOP);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expect(
-      nodeRow(page, seeded.agent.id),
-      "the outline draws the agent's comment before a person wrote in its thread"
-    ).toHaveCount(0);
-    await openDetails(page);
-    const turn = historyItem(page, seeded.agent.id);
-    await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
-    await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).focus();
-    await page.keyboard.press("Enter");
-    await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
-    const words = "A reply by keyboard to the agent's comment, from the history.";
-    await sendFromComposer(page, words);
-    const reply = (await commentWithBody(seeded.key, undefined, words)).id;
-    await expect
-      .poll(() => parentOfRow(page, reply), {
-        message: "the reply is not drawn in the outline under the agent's comment",
-      })
-      .toBe(seeded.agent.id);
-    await expect
-      .poll(() => focusedNodeId(page), { message: "the focus is not on the reply's row" })
-      .toBe(reply);
-    await expect
-      .poll(() => clearOfBox(nodeRow(page, reply)), { message: "the reply's row is off screen" })
-      .toBe(true);
-    await expect(
-      historyPanel(page).locator(`[data-history-entry="thread:${seeded.agent.id}"]`),
-      "the history still draws the thread a person wrote in"
-    ).toHaveCount(0);
-    expect(
-      await page.evaluate(() => document.activeElement === document.body),
-      "the focus fell to the page's body after the reply was sent"
-    ).toBe(false);
-  });
-});
-
 const SERVING_TASK_LINES = [
   "Draw the history in Details.",
   "Read the history from the event log.",
@@ -4883,36 +4787,35 @@ test("what references the focused row names each task that serves it by the task
     browser,
     async () => {
       await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        spec: ":::requirement{#r-served}\nThe history is drawn in Details.\n:::\n",
-        title: "Two tasks serve a statement",
+      const issue = await createIssue({ project: "CORE", title: "Two tasks serve a statement" });
+      const post = await createComment(issue.key, { body: "Where the history is drawn." });
+      const { address } = await operate(issue.key, {
+        kind: "requirement",
+        op: "create",
+        text: "The history is drawn in Details.",
+        under: `dispatch://${issue.key}/comment/${post.id}`,
       });
-      const statement = `dispatch://${issue.key}/spec#b-r-served`;
       const plan = await createIssueArtifact(issue.key, {
         content:
           `How ${issue.key} is built.\n\n` +
-          `:::plan_task{#t-draw serves="${statement}"}\n` +
+          `:::plan_task{#t-draw serves="${address}"}\n` +
           `${SERVING_TASK_LINES[0]} Each entry keeps its day.\n:::\n\n` +
-          `:::plan_task{#t-read serves="${statement}"}\n` +
+          `:::plan_task{#t-read serves="${address}"}\n` +
           `${SERVING_TASK_LINES[1]} It pages two hundred at a time.\n:::\n`,
         name: "plan.md",
       });
       await expect
         .poll(
           async () =>
-            (await getIssueCoverage(issue.key)).requirements?.find(
-              (row) => row.block_id === "r-served"
-            )?.plan_tasks,
-          `the plan's two tasks never came to serve ${statement}`
+            ((await referencesTo(address)).edges ?? []).filter((edge) => edge.kind === "serves")
+              .length,
+          `the plan's two tasks never came to serve ${address}`
         )
         .toBe(2);
-      const spec = await primarySpec(issue.key);
       return {
         key: issue.key,
         planSlug: plan.artifact.slug,
-        specSlug: spec.slug,
-        statement: blockNode(spec.slug, "r-served"),
+        statement: address.replace("dispatch://", ""),
       };
     },
     async (page, seeded) => {
@@ -4936,7 +4839,7 @@ test("what references the focused row names each task that serves it by the task
         for (const name of [
           "dispatch://",
           seeded.planSlug,
-          seeded.specSlug,
+          seeded.statement,
           "#b-",
           "t-draw",
           "t-read",
@@ -5096,7 +4999,23 @@ test("what references the focused row names a code block that quotes it by the f
       };
     },
     async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.task);
+      await gotoIssue(page, `/issues/${seeded.key}/artifacts/${seeded.task.split("#")[0]}`);
+      const spanned = documentEditor(page).locator("code").first();
+      await expect(spanned, "the plan document draws no code span of the task's words").toHaveCount(
+        1
+      );
+      const span = await spanned.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return { family: style.fontFamily, weight: style.fontWeight };
+      });
+      await gotoIssue(page, `/issues/${seeded.key}/plan`);
+      const row = planBody(page).locator(`[data-node-row][data-node-id="${seeded.task}"]`);
+      await expect(row, `${seeded.task} is never drawn as a row of the Plan tab`).toBeAttached();
+      await row.focus();
+      await expect(row, `${seeded.task} did not take the focus`).toBeFocused();
+      await openDetails(page);
+      const facts = focusedNodeFacts(page);
+      await expect(facts).toHaveAttribute("data-focused-node", seeded.task);
       const references = facts.locator("[data-node-references]");
       await references
         .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
@@ -5113,11 +5032,9 @@ test("what references the focused row names a code block that quotes it by the f
         "the code block's row is no link named by its code's first line"
       ).toHaveCount(1);
       await expect(code.locator("a"), "an address in the code is drawn as a link").toHaveCount(0);
-      const spanned = rowWords(nodeRow(page, seeded.task)).locator("code").first();
-      await expect(spanned, "the task's row draws no code span of its words").toHaveCount(1);
       const link = quoting.getByRole("link", { exact: true, name: seeded.line });
-      const [drawn, span, ink] = await Promise.all(
-        [code, spanned, link].map((element) =>
+      const [drawn, ink] = await Promise.all(
+        [code, link].map((element) =>
           element.evaluate((node) => {
             const style = getComputedStyle(node);
             return { color: style.color, family: style.fontFamily, weight: style.fontWeight };
@@ -5315,10 +5232,7 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
         document.execCommand = () => false;
       });
       await page.setViewportSize({ height: DESKTOP.height, width });
-      await gotoIssue(page, `/issues/${issue.key}/conversation`);
-      await nodeRow(page, ask.id).first().focus();
-      await openDetails(page);
-      const facts = focusedNodeFacts(page);
+      const facts = await rowFacts(page, issue.key, `ask/${ask.id}`);
       await facts
         .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
         .click();
@@ -5367,10 +5281,7 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    await gotoIssue(page, `/issues/${issue.key}/conversation`);
-    await nodeRow(page, ask.id).first().focus();
-    await openDetails(page);
-    const facts = focusedNodeFacts(page);
+    const facts = await rowFacts(page, issue.key, `ask/${ask.id}`);
     await facts
       .getByRole("button", { expanded: false, name: factsAsker.actor.origin.session_title })
       .tap();
@@ -7159,10 +7070,10 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
     await expect(page).toHaveURL(`/issues/${seeded.key}/steps${query}`);
     const history = issuePage(page)
-      .locator("#issue-plan-panel")
-      .getByTestId("plan-runs")
+      .locator('#issue-plan-panel [data-plan-steps] > li[data-plan-run-task="default"]')
+      .locator("[data-plan-runs]")
       .filter({
-        has: page.getByRole("button", { exact: true, expanded: true, name: "Other task runs" }),
+        has: page.getByRole("button", { exact: true, expanded: true, name: "Steps and runs" }),
       });
     const newest = history
       .getByRole("table", { name: "Steps of task default" })

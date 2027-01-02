@@ -83,7 +83,6 @@ export function childPlanTasks(
         needs: pointers(node.id, "needs"),
         reference,
         serves: pointers(node.id, "serves"),
-        words: node.text,
         ...(size === undefined ? {} : { size }),
       };
       return [

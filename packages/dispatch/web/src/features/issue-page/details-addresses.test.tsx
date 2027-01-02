@@ -34,6 +34,7 @@ const ISSUE = issueDetails();
 const KEY = ISSUE.key;
 const NEW = "?issue_page=new";
 const DRAWER = userPreferenceStorageKey("alice", "issue.drawer");
+const GROUPS = userPreferenceStorageKey("alice", "issue.property-groups");
 const HANDOFF: HandoffSummary = {
   author: { id: "session-implementer", kind: "session", origin: { session_title: "Implementer" } },
   created_at: "2026-11-05T08:30:00Z",
@@ -56,6 +57,7 @@ afterEach(() => {
   for (const stub of restores.splice(0)) stub.mockRestore();
   happyDOM.setViewport({ width: innerWidth });
   window.localStorage.removeItem(DRAWER);
+  window.localStorage.removeItem(GROUPS);
 });
 
 function Where(): ReactNode {
@@ -266,6 +268,21 @@ test.each([
     expect(openTab()).toMatch(/^Plan/);
   }
 );
+
+test("t o right after a load, with Details and People shut, opens People and leaves Details open at the collaborators", async () => {
+  window.localStorage.setItem(DRAWER, "shut");
+  window.localStorage.setItem(GROUPS, "people");
+  const user = userEvent.setup();
+  drawAt(1440, `/issues/${KEY}/plan${NEW}`);
+  await bodyOpens(/^Plan/);
+  expect(details()).toHaveAttribute("hidden");
+  await user.keyboard("to");
+  await waitFor(() => expect(address()).toBe(`/issues/${KEY}/collaborators${NEW}`));
+  await collaboratorsReached("t o");
+  for (let frame = 0; frame < 4; frame += 1) await act(() => nextFrame());
+  expect(details(), "t o shut Details again").not.toHaveAttribute("hidden");
+  expect(document.activeElement, "t o left the collaborators").toBe(collaborators());
+});
 
 test("t v and t o keep ?conversation=tree, so the body under Details keeps the tree", async () => {
   window.localStorage.setItem(DRAWER, "shut");

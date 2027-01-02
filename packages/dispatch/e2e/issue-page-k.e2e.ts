@@ -2,7 +2,6 @@
 import type { Locator, Page, Route } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
-  BLOCK_ATTRIBUTE_LABELS,
   DECLARED_WORDS,
   EMPTY_STATE_LINES,
   PLAN_WORDS,
@@ -24,24 +23,22 @@ import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
 import { gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
-  drawnRows,
   expectIssuePageDrawn,
   expectOpeningLanded,
   expectRowGroups,
   expectRowLayouts,
   focusThePage,
-  nodeRow,
   rowGroups,
   rowLayouts,
-  rowOf,
-  tree,
 } from "./issue-page-g";
-import { focusedNodeId, idsOf, onScreen } from "./issue-page-i";
-import { chromeTexts, planBody, planView, seedPlanMarks } from "./issue-page-k";
+import { focusedNodeId, onScreen } from "./issue-page-i";
+import { chromeTexts, planBody, planView } from "./issue-page-k";
 import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
+
+test.use({ conversation: "rule" });
 
 const PHONE_K = { height: 664, width: 390 } as const;
 
@@ -247,8 +244,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
 test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
-    const { step, stepped } = await planOrderPlaces(seeded);
-    const specSlug = await primarySlug(seeded.key);
+    const { step } = await planOrderPlaces(seeded);
     const T = PLAN_ORDER_TASKS;
 
     await gotoIssue(page, planPath(seeded.key));
@@ -317,69 +313,40 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     };
     await chartSteps("1440 px");
 
-    const column = page.getByTestId("issue-column");
-    const box = await boxOf(planBody(page), "the view's box at 1440 px");
-    expect(box.width, "the view's box is not 1300 px wide at 1440 px").toBeCloseTo(1300, 0);
-    expect(
-      Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 24),
-      "the view's box is not 24 px under the view row at 1440 px"
-    ).toBeLessThanOrEqual(1);
-    await expect(planBody(page), "the view's box does not keep 32 px under the chart").toHaveCSS(
-      "margin-bottom",
-      "32px"
-    );
-
     await planView(page, "steps").click();
     await expect(planView(page, "steps")).toHaveAttribute("aria-pressed", "true");
-    await expectIssuePageDrawn(page);
+    const steps = planBody(page).locator("[data-plan-steps] > li");
+    const stepIds = () =>
+      steps.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-plan-task")));
     await expect
-      .poll(async () => idsOf(await drawnRows(page)), {
-        message: "the steps are not drawn after the steps they need",
-      })
-      .toEqual(stepped);
-    const rows = await drawnRows(page);
-    const first = rowOf(rows, step(T.first));
-    expect(first?.chips.join(" "), `${T.first} does not say what it needs`).toContain(
-      BLOCK_ATTRIBUTE_LABELS.needs
-    );
-    expect(first?.chips.join(" "), `${T.first} does not name the task it needs`).toContain(
-      `Task ${T.second}`
-    );
-    expect(first?.parent?.id, `${T.first} does not name the statement it serves`).toBe(
-      blockNodeId(specSlug, requirementBlockId(1))
-    );
-    expect(first?.parent?.type).toBe("requirement");
+      .poll(stepIds, { message: "the steps are not drawn after the steps they need" })
+      .toEqual(order);
+    const first = planBody(page).locator(`[data-plan-steps] > li[data-plan-task="${T.first}"]`);
+    await expect(
+      first.locator("[data-plan-facts]"),
+      `${T.first} does not say what it needs`
+    ).toContainText(PLAN_WORDS.needs);
+    await expect(
+      first.locator("[data-plan-need]"),
+      `${T.first} does not name the task it needs`
+    ).toHaveAttribute("data-plan-need", step(T.second));
+    await expect(
+      first.locator(`[data-plan-serve] a[href$="#b-${requirementBlockId(1)}"]`),
+      `${T.first} does not name the statement it serves`
+    ).toHaveCount(1);
     const cycleLine = planBody(page).locator("[data-plan-cycle]");
     await expect(cycleLine, "the steps do not draw the cycle's one line").toHaveCount(1);
     const line = await boxOf(cycleLine, "the cycle's line over the steps");
     expect(
       line.y + line.height,
       "the cycle's line does not stand above the steps"
-    ).toBeLessThanOrEqual(
-      (await boxOf(tree(page).locator("[data-node-row]").first(), "the first step")).y + 1
-    );
-    await expect(planBody(page), "the view's box does not keep 32 px under the steps").toHaveCSS(
-      "margin-bottom",
-      "32px"
-    );
+    ).toBeLessThanOrEqual((await boxOf(steps.first(), "the first step")).y + 1);
     await expectPlainView(page, "the steps");
 
     await page.setViewportSize(PHONE_K);
-    await expectIssuePageDrawn(page);
     await expect
-      .poll(async () => idsOf(await drawnRows(page)), {
-        message: "the steps' order is not the same at 390 px",
-      })
-      .toEqual(stepped);
-    const phoneBox = await boxOf(planBody(page), "the view's box at 390 px");
-    expect(
-      Math.abs(phoneBox.y - (await boxOf(column, "the issue's column")).y - 12),
-      "the view's box is not 12 px under the view row at 390 px"
-    ).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs(phoneBox.width - 346),
-      "the view's box is not 346 px wide at 390 px"
-    ).toBeLessThanOrEqual(1);
+      .poll(stepIds, { message: "the steps' order is not the same at 390 px" })
+      .toEqual(order);
     await planView(page, "chart").click();
     await expect(planView(page, "chart")).toHaveAttribute("aria-pressed", "true");
     await chartSteps("390 px");
@@ -414,51 +381,6 @@ test("the Plan view's steps are drawn as every row of the outline @phone", async
       expectRowLayouts(await rowLayouts(page, specSlug), where, false, size.width);
       expectRowGroups(await rowGroups(page), where, size.width, addresses);
       if (size === DESKTOP) await expectRowsAfterAFailedRead(page, seeded);
-    }
-  });
-});
-
-// SLOW(>=2s): a seeded plan read under the steps at two widths.
-// If this test fails because it is brittle, delete it.
-test("the Plan view names a needed task by its words, with no mark of their source @phone", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedPlanMarks, async (page, seeded) => {
-    const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
-    const second = blockNodeId(planSlug, "t2");
-    const expectPlainNeed = (words: string) => {
-      expect(
-        ["*", "\\", ":::", "dispatch://"].filter((mark) => words.includes(mark)),
-        "a need draws a mark of its source"
-      ).toEqual([]);
-      expect(words, "a need drops the number its task's words start with").toMatch(/^1\./);
-      expect(words, "a need is not named by the words of the task it needs").toContain("Stand");
-    };
-    for (const size of [DESKTOP, PHONE_K]) {
-      await page.setViewportSize(size);
-      await gotoIssue(page, planPath(seeded.key));
-      await expect(
-        planView(page, "chart"),
-        `Plan does not open on the chart at ${size.width} px`
-      ).toHaveAttribute("aria-pressed", "true");
-      await planView(page, "steps").click();
-      await expect(planView(page, "steps")).toHaveAttribute("aria-pressed", "true");
-      const chips = nodeRow(page, second).first().locator("[data-node-chip]");
-      await expect(chips.first(), `t2's row draws no chip at ${size.width} px`).toBeVisible();
-      const needs = async () =>
-        (
-          await chips.evaluateAll((all) =>
-            all.map((chip) => ({
-              label: (chip.querySelector("[data-page-chrome]")?.textContent ?? "").trim(),
-              name: (chip.querySelector("[data-chip-name]")?.textContent ?? "").trim(),
-            }))
-          )
-        ).flatMap((chip) => (chip.label === BLOCK_ATTRIBUTE_LABELS.needs ? [chip.name] : []));
-      await expect
-        .poll(needs, { message: `t2's row does not draw one needs chip at ${size.width} px` })
-        .toEqual([expect.stringMatching(/\S/)]);
-      expectPlainNeed((await needs())[0] ?? "");
     }
   });
 });

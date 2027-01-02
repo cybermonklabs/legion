@@ -12,6 +12,8 @@ import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser, signIn, withAlice } from "./users";
 
+test.use({ conversation: "rule" });
+
 declare global {
   interface Window {
     __issuePageMarker?: true;
@@ -287,7 +289,7 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   await expect(failure).toBeVisible();
   if (isPhone) await assertPageFits(page);
   await page.unroute(issueRead);
-  await failure.getByRole("button", { name: "Retry" }).click();
+  await failure.locator("xpath=..").getByRole("button", { name: "Retry" }).click();
   await expect(heading).toHaveText(issue.title);
 
   const missing = `${project}-999`;
