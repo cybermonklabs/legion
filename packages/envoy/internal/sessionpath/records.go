@@ -34,6 +34,8 @@ const (
 // says that the session's program has itself named another path, which the other listeners do not hear.
 // GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
 // session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
+// Unanswered is of Ask alone: the store did not answer this read, so it says nothing of a session without a record
+// either.
 type Answer struct {
 	Side       Side
 	Moved      bool
@@ -45,6 +47,7 @@ type Answer struct {
 	Word       bool
 	GoesBack   bool
 	Lack       Lack
+	Unanswered bool
 }
 
 // Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
@@ -141,7 +144,10 @@ func (r *Records) askOnce(ctx, read context.Context, sessionID string, told *Tol
 	if err != nil {
 		found := failure(err)
 		r.silent = found == Unread && (r.silent || ctx.Err() == nil)
-		return r.answer(sessionID, told, Read{Found: found}), true
+		answer := r.answer(sessionID, told, Read{Found: found})
+		nobodys, _ := Decide(Read{Found: found}, nil, Seen{Answered: r.answered})
+		answer.Unanswered = nobodys == NotKnown
+		return answer, true
 	}
 	r.answered, r.silent = true, false
 	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {

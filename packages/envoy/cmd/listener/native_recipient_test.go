@@ -86,7 +86,9 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		stays, staysOn, staysRuns           = "ses_moved_registered", "ses_after_moved_registered", "ses_moved_registered_runs"
 		movesLate                           = "ses_moves_while_held"
 	)
-	rig := newPrivateRig(t)
+	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	records := followMoves(t, relay.sessionConsumerRig)
+	rig := newPrivateRigWith(t, privateRigOptions{relay: relay})
 	rig.readsListEntries(t)
 
 	agents := withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-301", "implementer"))
@@ -99,7 +101,6 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	putLegionAgent(t, agents, legionAgentEntry(movedAlone, "INFRA-308", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(staysOn, "INFRA-309", "implementer"))
 	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain)
-	records := followMoves(t, rig.sessionConsumerRig)
 	records.put(t, moved, moveEnded(native.SideNative, false))
 	for _, sessionID := range []string{movedAlone, stays, staysRuns} {
 		records.put(t, sessionID, moveEnded(native.SideNative, false))
