@@ -380,6 +380,7 @@ go_library(
         "write_credential.go",
         "write_queue.go",
         "write_recipients.go",
+        "written_route.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core",
     visibility = [
