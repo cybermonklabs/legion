@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/sjawhar/envoy/agenthost/hooks"
 	"github.com/sjawhar/envoy/agenthost/tmuxpane"
 	"github.com/sjawhar/envoy/agenthost/transport"
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/clikit"
-	"github.com/sjawhar/envoy/cmd/agent-host/internal/hook"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/internal/buildversion"
 )
@@ -35,7 +35,7 @@ func Run(ctx context.Context, args []string, lookup agentsession.Lookup, streams
 			return fmt.Errorf("%s host components are unavailable", host)
 		},
 		hook: func(ctx context.Context, args []string, host agentsession.Harness) error {
-			return hook.Run(ctx, args, host, settings.Lookup, streams.In, streams.Out, streams.Err, tmuxpane.DisplayMessage)
+			return hooks.Run(ctx, args, host, settings.Lookup, streams.In, streams.Out, streams.Err, tmuxpane.DisplayMessage)
 		},
 	})
 	program.Settings = settings
