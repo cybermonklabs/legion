@@ -142,16 +142,14 @@ func TestAnAcceptInAShortRowAnswersTheChangedCell(t *testing.T) {
 
 func TestARefusedAcceptAnswersNoSentence(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "Ana rests.\n")
-	err := joinedWrite(service, func(ctx context.Context) error {
-		accepted, err := service.AcceptSuggestion(ctx, artifactID, "", "gone", "x", model.Actor{Kind: "user", ID: "alice"})
-		if accepted != (AcceptedSuggestion{}) {
-			t.Errorf("a refused accept answered %+v", accepted)
-		}
-		return err
-	})
-	if !errors.Is(err, ErrAnchorOrphaned) {
-		t.Errorf("accept a mark that is not there: %v, want ErrAnchorOrphaned", err)
+	d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue", onePlaceReplace)
+	d.peerEdits(t, copyWords(1, "blue", 1, "sky"))
+	accepted, err := d.accepted(model.Actor{Kind: "user", ID: "bob"})
+	var refused *ErrInvalidOp
+	if !errors.As(err, &refused) {
+		t.Errorf("the accept of words with a copy answers %v, want a refusal", err)
+	}
+	if accepted != (AcceptedSuggestion{}) {
+		t.Errorf("a refused accept answered %+v", accepted)
 	}
 }

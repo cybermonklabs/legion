@@ -1437,8 +1437,29 @@ test("the sentence of a suggestion is known while its document is shown, with wh
   }
 });
 
+test("a document that is hidden before its editor stands is not open to its cards", () => {
+  const sizes = installResizeObserver();
+  const card = renderHook(() => useDocumentOpen(artifact.id));
+  const { editors, view } = renderProofDocument();
+  try {
+    expect(card.result.current).toBe(true);
+    const shown = HTMLElement.prototype.getClientRects;
+    HTMLElement.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    try {
+      for (const watched of sizes.observed()) sizes.resize(watched);
+    } finally {
+      HTMLElement.prototype.getClientRects = shown;
+    }
+    expect(editors).toHaveLength(0);
+    expect(card.result.current).toBe(false);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
 test.each(["page", "pane"] as const)(
-  "a %s's document that closes takes its sentences back",
+  "a %s's document that closes is no longer open to its cards",
   async (surface) => {
     const card = renderHook(() => useDocumentOpen(artifact.id));
     const { sync, view } = renderProofDocument({ surface });

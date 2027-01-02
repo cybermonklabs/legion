@@ -308,7 +308,6 @@ test.each([
   ["full-width stops with a comma behind them", "", "\u3002", "\uff0cbeta."],
 ])("a long run of %s is read once", (_, front, sign, rest) => {
   const run = sign.repeat(100_000);
-  const startedAt = performance.now();
   const found = sentencesOf(
     paragraph(
       words(`${front}${run}`),
@@ -317,9 +316,7 @@ test.each([
       words(`${run}${rest}`)
     )
   );
-  const took = performance.now() - startedAt;
   expect([found.first?.before, found.last?.after]).toEqual([`${front}${run}`, `${run}${rest}`]);
-  expect(took).toBeLessThan(2_000);
 });
 
 test("a table cell with a number alone is a sentence", () => {

@@ -1514,7 +1514,7 @@ test.each(["Accept suggestion", "Reject suggestion"])(
   }
 );
 
-test("a collapsed suggestion card shows its sentence and Accept/Reject, and Accept acts without selecting", async () => {
+test("a collapsed suggestion card with its sentence offers Accept and Reject, and each acts without selecting", async () => {
   const user = userEvent.setup();
   openWithSentences(root);
   const onAction = spyOn({ call: () => {} }, "call");
