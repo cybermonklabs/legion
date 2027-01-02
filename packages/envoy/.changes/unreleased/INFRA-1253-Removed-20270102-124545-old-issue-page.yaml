@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Dispatch's old issue page is gone, and every reader gets the one issue page. The New issue page
+  setting under Preview in Settings is gone, and so is the `?issue_page=` address parameter. The
+  Children, Activity and Collaborators tabs are gone: the children stand in a section over the
+  Conversation and the documents, and the history and the collaborators are in Details. Their
+  addresses and their keys `t h`, `t v` and `t o` open those places.
+time: 2027-01-02T12:45:45Z
+custom:
+  Issue: INFRA-1253
