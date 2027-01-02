@@ -838,6 +838,11 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 		{"path": "/api/v1/issues/FIXT-4", "bytes": "1500", "user_agent": "curl/8.5.0"},
 		{"path": "/api/v1/issues/FIXT-5", "bytes": "90", "status": "404"},
 		{"route": "/api/v1/issues/{key}/artifacts/{slug}", "path": "/api/v1/issues/FIXT-1/artifacts/release-notes", "bytes": "700"},
+		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "158"},
+		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "200"},
+		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "201"},
+		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "1878"},
+		{"route": agentsTestPolls, "path": agentsTestPolls, "bytes": "90", "status": "404"},
 	} {
 		listed.entries = append(listed.entries, lineWith(t, "issue-read", agentsTestHour.Add(12*time.Minute+time.Duration(i)*time.Second), line))
 	}
@@ -856,8 +861,11 @@ func TestMixFetchCountsAWholeHourByClient(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("the items' file has the mode %v, want it readable by its owner alone", info.Mode())
 	}
-	if items.doc.Lines != 21 || !items.doc.Hour.Equal(agentsTestHour) || items.doc.NoGzip == nil || items.doc.NoGzip.Ratio != 3 {
-		t.Errorf("the items are of %d lines of %s with the ratio %+v, want the hour's 21 and the 3 of the issue that both kinds of client read", items.doc.Lines, items.doc.Hour, items.doc.NoGzip)
+	if polls := items.doc.AnsweredPolls; polls == nil || *polls != (mixAnsweredPolls{OverBytes: 200, Share: 0.5}) {
+		t.Errorf("the items hold the answered polls as %+v, want half of the four answers over 200 bytes", polls)
+	}
+	if items.doc.Lines != 26 || !items.doc.Hour.Equal(agentsTestHour) || items.doc.NoGzip == nil || items.doc.NoGzip.Ratio != 3 {
+		t.Errorf("the items are of %d lines of %s with the ratio %+v, want the hour's 26 and the 3 of the issue that both kinds of client read", items.doc.Lines, items.doc.Hour, items.doc.NoGzip)
 	}
 	for route, want := range map[string]struct {
 		answers mixItemAnswers

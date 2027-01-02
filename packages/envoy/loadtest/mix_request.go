@@ -59,6 +59,8 @@ type mixDrawer struct {
 	pinArrival bool
 	plannedIDs []string
 	search     *searchDraw
+	editUse    *mixEditUse
+	pollGroups *mixPollGroups
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
@@ -193,11 +195,11 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		if e.poll && h.hole == "session_id" {
 			id := ""
 			if len(d.ids) > 0 {
-				id = d.ids[d.pollNext%len(d.ids)]
+				turn := d.pollTurn(r)
+				id = d.ids[turn%len(d.ids)]
 				if len(d.plannedIDs) > 0 {
-					req.sender = d.plannedIDs[d.pollNext%len(d.plannedIDs)]
+					req.sender = d.plannedIDs[turn%len(d.plannedIDs)]
 				}
-				d.pollNext++
 			}
 			req.reader = id
 			req.sources = append(req.sources, id)

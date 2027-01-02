@@ -195,7 +195,7 @@ func (c targetCopy) drawerWith(t *testing.T, o mixReplayOptions, doc mixDocument
 	if len(s.entries) != len(routes) {
 		t.Fatalf("the mix of %d routes plans %d entries (left out: %+v)", len(routes), len(s.entries), s.leftOut)
 	}
-	s.edits = newMixEditWalks(c.url)
+	s.edits = s.newEditWalks(c.url)
 	t.Cleanup(s.edits.close)
 	return newMixRun(s, newLogger("test", io.Discard)), newMixDrawer(s, []string{traceSession}, 7159, func() int64 { return 1 })
 }

@@ -116,7 +116,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
 		topUp:           fs.String("mix-top-up", "", "file of route rates already at ten times. Each read or write keeps the higher of its mix rate and this rate"),
-		items: fs.String(mixItemsFlag, "", "the items of production's requests in the mix's hour, mix-items-<day>T<HH>.json of loadgen mix-fetch -whole-hour, plain or gzipped. Each read whose path has a parameter, and each write that an issue's key names, "+
+		items: fs.String(mixItemsFlag, "", "the items of production's requests in the mix's hour, mix-items-<day>T<HH>.json of loadgen mix-fetch -whole-hour, plain or gzipped. Each read whose path has a parameter, each write that an issue's key names and each edit of a document "+
 			"draws its whole address from them by their requests. An item that the copy does not hold gives its requests to the held item of the route with the nearest answer size"),
 		searchProfile:        fs.String("search-profile", "", "aggregate production search-text profile JSON; recorded by SHA-256, version, observation interval, population and exclusions"),
 		searchReplaceMissing: fs.Bool("search-replace-missing", false, "diagnostic seed runs only: replace missing search classes or project groups with the nearest available, counting replacements separately; counted campaigns refuse this switch"),
@@ -335,6 +335,7 @@ type mixSetup struct {
 	issueRead        *mixHoleDraw
 	issueItems       *mixItemDraw
 	itemDraws        []routeItemDraw
+	editSpread       *mixEditSpread
 	createTargets    map[string][]copyWriteTarget
 	pools            mixPools
 	listText         mixListText

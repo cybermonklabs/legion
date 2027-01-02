@@ -566,8 +566,10 @@ go_library(
         "mix_hour.go",
         "mix_items.go",
         "mix_items_draw.go",
+        "mix_items_edits.go",
         "mix_items_file.go",
         "mix_items_held.go",
+        "mix_items_polls.go",
         "mix_items_report.go",
         "mix_line.go",
         "mix_lists.go",
@@ -892,10 +894,12 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/meaningwork",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
+        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/texttreefill",
@@ -3559,6 +3563,8 @@ go_test(
 # gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_every_read_test.go
 # gazelle:exclude mix_id_reads_test.go
+# gazelle:exclude mix_items_edits_test.go
+# gazelle:exclude mix_items_polls_test.go
 # gazelle:exclude mix_items_test.go
 # gazelle:exclude mix_one_project_test.go
 # gazelle:exclude mix_open_writes_test.go
@@ -3640,6 +3646,8 @@ go_test(
         "mix_every_read_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
+        "mix_items_edits_test.go",
+        "mix_items_polls_test.go",
         "mix_items_test.go",
         "mix_one_project_test.go",
         "mix_open_writes_test.go",

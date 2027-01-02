@@ -198,7 +198,7 @@ func (st *step) prepareMix(ctx context.Context) error {
 	if err := planned.validateCredentials(); err != nil {
 		return err
 	}
-	planned.edits = newMixEditWalks(st.cfg.ep.pg)
+	planned.edits = planned.newEditWalks(st.cfg.ep.pg)
 	var ids []string
 	if pool := planned.pools.targets[mixDocumentEditRoute]; pool != nil {
 		var editable []string
@@ -1202,6 +1202,7 @@ type mixRecord struct {
 	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
 	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
 	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
+	ItemPolls         *mixItemPolls         `json:"item_polls,omitempty"`
 
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 	Differences *mixDifferences           `json:"differences,omitempty"`
@@ -1311,6 +1312,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
+	out.ItemPolls = s.itemPolls(mr.ids)
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims
 	out.ItemsFile, out.ItemDraws = s.itemsSource(), s.itemDraws

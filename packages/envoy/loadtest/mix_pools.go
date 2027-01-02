@@ -63,6 +63,8 @@ type mixPools struct {
 	personalOwner string
 	people        []string
 	itemRows      map[string]map[string]string
+	editSizes     map[string]int64
+	answered      map[string]bool
 	dry           bool
 	read          bool
 	mixReadItems
@@ -370,6 +372,12 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	if err := loadMixTargets(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: the writes' targets: %w", err)
+	}
+	if err := loadMixEditSizes(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: the sizes of the documents to edit: %w", err)
+	}
+	if err := loadMixAnsweredSessions(ctx, conn, &p, s); err != nil {
+		return p, fmt.Errorf("mix pools: the sessions that people wrote to: %w", err)
 	}
 	if err := loadMixWriteWeights(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: the weights of the writes: %w", err)

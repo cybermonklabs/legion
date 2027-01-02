@@ -184,6 +184,11 @@ func (s *mixSetup) planItems() {
 		if route == nil {
 			continue
 		}
+		if !s.pools.dry && s.editItems(e) != nil {
+			s.editSpread = s.newEditSpread(route)
+			record(s.editSpread.itemDraw(route))
+			continue
+		}
 		if gap := itemGap(e); gap != "" {
 			record(route.itemDraw("", nil, gap))
 			continue
@@ -225,14 +230,20 @@ func (s *mixSetup) itemHeldBy(e *mixEntry, pool *mixTargetPool) func(mixItem) (s
 	return func(item mixItem) (string, bool) { return "", pool.named[item.values[key]] }
 }
 
-// poolItemKeys is the issues of the file's items for a write whose targets the issue's key names, which
-// the pool reads before others.
+// poolItemKeys is what the file's items name of a write's targets, an issue's key or an edited document,
+// which the pool reads before others.
 func (s *mixSetup) poolItemKeys(e *mixEntry, spec mixTargetSpec) []string {
+	var keys []string
+	if route := s.editItems(e); route != nil {
+		for _, item := range route.Items {
+			keys = append(keys, item.values[0])
+		}
+		return keys
+	}
 	route := s.itemRoute(e)
 	if route == nil || e.Kind != kindWrite || spec.hole != "key" || itemGap(e) != "" {
 		return nil
 	}
-	var keys []string
 	for _, item := range route.Items {
 		if key := item.values[slices.Index(route.Holes, "key")]; s.withinSpan(key) {
 			keys = append(keys, key)

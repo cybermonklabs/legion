@@ -311,7 +311,7 @@ func (p *mixTargetPool) find(r *rand.Rand, n int, at func(k int) (int, bool)) (m
 	return mixTarget{}, false
 }
 
-func (d *mixDrawer) refusal(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, replica int, person, pinned bool) (mixTarget, bool) {
+func (d *mixDrawer) refusal(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, source string, replica int, person, pinned bool) (mixTarget, bool) {
 	from := p
 	if spec.refused != "" {
 		from = p.refused
@@ -325,7 +325,9 @@ func (d *mixDrawer) refusal(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, 
 	if pinned {
 		t, ok = d.pinned(r, from, "", replica, fit)
 	} else {
-		t, ok = from.anyOf(r, replica, fit)
+		if t, ok = from.ofSource(r, source, replica, fit); !ok {
+			t, ok = from.anyOf(r, replica, fit)
+		}
 		if !ok {
 			t, ok = from.anyHeld(r, fit)
 		}
@@ -335,6 +337,10 @@ func (d *mixDrawer) refusal(r *rand.Rand, p *mixTargetPool, spec mixTargetSpec, 
 }
 
 func (d *mixDrawer) drawSource(r *rand.Rand, e *mixEntry, pool *mixTargetPool, hole string) (src string, pooled, standIn bool) {
+	if d.s.spreadsEdits(e) {
+		src, standIn = d.drawEdit(r)
+		return src, false, standIn
+	}
 	if items := e.poolItems[pool]; items != nil {
 		src, standIn = items.drawKey(r)
 		return src, false, standIn
@@ -352,7 +358,11 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	if !spec.noRefusal && r.Float64() < refusedShare(e.source) {
-		t, held := d.refusal(r, pool, spec, s.drawReplica(r), person, s.pin > 0)
+		named := ""
+		if s.spreadsEdits(e) {
+			named = src
+		}
+		t, held := d.refusal(r, pool, spec, named, s.drawReplica(r), person, s.pin > 0)
 		if !held {
 			return mixTarget{}, src, 0, false
 		}
@@ -470,7 +480,7 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 		list += ", " + spec.writeKind
 	}
 	reads := []string{spec.held}
-	if spec.heldWithin != nil {
+	if spec.heldWithin != nil && s.editItems(e) == nil {
 		_, from, to := s.uploadWindow()
 		reads = []string{spec.heldWithin(from, to), spec.held}
 	}

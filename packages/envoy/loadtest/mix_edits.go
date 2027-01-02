@@ -476,7 +476,9 @@ type mixEditCounts struct {
 	Documents         int64 `json:"documents"`
 	FallbackDocuments int64 `json:"fallback_documents"`
 
-	NoEditBy map[string]int64 `json:"no_edit_by,omitempty"`
+	NoEditBy   map[string]int64  `json:"no_edit_by,omitempty"`
+	Operations mixEditOperations `json:"operations"`
+	Items      *mixEditItems     `json:"items,omitempty"`
 }
 
 type mixEditSlot struct {
@@ -504,11 +506,18 @@ type mixEditWalks struct {
 	next     int
 	noEdit   map[string]bool
 	noEditBy map[string]int64
+	movedTo  map[string]bool
+
+	places map[string]mixEditPlace
+	bySize mixDocumentsBySize
 
 	moved     atomic.Int64
 	keptBytes atomic.Int64
 
 	walked, walkedOps, guarded, fallback, refused, notLanded, unanswered, unread, unchanged, answeredUnchanged, documents, fallbackDocuments atomic.Int64
+
+	placed, onOwn, onLarge, overLimit atomic.Int64
+	operations                        mixEditOperationCounts
 }
 
 func newMixEditWalks(pgURL string) *mixEditWalks {
@@ -661,7 +670,8 @@ func (ws *mixEditWalks) counts() mixEditCounts {
 	ws.mu.Unlock()
 	return mixEditCounts{Moved: ws.moved.Load(), NoEditBy: by, Walked: ws.walked.Load(), Guarded: ws.guarded.Load(), WalkedOps: ws.walkedOps.Load(), Fallback: ws.fallback.Load(),
 		Refused: ws.refused.Load(), NotLanded: ws.notLanded.Load(), Unanswered: ws.unanswered.Load(), Unread: ws.unread.Load(),
-		Unchanged: ws.unchanged.Load(), AnsweredUnchanged: ws.answeredUnchanged.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load()}
+		Unchanged: ws.unchanged.Load(), AnsweredUnchanged: ws.answeredUnchanged.Load(), Documents: ws.documents.Load(), FallbackDocuments: ws.fallbackDocuments.Load(),
+		Operations: ws.operations.counts(), Items: ws.itemCounts()}
 }
 
 type mixEdit struct {
@@ -722,6 +732,9 @@ func (ws *mixEditWalks) takesNoEdit(id, why string) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
 	ws.noEdit[id] = true
+	if place, placed := ws.places[id]; placed {
+		ws.noEdit[place.source] = true
+	}
 }
 
 func (ws *mixEditWalks) editable(id string) bool {
@@ -733,6 +746,9 @@ func (ws *mixEditWalks) editable(id string) bool {
 func (ws *mixEditWalks) another(id string) (string, bool) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
+	if ws.places != nil {
+		return ws.nearestOther(id)
+	}
 	for range ws.prepared {
 		other := ws.prepared[ws.next%len(ws.prepared)]
 		ws.next++
@@ -764,6 +780,9 @@ func (e *mixEdit) write(ctx context.Context, call func(body any) callResult) (re
 	if sent && e.id != e.drawn {
 		ws.moved.Add(1)
 	}
+	if sent {
+		ws.place(e)
+	}
 	return res, sent
 }
 
@@ -779,6 +798,7 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 	if e.refused {
 		with := e.marker
 		ws.refused.Add(1)
+		ws.operations.add(1)
 		return call(e.request(slot, mixEditBody{Ops: []replayEditOp{{Op: "replace", Find: e.marker + " " + mixEditTag(e.marker), With: &with}}})), true
 	}
 	walk := slot.walk
@@ -829,6 +849,7 @@ func (e *mixEdit) writeTo(ctx context.Context, call func(body any) callResult) (
 		req.Precondition = &model.EditPrecondition{Document: slot.token}
 		ws.guarded.Add(1)
 	}
+	ws.operations.add(len(req.Ops))
 	res := call(req)
 	if res.mayHaveLanded() {
 		slot.adrift, slot.token = true, ""

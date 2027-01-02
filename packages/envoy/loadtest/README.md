@@ -666,8 +666,12 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `loadgen mix-fetch -whole-hour` writes the file, for example *mix-items-2026-12-29T00.json*: it holds production's keys, slugs and ids, so keep it private.
      An item that the copy does not hold, or does not show, gives its requests to the held item of the same route whose answers are nearest in size.
      A read that names an issue in its query takes it from the items of `GET /api/v1/issues/{key}`.
-     Writes that use up their target, or that name it by an id, and the requests of the run's own sessions keep the mix's own draw.
+     An edit goes to its own document at most as many times as in production's hour for each replica of the copy. The edits above that go to other documents, each the nearest in size and with the same limit.
+     *summary.json*'s `mix.edits.items` gives both shares and the share on documents over 200,000 bytes, and `mix.edits.operations` the edits by their number of operations.
+     Writes that use up their target, other writes that name it by an id, and the requests of the run's own sessions keep the mix's own draw.
      *summary.json*'s `mix.item_draws` gives, for each route, its items and requests, how many of each went to another item, and why a route fell back.
+     The answers polls name sessions of the run, which the file does not hold: the file's `answered_polls` gives the share of the hour's polls with an answer over 200 bytes.
+     That share of the polls goes round the sessions that people wrote to in the 72 hours that a poll reads, and the others go round the rest. *summary.json*'s `mix.item_polls` gives the share and both groups' sizes.
      `run-job` gives the file a Secret of its own.
 
    - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.

@@ -98,6 +98,7 @@ func (t *mixItemsTally) document(hour time.Time, source mixHourSource) mixItemsD
 	ratio := t.noGzipRatio()
 	d := mixItemsDocument{Schema: mixItemsSchema, Hour: hour, View: source.View, ReadAt: source.ReadAt, Lines: t.lines, Complete: source.Complete,
 		NoGzip: &mixNoGzip{Products: mixNoGzipProducts, Ratio: math.Round(100*ratio) / 100}, Routes: []mixItemsRoute{}}
+	var polls, answered int
 	for key, paths := range t.routes {
 		route := mixItemsRoute{Method: key.method, Route: key.route, Holes: mixItemHoles(key.route), Items: []mixItem{}}
 		var all []int64
@@ -122,10 +123,17 @@ func (t *mixItemsTally) document(hour time.Time, source mixHourSource) mixItemsD
 		if slices.Sort(all); len(all) > 0 {
 			route.Answers = mixItemAnswers{Lines: int64(len(all)), P50: nearestRank(all, 0.5), P90: nearestRank(all, 0.9), P95: nearestRank(all, 0.95)}
 		}
+		if classifyRoute(key.method, key.route).Family == familyAnswersPoll {
+			empty, _ := slices.BinarySearch(all, mixEmptyPollBytes+1)
+			polls, answered = polls+len(all), answered+len(all)-empty
+		}
 		slices.SortFunc(route.Items, func(a, b mixItem) int {
 			return cmp.Or(cmp.Compare(b.requests, a.requests), slices.Compare(a.values, b.values))
 		})
 		d.Routes = append(d.Routes, route)
+	}
+	if polls > 0 {
+		d.AnsweredPolls = &mixAnsweredPolls{OverBytes: mixEmptyPollBytes, Share: math.Round(10000*float64(answered)/float64(polls)) / 10000}
 	}
 	slices.SortFunc(d.Routes, func(a, b mixItemsRoute) int {
 		return cmp.Or(cmp.Compare(a.Route, b.Route), cmp.Compare(a.Method, b.Method))

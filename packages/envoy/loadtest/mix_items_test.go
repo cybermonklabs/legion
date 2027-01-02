@@ -254,6 +254,7 @@ func TestTheReplayRefusesItemsThatAreNotItsWholeHours(t *testing.T) {
 		"one value for two holes": {func(d *mixItemsDocument) { d.Routes[0].Items[0].values = []string{"ACME-1"} }, "1 values for 2 parameters"},
 		"the holes turned round":  {func(d *mixItemsDocument) { slices.Reverse(d.Routes[0].Holes) }, mount},
 		"an item of no request":   {func(d *mixItemsDocument) { d.Routes[0].Items[0].requests = 0 }, "0 requests"},
+		"polls beyond the whole":  {func(d *mixItemsDocument) { d.AnsweredPolls = &mixAnsweredPolls{Share: 54.2} }, "54.2"},
 		"a route named twice":     {func(d *mixItemsDocument) { d.Routes = append(d.Routes, d.Routes[0]) }, "twice"},
 	} {
 		doc := good()
