@@ -1,0 +1,16 @@
+Fault: Refuse the cross-project reference: a need on a task of another issue never becomes ready, so its consumer cannot start on the valid original result
+Expect: external on the other project's original result: within 15s the daemon took no attempt of the task external of
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index da0bf136677d..affc4df34d24 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -553,6 +553,9 @@ func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *T
+ 			current = append(current, results...)
+ 			continue
+ 		}
++		if need.Issue != workflow.Issue {
++			return nil, false, nil
++		}
+ 		legacyDelivery := !exactReports && workflow.Plan.LegacyMergeWaits == nil && !task.Checking() && !task.Joins()
+ 		var result *TaskDependencyResult
+ 		var err error

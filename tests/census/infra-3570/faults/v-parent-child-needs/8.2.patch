@@ -1,0 +1,15 @@
+Fault: Drop the waiting edge on removal: a need whose target task the producer's plan removed no longer holds its waiter
+Expect: the removal of .* left the committed wait .*Ready:true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+index da0bf136677d..b7dbe03fca72 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_dependency_results.go
+@@ -800,7 +800,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
+ 	}
+ 	task := workflow.Plan.dependencyTaskByKey(key)
+ 	if task == nil {
+-		return nil, nil
++		return &TaskDependencyResult{Issue: issue, TaskKey: key}, nil
+ 	}
+ 	if task.MergeOf != "" {
+ 		return r.explicitMergeResult(ctx, workflow, *task)

@@ -1,0 +1,15 @@
+Fault: Suppress the removal notice: removing a task that another issue's committed task waits on tells no architect
+Expect: the architect of .* received 0 notices of the removal of
+diff --git a/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
+index 52c7c03d9874..182d6ac148f5 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/plan_dependencies.go
+@@ -53,7 +53,7 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
+ 				subject = "dispatch://" + issue
+ 			}
+ 		}
+-		for _, need := range waiter.Needs {
++		for _, need := range waiter.Needs[:0] {
+ 			if selected.TaskByKey(need.TaskKey) != nil {
+ 				continue
+ 			}

@@ -150,6 +150,8 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_parent_child_needs_refused_test": "TestANeedIntoAnotherIssueIsRefusedOrWaitsAndTellsItsArchitect",
+    "daemon_parent_child_needs_waits_test": "TestAParentsWorkWaitsOnlyForTheChildSiblingAndForeignTasksItNeeds",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
@@ -666,7 +668,10 @@ def daemon_test_parts(daemon_test_env):
                 "cpu:4",
                 "x86_64",
             ],
-            tools = ["jj"],
+            tools = [
+                "jj",
+                "tmux",
+            ],
         )
 
     for name, test in _STOPPED_WAITS.items():
