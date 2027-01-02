@@ -560,12 +560,13 @@ func (p *commitPullPacing) permit(ctx context.Context, installation int64) error
 // send, before that send is counted, where it goes with another installation's token (permit); and
 // at the read's end, where the read's first request never went, as where a held rate limit or a
 // failed token mint stopped it. It runs past ctx's end, within commitPullSettleTimeout, so a caller
-// that left during the read still gets the permit back.
+// that left during the read still gets the permit back, and so does a request whose wait for a pooled
+// connection was refused (connwait), which would be refused the give-back's own wait at once.
 func (p *commitPullPacing) settle(ctx context.Context) {
 	if p.paidAt.IsZero() || p.used.Swap(true) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitPullSettleTimeout)
+	ctx, cancel := context.WithTimeout(accesslog.Detached(context.WithoutCancel(ctx)), commitPullSettleTimeout)
 	defer cancel()
 	if err := returnCommitPullPermit(ctx, p.pool, p.known, p.paidIn); err != nil {
 		slog.Warn("dispatch delivery: a commit-pulls permit no request used was not given back",

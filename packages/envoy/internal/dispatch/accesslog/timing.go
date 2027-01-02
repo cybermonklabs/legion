@@ -24,7 +24,9 @@ import (
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's ReadRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// DetachedFrom, each on a context that masks the request's line), and a websocket's credential
+// DetachedFrom, each on a context that masks the request's line), the record of a limit that GitHub
+// answered (githubapp's LimitRecordTimeout), the give-back of a GitHub permit that no request used
+// (delivery's commitPullPacing), and a websocket's credential
 // checks of its caller, once a second (api's WhileCallerResolves, api.Deps.CredentialCheck). Each
 // add is atomic: statements a request runs side by side each add their own time, so db_ms can
 // pass elapsed_ms.

@@ -9,17 +9,20 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
 // LimitRecordTimeout bounds one write of a limit GitHub answered to the shared ledger, and one read
 // of the limit in force before a call (limitWait). Each is one statement, which a healthy database
-// answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout).
+// answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout). The write
+// waits for a pooled connection as long as that, since every process obeys the limit, and a request
+// that met it lends the write none of its own bounds (connwait). The read before a call has them.
 const LimitRecordTimeout = 5 * time.Second
 
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return c.RateLimitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
+	return c.RateLimitClock.WithTimeout(accesslog.Detached(context.WithoutCancel(ctx)), LimitRecordTimeout)
 }
 
 func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (time.Duration, time.Time, error) {
