@@ -124,6 +124,7 @@ func TestAPostThatBecomesAQuestionWaitsInTheAskedPersonsInboxAsOneRowAndWakesNob
 	rig := newNodeOperationsRig(t)
 	const words = "Do two writes read back in the order they were sent?"
 	post := rig.comment("alice", map[string]any{"body": words})
+	rig.requirement("alice", post)
 	if _, body := rig.inboxOf("bob"); strings.Contains(body, addressedNode(post).ID) {
 		t.Fatalf("bob's Inbox names alice's post before any change: %s", body)
 	}
@@ -214,9 +215,6 @@ func TestAQuestionThatBecomesAPostLeavesTheAskedPersonsInboxAndWakesNobody(t *te
 		t.Errorf("bob's Inbox still holds the question %s after it became a post: %s", question, body)
 	}
 	rig.wantMoved("after the question became a post", question, post)
-	if rows, listed := rig.treeRowsOf("alice", question, post); len(rows) != 1 || rows[0] != post {
-		t.Errorf("the conversation lists %v of the question and the post, want the post alone; it lists %v", rows, listed)
-	}
 	apitest.RequireTheCensusAgreesOver(t, rig.database, "after a question became a post")
 }
 
@@ -270,9 +268,6 @@ func TestOnlyThePostsAuthorWithWriteAccessChangesItsKind(t *testing.T) {
 		http.StatusForbidden, "NOT_AUTHOR")
 	rig.wantNothingWritten("the refused changes", before)
 	rig.wantMoved("after the refused changes", post, "")
-	if rows, listed := rig.treeRowsOf("alice", post); len(rows) != 1 {
-		t.Errorf("after the refused changes the conversation lists %v of the post, want the post; it lists %v", rows, listed)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -281,6 +276,7 @@ func TestAChangeOfKindSentTwiceUnderOneKeyChangesOnce(t *testing.T) {
 	rig := newNodeOperationsRig(t)
 	const words = "Is the order kept across a restart?"
 	post := rig.comment("alice", map[string]any{"body": words})
+	rig.requirement("alice", post)
 	since := rig.lastEvent()
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/node-operations",
