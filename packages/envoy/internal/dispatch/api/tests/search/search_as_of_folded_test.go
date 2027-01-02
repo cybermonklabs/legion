@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// insertDocument stores a document past the server, which would hold an uploaded one open and save versions of its own.
 func insertDocument(t *testing.T, w *searchAtCutWorld, slug string) (id string) {
 	t.Helper()
 	if err := w.database.Pool.QueryRow(t.Context(), `

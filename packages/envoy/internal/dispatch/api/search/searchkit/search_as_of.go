@@ -31,7 +31,7 @@ func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if !ranksFirst {
 		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
 	}
-	return "text_versions as not materialized " + versions.SQLForQuery(searchAsOfQuery) + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
+	return "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
@@ -51,7 +51,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
     from status_comment_versions v, q where v.search @@ q.tsq`
 	}
 	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
-	return "text_versions as not materialized " + versions.SQLForQuery(searchAsOfQuery) + ",\n" + projection +
+	return "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + ",\n" + projection +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
@@ -472,7 +472,7 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince))
 }
 
-var searchAsOfQuery = versions.Query{
+var searchAsOfWordsRead = versions.Query{
 	From: "q", Words: "q.tsq",
 	Needed: "case when querytree(q.tsq) in ('T', '') then null else " + searchAsOfQueryWords + " end",
 }
@@ -496,7 +496,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
     from q cross join document_search d
     join artifacts a on a.id = d.artifact_id
     cross join lateral (
-      select o.number, o.created_at, ` + versions.SearchForQuery("o", searchAsOfQuery) + ` as search
+      select o.number, o.created_at, ` + versions.SearchForQuery("o", searchAsOfWordsRead) + ` as search
         from (select n.id, n.artifact_id, n.number, n.created_at, n.search from artifact_versions n
                where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                order by n.number desc limit 1) o
