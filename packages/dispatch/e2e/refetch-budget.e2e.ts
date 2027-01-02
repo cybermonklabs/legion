@@ -358,10 +358,10 @@ test("milestone forecast: the outline timeline and priority table agree without 
       table.locator('[data-priority-issue-milestone="empty"] [data-priority-issue-forecast] > span')
     ).toHaveText(`${emptyWords}.`);
 
+    await patchIssue(claimed.key, { labels: ["priority"] });
     const partial = await alice.request.patch(`${baseUrl}/api/v2/issues/${claimed.key}`, {
       headers: { Origin: dashboardOrigin },
       data: {
-        labels: ["priority"],
         milestones: {
           "partial-delivery": {
             name: "Partial delivery",
@@ -384,13 +384,13 @@ test("milestone forecast: the outline timeline and priority table agree without 
     );
 
     await page.goto(presetPath(claimed.key, "plan"));
-    const earliest = timeline
-      .locator('[data-timeline-milestone="partial-delivery"]')
-      .getByText(/^Not before /u);
-    await expect(earliest).toHaveText(
+    const earliest = timeline.locator(
+      '[data-timeline-milestone="partial-delivery"] [data-timeline-milestone-facts]'
+    );
+    await expect(earliest).toContainText(
       `Not before ${finish.toLocaleDateString("en-US", dateStyle)}. 1 task has no forecast.`
     );
-    await expect(earliest).not.toHaveClass(/\btext-page-failed\b/u);
+    await expect(earliest.locator(".text-page-failed")).toHaveCount(0);
 
     await page.goto("/priority-issues");
     const claimRow = table.getByRole("row").filter({ hasText: claimed.key });
