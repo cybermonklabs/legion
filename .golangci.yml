@@ -23,8 +23,8 @@ linters:
   exclusions:
     rules:
       # forbidigo holds the packages of the envoy program alone: go list -deps ./cmd/envoy in
-      # packages/envoy, with and without -tags testhooks, on linux and darwin. The test
-      # //packages/envoy/cmd/envoy:envoy_forbidigo_test fails when this list and go list differ.
+      # packages/envoy, with and without -tags testhooks, on linux and darwin. The tests
+      # //packages/envoy/cmd/envoy:envoy_forbidigo_*_test fail when this list and go list differ.
       - linters: [forbidigo]
         path-except: '^(packages/envoy/)?(agentsession|agentsession/agentsessiontest|agentsocket|checknames|cievidence|cipheraddr|cipherclient|clikit|clikit/problem|clock|cmd/envoy|commitid|envoyops|envoyops/envoyopstest/seam|envoysettings|httpoutage|internal/buildversion|internal/cipher/githubname|internal/cipher/jws|internal/cipher/netaddr|internal/cipher/oauthwire|internal/cipher/proof|internal/cipher/record|internal/cipherclient|internal/contracts|internal/contracts/keyshape|internal/ctxlock|internal/dpopproof|internal/fold|internal/googleidentity|internal/id|internal/nettimeout|internal/oauthrefusal|internal/oidc|internal/prtext|internal/redact|internal/redirects|internal/serverwait|internal/writeoutcome|listenerclient|listenerwire|listenerwire/native|natsurl|slackpost|tlsalert)/[^/]+\.go$'
       - linters: [forbidigo]

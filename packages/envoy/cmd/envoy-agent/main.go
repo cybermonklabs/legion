@@ -121,6 +121,7 @@ func login(session string) (http.RoundTripper, []bus.DialOption, error) {
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(os.Getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
 		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+		UserAgent: "envoy-agent/" + strings.Fields(buildversion.String())[0],
 	})
 	if err != nil {
 		return nil, nil, err

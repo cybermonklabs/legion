@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	internalcipher "github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/writeoutcome"
@@ -42,31 +41,28 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	return cipherclient.NewTokenTransport(broker, recorded), session, true, nil
 }
 
+var machineRefusals = map[internalcipher.MachineStep]string{
+	internalcipher.MachineStepIdentity: "the broker identity could not be prepared",
+	internalcipher.MachineStepNoIdentity: "a broker route is set (" + cipherclient.BrokerURLVar +
+		"), but this machine has no broker identity to trade a listener credential with, so nothing is sent",
+	internalcipher.MachineStepProjects: "the projects named for the broker trade are invalid",
+	internalcipher.MachineStepKey:      "the broker signing key could not be prepared",
+	internalcipher.MachineStepClient:   "the broker route could not be prepared",
+}
+
 func tradedCredential(ctx context.Context, get func(string) string, owner, userAgent string, record *credentialRecord) (*cipherclient.Client, string, error) {
-	subject, err := cipherclient.MachineIdentity(get)
-	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the broker identity could not be prepared")
-	}
-	if subject == nil && get(cipherclient.BrokerURLVar) != "" {
-		return nil, "", localError("NOT_SIGNED_IN", "a broker route is set ("+cipherclient.BrokerURLVar+"), but this machine has no broker identity to trade a listener credential with, so nothing is sent")
-	}
-	if subject == nil {
-		return nil, "", nil
-	}
 	session := cipherclient.TradeSession(get, owner)
-	key, err := cipherclient.MachineKey(get)
+	broker, err := internalcipher.NewMachineClient(get, session, userAgent)
 	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the broker signing key could not be prepared")
-	}
-	projects, err := internalcipher.TradeProjects(get)
-	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the projects named for the broker trade are invalid")
-	}
-	brokerHTTP := cipherclient.HTTPClient()
-	brokerHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	broker, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(get(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session, Projects: projects, NoLauncherCredential: true, UserAgent: userAgent, HTTP: brokerHTTP})
-	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the broker route could not be prepared")
+		step := internalcipher.MachineStepClient
+		var failed *internalcipher.MachineClientError
+		if errors.As(err, &failed) {
+			step = failed.Step
+		}
+		if step == internalcipher.MachineStepNoIdentity && get(cipherclient.BrokerURLVar) == "" {
+			return nil, "", nil
+		}
+		return nil, "", localError("NOT_SIGNED_IN", machineRefusals[step])
 	}
 	trade, cancel := context.WithTimeout(ctx, tradeBound)
 	defer cancel()

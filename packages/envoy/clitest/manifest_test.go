@@ -96,12 +96,12 @@ fake-field listener POST /send /message 1 '^hello$'
 
 # leaf: a b stderr
 envoy-exit 1 a b
-! stdout .
+! stdout '(?s).'
 stderr 'refused'
 
 # leaf: a b old-forms
 envoy-exit 2 a-b
-! stdout .
+! stdout '(?s).'
 stderr '^- envoy a b --message TEXT$'
 
 -- body.txt --
@@ -124,7 +124,9 @@ func TestScenarioProblems(t *testing.T) {
 		{"fields without --fields", "a b --fields x\n", "a b\n", "runs no --fields"},
 		{"refused field exits 0", "envoy-exit 2 a b --fields nope", "envoy-exit 0 a b --fields nope", "want exit 2"},
 		{"refused field with requests", "--fields nope\nfake-idle listener\n", "--fields nope\n", "want exit 2"},
-		{"stderr with stdout", "envoy-exit 1 a b\n! stdout .\n", "envoy-exit 1 a b\n", "nothing on stdout"},
+		{"stderr with stdout", "envoy-exit 1 a b\n! stdout '(?s).'\n", "envoy-exit 1 a b\n", "nothing on stdout"},
+		{"stderr that lets a newline through", "envoy-exit 1 a b\n! stdout '(?s).'\n", "envoy-exit 1 a b\n! stdout .\n", "nothing on stdout"},
+		{"old form that lets a newline through", "envoy-exit 2 a-b\n! stdout '(?s).'\n", "envoy-exit 2 a-b\n! stdout .\n", "or writes stdout"},
 		{"output not held to requests", "fake-fed listener stdout\n", "stdout .\n", "neither fake-fed nor fake-idle"},
 		{"whole compares nothing", "fake-field listener POST /send /message 1 '^hello$'\n", "stdout hello\n", "compares no bytes"},
 		{"another leaf", "exec $CLI_BINARY a b\n", "exec $CLI_BINARY a c\n", "not the leaf"},

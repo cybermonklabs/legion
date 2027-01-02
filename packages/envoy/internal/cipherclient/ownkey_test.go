@@ -149,7 +149,7 @@ func TestNewMachineClientTradesTheLoginOrPaneIdentity(t *testing.T) {
 					IdentityVar: "pane", BrokerURLVar: broker.URL(), KeyDirVar: dir, PaneRegistrarVar: registrar,
 				}
 			}
-			client, err := NewMachineClient(getenvOf(env), session)
+			client, err := NewMachineClient(getenvOf(env), session, "envoy/test")
 			if err != nil {
 				t.Fatalf("NewMachineClient: %v", err)
 			}

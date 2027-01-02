@@ -10,7 +10,7 @@ cd selected
 cp ../no-seed.json envoy.json
 exec $CLI_BINARY config view --config envoy.json --fields seed
 stdout '^none$'
-! stderr .
+! stderr '(?s).'
 cp ../empty-seed.json envoy.json
 exec $CLI_BINARY config view --config envoy.json --fields seed
 stdout '^empty$'
@@ -22,13 +22,13 @@ cp ../command-seed.json envoy.json
 exec $CLI_BINARY config view --config envoy.json --fields seed
 stdout '^command$'
 ! stdout seed-
-! stderr .
+! stderr '(?s).'
 cd $WORK
 
 # Each unusable seed exits 1, names the field and prints no value.
 cp failing-seed.json selected.json
 exits 1 $CLI_BINARY config view --config selected.json --fields seed
-! stdout .
+! stdout '(?s).'
 stderr '^SEED_UNUSABLE: selected\.json: envoy\.natsSeed: the command exited with status 1$'
 ! stderr seed-
 cp spaced-seed.json selected.json
@@ -37,13 +37,13 @@ stderr 'selected\.json: envoy\.natsSeed: the command printed more than one line,
 ! stderr 'a b'
 cp nbsp-seed.json selected.json
 exits 1 $CLI_BINARY config view --config selected.json --json --fields /seed
-! stdout .
+! stdout '(?s).'
 stderr '"code":"SEED_UNUSABLE"'
 stderr 'selected\.json: envoy\.natsSeed: holds whitespace or a control character'
 ! stderr 'seed.literal'
 cp nul-seed.json selected.json
 exits 1 $CLI_BINARY config view --config selected.json --fields seed
-! stdout .
+! stdout '(?s).'
 stderr '^SEED_UNUSABLE: selected\.json: envoy\.natsSeed: holds whitespace or a control character$'
 ! stderr literal
 
