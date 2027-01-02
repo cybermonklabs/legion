@@ -326,7 +326,7 @@ func NextStart(f StartFacts) StartStep {
 	case byCommand && f.Message == MessageRelaunch:
 		return StartStep{Do: DropMessage}
 	case w.State == WorkerInTurn:
-		return startWaits(MissingTurnEnd)
+		return inTurn(f)
 	case f.AwaitsPod:
 		return startWaits(MissingPodRound)
 	case f.PodPlaceOnly:
@@ -359,6 +359,24 @@ func NextStart(f StartFacts) StartStep {
 		return startWaits(MissingOpenPull)
 	}
 	return way
+}
+
+// inTurn is the step for a worker in its turn. A worker that reads its tasks by command takes a launch of its own
+// issue that is bound to nothing yet as a free worker does, where its process and its session can stay as they
+// are. Every other step waits for the end of the turn.
+func inTurn(f StartFacts) StartStep {
+	l := f.Launch
+	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
+	if f.Worker.Process == ProcessRuns && f.RunsByCommand && !f.Outside && f.Message == MessageNone && unbound {
+		f.Worker.State = WorkerFree
+		step := NextStart(f)
+		switch {
+		case step.Do == ReadPlace, step.Do == ReadImportedPull, step.Do == ReadSessionFit,
+			step.Do == ConfirmLaunch && step.Way == AttachProcess, step.Do == AttachProcess:
+			return step
+		}
+	}
+	return startWaits(MissingTurnEnd)
 }
 
 // afterFailure says what a failed start of a process waits for, or how its launch ends.

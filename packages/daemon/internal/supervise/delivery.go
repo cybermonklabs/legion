@@ -637,6 +637,10 @@ func (c Claim) podRoundHoldsNextTask() bool {
 	return c.InOpenPodRound() && p != nil && p.TaskLaunch != nil && !p.Begun()
 }
 
+func (m *Machine) podRoundHoldsNextTask() bool {
+	return m.claim.podRoundHoldsNextTask() && (m.deps.PodRoundYields == nil || !m.deps.PodRoundYields(m.claim.Issue))
+}
+
 // Begun says that the daemon has begun to send this delivery to its agent, or that the agent has it.
 func (d *Delivery) Begun() bool {
 	return d != nil && (d.Prompted || !d.DeliveredAt.IsZero() || !d.ConfirmedAt.IsZero())
@@ -656,7 +660,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
 		return nil
 	}
-	if m.claim.answeredOpenRound() || m.claim.podRoundHoldsNextTask() {
+	if m.claim.answeredOpenRound() || m.podRoundHoldsNextTask() {
 		return nil
 	}
 	p := m.claim.Pending
