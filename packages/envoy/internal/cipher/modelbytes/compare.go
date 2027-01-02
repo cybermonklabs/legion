@@ -22,7 +22,20 @@ func NewCopy(env string) Copy {
 	return Copy{Copy: leanwire.NewCopy(env), requireLinked: os.Getenv("MODELS_DEPTH") != ""}
 }
 
-var byteStrings = jsonv2.WithMarshalers(jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, s string) error {
+var byteStrings = jsonv2.WithMarshalers(jsonv2.JoinMarshalers(
+	jsonv2.MarshalToFunc(writeBytes),
+	// An optional string, such as proxyrules.ExactQuery, whose own MarshalJSON would replace
+	// invalid UTF-8.
+	jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, q interface{ Value() (string, bool) }) error {
+		s, ok := q.Value()
+		if !ok {
+			return enc.WriteToken(jsontext.Null)
+		}
+		return writeBytes(enc, s)
+	}),
+))
+
+func writeBytes(enc *jsontext.Encoder, s string) error {
 	for i := range len(s) {
 		if s[i] < 128 {
 			continue
@@ -36,7 +49,7 @@ var byteStrings = jsonv2.WithMarshalers(jsonv2.MarshalToFunc(func(enc *jsontext.
 		return enc.WriteToken(jsontext.String(out.String()))
 	}
 	return enc.WriteToken(jsontext.String(s))
-}))
+}
 
 func marshal(v any) ([]byte, error) {
 	return jsonv2.Marshal(v, json.DefaultOptionsV1(), byteStrings)
