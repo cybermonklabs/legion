@@ -196,6 +196,43 @@ func TestAWorkerAtTheLastTryOfItsLauncherEndsExhaustedAndItsArchitectHearsOnce(t
 	}
 }
 
+func cannotClear(t *testing.T, ended shimwire.LauncherTurnEnded) shimwire.LauncherTurnEnded {
+	t.Helper()
+	ended.End.Error = &shimwire.LauncherTurnError{Code: "400", Message: "API Error: 400 Bad Request", Retryable: new(false)}
+	if err := ended.Validate(); err != nil {
+		t.Fatalf("the end of turn %s is no frame a launcher sends: %v", ended.End.Turn, err)
+	}
+	return ended
+}
+
+func TestAWorkerWhoseModelErrorNoNewTryClearsFailsAndItsArchitectHearsOnce(t *testing.T) {
+	t.Parallel()
+	r := newLastTryRig(t)
+	worker := r.stored()
+	last := cannotClear(t, r.failedEnd("turn-1", 1, time.Time{}, true))
+	for _, sent := range []string{"the end of the failed turn", "the same end sent again"} {
+		r.told(last, sent)
+		r.reconcile("look at the task after " + sent)
+	}
+
+	c := r.stored()
+	if c.State != supervise.StateFailed || c.FailureCause != supervise.CauseProviderError {
+		t.Fatalf("the worker is %s with the cause %q after an error that no new try clears, want %s with %q",
+			c.State, c.FailureCause, supervise.StateFailed, supervise.CauseProviderError)
+	}
+	if r.stops() == 0 {
+		t.Fatal("the worker's process was not stopped when its claim ended")
+	}
+	died := r.workerDied()
+	if len(died) != 1 {
+		t.Fatalf("the architect has %d worker-died notices for the worker, want exactly 1: %+v", len(died), died)
+	}
+	if n := died[0]; n.Role != worker.Role || n.Failure == nil || n.Failure.Cause != string(supervise.CauseProviderError) ||
+		!strings.Contains(n.Failure.Detail, "no new try clears ended a turn of this claim's agent: API Error: 400 Bad Request") {
+		t.Fatalf("the notice = %+v, want one of the %s with the cause %q and the launcher's error", n, worker.Role, supervise.CauseProviderError)
+	}
+}
+
 func TestAFailedTryOfALauncherThatIsNotItsLastEndsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -232,9 +269,17 @@ func TestAFailedTryOfALauncherThatIsNotItsLastEndsNothing(t *testing.T) {
 	}
 }
 
-func TestAnArchitectAtTheLastTryOfItsLauncherKeepsItsProcessAndTakesItsNextTry(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
+type architectRig struct {
+	sup   *supervisor
+	rt    *fake.Runtime
+	m     *supervise.Machine
+	runs  *taskwayRuns
+	token claim.Token
+	pod   string
+}
+
+func newArchitectRig(t *testing.T, issue string) *architectRig {
+	t.Helper()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	m, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
@@ -251,21 +296,43 @@ func TestAnArchitectAtTheLastTryOfItsLauncherKeepsItsProcessAndTakesItsNextTry(t
 	runs.serve(taskway.NewAgents(), registry, sup.post, recordsRuns{}, time.Now, quietLogger())
 	runs.decidesClaims(sup.decideNow)
 	close(sup.restored)
+	return &architectRig{sup: sup, rt: rt, m: m, runs: runs, token: token, pod: pod}
+}
 
-	last := failedTurnEnd(t, 7, "turn-7", 7, time.Time{}, true)
+func (r *architectRig) told(t *testing.T, ended shimwire.LauncherTurnEnded) {
+	t.Helper()
 	for _, sent := range []string{"the end of the last try", "the same end sent again"} {
-		if err := runs.TurnEnded(t.Context(), token, pod, last); err != nil {
+		if err := r.runs.TurnEnded(t.Context(), r.token, r.pod, ended); err != nil {
 			t.Fatalf("%s of the architect = %v, want it saved and answered without an error", sent, err)
 		}
 	}
-	if c := m.Claim(); c.State != supervise.StateReady || c.FailureCause != "" || c.Locator == nil || c.Generation != 7 {
+}
+
+func TestAnArchitectAtTheLastTryOfItsLauncherKeepsItsProcessAndTakesItsNextTry(t *testing.T) {
+	t.Parallel()
+	r := newArchitectRig(t, "LEGION-208")
+	r.told(t, failedTurnEnd(t, 7, "turn-7", 7, time.Time{}, true))
+	if c := r.m.Claim(); c.State != supervise.StateReady || c.FailureCause != "" || c.Locator == nil || c.Generation != 7 {
 		t.Fatalf("the architect is %s with the cause %q, locator %v and generation %d after the last try of its launcher, want it ready on its process of generation 7",
 			c.State, c.FailureCause, c.Locator, c.Generation)
 	}
-	if stops := rt.CallsOf("Stop"); len(stops) != 0 {
+	if stops := r.rt.CallsOf("Stop"); len(stops) != 0 {
 		t.Fatalf("the runtime stopped %v, want the architect's process kept", stops)
 	}
 
-	runs.AgentStateTold(token, pod, 3, agentChild(7, "turn-8"))
-	wantMachineState(t, sup, m, supervise.StateWorking, "the architect's next try, which its next message starts")
+	r.runs.AgentStateTold(r.token, r.pod, 3, agentChild(7, "turn-8"))
+	wantMachineState(t, r.sup, r.m, supervise.StateWorking, "the architect's next try, which its next message starts")
+}
+
+func TestAnArchitectWhoseModelErrorNoNewTryClearsFails(t *testing.T) {
+	t.Parallel()
+	r := newArchitectRig(t, "LEGION-209")
+	r.told(t, cannotClear(t, failedTurnEnd(t, 7, "turn-1", 1, time.Time{}, true)))
+	if c := r.m.Claim(); c.State != supervise.StateFailed || c.FailureCause != supervise.CauseProviderError {
+		t.Fatalf("the architect is %s with the cause %q after an error that no new try clears, want %s with %q",
+			c.State, c.FailureCause, supervise.StateFailed, supervise.CauseProviderError)
+	}
+	if len(r.rt.CallsOf("Stop")) == 0 {
+		t.Fatal("the architect's process was not stopped when its claim failed")
+	}
 }

@@ -1,10 +1,14 @@
 package agentrun_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 )
@@ -60,4 +64,54 @@ func TestAFailedTurnThatSavedAReportAtTheLimitIsNoLastTry(t *testing.T) {
 			t.Fatalf("the last end = %+v, want the report %s with no new try and no last try: its answer decides what follows", last, key)
 		}
 	})
+}
+
+func failsWith(status int) agentruntest.Outcome {
+	return agentruntest.Outcome{Status: status, Error: &acp.RequestError{
+		Code:    -32603,
+		Message: fmt.Sprintf("Internal error: API Error: %d %s", status, http.StatusText(status)),
+		Data:    json.RawMessage(`{"errorKind":"unknown"}`),
+	}}
+}
+
+func TestAModelErrorThatNoNewTryClearsIsTheLastTryAtOnce(t *testing.T) {
+	t.Parallel()
+	full := failsWith(http.StatusBadRequest)
+	full.Terminal = "prompt_too_long"
+	for name, tc := range map[string]struct {
+		outcome    agentruntest.Outcome
+		last, next bool
+	}{
+		"a bad request":                    {outcome: failsWith(http.StatusBadRequest), last: true},
+		"a model that is not there":        {outcome: failsWith(http.StatusNotFound), last: true},
+		"a request that is too large":      {outcome: failsWith(http.StatusRequestEntityTooLarge), last: true},
+		"a conversation that is too long":  {outcome: full, last: true},
+		"a refused login":                  {outcome: failsWith(http.StatusUnauthorized), next: true},
+		"a forbidden request":              {outcome: failsWith(http.StatusForbidden), next: true},
+		"too many requests":                {outcome: failsWith(http.StatusTooManyRequests), next: true},
+		"an overloaded model":              {outcome: agentruntest.Overloaded(), next: true},
+		"a model that refuses the content": {outcome: agentruntest.Outcome{Stop: acp.StopReasonRefusal}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					return tc.outcome
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Second)
+				ends := r.daemon.ends()
+				if len(ends) != 1 || ends[0].Reason != launcherwire.EndReasonFailed || ends[0].LastTry != tc.last || ends[0].NextTry.IsZero() == tc.next {
+					t.Fatalf("the daemon got the ends %+v, want one failed turn with the last try %t and a new try %t", ends, tc.last, tc.next)
+				}
+				if !tc.next {
+					pass(2 * time.Hour)
+					wantPrompts(t, r, "Do it.")
+				}
+			})
+		})
+	}
 }
