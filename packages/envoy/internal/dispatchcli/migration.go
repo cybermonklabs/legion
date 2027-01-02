@@ -1,6 +1,8 @@
 package dispatchcli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var migrationOperand = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -188,48 +191,121 @@ func (form oldForm) namesRemovedLeafFlag(cmd *cobra.Command) bool {
 	return false
 }
 
-func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, error) {
-	forms := make([]oldForm, 0, len(program.Migration))
+type migration struct {
+	root  *cobra.Command
+	forms []oldForm
+}
+
+type callArgsKey struct{}
+
+func withCallArgs(ctx context.Context, args []string) context.Context {
+	return context.WithValue(ctx, callArgsKey{}, slices.Clone(args))
+}
+
+func callArgs(cmd *cobra.Command, words []string) []string {
+	if args, ok := cmd.Context().Value(callArgsKey{}).([]string); ok {
+		return args
+	}
+	return append(strings.Fields(cmd.CommandPath())[1:], words...)
+}
+
+func installMigration(program *clikit.Program) {
+	m := &migration{root: program.Root}
 	for _, row := range program.Migration {
 		if form, ok := parseOldForm(row); ok {
-			forms = append(forms, form)
+			m.forms = append(m.forms, form)
 		}
 	}
-	return func(args []string) (*cobra.Command, error) {
-		cmd, _, _ := program.Root.Find(args)
-		if cmd == nil {
-			cmd = program.Root
+	program.Retired = m.retired
+	base := program.Root.FlagErrorFunc()
+	program.Root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		var unknown *pflag.NotExistError
+		if args, ok := cmd.Context().Value(callArgsKey{}).([]string); ok && errors.As(err, &unknown) {
+			if refusal := m.refusal(cmd, args); refusal != nil {
+				return refusal
+			}
 		}
-		registeredLeaf := cmd != program.Root && cmd.Runnable() && !cmd.HasSubCommands()
-		var picked *oldForm
-		var bindings map[string]string
-		for i := range forms {
-			form := &forms[i]
-			if registeredLeaf && !form.namesRemovedLeafFlag(cmd) {
+		return base(cmd, err)
+	})
+	var groups func(*cobra.Command)
+	groups = func(cmd *cobra.Command) {
+		for _, child := range cmd.Commands() {
+			if !child.HasSubCommands() {
 				continue
 			}
-			if values, matches := form.match(args, cmd); matches && (picked == nil || form.rank > picked.rank) {
-				picked, bindings = form, values
+			args := child.Args
+			child.Args = func(cmd *cobra.Command, words []string) error {
+				if refusal := m.refusal(cmd, callArgs(cmd, words)); refusal != nil {
+					return refusal
+				}
+				if args == nil {
+					return nil
+				}
+				return args(cmd, words)
 			}
+			groups(child)
 		}
-		if picked == nil || picked.row.Class == clikit.MigrationUnchanged {
-			return nil, nil
-		}
-		row := picked.row
-		verb := "retired"
-		if row.Class == clikit.MigrationSplit {
-			verb = "split"
-		}
-		refusal := clikit.Usage(fmt.Sprintf("The old form %q is %s.", row.Old, verb))
-		for _, replacement := range row.New {
-			refusal.Problem.Hint += "\n" + bindReplacement(replacement, bindings)
-		}
-		if row.Note != "" {
-			refusal.Problem.Hint += "\n" + bindReplacement(row.Note, bindings)
-		}
-		refusal.Problem.Hint = strings.TrimPrefix(refusal.Problem.Hint, "\n")
-		return cmd, refusal
 	}
+	groups(program.Root)
+}
+
+func (m *migration) retired(first string) *cobra.Command {
+	if first == "" || strings.HasPrefix(first, "-") || first == cobra.ShellCompRequestCmd || first == cobra.ShellCompNoDescRequestCmd {
+		return nil
+	}
+	for _, cmd := range m.root.Commands() {
+		if cmd.Name() == first || cmd.HasAlias(first) {
+			return nil
+		}
+	}
+	if !slices.ContainsFunc(m.forms, func(form oldForm) bool {
+		return form.row.Class != clikit.MigrationUnchanged && form.words[0].match(first, map[string]string{})
+	}) {
+		return nil
+	}
+	return &cobra.Command{
+		Use: first, Short: "A retired form of the old dispatch; the call names its new form", DisableFlagParsing: true,
+		Args: func(_ *cobra.Command, words []string) error {
+			call := append([]string{first}, words...)
+			if refusal := m.refusal(m.root, call); refusal != nil {
+				return refusal
+			}
+			return m.root.Args(m.root, call)
+		},
+		RunE: func(*cobra.Command, []string) error { return nil },
+	}
+}
+
+func (m *migration) refusal(cmd *cobra.Command, args []string) error {
+	registeredLeaf := cmd != m.root && cmd.Runnable() && !cmd.HasSubCommands()
+	var picked *oldForm
+	var bindings map[string]string
+	for i := range m.forms {
+		form := &m.forms[i]
+		if registeredLeaf && !form.namesRemovedLeafFlag(cmd) {
+			continue
+		}
+		if values, matches := form.match(args, cmd); matches && (picked == nil || form.rank > picked.rank) {
+			picked, bindings = form, values
+		}
+	}
+	if picked == nil || picked.row.Class == clikit.MigrationUnchanged {
+		return nil
+	}
+	row := picked.row
+	verb := "retired"
+	if row.Class == clikit.MigrationSplit {
+		verb = "split"
+	}
+	refusal := clikit.Usage(fmt.Sprintf("The old form %q is %s.", row.Old, verb))
+	for _, replacement := range row.New {
+		refusal.Problem.Hint += "\n" + bindReplacement(replacement, bindings)
+	}
+	if row.Note != "" {
+		refusal.Problem.Hint += "\n" + bindReplacement(row.Note, bindings)
+	}
+	refusal.Problem.Hint = strings.TrimPrefix(refusal.Problem.Hint, "\n")
+	return refusal
 }
 
 func bindReplacement(form string, bindings map[string]string) string {

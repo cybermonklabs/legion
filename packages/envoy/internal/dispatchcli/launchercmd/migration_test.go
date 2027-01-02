@@ -7,23 +7,22 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
 func checkLauncherMigrations(t *testing.T, rows []clikit.MigrationRow) error {
+	t.Helper()
 	for _, tc := range []struct {
 		args    []string
 		exit    int
 		message string
 	}{
 		{[]string{"report", "--dry-run"}, 0, "dry run, no action taken"},
-		{[]string{"task", "take", "--task", "build", "--issue", "DSP-2"}, 2, "dispatch task take TASK --issue KEY"},
+		{[]string{"task", "take", "--task", "build", "--issue", "DSP-2"}, 2, "dispatch task take build --issue DSP-2"},
+		{[]string{"start-task"}, 2, "dispatch task start"},
 	} {
-		test := testProgram(testFrame{})
-		test.Migration = rows
 		var out, err bytes.Buffer
-		test.Root.SetOut(&out)
-		test.Root.SetErr(&err)
-		got := test.Run(t.Context(), tc.args)
+		got := dispatchcli.Main(tc.args, func(string) string { return "" }, dispatchcli.Stdio{Stdout: &out, Stderr: &err}, nil, frameGroup(testFrame{}, rows))
 		if got != tc.exit || !strings.Contains(out.String()+err.String(), tc.message) {
 			return fmt.Errorf("%s: exit %d, stdout %q, stderr %q; expected %d and %q", strings.Join(tc.args, " "), got, out.String(), err.String(), tc.exit, tc.message)
 		}
@@ -42,9 +41,11 @@ func TestLauncherMigrationControls(t *testing.T) {
 		name, old string
 		change    func(*clikit.MigrationRow)
 	}{
-		{"unchanged form refused", "dispatch report", func(row *clikit.MigrationRow) {
-			row.Class = clikit.MigrationRetired
-			row.New = []string{"dispatch task report"}
+		{"split form unchanged", "dispatch task take --task TASK --issue KEY", func(row *clikit.MigrationRow) {
+			row.Class = clikit.MigrationUnchanged
+		}},
+		{"retired form unchanged", "dispatch start-task", func(row *clikit.MigrationRow) {
+			row.Class = clikit.MigrationUnchanged
 		}},
 		{"split form missing", "dispatch task take --task TASK --issue KEY", func(row *clikit.MigrationRow) {
 			row.New = nil

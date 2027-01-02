@@ -7,7 +7,7 @@ stderr 'dispatch plan register REF@vN'
 dispatch-exit 2 request-close DSP-3 --reason done
 stderr 'dispatch issue close KEY --reason TEXT'
 dispatch-exit 2 task take --task build --issue DSP-2
-stderr 'dispatch task take TASK --issue KEY'
+stderr 'dispatch task take build --issue DSP-2'
 env ENVOY_LAUNCHER_SOCKET=
 dispatch-exit 1 report --body '{}'
 stderr '^dispatch report: not in a managed session \(ENVOY_LAUNCHER_SOCKET is not set\)$'

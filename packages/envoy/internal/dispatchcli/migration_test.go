@@ -36,6 +36,7 @@ func TestMigrationRefusals(t *testing.T) {
 		{args: []string{"result", "--observed", "current"}, code: 2, forms: []string{"dispatch result record", "dispatch result retract ID"}},
 		{args: []string{"result", "--project", "DSP"}, code: 2, forms: []string{"dispatch result record --project DSP"}},
 		{args: []string{"start-state"}, code: 2, forms: []string{"Read the issue to see why it waits."}},
+		{args: []string{"issue", "blocker", "add"}, code: 2, forms: []string{"dispatch issue update KEY --needs KEY2"}},
 	}
 	check := func(rows []clikit.MigrationRow, test scenario) string {
 		var stderr bytes.Buffer
@@ -77,15 +78,17 @@ func TestMigrationRefusals(t *testing.T) {
 	if mismatch := check(wrongClass, cases[0]); mismatch != "" {
 		t.Errorf("Registered leaf lost precedence: %s", mismatch)
 	}
-	program := NewProgram(nil, Stdio{}, nil, func(r Registrar) { r.Migrate(rows...) })
-	if _, refusal := program.Before([]string{"older", "DSP-7"}); refusal != nil {
-		t.Errorf("The unchanged old form was refused: %v", refusal)
+	older := func(rows []clikit.MigrationRow) (int, string) {
+		var stderr bytes.Buffer
+		code := Main([]string{"older", "DSP-7"}, nil, Stdio{Stdout: io.Discard, Stderr: &stderr}, nil, func(r Registrar) { r.Migrate(rows...) })
+		return code, stderr.String()
+	}
+	if code, stderr := older(rows); code != 2 || strings.Contains(stderr, "The old form") || !strings.Contains(stderr, `Unknown command "older"`) {
+		t.Errorf("The unchanged old form was refused as an old form: exit %d, stderr %q", code, stderr)
 	}
 	wrongClass[len(wrongClass)-1].Class = clikit.MigrationRetired
-	program = NewProgram(nil, Stdio{}, nil, func(r Registrar) { r.Migrate(wrongClass...) })
-	_, refusal := program.Before([]string{"older", "DSP-7"})
-	if refusal == nil {
-		t.Error("The planted retired row did not refuse the unregistered form")
+	if code, stderr := older(wrongClass); code != 2 || !strings.Contains(stderr, `The old form "dispatch older REF" is retired.`) {
+		t.Errorf("The planted retired row did not refuse the unregistered form: exit %d, stderr %q", code, stderr)
 	}
 	missingForm := append([]clikit.MigrationRow(nil), rows...)
 	missingForm[4].New = []string{"dispatch result record"}

@@ -48,6 +48,7 @@ go_test(
         "//packages/envoy/clikit",
         "//packages/envoy/clitest",
         "//packages/envoy/dispatchlauncher",
+        "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/launcherwire",
         "//packages/envoy/requestproof",
         "@com_github_google_uuid//:uuid",

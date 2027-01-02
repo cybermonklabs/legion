@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
@@ -23,11 +24,15 @@ func TestMain(m *testing.M) {
 	if os.Getenv("LAUNCHER_TEST_PROGRAM") != "1" {
 		os.Exit(m.Run())
 	}
-	p := testProgram(testFrame{})
-	p.Root.SetOut(os.Stdout)
-	p.Root.SetErr(os.Stderr)
-	p.Root.SetIn(os.Stdin)
-	os.Exit(p.Run(context.Background(), os.Args[1:]))
+	stdio := dispatchcli.Stdio{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+	os.Exit(dispatchcli.Main(os.Args[1:], os.Getenv, stdio, nil, frameGroup(testFrame{}, MigrationRows())))
+}
+
+func frameGroup(frame testFrame, rows []clikit.MigrationRow) dispatchcli.AddGroup {
+	return func(r dispatchcli.Registrar) {
+		r.Migrate(rows...)
+		Add(r.Program(), r.Root(), frame)
+	}
 }
 
 func testProgram(frame testFrame) *clikit.Program {

@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Add registers the launcher and daemon leaves. Set the frame's other Before hook first.
+// Add registers the launcher and daemon leaves. The frame refuses the old forms of MigrationRows.
 func Add(program *clikit.Program, root *cobra.Command, frame Frame) {
 	agent := group(root, "agent", "Inspect the calling agent")
 	task := group(root, "task", "Work on a Legion task")
@@ -20,17 +20,6 @@ func Add(program *clikit.Program, root *cobra.Command, frame Frame) {
 	addReport(program, root, frame)
 	addPlanRegister(program, plan, frame)
 	addIssueClose(program, issue, frame)
-
-	before := program.Before
-	program.Before = func(args []string) (*cobra.Command, error) {
-		if err := refuseMigration(program.Migration, args); err != nil {
-			return root, err
-		}
-		if before != nil {
-			return before(args)
-		}
-		return nil, nil
-	}
 }
 
 func group(root *cobra.Command, name, short string) *cobra.Command {
