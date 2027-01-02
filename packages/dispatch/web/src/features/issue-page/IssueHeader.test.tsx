@@ -3597,13 +3597,17 @@ const LINE = {
   row: 30,
 } as const;
 
-function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
+function labelsLaidOut(
+  room: number,
+  narrowWhenDrawn = 0,
+  character: number = LINE.character
+): Map<Element, DOMRect> {
   const laid = new Map<Element, DOMRect>();
   const line = document.querySelector('[data-testid="issue-state-actions"]');
   const box = document.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
   if (line === null || box === null) return laid;
   const count = document.querySelector<HTMLElement>('[data-testid="issue-labels-left"]');
-  const { across, character, chipGap, chipPadding, itemGap, padding, row } = LINE;
+  const { across, chipGap, chipPadding, itemGap, padding, row } = LINE;
   const words = (element: Element) => (element.textContent ?? "").length * character;
   const least = (element: HTMLElement) => {
     const capped = /^min\(([\d.]+)px, 100%\)$/u.exec(element.style.minWidth);
@@ -3618,7 +3622,7 @@ function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect>
   const space = moved ? across : room;
   const countWidth = count === null ? 0 : Math.max(words(count), least(count));
   const beside = count !== null && boxLeast + itemGap + countWidth <= space;
-  const narrowing = box.classList.contains("invisible") ? 0 : narrowWhenDrawn;
+  const narrowing = box.classList.contains("opacity-0") ? 0 : narrowWhenDrawn;
   const width = Math.max(0, (beside ? space - itemGap - countWidth : space) - narrowing);
   laid.set(line, new DOMRect(-padding, 0, across + 2 * padding, 3 * row));
   laid.set(box, new DOMRect(left, top, width, 20));
@@ -3644,7 +3648,7 @@ function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect>
   return laid;
 }
 
-function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
+function layOutLabels(room: { width: number; narrowWhenDrawn?: number; character?: number }): {
   readonly chipReads: () => number;
   readonly restore: () => void;
 } {
@@ -3653,7 +3657,9 @@ function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
     this: Element
   ) {
     if (this.matches("[data-header-label]")) chipReads += 1;
-    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
+    return (
+      labelsLaidOut(room.width, room.narrowWhenDrawn, room.character).get(this) ?? new DOMRect()
+    );
   });
   const computed = window.getComputedStyle;
   const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
@@ -3686,8 +3692,8 @@ interface DrawnLabels {
   readonly shown: readonly string[];
 }
 
-function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
-  const laid = labelsLaidOut(room, narrowWhenDrawn);
+function labelsDrawn(room: number, narrowWhenDrawn = 0, character?: number): DrawnLabels {
+  const laid = labelsLaidOut(room, narrowWhenDrawn, character);
   const box = screen.getByTestId("issue-header-labels");
   const outer = laid.get(box) ?? new DOMRect();
   const chips = [...box.querySelectorAll("[data-header-label]")];
@@ -3749,9 +3755,101 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   }
 });
 
+test("a narrower line hides the labels in the frame that tells the width, so no drawn frame shows the old count", async () => {
+  const sizes = installLabelResizeObserver();
+  const room = { width: 480 };
+  const layout = layOutLabels(room);
+  const host = labelLine();
+  try {
+    const box = host.draw(TWENTY_LABELS);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    await act(nextFrame);
+
+    room.width = 200;
+    let drawnInThatFrame = "";
+    // act holds the work React schedules for a later task until its end, as a frame does until it is drawn.
+    sizes.resize(box, () => {
+      drawnInThatFrame = lookInTheFrame(box, labelsDrawn(room.width));
+    });
+    expect(drawnInThatFrame, "the frame that tells the narrower width").toBe(
+      "hidden while the labels are read"
+    );
+    sizes.resize(box);
+    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
+      count: "+19 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 1),
+    });
+    expect(sizes.deferred(), "observations the browser defers to a later frame").toEqual([]);
+  } finally {
+    host.unmount();
+    layout.restore();
+    sizes.restore();
+  }
+});
+
+test("a typeface that loads hides the labels in the frame of its loadingdone, so no drawn frame shows the old count", async () => {
+  const fonts = new EventTarget();
+  const own = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const sizes = installLabelResizeObserver();
+  const room: { width: number; character: number } = { width: 480, character: LINE.character };
+  const layout = layOutLabels(room);
+  const host = labelLine();
+  try {
+    const box = host.draw(TWENTY_LABELS);
+    sizes.resize(box);
+    expect(labelsDrawn(room.width, 0, room.character), "in the fallback").toEqual({
+      count: "+15 labels",
+      hidden: [],
+      shown: TWENTY_LABELS.slice(0, 5),
+    });
+    await act(nextFrame);
+
+    room.character = 2 * LINE.character;
+    let drawnInThatFrame = "";
+    act(() => {
+      fonts.dispatchEvent(new Event("loadingdone"));
+      drawnInThatFrame = lookInTheFrame(box, labelsDrawn(room.width, 0, room.character));
+    });
+    expect(drawnInThatFrame, "the frame of the typeface's loadingdone").toBe(
+      "hidden while the labels are read"
+    );
+    sizes.resize(box);
+    const inTheFace = labelsDrawn(room.width, 0, room.character);
+    const left = TWENTY_LABELS.length - inTheFace.shown.length;
+    expect(inTheFace.shown.length, "the wider face fits fewer labels").toBeLessThan(5);
+    expect({ count: inTheFace.count, hidden: inTheFace.hidden }, "in the loaded face").toEqual({
+      count: `+${left} ${left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}`,
+      hidden: [],
+    });
+    expect(sizes.deferred(), "observations the browser defers to a later frame").toEqual([]);
+  } finally {
+    host.unmount();
+    layout.restore();
+    sizes.restore();
+    if (own === undefined) Reflect.deleteProperty(document, "fonts");
+    else Object.defineProperty(document, "fonts", own);
+  }
+});
+
+function lookInTheFrame(box: HTMLElement, drawn: DrawnLabels): string {
+  const unseen = (element: Element) => element.classList.contains("opacity-0");
+  const count = screen.queryByTestId("issue-labels-left");
+  if (unseen(box) && (count === null || unseen(count))) return "hidden while the labels are read";
+  return `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
+}
+
 function installLabelResizeObserver(reportFreshInFrame = false) {
   const original = globalThis.ResizeObserver;
   const live = new Set<ObserverStub>();
+  const deferred: string[] = [];
+  let delivering: number | undefined;
 
   class ObserverStub implements ResizeObserver {
     readonly targets = new Map<Element, boolean>();
@@ -3761,7 +3859,13 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
     }
 
     observe(target: Element): void {
-      if (!this.targets.has(target)) this.targets.set(target, true);
+      if (this.targets.has(target)) return;
+      // The browser defers a target no deeper than the delivery; the stub reads in the box's own
+      // delivery where the browser reads in the root's, so only a shallower target counts here.
+      if (delivering !== undefined && depth(target) < delivering) {
+        deferred.push(target.getAttribute("data-testid") ?? target.tagName.toLowerCase());
+      }
+      this.targets.set(target, true);
     }
 
     unobserve(target: Element): void {
@@ -3795,10 +3899,13 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
 
   globalThis.ResizeObserver = ObserverStub;
   return {
+    deferred(): readonly string[] {
+      return [...deferred];
+    },
     newlyObserved(target: Element) {
       return [...live].some((observer) => observer.targets.get(target) === true);
     },
-    resize(target: Element) {
+    resize(target: Element, inTheSameFrame?: () => void) {
       const root = document.documentElement;
       const first = new Set([target]);
       if (reportFreshInFrame && [...live].some((observer) => observer.targets.get(root) === true)) {
@@ -3808,6 +3915,8 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
         let targets = first;
         while (targets.size > 0) {
           const entries = [...targets].map(entryFor);
+          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
+          delivering = shallowest;
           for (const observer of [...live]) {
             const observed = entries.filter((entry) => observer.targets.has(entry.target));
             if (observed.length === 0) continue;
@@ -3815,7 +3924,6 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
             observer.callback(observed, observer);
           }
           if (!reportFreshInFrame) break;
-          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
           targets = new Set<Element>();
           for (const observer of live) {
             for (const [element, fresh] of observer.targets) {
@@ -3823,6 +3931,8 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
             }
           }
         }
+        delivering = undefined;
+        inTheSameFrame?.();
       });
     },
     restore() {
@@ -3861,8 +3971,8 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
     ...drawn,
     place,
     boxRow: outer.top > LINE.row ? 1 : 0,
-    boxInvisible: box.classList.contains("invisible"),
-    countInvisible: count?.classList.contains("invisible") === true,
+    boxInvisible: box.classList.contains("opacity-0"),
+    countInvisible: count?.classList.contains("opacity-0") === true,
   };
 }
 
@@ -4120,8 +4230,8 @@ async function expectLabelsFitAfterInFrameChange() {
       sizes.resize(box);
     };
     const labelsHidden = () =>
-      box.classList.contains("invisible") &&
-      screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
+      box.classList.contains("opacity-0") &&
+      screen.queryByTestId("issue-labels-left")?.classList.contains("opacity-0") === true;
     const readFrame = (boxChanged = false) => {
       const before = box.getBoundingClientRect().width;
       sizes.resize(document.documentElement);
@@ -4309,7 +4419,7 @@ async function expectLabelsFitAfterInFrameChange() {
     await nextReadingFrame(true);
     await nextReadingFrame();
     expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
-    expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
+    expect(box.classList.contains("opacity-0"), "the labels' box is drawn").toBe(false);
     const settled = { count: "+3 labels", hidden: [], shown: [] };
     expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
     expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);

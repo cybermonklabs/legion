@@ -100,6 +100,12 @@ import { expectTintedShadow } from "./tinted-shadow";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
+declare global {
+  interface Window {
+    __labelErrors?: string[];
+  }
+}
+
 async function waitingOnPersonOf(askId: string): Promise<string | undefined> {
   return (await getAsk(askId)).ask.waiting_on_person;
 }
@@ -2050,7 +2056,7 @@ test("the labels' count names every label the line leaves out, at every width of
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
           const box = line.querySelector('[data-testid="issue-header-labels"]');
-          const readingItsLabels = () => box?.classList.contains("invisible") === true;
+          const readingItsLabels = () => box?.classList.contains("opacity-0") === true;
           for (let by = 0; by <= 260; by += 1) {
             line.style.maxWidth = `${full - by}px`;
             for (let frames = 0; frames < 4 || (frames < 60 && readingItsLabels()); frames += 1) {
@@ -2140,6 +2146,131 @@ test("the labels' count names every label the line does not draw whole after the
     } finally {
       await held.close();
     }
+  });
+});
+
+// SLOW(>=2s): a second context signed in, its typeface held until the line has narrowed and widened.
+// If this test fails because it is brittle, delete it.
+test("the labels raise no window error when the line narrows, widens or its typeface loads", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    const address = await typefaceAddress(page);
+
+    const held = await asUser(browser, "alice");
+    try {
+      await withIssuePage(held, "alice");
+      await held.addInitScript(() => {
+        const errors: string[] = [];
+        window.__labelErrors = errors;
+        window.addEventListener("error", (event) => errors.push(event.message));
+      });
+      const file = Promise.withResolvers<void>();
+      await held.route(address, async (route) => {
+        await file.promise;
+        await route.fallback();
+      });
+      const swapping = await held.newPage();
+      await swapping.setViewportSize(DESKTOP);
+      await gotoIssue(swapping, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(swapping);
+      await expect(labelsLeft(swapping)).toBeVisible();
+      await expect
+        .poll(() => typefaceStatuses(swapping), {
+          message: `the ${TYPEFACE} face is not waiting for its file`,
+        })
+        .toEqual(["loading"]);
+      const errorsOnceDrawn = async (step: string) => {
+        await expect(swapping.getByTestId("issue-header-labels")).not.toHaveClass(/\bopacity-0\b/);
+        await framesDrawn(swapping, 4);
+        return {
+          errors: await swapping.evaluate(() => [...(window.__labelErrors ?? ["no listener"])]),
+          step,
+        };
+      };
+      const steps = [await errorsOnceDrawn("drawn in the fallback")];
+      await propertiesLine(swapping).evaluate((line) => {
+        line.style.maxWidth = "600px";
+      });
+      steps.push(await errorsOnceDrawn("the line narrowed to 600 px"));
+      await propertiesLine(swapping).evaluate((line) => {
+        line.style.maxWidth = "";
+      });
+      steps.push(await errorsOnceDrawn("the line widened again"));
+      file.resolve();
+      await expect
+        .poll(() => typefaceStatuses(swapping), {
+          message: `the ${TYPEFACE} face did not load once its file was let go`,
+        })
+        .toEqual(["loaded"]);
+      steps.push(await errorsOnceDrawn(`${TYPEFACE} loaded`));
+      expect(steps).toEqual([
+        { errors: [], step: "drawn in the fallback" },
+        { errors: [], step: "the line narrowed to 600 px" },
+        { errors: [], step: "the line widened again" },
+        { errors: [], step: `${TYPEFACE} loaded` },
+      ]);
+    } finally {
+      await held.close();
+    }
+  });
+});
+
+// SLOW(>=2s): the header's seed with 20 labels written, then one load of the issue.
+// If this test fails because it is brittle, delete it.
+test("the labels' count keeps the focus while the line narrows, and Enter still opens Details", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await expect
+      .poll(() => typefaceStatuses(page), { message: `the ${TYPEFACE} face did not load` })
+      .toEqual(["loaded"]);
+    const box = issueHeader(page).getByTestId("issue-header-labels");
+    const focusAt = async (width: number) => {
+      await propertiesLine(page).evaluate((line, width) => {
+        line.style.maxWidth = `${width}px`;
+      }, width);
+      await expect(box).not.toHaveClass(/\bopacity-0\b/);
+      await framesDrawn(page, 4);
+      await expect(box).not.toHaveClass(/\bopacity-0\b/);
+      return labelsLeft(page).evaluate(
+        (button, width) => ({
+          count: button.textContent?.trim() ?? "",
+          focused: document.activeElement === button,
+          focusOuts: Number(button.dataset.focusOuts ?? "0"),
+          width,
+        }),
+        width
+      );
+    };
+    for (const widths of [[300], [300, 370, 430]]) {
+      await focusAt(480);
+      await labelsLeft(page).focus();
+      await labelsLeft(page).evaluate((button) => {
+        button.dataset.focusOuts = "0";
+        if (button.dataset.focusWatched === "yes") return;
+        button.dataset.focusWatched = "yes";
+        button.addEventListener("focusout", () => {
+          button.dataset.focusOuts = String(Number(button.dataset.focusOuts ?? "0") + 1);
+        });
+      });
+      const steps: Awaited<ReturnType<typeof focusAt>>[] = [];
+      for (const width of widths) steps.push(await focusAt(width));
+      expect(
+        steps.map(({ focused, focusOuts, width }) => ({ focused, focusOuts, width })),
+        `the count lost the focus on the way 480 -> ${widths.join(" -> ")} px: ${JSON.stringify(steps)}`
+      ).toEqual(widths.map((width) => ({ focused: true, focusOuts: 0, width })));
+    }
+    await page.keyboard.press("Enter");
+    await expect(details(page), "Enter on the focused count opened no Details").toBeVisible();
   });
 });
 

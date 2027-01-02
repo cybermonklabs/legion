@@ -216,6 +216,13 @@ export function HeaderLabels({
       frameFit = next;
       flushSync(() => setFit(next));
     };
+    // A render here would observe the root inside the observer's delivery, and the browser
+    // defers that with a loop error, so this adds by hand the classes the reset will draw.
+    const readAgain = () => {
+      element.classList.add("opacity-0", "pointer-events-none");
+      count.current?.classList.add("opacity-0", "pointer-events-none");
+      setFit(null);
+    };
     const observer = new ResizeObserver((entries) => {
       const reading = owed.current;
       if (reading === null) {
@@ -223,7 +230,7 @@ export function HeaderLabels({
           const now = element.getBoundingClientRect().width;
           if (now === width) return;
           width = now;
-          setFit(null);
+          readAgain();
           return;
         }
         const entry = entries.find((entry) => entry.target === element);
@@ -251,7 +258,7 @@ export function HeaderLabels({
         if (shown >= frameFit.shown && countStays) return;
         rereadingOwed = true;
         frameFit = null;
-        flushSync(() => setFit(null));
+        readAgain();
         return;
       }
       owed.current = null;
@@ -271,7 +278,6 @@ export function HeaderLabels({
     sizes.current = observer;
     observer.observe(element);
     const fonts = "fonts" in document ? document.fonts : undefined;
-    const readAgain = () => setFit(null);
     fonts?.addEventListener("loadingdone", readAgain);
     return () => {
       sizes.current = null;
@@ -292,7 +298,7 @@ export function HeaderLabels({
     <>
       {}
       <div
-        className={`flex h-5 min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "invisible" : ""}`}
+        className={`flex h-5 min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "opacity-0 pointer-events-none" : ""}`}
         data-testid="issue-header-labels"
         ref={box}
         style={drawn?.boxMinWidth === undefined ? undefined : { minWidth: drawn.boxMinWidth }}
@@ -304,7 +310,7 @@ export function HeaderLabels({
       </div>
       {left === 0 ? null : (
         <span
-          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums any-pointer-coarse:my-2 md:any-pointer-coarse:my-1 ${pageInkText} ${measuring ? "invisible" : ""}`}
+          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums any-pointer-coarse:my-2 md:any-pointer-coarse:my-1 ${pageInkText} ${measuring ? "opacity-0 pointer-events-none" : ""}`}
           data-testid="issue-labels-left"
           ref={count}
           style={drawn?.countWidth === undefined ? undefined : { minWidth: drawn.countWidth }}
