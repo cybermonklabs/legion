@@ -286,6 +286,36 @@ PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
+# What the server's copy and the editor's copy of a document's reading are built from: the paths of the three
+# change_base repositories of MODULE.bazel that gen/differential.sh compares them against.
+COMPARED_COPIES = (
+    'bun.lock', 'docs/site/package.json', 'package.json', 'packages/cipher-client/package.json',
+    'packages/claude-envoy/package.json', 'packages/contracts/package.json', 'packages/contracts/src/',
+    'packages/contracts/tsconfig.json', 'packages/design/package.json', 'packages/design/src/',
+    'packages/design/tsconfig.json', 'packages/dispatch-client/package.json', 'packages/dispatch/e2e/package.json',
+    'packages/dispatch/package.json', 'packages/envoy-client/package.json', 'packages/envoy/checknames/',
+    'packages/envoy/cievidence/', 'packages/envoy/clock/', 'packages/envoy/commitid/',
+    'packages/envoy/dispatchbody/lineending/', 'packages/envoy/go.mod', 'packages/envoy/go.sum',
+    'packages/envoy/httpoutage/', 'packages/envoy/internal/alonetest/', 'packages/envoy/internal/contracts/',
+    'packages/envoy/internal/cputest/', 'packages/envoy/internal/dispatch/blockwire/',
+    'packages/envoy/internal/dispatch/bytelru/', 'packages/envoy/internal/dispatch/memorybudget/',
+    'packages/envoy/internal/dispatch/pmdoc/', 'packages/envoy/internal/dispatch/pmdoc/gen/package.json',
+    'packages/envoy/internal/dispatch/text/', 'packages/envoy/internal/fold/', 'packages/envoy/internal/id/',
+    'packages/envoy/internal/logtest/', 'packages/envoy/internal/prtext/', 'packages/envoy/internal/stacktest/',
+    'packages/envoy/internal/testcleanup/', 'packages/envoy/internal/testwait/', 'packages/envoy/internal/weborigin/',
+    'packages/envoy/listenerwire/', 'packages/envoy/logtest/', 'packages/envoy/testcheckout/',
+    'packages/envoy/testwait/', 'packages/pi-envoy/package.json', 'packages/pi-legion/package.json',
+    'packages/pi-shared/package.json', 'packages/proof-editor/package.json',
+    'packages/proof-editor/proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz', 'packages/proof-editor/src/',
+    'packages/proof-editor/tsconfig.json', 'packages/test-fixtures/package.json', 'patches/',
+    'plugins/claude-code-cipher/package.json', 'plugins/codex-cipher/package.json', 'plugins/host-abi/package.json',
+    'plugins/pi-cipher/package.json', 'plugins/pi-dispatch/package.json', 'scripts/package.json',
+)
+# What makes the new texts that the comparison gives both copies, outside the package of the comparison itself.
+COMPARED_TEXTS = ('packages/proof-editor/scripts/markdown-forms.ts', 'packages/proof-editor/scripts/markdown-texts.ts')
+COPY_READERS = {DISPATCH + '/pmdoc/gen': {'differential_against_base'}}
+PATH_READERS[re.compile('|'.join(re.escape(path) + '.+' * path.endswith('/')
+                                 for path in COMPARED_COPIES + COMPARED_TEXTS))] = COPY_READERS
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -306,6 +336,7 @@ RELATED_TESTS = {
     SIGHT_WALK: SIGHT_WALK_PARTS,
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **MODULE_READERS,
+    **COPY_READERS,
     **API_DOCUMENT_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
