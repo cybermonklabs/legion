@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -132,6 +133,7 @@ func insertHiddenFixtureCommentBlock(t *testing.T, tx pgx.Tx, comment, block str
 	`, comment, block, position); err != nil {
 		t.Fatalf("index block %s of comment %s: %v", block, comment, err)
 	}
+	refstest.SeedEditions(t, tx)
 }
 
 func insertHiddenFixtureBlockLink(t *testing.T, tx pgx.Tx, artifact, block, fromNode, toKind, toID string) {

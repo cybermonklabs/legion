@@ -559,7 +559,7 @@ func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 		t.Fatalf("the deletes answered no mark: comment %#v, message %#v", comment.DeletedAt, message.DeletedAt)
 	}
 	for id, rows := range left {
-		writeBackPostWindows(t, database, "comment_block_state", "comment_id", id, rows)
+		writeBackPostWindows(t, database, id, rows)
 		if windows := apitest.PostEmbeddingWindows(t, database, "comment/"+id); windows == 0 {
 			t.Fatalf("comment %s holds no window after its windows were written back, so the tick below drops nothing", id)
 		}
@@ -616,7 +616,7 @@ func postWindowRows(t *testing.T, database *store.Store, ownerKey string) string
 	return rows
 }
 
-func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id, rows string) {
+func writeBackPostWindows(t *testing.T, database *store.Store, id, rows string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -625,8 +625,7 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 	`, rows); err != nil {
 		t.Fatalf("write back the embedding windows of %s: %v", id, err)
 	}
-	if tag, err := database.Pool.Exec(ctx,
-		`update `+state+` set windows_owed_at = now() where `+column+` = $1`, id); err != nil || tag.RowsAffected() != 1 {
+	if tag, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('comment_windows', $1::uuid)`, id); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark %s owed its windows: %v", id, err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -94,6 +95,7 @@ func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue,
 		insertReference(t, tx, "comment", whole, target.kind, target.node)
 		add("comment", whole, whole)
 	}
+	refstest.SeedEditions(t, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the links from %s: %v", issue, err)
 	}
@@ -257,7 +259,7 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 }
 
 var ruleProbedTables = []string{
-	"issues", "artifacts", "document_blocks", "asks", "ask_blocks", "comments", "comment_blocks",
+	"issues", "artifacts", "document_blocks", "asks", "comments", "text_editions",
 	"check_results", "components", "graph_nodes", "graph_tuples",
 }
 

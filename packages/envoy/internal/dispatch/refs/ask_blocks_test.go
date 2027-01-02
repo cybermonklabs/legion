@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -111,6 +112,7 @@ func indexAskPartsAfter(t *testing.T, tx pgx.Tx, written *model.Ask, index int, 
 	}); err != nil {
 		t.Fatalf("write the parts of ask %s: %v", ask.ID, err)
 	}
+	refstest.SeedEditions(t, tx)
 	return indexing.Moved()
 }
 

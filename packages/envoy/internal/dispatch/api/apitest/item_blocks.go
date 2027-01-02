@@ -49,7 +49,8 @@ func CommentBlockLayout(t *testing.T, database *store.Store, commentID string) (
 	var owed bool
 	var sum *string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select revision, owed_at is not null, body_sha256 from comment_block_state where comment_id = $1
+		select revision, exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), body_sha256
+		from comment_block_state where comment_id = $1
 	`, commentID).Scan(&revision, &owed, &sum); err != nil {
 		t.Fatalf("read the block state of comment %s: %v", commentID, err)
 	}
@@ -57,6 +58,29 @@ func CommentBlockLayout(t *testing.T, database *store.Store, commentID string) (
 		t.Fatalf("comment %s is owed a block index after its write (owed=%v, body_sha256=%v)", commentID, owed, sum)
 	}
 	return strings.Join(parts, " "), revision
+}
+
+// OweItemIndex owes a comment or a question its block index as a write that no index followed does.
+func OweItemIndex(t *testing.T, database *store.Store, kind refs.ItemKind, id string) {
+	t.Helper()
+	SeedExec(t, database, "owe "+string(kind)+" "+id+" its index",
+		`insert into refs_forms_owed (kind, id) values ($1, $2::uuid) on conflict (kind, id) do nothing`, string(kind), id)
+}
+
+// ForgetCommentParts leaves comment id as one whose words no index has read, and owing none.
+func ForgetCommentParts(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	for _, statement := range []string{
+		`delete from comment_blocks where comment_id = $1`,
+		`delete from comment_block_texts where comment_id = $1`,
+		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null where comment_id = $1`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+		`delete from table_copy_open where copy = 'text_editions' and kind = 'comment' and id = $1`,
+		`delete from refs_forms_owed where kind = 'comment' and id = $1`,
+	} {
+		SeedExec(t, database, "forget the parts of comment "+id, statement, id)
+	}
 }
 
 func RequireCommentBlocks(t *testing.T, database *store.Store, commentID, step, layout string, revision int) {
@@ -153,7 +177,7 @@ func CommentBlockExcerpts(t *testing.T, database *store.Store, commentID string)
 	var owed bool
 	var sum *string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select owed_at is not null, body_sha256 from comment_block_state where comment_id = $1
+		select exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), body_sha256 from comment_block_state where comment_id = $1
 	`, commentID).Scan(&owed, &sum); err != nil {
 		t.Fatalf("read the block state of comment %s: %v", commentID, err)
 	}

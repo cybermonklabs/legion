@@ -26,8 +26,8 @@ import (
 // or a comment is written on (projectDocumentName), on that item's node and on the node of a block
 // of it; each is "" on every other node. An issue's carries its status too, as its issues.status
 // column stores it. Only loadIssueNodes reads a status, so every other node's is "". uncutBlock says
-// that a block's text is the whole of what the reader may read of it, not its stored excerpt
-// (visibleBlockTextSQL). A document's
+// that a block's text is the whole of what the reader may read of it, not its stored excerpt, and
+// unsourced that an edge at it names no text its excerpt was cut from (ExcerptSource). A document's
 // block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
 // and every other node's is "".
 type resolvedNode struct {
@@ -42,6 +42,7 @@ type resolvedNode struct {
 	direct       bool
 	piece        bool
 	uncutBlock   bool
+	unsourced    bool
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes

@@ -18,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the replies below it. Read the whole ask thread on GET /api/v2/asks/{id}?include=thread. include=blocks " +
 			"adds blocks, the comment's current blocks in body order, " +
 			"from and to UTF-16 code units into its stored body; " +
-			"a comment owed a block index answers indexed false and no blocks, and the read writes nothing. An id written " +
+			"a comment whose stored body no block index has read answers indexed false and no blocks, and the read writes nothing. An id written " +
 			"short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that " +
 			"carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  (&Server{Server: s}).getCommentV2,

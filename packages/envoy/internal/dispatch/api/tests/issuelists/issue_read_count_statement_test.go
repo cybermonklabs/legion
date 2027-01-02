@@ -259,6 +259,7 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 				}
 			}
 		}
+		refstest.SeedEditions(t, database.Pool)
 		for _, who := range viewers {
 			n := issueBacklinkCount(t, read(who, "/api/v1/issues/"+key, false, "", nil))
 			added := 2

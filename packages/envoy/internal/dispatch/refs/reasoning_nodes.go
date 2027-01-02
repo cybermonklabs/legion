@@ -232,17 +232,13 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 		union all
 		select null::uuid, null::text, null::text, null::text, null::text, null::text, null::boolean,
 			pinned_item.issue_key, coalesce(pinned_issue.project_key, pinned_on.project_key, ''), coalesce(pinned_on.slug, ''),
-			null::text, pinned_removal.revision - 1
-		from ` + tables.blocks + ` pinned_item_block
-		join ` + tables.items + ` pinned_item on pinned_item.id = pinned_item_block.` + tables.item + `
+			null::text, pinned_item_block.gone - 1
+		from ` + lastPartSQL(tables, idExpr) + ` pinned_item_block
+		join ` + tables.items + ` pinned_item on pinned_item.id = pinned_item_block.item
 		left join issues pinned_issue on pinned_issue.key = pinned_item.issue_key
 		left join artifacts pinned_on on pinned_on.id = pinned_item.artifact_id
-		cross join lateral (
-			select ` + itemRemovedAtSQL(tables, `pinned_item_block.`+tables.item, `pinned_item_block.block_id`) + ` as revision
-		) pinned_removal
 		where ` + kindExpr + ` in ('` + BlockNodeKind + `', '` + item.BlockKind() + `')
-			and pinned_item_block.node_id = ` + idExpr + ` and pinned_item_block.position is null
-			and pinned_removal.revision > 1`)
+			and pinned_item_block.gone > 1`)
 	}
 	return `select pinned_document.id, pinned_document.issue_key, pinned_document.project_key, pinned_document.session_id,
 			pinned_document.slug, pinned_document.kind, pinned_document.is_primary,
@@ -433,8 +429,8 @@ func currentParentSQL(kindExpr, idExpr, credential, directParty string, results 
 			from (
 				select '`+string(item)+`' as kind, `+idExpr+` as id where `+kindExpr+` = '`+string(item)+`'
 				union all
-				select '`+item.BlockKind()+`', parent_block.`+tables.item+`::text from `+tables.blocks+` parent_block
-				where `+kindExpr+` in ('`+BlockNodeKind+`', '`+item.BlockKind()+`') and parent_block.node_id = `+idExpr+` and parent_block.position is not null
+				select '`+item.BlockKind()+`', parent_block.item::text from `+standingPartSQL(tables, idExpr)+` parent_block
+				where `+kindExpr+` in ('`+BlockNodeKind+`', '`+item.BlockKind()+`')
 			) addressed
 			join `+tables.items+` parent_item on parent_item.id = `+store.CanonicalUUID(`addressed.id`)+`
 			left join artifacts parent_document on parent_document.id = parent_item.artifact_id

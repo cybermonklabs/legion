@@ -57,7 +57,8 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	refstest.SeedEditions(t, database.Pool)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_editions,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	plans.Take(t)
