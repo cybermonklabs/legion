@@ -31,6 +31,9 @@ const (
 	// MethodSessionHistory asks for a part of the lines, with SessionHistoryParams and a
 	// SessionHistoryResult.
 	MethodSessionHistory = "_session/history"
+	// MethodShell runs a command in the agent's directory, with ShellParams and a ShellResult. It has a
+	// KeyDeliveryID, and the same ID again runs nothing and gets the same answer.
+	MethodShell = "_session/shell"
 )
 
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
@@ -160,6 +163,19 @@ const (
 	ReasonAdmissionClosed = "admission_closed"
 )
 
+// ReasonShellBusy is why MethodShell is refused while another command runs.
+const ReasonShellBusy = "shell_busy"
+
+// How a command of MethodShell ended. ShellExit: by itself. ShellLimit: the launcher ended it after 120
+// seconds. ShellClosing: the agent was being ended. ShellUnknown: the launcher does not know, because it
+// ended itself in between or could not start the command.
+const (
+	ShellExit    = "exit"
+	ShellLimit   = "limit"
+	ShellClosing = "closing"
+	ShellUnknown = "unknown"
+)
+
 // AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
 // open.
 type AttachParams struct {
@@ -232,4 +248,19 @@ type MessageState struct {
 type SessionEnded struct {
 	SessionUpdate string `json:"sessionUpdate"`
 	Reason        string `json:"reason"`
+}
+
+// ShellParams is MethodShell's request.
+type ShellParams struct {
+	SessionID string   `json:"sessionId"`
+	Command   string   `json:"command"`
+	Meta      acp.Meta `json:"_meta"`
+}
+
+// ShellResult is how the command ended, and at most 8,000 characters of what it wrote. ExitCode comes
+// with ShellExit only. It is 128 and the number of the signal when a signal ended the command.
+type ShellResult struct {
+	Output   string `json:"output"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Ended    string `json:"ended"`
 }

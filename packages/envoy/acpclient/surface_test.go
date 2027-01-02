@@ -855,6 +855,10 @@ func TestAMethodNotOfferedSendsNothing(t *testing.T) {
 			_, err := c.Load(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
 			return err
 		}},
+		{"Session.Fork", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			_, err := (&Session{c: c, id: "ses-1"}).Fork(ctx, acp.UnstableForkSessionRequest{Cwd: "/w"})
+			return err
+		}},
 		{"Session.Close", ErrNotOffered, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Close(ctx)
 		}},

@@ -229,6 +229,23 @@ func (s *Session) Cancel(ctx context.Context) error {
 	})
 }
 
+// Fork makes a copy of the conversation with session/fork, and gives the copy's session. The caller names
+// all but the session. Lines of the copy can reach the handler before Fork returns. It fails with
+// ErrNotOffered where the agent does not offer it.
+func (s *Session) Fork(ctx context.Context, r acp.UnstableForkSessionRequest) (*Session, error) {
+	if !s.c.Forks() {
+		return nil, ErrNotOffered
+	}
+	r.SessionId = s.id
+	resp, err := request(ctx, s.c, func(ctx context.Context) (acp.UnstableForkSessionResponse, error) {
+		return s.c.csc.UnstableForkSession(ctx, r)
+	})
+	if err != nil {
+		return nil, reopenError(err)
+	}
+	return &Session{c: s.c, id: resp.SessionId, meta: metaMap(resp.Meta), options: resp.ConfigOptions}, s.c.settle(ctx)
+}
+
 // SetOption sets one of the session's configuration options, such as its model.
 func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
 	_, err := request(ctx, s.c, func(ctx context.Context) (acp.SetSessionConfigOptionResponse, error) {
@@ -243,8 +260,8 @@ func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value s
 	return err
 }
 
-// reopenError names what a failed session/load or session/close means, where the agent said so: a
-// method it does not serve, and a session it does not hold, mean the same for both. Anything else
+// reopenError names what a failed session/load, session/fork or session/close means, where the agent said so: a
+// method it does not serve, and a session it does not hold, mean the same for all. Anything else
 // stays as the agent answered it.
 func reopenError(err error) error {
 	switch {
