@@ -906,3 +906,45 @@ func TestASnapshotReadsThePresentAndThroughAtTheCut(t *testing.T) {
 		}
 	}
 }
+
+func TestASnapshotAtACutReadsAsTheContextOfEachStatementSays(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedTheCut(t, database)
+	atCut := asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z"))
+	for what, want := range map[string]struct {
+		ctx  context.Context
+		then int
+	}{"at a cut": {atCut, 1}, "with no cut": {t.Context(), 2}} {
+		if err := asof.InSnapshot(want.ctx, database.Pool, func(tx pgx.Tx) error {
+			savepoint, err := tx.Begin(want.ctx)
+			if err != nil {
+				return err
+			}
+			defer savepoint.Rollback(want.ctx)
+			for name, q := range map[string]pgx.Tx{"the snapshot": tx, "a savepoint": savepoint} {
+				for _, read := range []struct {
+					ctx  context.Context
+					want int
+				}{{want.ctx, want.then}, {asof.WithoutCut(want.ctx), 2}} {
+					var batched, inOneTrip int
+					batch, trip := &pgx.Batch{}, &pgx.Batch{}
+					batch.Queue(countEvents).QueryRow(func(row pgx.Row) error { return row.Scan(&batched) })
+					trip.Queue(countEvents).QueryRow(func(row pgx.Row) error { return row.Scan(&inOneTrip) })
+					if err := q.SendBatch(read.ctx, batch).Close(); err != nil {
+						return err
+					}
+					if err := database.Pool.SendTxBatchInOneTrip(read.ctx, q, trip).Close(); err != nil {
+						return err
+					}
+					if row := countOf(t, name, q.QueryRow(read.ctx, countEvents)); row != read.want || batched != read.want || inOneTrip != read.want {
+						t.Errorf("%s, %s: a row counts %d events, a batch %d and a batch in one trip %d, want %d", what, name, row, batched, inOneTrip, read.want)
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("read a snapshot %s: %v", what, err)
+		}
+	}
+}

@@ -2,21 +2,26 @@ package issues
 
 import (
 	"crypto/sha256"
-
 	"fmt"
 	"net/http"
-
 	"strconv"
 
+	"github.com/jackc/pgx/v5"
+
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
+
+type issueEventsV2Query struct {
+	core.AsOfQuery          `dispatch:"private"`
+	core.OwnerEventsV2Query `dispatch:"private"`
+}
 
 func (s *Server) eventFeedV2ETag(who model.Actor, basis EventFeedBasis, read core.OwnerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
@@ -47,7 +52,11 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	query := core.V2Query[core.OwnerEventsV2Query](r)
+	query := core.V2Query[issueEventsV2Query](r).OwnerEventsV2Query
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.listIssueEventsAtTheCut(w, r, cut, query)
+		return
+	}
 	selection, arguments := "", []any{key}
 	if chosen, err := core.OwnerEventsReadOf(r, query, core.MaxIntegerColumn); err == nil {
 		if selection, _, arguments, _, err = core.OwnerEventsPage(r.Context(), core.IssueOwner(key), chosen); err != nil {
@@ -87,14 +96,48 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.writeIssueEvents(w, r, events, trees, func(page core.Page[core.ScopedEvent]) { s.WriteListAnswer(w, r, kept, page, true) })
+}
+
+func (s *Server) listIssueEventsAtTheCut(w http.ResponseWriter, r *http.Request, cut asof.Cut, query core.OwnerEventsV2Query) {
+	key := r.PathValue("key")
+	var events core.Page[model.Event]
+	err := asof.InSnapshot(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) error {
+		ctx, err := apiaccess.SeenIssueV2(r.Context(), tx, r)
+		if err != nil {
+			return err
+		}
+		r = r.WithContext(ctx)
+		var last int64
+		if err := tx.QueryRow(ctx, `select last_seq from issues where key = $1`, key).Scan(&last); err != nil {
+			return fmt.Errorf("read the issue's event sequence at the cut: %w", err)
+		}
+		read, err := core.OwnerEventsReadOf(r, query, last)
+		if err != nil {
+			return err
+		}
+		if events, err = s.ReadOwnerEventsV2In(ctx, tx, s.RequestReader(r), core.IssueOwner(key), read); err != nil {
+			return err
+		}
+		return core.EventPageAtTheCut(ctx, events.Items, "/items")
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	trees := texttrees.Wanted(r)
+	s.writeIssueEvents(w, r, events, trees, func(page core.Page[core.ScopedEvent]) { s.WritePastListAnswer(w, r, cut, page, trees) })
+}
+
+func (s *Server) writeIssueEvents(w http.ResponseWriter, r *http.Request, events core.Page[model.Event], trees bool, full func(page core.Page[core.ScopedEvent])) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
 	page := core.ScopedEventPage(events)
-	if limited {
+	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 		core.WriteTreesJSON(w, r, page)
 		return
 	}
-	s.WriteListAnswer(w, r, kept, page, true)
+	full(page)
 }

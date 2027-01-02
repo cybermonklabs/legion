@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -315,8 +314,8 @@ func fixedSearchProblems(route core.ApiRouteForTest, cut asof.Cut, world *testse
 			problems = append(problems, fmt.Sprintf("/%s is %v as of the cut, want %s", member, root[member], want))
 		}
 	}
-	var page displaymodel.SearchResponse
-	if err := json.Unmarshal(answer.Body, &page); err != nil {
+	page, err := testserver.SearchPageOf(answer)
+	if err != nil {
 		return append(problems, fmt.Sprintf("decode search answer (%v): %s", err, apitest.AbbreviateAnswer(answer.Body)))
 	}
 	if page.TotalCapped {

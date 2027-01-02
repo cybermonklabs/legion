@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -64,25 +63,17 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, _, err := s.SinceHorizon(asof.WithoutCut(r.Context()), core.ReferencesSinceWait)
+	through, err := s.eventLogEnd(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		newest, err := s.newestEventIDAtTheCut(r.Context())
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		through = min(through, newest)
 	}
 	events, err := s.ReadEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events); err != nil {
+	if err := core.EventPageAtTheCut(r.Context(), events, ""); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -648,12 +647,13 @@ type asksAtTheCut struct {
 	moved, wordingUnknown map[string]bool
 }
 
-func (r *asksAtTheCut) leaveOut(ctx context.Context, results []displaymodel.SearchResult, asks []string, trees bool) {
+func (r *asksAtTheCut) leaveOut(ctx context.Context, results []displaymodel.SearchResult, asks []string, hitsPointer string, trees bool) {
+	at := asof.ElementsOf(hitsPointer)
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue
 		}
-		place := "/results/" + strconv.Itoa(index)
+		place := at(index)
 		lost := !slices.Contains(asks, result.ID)
 		if lost || r.moved[result.ID] {
 			asof.LeaveOut(ctx, place+"/href")
