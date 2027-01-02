@@ -247,7 +247,7 @@ func copySearchIndexSet(opts copyOptions) copyIndexSet {
 	tuples, _ := copyIndexSets(opts)
 	return copyIndexSet{
 		table: "search_items", step: copyStepDropIndex + " search_items", kept: copyScratchSchema + ".search_items_indexes", where: "not x.indisprimary",
-		memoryGiB: tuples.memoryGiB, workers: tuples.workers, serverWorkers: copySearchServerWorkers,
+		memoryGiB: tuples.memoryGiB, workers: tuples.workers, sessions: tuples.sessions, serverWorkers: copySearchServerWorkers,
 	}
 }
 
