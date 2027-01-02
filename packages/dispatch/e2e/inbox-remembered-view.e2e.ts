@@ -593,15 +593,15 @@ test("a Done whose answers read failed offers Retry, and Retry from the keyboard
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await context.newPage();
-    let refuse = true;
+    let fail = true;
     await page.route("**/api/v1/me/answers**", (route) =>
-      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
+      fail ? route.fulfill({ json: { code: "TEST_FAILED" }, status: 500 }) : route.fallback()
     );
     await page.goto("/?show=done");
     const failure = page.getByRole("alert").filter({ hasText: "Could not load your answers" });
     const retry = failure.getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
-    refuse = false;
+    fail = false;
     const reread = page.waitForResponse(
       (response) => response.url().includes("/api/v1/me/answers") && response.ok()
     );

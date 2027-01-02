@@ -34,7 +34,7 @@ func (b *mailbox) judgesMove(v copies.Viewer, now int64) {
 	var known []native.TransferLoss
 	known, b.moveJudged = b.move.lossesKnownTo(v, b.numbers.MoveLost)
 	for _, loss := range known {
-		b.loses(mailrules.Gap{Since: loss.Since.UnixMilli(), OpenStart: loss.OpenStart}, nil)
+		b.loses(mailrules.Gap{Since: max(loss.Since.UnixMilli(), 1), OpenStart: loss.OpenStart}, nil)
 	}
 }
 

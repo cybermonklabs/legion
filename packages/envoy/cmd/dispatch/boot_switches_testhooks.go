@@ -85,9 +85,14 @@ func (s bootTestSettings) forcesSearchIndexBackground() bool { return s.SearchIn
 func (s bootTestSettings) skipsOwedIndexBuild() bool { return s.IndexBuildJobOff }
 
 func (s bootTestSettings) beforeDeliveryReconcile(ctx context.Context, reconcile *delivery.Reconcile, leases duty.Leases) {
+	reconcile.SetCIRepairLimit(s.CIRepairPassLimit)
 	if s.ReconcileAtStart {
 		reconcile.RunFirstPass(ctx, leases)
 	}
+}
+
+func (s bootTestSettings) takeOptions() []delivery.IntakeOption {
+	return []delivery.IntakeOption{delivery.WithTakeDeadline(s.IntakeTakeDeadline)}
 }
 
 func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick {

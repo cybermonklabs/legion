@@ -69,7 +69,9 @@ const excerptWriteStatementTimeout = 150 * time.Second
 
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	})
 }
 
 // ExcerptRecord is the write of the excerpts of one document version, as ExcerptsMoved plans it: of
@@ -109,8 +111,10 @@ func (r ExcerptRecord) Queue(b *store.WriteBatch) {
 		kinds[index], ids[index] = target.Kind, target.ID
 		blockIDs[index], texts[index], cleared[index] = excerpt.BlockID, excerpt.Text, !found
 	}
-	b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
-		r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
+			r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
+	})
 }
 
 const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))`
@@ -204,7 +208,7 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 		version     *int
 		block, text *string
 	}
-	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, excerptsMovedQuery, fromID, version)
 	if err != nil {
 		return nil, ExcerptRecord{}, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
@@ -502,7 +506,8 @@ func NextExcerptRetryAt(ctx context.Context, q store.Queryer, at *time.Time) (wa
 }
 
 func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
-	b.Queue("owe the reference excerpts of "+fromID, `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("owe the reference excerpts of "+fromID, `
 		with owed as (
 			insert into reference_excerpt_owed as o (artifact_id, version) values ($1::text::uuid, $2)
 			on conflict (artifact_id) do update set version = excluded.version where o.version < excluded.version
@@ -510,15 +515,17 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 		select pg_notify('dispatch_excerpts_owed', '')
 		where `+documentHoldsMention("$1")+`
 	`, fromID, version)
+	})
 }
 
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.QueueLockWait("lock the reference excerpts of "+fromID, `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLockWait("lock the reference excerpts of "+fromID, `
 		select 1 from refs where from_kind = 'artifact' and from_id = $1
 		order by to_kind, to_id
 		for no key update
 	`, fromID)
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
+		b.Queue("mark the reference excerpts of "+fromID+" owed", `
 		with owed as (
 			update refs set excerpt_version = null
 			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
@@ -526,6 +533,7 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 		select pg_notify('dispatch_excerpts_owed', '')
 		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
 	`, fromID)
+	})
 }
 
 const staleExcerptsBatch = 100

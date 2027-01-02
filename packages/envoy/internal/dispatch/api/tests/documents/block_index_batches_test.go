@@ -328,7 +328,7 @@ func (i *pairedIssue) lines(t *testing.T, answer *httptest.ResponseRecorder, sha
 			elements = []any{value}
 		}
 		if shared {
-			rankBlocks(elements)
+			rankBlocks(t, elements)
 		}
 		for _, element := range elements {
 			if node, object := element.(map[string]any); object && shared {
@@ -352,13 +352,17 @@ func (i *pairedIssue) keepShared(node map[string]any) {
 }
 
 // rankBlocks gives each block its place among the listed blocks of its document instead of its number.
-func rankBlocks(elements []any) {
+func rankBlocks(t *testing.T, elements []any) {
+	t.Helper()
 	var blocks []map[string]any
 	numbers := map[any][]float64{}
 	for _, element := range elements {
 		node, _ := element.(map[string]any)
 		if block, held := node["document"].(map[string]any); held {
-			number, _ := block["position"].(float64)
+			number, numbered := block["position"].(float64)
+			if !numbered {
+				t.Fatalf("a listed block has no number: %v", block)
+			}
 			numbers[block["artifact_id"]] = append(numbers[block["artifact_id"]], number)
 			blocks = append(blocks, block)
 		}

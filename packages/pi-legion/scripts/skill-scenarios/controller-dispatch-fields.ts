@@ -416,10 +416,7 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/lenses"],
-      ["POST", "/api/v2/issues/{key}/lenses"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/lenses"]]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
@@ -652,6 +649,10 @@ const SCOPED_BODY = [
         "current-page context hint, only presence affects answer validation, not stored or displayed prose",
       ]
     ),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
   },
   {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),

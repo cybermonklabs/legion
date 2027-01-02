@@ -180,6 +180,45 @@ Until then a search looks it up by its key and scores it itself, from its stored
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
 With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the index is chosen by the share of the rows that the projects hold.
 
+A word counts for less in a text that is longer than the mean.
+pg_textsearch 1.5.1 keeps the mean length of an index with the index, and goes on counting the words of a deleted or changed text there until it joins the segment that holds them.
+So the index's mean grows away from that of the texts that exist, and long texts then rank too high.
+With `DISPATCH_SEARCH_KEYWORD_MEAN=live`, the one keyword list stands in the order of the exact scores by the live mean, which a worker counts from the rows about once a minute into the table `search_item_lengths` ([the count](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+The rows are chosen as without the setting, by the index's mean, and the last step of the read scores only those anew (`searchKeywordListLiveScore`).
+So the setting changes the order of the list, and never which rows are in it, the total, or how far a scan goes.
+The live mean also counts texts that the reader may not read, so it must not choose the rows of the list.
+The list of titles is ordered by how well the titles match, and among titles that match equally well by the scores of their texts.
+Where more than 100 titles match and some of them tie for its last places, the setting can therefore change which of those stay.
+As with the index's mean, the last step compares rows of different kinds, so it always takes the weights of the words from the index over every kind, and the live mean of all kinds, also where each kind's own index chose the rows.
+Where the table has no count, or only one that is more than an hour old, the list stands in the order of the index's mean.
+The last step takes the counts of a short text from its stored vector by `ts_rank`, and those of a text of more than 4,096 bytes from its stored words (`searchRankedScore`).
+Where neither can tell them, it scores the text, which gives the same score and takes longer.
+
+To see how far the index's mean has grown away, read both means and their ratio as `dispatch_reader`:
+
+```sql
+select round(index_mean) as index_mean, round(live_mean) as live_mean,
+       round((index_mean / live_mean)::numeric, 2) as ratio, counted_at
+  from (select 0.9 * (40 / alone - 1 / padded) / (1.3 * (1 / padded - 1 / alone)) as index_mean
+          from (select nullif(abs(bm25_text_bm25query_score('search', to_bm25query('search', 'search_items_bm25'))), 0) as alone,
+                       nullif(abs(bm25_text_bm25query_score('search' || repeat(' zzqxzz', 39), to_bm25query('search', 'search_items_bm25'))), 0) as padded) scores) of_index,
+       (select sum(words) / sum(items) as live_mean, min(counted_at) as counted_at from search_item_lengths) of_texts;
+```
+
+The index's own scores of the same word in a text of one word and in one of 40 give its mean, which pg_textsearch has no function for.
+The word must stand in the index: where `index_mean` is empty, put another common word in the place of `search`.
+For one kind, name its index, such as `search_items_bm25_document`, in both scores, and add `where kind = 'document'` to the last line's `select`.
+The table has counts only while a `worker` runs with `live`, so set that role alone to watch the ratio before any search uses it.
+
+- **Near 1:** the index counts little that is gone.
+  So it is after a rebuild of the indexes.
+
+- **About 2:** on made-up rows about one in seven of the best 20 rows stood below place 20 by the index's mean.
+  `live` puts them in their place, and the list lacked next to none of them.
+
+- **About 7:** `live` still sets the order right, but the list itself lacked 3% of the best 20 rows, and 7% to 10% in a search for documents alone, whose list is shorter.
+  Only a rebuild of the indexes brings those back.
+
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold enough rows (`SearchKeywordListWideRows`, or with `kinds` the share `searchBM25WideShare`).
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
@@ -341,6 +380,8 @@ The keyword-history fill's lease-pool reservations keep a batch from waiting beh
 
 A row of `search_text_versions` stores when its version stopped holding (`ended_at`), so that a search at a past time does not look for a newer version of each text that it finds.
 Write that table only in a transaction that holds the row of `search_text_versions_fill` for update: the trigger that writes the ends does not see a version that another transaction has not committed, and would leave two versions of one text open.
+A message can become the comment with its id: the rows of both kinds with that id are then the versions of one text, and the trigger ends them together.
+An end never moves later, so a second trigger keeps the stored end where a write would set a later one, as the fill's write of the ends does for such a text, because it reads one kind at a time.
 The fill writes the ends of the rows stored before the column in batches, and then sets `ends_written`; until then a search looks for the newer version.
 That fill rests after each batch until the cluster's write-ahead log is back at `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND`, because a row that leaves its page writes each of its words to the word index again.
 After a batch that gave way or ran out of its time, the rest does not count the log that the batch wrote.
@@ -750,7 +791,7 @@ They are zero where no such read ran, and name no kind and no project, because a
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
 The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
-A keyword search holds the page too, and the count where it sent one; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
+A keyword search holds the page too, and the count where it sent one; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`.
 `SearchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
 Keep result text out of the record and bound its query text so a record stays within its storage budget.

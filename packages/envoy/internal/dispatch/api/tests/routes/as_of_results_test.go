@@ -192,7 +192,7 @@ func newPastResults(t *testing.T) pastResults {
 	apitest.DeliverCIRuns(t, github.record, "acme/widgets", apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, apitest.CiCheckRun, "success")})
 	apitest.DeliverCIRuns(t, github.record, "acme/widgets", apitest.NewHeadCommit, []map[string]any{apitest.CompletedRun(82, apitest.CiCheckRun, "success")})
 	plan(1, "implementer", "reviewer")
-	keep("c2", "reviewer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("c2", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})))
+	keep("c2", "reviewer", testserver.RecordResultAsRole(t, handler, issue, "reviewer", apitest.ResultBody("c2", "pass", apitest.HeadCommit, nil)))
 	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
 	bySession := func(check string) map[string]any {
 		return apitest.ResultBody(check, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-" + check}})
@@ -220,7 +220,7 @@ func newPastResults(t *testing.T) pastResults {
 		}
 	}
 	past.fallback = recorded["c2"][0]
-	keep("c4", "reviewer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("c4", "pass", apitest.HeadCommit, map[string]any{"role": "reviewer"})))
+	keep("c4", "reviewer", testserver.RecordResultAsRole(t, handler, issue, "reviewer", apitest.ResultBody("c4", "pass", apitest.HeadCommit, nil)))
 	testserver.HoldRole(t, handler, issue, workflowstore.RoleAcceptance, "ses-c4")
 	for range 2 {
 		keep("c4", workflowstore.RoleAcceptance, apitest.BearerRequest(t, handler, http.MethodPost, past.target, bySession("c4")))
@@ -499,7 +499,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 		t.Helper()
 		var want []string
 		for _, result := range []recording{older, newer} {
-			response := testserver.RecordResult(t, handler, issue, apitest.ResultBody("c", result.verdict, result.commit, map[string]any{"role": result.role}))
+			response := testserver.RecordResultAsRole(t, handler, issue, result.role, apitest.ResultBody("c", result.verdict, result.commit, nil))
 			if response.Code != http.StatusCreated {
 				t.Fatalf("record the %s's result at %s: status=%d body=%s", result.role, result.commit, response.Code, response.Body.String())
 			}

@@ -20,8 +20,6 @@ go_library(
         "bridge_search_testhooks.go",
         "bridge_shared_testhooks.go",
         "broadcasts.go",
-        "capability_judges_comments.go",
-        "capability_judges_messages.go",
         "comment_actions.go",
         "comment_create.go",
         "comment_delivery.go",

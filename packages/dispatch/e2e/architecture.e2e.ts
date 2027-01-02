@@ -16,6 +16,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests, watchTableChunk } from "./traffic";
 import { asUser } from "./users";
@@ -250,6 +251,52 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
     await context.close();
   }
 });
+
+for (const [width, height] of [
+  [1280, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): the model and its six issues, then the page opened with a mouse and by touch.
+  test(`at ${width} px the fold of a component's done work is ${height} px high with its triangle first, and by touch it and each issue's fold take a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    await seedArchitecture();
+    for (const hasTouch of [false, true]) {
+      const context = await asUser(browser, "alice", {
+        hasTouch,
+        viewport: { height: 900, width },
+      });
+      try {
+        const page = await context.newPage();
+        await page.goto("/projects/CORE/architecture?component=web");
+        const details = page.getByTestId("component-details");
+        const fold = details.getByRole("button", { name: /^(Show|Hide) 1 done$/ });
+        const triangle = fold.locator("svg");
+        for (const [name, turn] of [
+          ["Show 1 done", "none"],
+          ["Hide 1 done", "90deg"],
+        ] as const) {
+          const where = `${name} at ${width} px ${hasTouch ? "by touch" : "with a mouse"}`;
+          await expect(fold, where).toHaveText(name);
+          await expect(triangle, where).toHaveCSS("rotate", turn);
+          const face = await fold.boundingBox();
+          expect(face?.height, where).toBe(height);
+          const mark = await triangle.boundingBox();
+          expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+          if (hasTouch) {
+            await expectClearPresses(
+              details.getByRole("button", { name: /^((Show|Hide) 1 done|Expand children of .*)$/ }),
+              where
+            );
+          }
+          if (name === "Show 1 done") await fold.click();
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  });
+}
 
 // SLOW(>=2s): import the model, then follow two dependencies and return at desktop and narrow widths.
 test("Component dependency diagram shows and follows build and runtime arrows", async ({
