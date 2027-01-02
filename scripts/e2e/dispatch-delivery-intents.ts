@@ -663,7 +663,7 @@ function intentsHeld(): number {
 /** The rows a write marked `marker` left behind: the comments whose body carries it and the
  *  delivery attempts of those comments. A write that rolled back, and one a kill ended before its
  *  commit, leave neither. The copy counts alone would not see one that did commit outside the
- *  queue: no build sends such an attempt. */
+ *  queue: the server never sends such an attempt. */
 function writeRowsOf(marker: string): { comments: number; attempts: number } {
   if (!/^[a-z0-9-]+$/.test(marker)) {
     throw new Error(`the marker ${JSON.stringify(marker)} is no plain name`);
