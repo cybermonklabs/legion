@@ -3,7 +3,7 @@ import {
   type AskComparisonMatch,
   type AskComparisonReason,
   AskVerdictSchema,
-  actorActText,
+  answererText,
   type ComparedAsk,
   type CreateAskInput,
   type Sleep,
@@ -85,7 +85,7 @@ function matchLines(
   wouldGoTo: string | undefined
 ): string[] {
   const { user, act } = match.answered_by;
-  const answered = `answered by ${actorActText(user, act)} on ${match.answered_at.slice(0, 10)}.`;
+  const answered = `answered by ${answererText(user, act)} on ${match.answered_at.slice(0, 10)}.`;
   const goesTo =
     match.other_person && wouldGoTo !== undefined ? ` Your question would go to ${wouldGoTo}.` : "";
   return [

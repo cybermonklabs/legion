@@ -126,6 +126,53 @@ func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, an
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
 }
 
+func TestACarriedApprovalNamesDispatchAsTheOneThatActed(t *testing.T) {
+	t.Parallel()
+	const person = `{"kind":"user","id":"alice","act":{"session":"session-proxy","session_proven":true,"token_id":"token-1","token_name":"approver","scopes":["person","approve"]},"proven":true}`
+	const architect = `{"kind":"session","id":"session-architect","owner":"alice","project":"TEST","act":{"session":"session-architect","session_proven":true},"proven":true}`
+	for _, row := range []struct {
+		name, actor, want string
+	}{
+		{"an approval that the person gave at a browser", `{"kind":"user","id":"alice"}`, `{"kind":"user","id":"alice","act":{"agent":"dispatch"}}`},
+		{"an approval that an agent gave with the person's token", person, `{"kind":"user","id":"alice","act":{"agent":"dispatch"},"proven":true}`},
+		{"an approval of a proven session", architect, `{"kind":"session","id":"session-architect","owner":"alice","project":"TEST","act":{"agent":"dispatch"},"proven":true}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, service, artifactID := seededChecksDocument(t, runsDocument(queueNote+"\n", firstCheck, firstWords, secondCheck, ""))
+			if _, err := database.Pool.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, actor) values ($1, 1, 'approved', $2)`, artifactID, row.actor); err != nil {
+				t.Fatalf("approve version 1: %v", err)
+			}
+
+			moved, err := pmdoc.Parse(runsDocument("", firstCheck, firstWords, secondCheck, "\n"+queueNote))
+			if err != nil {
+				t.Fatalf("parse the version's text: %v", err)
+			}
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return moved })
+			if named := namedVersionByTheAgent(t, service, artifactID, "Named by the agent"); named != 2 {
+				t.Fatalf("the latest version is %d after the named version, want 2", named)
+			}
+			requireCarriesVersion(t, database, artifactID, 2, 1)
+
+			for place, query := range map[string]string{
+				"the review":          `select actor = $2::jsonb, actor::text from artifact_reviews where artifact_id = $1::uuid and version = 2`,
+				"the event":           `select actor = $2::jsonb, actor::text from events where type = 'artifact.approved' and payload->>'artifact_id' = $1::text`,
+				"the event's payload": `select payload->'actor' = $2::jsonb, payload->>'actor' from events where type = 'artifact.approved' and payload->>'artifact_id' = $1::text`,
+			} {
+				var same bool
+				var actor string
+				if err := database.Pool.QueryRow(ctx, query, artifactID, row.want).Scan(&same, &actor); err != nil {
+					t.Fatalf("read the actor of %s: %v", place, err)
+				}
+				if !same {
+					t.Errorf("%s of the carried approval names %s, want %s", place, actor, row.want)
+				}
+			}
+		})
+	}
+}
+
 const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
 // If this test fails because it is brittle, delete it.

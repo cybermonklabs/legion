@@ -1,4 +1,5 @@
 import type { MyAnswerRow, MyReplyRow } from "@legion/contracts";
+import { carriedByDispatch } from "@legion/contracts/actor-label";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxAnsweredBy } from "../refs/routes";
 import { DONE_WORDS } from "./done-words";
@@ -30,7 +31,7 @@ export function answeredThroughApproveToken(entry: MyAnswerRow | undefined): boo
 
 export function answeredBy(answered: AnsweredAsk): InboxAnsweredBy | undefined {
   const answer = newestAnswer(answered.entries);
-  if (answer === undefined) return undefined;
+  if (answer === undefined || carriedByDispatch(answer.answer?.act)) return undefined;
   return answeredThroughApproveToken(answer) ? "agent" : "you";
 }
 
@@ -57,6 +58,7 @@ export function handledWord(answered: AnsweredAsk): string {
   }
   if (newest.kind === "reply") return words.replied;
   if (newest.ask_kind === "approval") {
+    if (carriedByDispatch(newest.answer?.act)) return words.carried;
     return (newest.answer?.selected ?? []).includes(REQUEST_CHANGES)
       ? words.changes
       : words.approved;

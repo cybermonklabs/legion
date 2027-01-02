@@ -251,6 +251,34 @@ test("dispatch read --view conversation names the command to run again when the 
   );
 });
 
+test("dispatch read --view conversation names Dispatch as the writer of an answer that it carried over", async () => {
+  const run = await read(() =>
+    Response.json({
+      issue: "DSP-1",
+      view: "conversation",
+      cursor: null,
+      remaining: null,
+      may_write: true,
+      may_settle: false,
+      nodes: [
+        node("ask", ASK, ["issue", "DSP-1"], {
+          text: "Approve verification.md v4?",
+          answer: {
+            by: { ...PERSON, act: { agent: "dispatch", scopes: ["approve"] } },
+            at: "2026-12-01T10:00:00Z",
+            selected: ["Approve"],
+            text: "Carried forward from the approval of version 3.",
+          },
+        }),
+      ],
+    })
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.output).toContain(
+    '    answer by Dispatch, for person u-person at 2026-12-01T10:00:00Z, chose "Approve"'
+  );
+});
+
 test("dispatch read --view conversation quotes every line a writer wrote, so no line of words reads as a state or a node", async () => {
   const spoof = [
     "Draft words.",

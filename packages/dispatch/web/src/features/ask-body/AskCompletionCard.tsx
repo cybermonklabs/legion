@@ -1,5 +1,5 @@
 import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "@legion/contracts";
-import { actorActText } from "@legion/contracts/actor-label";
+import { answererText } from "@legion/contracts/actor-label";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
@@ -205,7 +205,7 @@ export function AskAnswerHistory({
                       tree: previous.text_tree,
                     })}
                 <p className="mt-1">
-                  {actorActText(previous.user, previous.act)} · <Timestamp at={previous.at} />
+                  {answererText(previous.user, previous.act)} · <Timestamp at={previous.at} />
                 </p>
               </div>
             );

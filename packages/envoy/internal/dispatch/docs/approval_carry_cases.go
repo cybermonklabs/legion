@@ -25,7 +25,7 @@ var answerCase = carryCase{
 			return tree, false
 		}
 		return withoutBlocksFilled(tree, func(node *pmdoc.Node) bool {
-			return pmdoc.TypeWaitsOnPerson(node.Type) && input.approverAnswered[node.ID()]
+			return pmdoc.TypeWaitsOnPerson(node.Type) && input.approverAnswered[node.ID()] && !holdsBlockOf(node, "check", "requirement")
 		})
 	},
 }
@@ -54,19 +54,6 @@ var checkMarksCase = carryCase{
 	},
 }
 
-// checkRunCase is a check's run: how the check is run, such as the name of the test it runs. The
-// body, negative_control, when, serves, surface and every other attribute of the check stay part of
-// what was approved, and so does each check added or removed.
-var checkRunCase = carryCase{
-	change: "the run of its check blocks, which says how a check is run and not what it asserts",
-	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
-		if approved {
-			return tree, false
-		}
-		return withApprovedCheckRuns(tree, input.approved)
-	},
-}
-
 // movedProseCase is prose outside the typed blocks, such as a document's queue instructions, moved
 // to another place with its words unchanged. Prose added, removed or reworded is no move.
 var movedProseCase = carryCase{
@@ -79,12 +66,9 @@ var movedProseCase = carryCase{
 	},
 }
 
-// executionCarryCases are the edits of how a document's work runs. A parent architect's approval,
-// which no other case carries, carries over them too: editing only execution instructions needs no
-// new approval.
-var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
+var parentCarryCases = []carryCase{movedProseCase}
 
-var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
+var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, movedProseCase}
 
 type carryInput struct {
 	approved              *pmdoc.Node
@@ -130,43 +114,6 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	})
 }
 
-type checkRun struct {
-	run  string
-	held bool
-}
-
-func checkRunOf(node *pmdoc.Node) checkRun {
-	run, held := pmdoc.CheckOf(node).Run()
-	return checkRun{run: run, held: held}
-}
-
-// withApprovedCheckRuns shows each check block of version that the approved tree also holds with
-// the approved block's run, so a version that changes only runs renders as the approved one.
-func withApprovedCheckRuns(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	runs := map[string]checkRun{}
-	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
-		if node.Type == "check" {
-			runs[node.ID()] = checkRunOf(node)
-		}
-		return true
-	})
-	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		earlier, exists := runs[node.ID()]
-		if !exists || checkRunOf(node) == earlier {
-			return node, false
-		}
-		shown := *node
-		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
-		view := pmdoc.CheckOf(&shown)
-		if earlier.held {
-			view.SetRun(earlier.run)
-		} else {
-			view.ClearRun()
-		}
-		return &shown, true
-	})
-}
-
 // withoutProseOf leaves out each top-level block of tree outside the typed blocks whose Markdown
 // other holds at its top level too, as many times as other holds it, so that prose moved to
 // another place leaves both trees and prose added, removed or reworded stays in one of them.
@@ -205,10 +152,19 @@ func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
 	return markdown, err == nil
 }
 
-// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
-func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
-	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
-	return approved.Equal(shown)
+// CheckKeepsAllButItsRun accepts a check that changes its run, gains a mark it lacked, or both, and
+// changes nothing else.
+func CheckKeepsAllButItsRun(approved, proposed *pmdoc.Node) bool {
+	shown := *proposed
+	shown.Attrs.Block = maps.Clone(proposed.Attrs.Block)
+	view := pmdoc.CheckOf(&shown)
+	if run, held := pmdoc.CheckOf(approved).Run(); held {
+		view.SetRun(run)
+	} else {
+		view.ClearRun()
+	}
+	unmarked, _ := withoutNewCheckMarks(&shown, checkMarksOf(approved))
+	return approved.Equal(unmarked)
 }
 
 func withoutNewCheckMarks(node *pmdoc.Node, earlier checkMarks) (*pmdoc.Node, bool) {
@@ -261,8 +217,8 @@ func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
 	return blocks
 }
 
-// holdsBlockOf reports whether tree holds a block of one of the named types, whose marks, run or
-// moved prose a carry can be over.
+// holdsBlockOf reports whether tree holds a block of one of the named types, whose marks or moved
+// prose a carry can be over.
 func holdsBlockOf(tree *pmdoc.Node, types ...string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

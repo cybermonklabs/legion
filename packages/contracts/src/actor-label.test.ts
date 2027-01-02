@@ -5,6 +5,7 @@ import {
   actorAttribution,
   actorLabel,
   actorName,
+  answererText,
   isLegionDaemonSession,
   sessionLabel,
   shortSessionId,
@@ -162,6 +163,15 @@ test("an act made through a session names the session, and one through a token n
     "ana@example.com, acting through session 0123456789abcdef"
   );
   expect(actorActText("ana@example.com", { token_id: "token-1", token_name: "architect" })).toBe(
+    "ana@example.com, acting through token architect"
+  );
+});
+
+test("an answer that Dispatch carried over names Dispatch, and any other answer its person's act", () => {
+  const act: ActorAct = { agent: "dispatch", scopes: ["approve"] };
+  expect(answererText("ana@example.com", act)).toBe("ana@example.com, carried over by Dispatch");
+  expect(answererText("ana@example.com", undefined)).toBe("ana@example.com");
+  expect(answererText("ana@example.com", { token_name: "architect" })).toBe(
     "ana@example.com, acting through token architect"
   );
 });

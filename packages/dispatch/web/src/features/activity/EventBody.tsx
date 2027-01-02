@@ -1,5 +1,5 @@
 import type { DispatchEvent, DisplayTree } from "@legion/contracts";
-import { actorActText } from "@legion/contracts/actor-label";
+import { answererText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
@@ -70,7 +70,7 @@ function AskEventBody({
       {answer === null ? null : (
         <>
           <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
-            Answered by {actorActText(answer.user, answer.act)} <Timestamp at={answer.at} />
+            Answered by {answererText(answer.user, answer.act)} <Timestamp at={answer.at} />
           </p>
           {answer.text === null || answer.text === "" ? null : (
             <div className="mt-2">

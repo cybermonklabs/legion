@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The child architect's prompt says that the parent's architect can approve an edit that changes only
+  a check's `run` and does not weaken it.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10541

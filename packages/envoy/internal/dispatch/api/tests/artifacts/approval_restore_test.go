@@ -69,7 +69,7 @@ func TestAVersionRestoringTheApprovedTextCarriesTheApproval(t *testing.T) {
 				AskID   *string `json:"ask_id"`
 			}](t, event)
 			if payload.Version == 3 {
-				if event.Actor != (model.Actor{Kind: "user", ID: "alice", Proven: true}) || payload.Reason == nil || *payload.Reason != apitest.RestoreSentence(1) || payload.AskID != nil {
+				if !reflect.DeepEqual(event.Actor, model.Actor{Kind: "user", ID: "alice", Proven: true, Act: &model.ActorAct{Agent: model.ActAgentDispatch}}) || payload.Reason == nil || *payload.Reason != apitest.RestoreSentence(1) || payload.AskID != nil {
 					t.Fatalf("restored artifact.approved = actor %#v payload %s", event.Actor, event.Payload)
 				}
 				approvedSeq = event.Seq
@@ -107,6 +107,9 @@ func TestAnOpenApprovalRequestIsAnsweredByTheVersionRestoringTheApprovedText(t *
 	if answered.State != "answered" || answered.Answer == nil || answered.Answer.User != "alice" ||
 		!reflect.DeepEqual(answered.Answer.Selected, []string{"Approve"}) || answered.Answer.Text == nil || *answered.Answer.Text != apitest.RestoreSentence(1) {
 		t.Fatalf("request after the undo = state %q answer %#v, want Approve by alice with the restore's reason", answered.State, answered.Answer)
+	}
+	if act := answered.Answer.Act; act == nil || act.Agent != model.ActAgentDispatch || act.Session != "" || !act.Holds(model.ScopeApprove) {
+		t.Fatalf("the answer after the undo was given by the act %+v, want Dispatch's own with the approve scope", act)
 	}
 	if answered.Approval == nil || answered.Approval.Version != 3 {
 		t.Fatalf("request after the undo names version %#v, want 3", answered.Approval)

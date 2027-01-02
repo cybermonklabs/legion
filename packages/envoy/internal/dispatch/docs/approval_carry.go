@@ -122,11 +122,11 @@ type carryDecision struct {
 
 func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview) (carryDecision, error) {
 	// The parent's decision names the child's exact versions, even after an equivalent edit: it carries
-	// over an edit of how the child's work runs alone, never over a restore, an answer or a mark.
+	// over moved prose alone, never over a restore, an answer or a mark.
 	parent := newest.Kind == ReviewKindParentOwner
 	cases := carryCases[:]
 	if parent {
-		cases = executionCarryCases
+		cases = parentCarryCases
 	}
 	tree := rendered.tree
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
@@ -376,12 +376,13 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 }
 
 // writeCarriedReview writes the approval review again for version, and the answer that it gives to an open request. It stays
-// the approver's, and the authors of version are its causes: their edits brought it about.
+// the approver's with Dispatch's act, and the authors of version are its causes: their edits brought it about.
 func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, version model.Version, review model.ArtifactReview, reason string, carries int, sink func(model.Event)) error {
 	if gate == nil {
 		return nil
 	}
 	actor := review.Actor.After(version.Authors...)
+	actor.Act = &model.ActorAct{Agent: model.ActAgentDispatch}
 	var askID *string
 	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
 	if err != nil {
@@ -419,7 +420,8 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 			if err != nil {
 				return err
 			}
-			answer := model.AskAnswer{User: review.Actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC()}
+			act := &model.ActorAct{Agent: model.ActAgentDispatch, Scopes: []string{model.ScopeApprove}}
+			answer := model.AskAnswer{User: review.Actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC(), Act: act}
 			_, answered, err := asks.Settle(ctx, unsent, lock, open.ID, asks.NowCarried(answer, actor))
 			if err != nil {
 				return fmt.Errorf("answer approval ask: %w", err)
@@ -444,7 +446,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		State:          "approved",
 		Kind:           kind,
 		CarriesVersion: &carries,
-		Actor:          review.Actor,
+		Actor:          actor,
 		Reason:         &reason,
 		AskID:          askID,
 		ParentIssueKey: review.ParentIssueKey,

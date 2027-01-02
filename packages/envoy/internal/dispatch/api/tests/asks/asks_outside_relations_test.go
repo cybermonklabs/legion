@@ -136,7 +136,7 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 			apitest.RemoveBlockAsABrowserDoes(t, rig.documents, issue.Spec, "way")
 			rig.Settle(t, issue.Spec)
 		}},
-		{name: "an approval that a later version carries to it", want: stated("answer_state answered by ask.answered", "answer by ask.answered", "selected by ask.answered",
+		{name: "an approval that a later version carries to it", want: stated("answer_state answered by ask.answered", "answer by ask.answered", "answer_act by ask.answered", "selected by ask.answered",
 			"answered_at by ask.answered", "answered_by person alice by ask.answered", "decided_by person alice by ask.answered"), ask: func(t *testing.T, issue apitest.OutsideIssue) string {
 			t.Helper()
 			verification := apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID

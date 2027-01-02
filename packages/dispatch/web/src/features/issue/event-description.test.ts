@@ -676,6 +676,9 @@ test("eventDescription names the document and version of a review", () => {
   };
 
   expect(eventDescription(approved)).toEqual(["Approved spec.md v4"]);
+  expect(
+    eventDescription({ ...approved, payload: { ...approved.payload, carries_version: 3 } })
+  ).toEqual(["Approved spec.md v3, carried over to v4 by Dispatch"]);
   expect(eventDescription(changesRequested)).toEqual(["Changes requested on spec.md v5"]);
 });
 

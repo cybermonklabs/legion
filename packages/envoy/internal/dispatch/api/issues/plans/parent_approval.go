@@ -382,7 +382,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 		if now == nil {
 			return refuse("The new version removes the approved %s %q.", kind, id)
 		}
-		if kind == "check" && !docs.CheckKeepsApprovedAssertion(previous.blocks[id], now) {
+		if kind == "check" && !docs.CheckKeepsAllButItsRun(previous.blocks[id], now) {
 			return refuse("Dispatch cannot confirm that the edited check %q is still as strong.", id)
 		}
 	}
@@ -411,7 +411,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 		if current.blocks[id] == nil {
 			return refuse("The child does not have the mapped %s %q.", kind, id)
 		}
-		if kind == "check" && !docs.CheckKeepsApprovedAssertion(targets.blocks[ref.Block], current.blocks[id]) {
+		if kind == "check" && !docs.CheckKeepsAllButItsRun(targets.blocks[ref.Block], current.blocks[id]) {
 			return refuse("Dispatch cannot confirm that the child check %q is as strong as the mapped parent check.", id)
 		}
 		ref.Pin = approvedParent

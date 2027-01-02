@@ -1,5 +1,5 @@
 import type { AskOptionWithTrees, AskWithTrees } from "@legion/contracts";
-import { actorActText } from "@legion/contracts/actor-label";
+import { actorActText, carriedByDispatch } from "@legion/contracts/actor-label";
 import { Icon, PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useLayoutEffect } from "react";
@@ -23,6 +23,7 @@ function Answerer({
   askId: string;
 }): ReactNode {
   const viewer = useQuery(whoAmIQuery()).data?.login;
+  const own = answer.user === viewer;
   return (
     <span
       data-ask-answer-at={answer.at}
@@ -30,7 +31,9 @@ function Answerer({
       {...{ elementtiming: "issue-answer-result" }}
       key={`${askId}:${answer.at}`}
     >
-      {actorActText(answer.user === viewer ? ASK_RECORD_WORDS.you : answer.user, answer.act)}
+      {carriedByDispatch(answer.act)
+        ? `${own ? ASK_RECORD_WORDS.your : `${answer.user}'s`} approval,`
+        : actorActText(own ? ASK_RECORD_WORDS.you : answer.user, answer.act)}
     </span>
   );
 }
@@ -76,8 +79,9 @@ export function AskAnswerResult({
   const instruction = only?.description === "" ? undefined : only?.description;
   const tone =
     approval === "approved" ? band.approved : approval === undefined ? band.neutral : band.changes;
-  const act =
-    approval === "approved"
+  const act = carriedByDispatch(answer.act)
+    ? ASK_RECORD_WORDS.carried_over
+    : approval === "approved"
       ? ASK_RECORD_WORDS.approved
       : approval === "changes_requested"
         ? ASK_RECORD_WORDS.requested_changes

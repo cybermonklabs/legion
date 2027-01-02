@@ -395,32 +395,34 @@ that version restores the approved text or when every change since that version 
 - An attribute of an ask block that the server owns, which holds no answer.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
-- The `run` of a check block that version holds, which says how the check is run, such as the name
-  of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
-  attribute stay what was approved, and a check added or removed is no such change.
 - Prose outside the blocks, such as queue instructions, moved to another place with its words
   unchanged. Prose added, removed or reworded is no such change.
 
-A parent architect's approval carries forward only over the last two: a changed `run` or moved
-prose. Editing only execution instructions needs no new approval.
+A parent architect's approval carries forward only over the last one, moved prose.
+
+A changed `run` of a check is no such change, because a `run` can hold a limit or say what must
+hold. A person approves it, or the architect of the parent issue (below).
 
 Dispatch then records an approval in the approver's name at the new version, with a reason that
-begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
-and the review history shows it carried, so nobody asks anyone to approve again what was only
-decided, marked or moved, or how a check runs. An answer carries an approval that already stands;
+begins `Carried forward from the approval of version`. The record says that Dispatch acted: its
+`actor` keeps the `kind` and the `id` of whoever approved, and its `act` is `{"agent": "dispatch"}`.
+The chip reads `Approved` at that version, and the review history shows it carried, such as
+`alice approved v3, carried over to v4 by Dispatch`, so nobody asks anyone to approve again what
+was only decided, marked or moved. An answer carries an approval that already stands;
 it never approves a document nobody approved. After a carry, the approval stands at the version it
 was carried to, and the next version is compared with that one: a check can gain one mark in an
 edit and the other in a later edit, carrying the approval each time.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
-other text, a mark a block already held changed or removed, a check's words or other attributes
-changed beside its marks and its `run`, prose added, removed or reworded, an ask block added or
+other text, a mark a block already held changed or removed, a check's words, its `run` or another
+attribute changed beside its marks, prose added, removed or reworded, an ask block added or
 removed, a decided ask block whose question or options were changed, or a request for changes newer
 than the approval.
 
 When the architect adds an ask block to a document you approved, that version leaves the document
 `changed since`. Your own answer to that block, given in the browser or under a credential with the
 approve scope, carries your approval again when it is the whole change since the version you
-approved. If text that a person was editing in the browser is settled into the same version as an
+approved. An ask block that holds a check or a requirement is different: your answer carries no
+approval over an edit inside that block. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
 
 When Legion's design gate is on, Legion waits for this approval before it builds what a root
@@ -430,12 +432,13 @@ Use `dispatch parent-approve` as the parent issue's architect when a child's spe
 You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
 The test plan can add checks or add a missing subject or program mark to an agreed check.
+It can also change the `run` of an agreed check if the rest of that check stays the same.
+Dispatch cannot tell whether a new `run` makes the check weaker, so compare the two yourself.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
-history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
-(above). The standing approval read excludes
+history. A newer draft does not inherit this approval, except over moved prose (above). The standing approval read excludes
 a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
 A person must also approve changes to term definitions in the child's spec or Verification.

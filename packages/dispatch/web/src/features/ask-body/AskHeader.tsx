@@ -1,5 +1,5 @@
 import type { Ask, AskRead, AskResolution, AskUrgency, AskWithTrees } from "@legion/contracts";
-import { actorActText } from "@legion/contracts/actor-label";
+import { answererText } from "@legion/contracts/actor-label";
 import { type ComponentProps, type ReactNode, type Ref, useContext, useState } from "react";
 import { Timestamp } from "../../components/list/age";
 import {
@@ -547,7 +547,7 @@ function AnswerOutcome({ ask }: { ask: AskWithTrees }): ReactNode {
         {...{ elementtiming: "issue-answer-result" }}
         key={`${ask.id}:${answer.at}`}
       >
-        {actorActText(answer.user, answer.act)}
+        {answererText(answer.user, answer.act)}
       </span>{" "}
       <Timestamp at={answer.at} />
     </>

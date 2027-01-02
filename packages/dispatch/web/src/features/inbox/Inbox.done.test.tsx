@@ -1048,6 +1048,30 @@ test("Done keeps the record when the card's read shows another answer than the r
   }
 });
 
+test("the record of an approval that Dispatch carried over names Dispatch, not the reader, as the one that acted", async () => {
+  const widthWas = widenToReadingPane();
+  const carried = { ...SHIP_ANSWER, act: { agent: "dispatch" }, selected: ["Approve"] };
+  doneReads({
+    answers: () =>
+      answersPage([answerEntry({ answer: carried, ask_kind: "approval", event_id: 101 })]),
+  });
+  const other = { ...SHIP_ANSWER, at: "2026-10-08T02:00:00Z" };
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(other), [other])));
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await waitFor(() =>
+      expect(pane.querySelector('[data-done-record="ask-1"]')).toHaveTextContent(
+        "Your approval, carried over by Dispatch"
+      )
+    );
+    expect(pane).not.toHaveTextContent("You approved");
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("Done keeps the record when the card's read shows the ask open again", async () => {
   const widthWas = widenToReadingPane();
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });

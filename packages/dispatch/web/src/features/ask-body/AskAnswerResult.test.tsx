@@ -172,6 +172,21 @@ test("an approval of one document by another person names that person", async ()
   }
 });
 
+test.each([
+  ["alice", "Your approval, carried over by Dispatch"],
+  ["bob", "alice's approval, carried over by Dispatch"],
+])("an approval that Dispatch carried over reads to %s as %s", async (viewer, headline) => {
+  const ask = approvalAsk("Approve", [SPEC]);
+  const carried = { ...ask, answer: { ...ask.answer, act: { agent: "dispatch" } } } as Ask;
+  const view = draw(carried, viewer);
+  try {
+    await waitFor(() => expect(words(part("headline"))).toBe(headline));
+    expect(band().className).toContain(askAnswerBand.main.approved.band);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an approval whose document cannot be read keeps no empty row for its links", async () => {
   const { approval_artifact: _unread, ...ask } = approvalAsk("Approve", [SPEC], "Ship it.");
   const view = draw(ask, "bob");

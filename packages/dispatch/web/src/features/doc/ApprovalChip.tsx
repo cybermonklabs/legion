@@ -36,6 +36,7 @@ import { PagePalette, usePageWords, useTooltips } from "../../components/tooltip
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { approvedVersions } from "../../lib/approved-versions";
 import { focusIsLoose } from "../../lib/roving";
 import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -255,8 +256,10 @@ export function ReviewsDialog({
                   className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
                 >
                   <AgentName actor={review.actor} inline />{" "}
-                  {review.state === "approved" ? "approved" : "requested changes on"} v
-                  {review.version} · <Timestamp at={review.created_at} />
+                  {review.state === "approved"
+                    ? `approved ${approvedVersions(review.version, review.carries_version)}`
+                    : `requested changes on v${review.version}`}{" "}
+                  · <Timestamp at={review.created_at} />
                 </p>
                 {review.reason === null ? null : (
                   <div

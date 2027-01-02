@@ -424,7 +424,7 @@ A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
-The card says your answer in one band under the question: who answered and what, such as `You approved`, `You chose Ship` or `You chose 2 of 4`, with the chosen option's instruction and your note under it. When you chose several options, they stand in the band as a list. The time and **Change answer** stand at the right of the first line, or on the band's last line when the card is narrow. Under the band, **Not chosen** heads the other options, each with its instruction. While the card shows your answer, its head band says no Approved, Changes requested or Answered.
+The card says your answer in one band under the question: who answered and what, such as `You approved`, `You chose Ship` or `You chose 2 of 4`, with the chosen option's instruction and your note under it. For an approval that Dispatch carried over to a later version, it says `Your approval, carried over by Dispatch`. When you chose several options, they stand in the band as a list. The time and **Change answer** stand at the right of the first line, or on the band's last line when the card is narrow. Under the band, **Not chosen** heads the other options, each with its instruction. While the card shows your answer, its head band says no Approved, Changes requested or Answered.
 **Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
 The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
@@ -435,7 +435,7 @@ The ask's current answer reads `current`, an answer you replaced since reads **C
 In the drawer an answered ask is the ask's card, with **Change answer** after the time in its result, **Agree** and **Your answers and replies** at its end, and **Open page** in its head's **More** (⋯).
 While its thread is dismissed, the card shows the thread in place of the ask's card, with **Move to Inbox** in its head band, **Open page** in its **More** (⋯), and **Mark read** at its foot.
 
-In Done, **Filter** has one more field, **Answered by**: **An agent, through your token** keeps the asks whose newest answer an agent gave through a token of yours that holds `approve`, and **You** keeps the rest.
+In Done, **Filter** has one more field, **Answered by**: **An agent, through your token** keeps the asks whose newest answer an agent gave through a token of yours that holds `approve`, and **You** keeps the rest, except an approval that Dispatch carried over, which stands under neither.
 Either choice leaves out the dismissed threads and the asks you only replied on.
 It is in the address as `?answered_by=agent` or `?answered_by=you`.
 **Assignee** reads an answered ask as yours, so the default **you** keeps every one; with only other people picked, it keeps the answered asks that wait on one of them now.

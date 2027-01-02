@@ -40,6 +40,9 @@
     "actor": {
       "kind": "user",
       "id": "alice",
+      "act": {
+        "agent": "dispatch"
+      },
       "proven": true
     },
     "notify": true,
@@ -49,6 +52,9 @@
       "name": "notes.md",
       "actor": {
         "id": "alice",
+        "act": {
+          "agent": "dispatch"
+        },
         "kind": "user",
         "proven": true
       },

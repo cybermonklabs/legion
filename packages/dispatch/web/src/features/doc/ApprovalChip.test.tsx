@@ -91,9 +91,11 @@ function renderChip(
   });
   const chip = <ApprovalChip artifact={target} variant={variant} {...options} />;
   return render(
-    <QueryClientProvider client={queryClient}>
-      {page ? <NoTooltips>{chip}</NoTooltips> : chip}
-    </QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        {page ? <NoTooltips>{chip}</NoTooltips> : chip}
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 }
 
@@ -1639,6 +1641,39 @@ test("clicking the chip opens a popover listing every review", async () => {
       state: "changes_requested",
       version: 3,
     },
+    {
+      actor: { act: { agent: "dispatch" }, id: "carol", kind: "user" },
+      artifact_id: "artifact-1",
+      ask_id: null,
+      carries_version: 4,
+      content_sha256: null,
+      content_sha256_source: null,
+      created_at: "2026-09-12T00:00:00Z",
+      id: "review-3",
+      kind: "person",
+      reason: null,
+      state: "approved",
+      version: 5,
+    },
+    {
+      actor: {
+        act: { agent: "dispatch" },
+        id: "abcdef12-0000-7000-8000-000000000000",
+        kind: "session",
+        origin: { session_title: "Architect of the parent" },
+      },
+      artifact_id: "artifact-1",
+      ask_id: null,
+      carries_version: 6,
+      content_sha256: null,
+      content_sha256_source: null,
+      created_at: "2026-09-13T00:00:00Z",
+      id: "review-4",
+      kind: "parent_owner",
+      reason: null,
+      state: "approved",
+      version: 7,
+    },
   ];
   const user = userEvent.setup();
   const listArtifactReviews = spyOn(api, "listArtifactReviews").mockResolvedValue(reviews);
@@ -1651,6 +1686,12 @@ test("clicking the chip opens a popover listing every review", async () => {
     const dialog = await screen.findByRole("dialog", { name: "Reviews" });
     expect(await within(dialog).findByText(/alice approved v2/)).not.toBeNull();
     expect(within(dialog).getByText(/bob requested changes on v3/)).not.toBeNull();
+    const rows = within(dialog)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent ?? "");
+    expect(rows[2]).toStartWith("carol approved v4, carried over to v5 by Dispatch ·");
+    expect(rows[3]).toContain("Architect of the parent");
+    expect(rows[3]).toContain(" approved v6, carried over to v7 by Dispatch ·");
     expect(
       await within(dialog).findByText((text) => text.includes("Please tighten the intro."))
     ).not.toBeNull();
