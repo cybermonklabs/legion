@@ -1,6 +1,6 @@
 // How prepare publishes the index: it copies, aligns and syncs in a staging directory beside the index directory and
-// renames it into place, so a reader sees no index or a ready one (review H5). indexReady is the launcher's test of
-// "an index is here".
+// renames the database into place, so a reader sees no index or a ready one (review H5), and the index directory keeps
+// its other files and prepare's write holder (review 13). indexReady is the launcher's test of "an index is here".
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -52,6 +52,20 @@ function schemaless(file) {
   const db = new DatabaseSync(file);
   db.exec("CREATE TABLE unrelated (x INTEGER); INSERT INTO unrelated VALUES (1);");
   db.close();
+}
+
+// An interrupted stock init: a database file without tables, whose tables are only in the write-ahead log beside it.
+function interruptedInit(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+  db.exec("CREATE TABLE unrelated (x INTEGER); INSERT INTO unrelated VALUES (1);");
+  const main = fs.readFileSync(file);
+  const wal = fs.readFileSync(`${file}-wal`);
+  db.close();
+  fs.rmSync(`${file}-shm`, { force: true });
+  fs.writeFileSync(file, main);
+  fs.writeFileSync(`${file}-wal`, wal);
 }
 
 function stagingDirs(checkout) {
@@ -130,6 +144,77 @@ test("prepare publishes into the index directory CODEGRAPH_DIR names, and stock 
   assert.equal(fs.existsSync(path.join(checkout, ".codegraph")), false);
   assert.deepEqual(stagingDirs(checkout), [name]);
   assert.equal(query(checkout, { CODEGRAPH_DIR: name }).code, 0);
+});
+
+test("prepare keeps the index directory's other files: an auxiliary file and a custom ignore file keep their bytes", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const checkout = checkoutAt(dir, commits[2]);
+  const indexDir = path.join(checkout, ".codegraph");
+  fs.mkdirSync(indexDir);
+  const keep = "notes a user keeps beside the index\n";
+  const ignore = "# local rules\n*\n!.gitignore\n!keep.txt\n";
+  fs.writeFileSync(path.join(indexDir, "keep.txt"), keep);
+  fs.writeFileSync(path.join(indexDir, ".gitignore"), ignore);
+  const result = await start(["prepare", checkout], e).done;
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.json.state, "ready");
+  assert.equal(indexReady(path.join(indexDir, "codegraph.db")), true);
+  assert.equal(query(checkout).code, 0);
+  assert.equal(
+    fs.existsSync(path.join(indexDir, "keep.txt")) &&
+      fs.readFileSync(path.join(indexDir, "keep.txt"), "utf8"),
+    keep,
+    "keep.txt kept its bytes"
+  );
+  assert.equal(
+    fs.readFileSync(path.join(indexDir, ".gitignore"), "utf8"),
+    ignore,
+    "the custom ignore file kept its bytes"
+  );
+  assert.deepEqual(stagingDirs(checkout), []);
+});
+
+test("an interrupted init's write-ahead log does not reach the published index", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const checkout = checkoutAt(dir, commits[2]);
+  const db = path.join(checkout, ".codegraph", "codegraph.db");
+  interruptedInit(db);
+  assert.ok(fs.statSync(`${db}-wal`).size > 0, "CONTROL: the old database has a write-ahead log");
+  const result = await start(["prepare", checkout], e).done;
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(indexReady(db), true, "the old log changed the published index");
+  const q = query(checkout);
+  assert.equal(q.code, 0, q.out);
+  assert.match(q.out, /files: [1-9]/);
+});
+
+test("prepare's write holder stays at its path in the index directory while the index is published", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const checkout = checkoutAt(dir, commits[2]);
+  const holder = path.join(checkout, ".codegraph", "rebuild.pid");
+  const pause = pauseAt("published");
+  const run = start(["prepare", checkout], { ...e, ...pause.env });
+  try {
+    const pid = await reached(pause.dir, "published");
+    assert.equal(
+      indexReady(path.join(checkout, ".codegraph", "codegraph.db")),
+      true,
+      "CONTROL: the index is published"
+    );
+    assert.ok(fs.existsSync(holder), "the write holder left the index directory at publication");
+    assert.equal(JSON.parse(fs.readFileSync(holder, "utf8")).pid, pid);
+  } finally {
+    release(pause.dir, "published");
+  }
+  const result = await run.done;
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(fs.existsSync(holder), false, "the write holder is let go");
 });
 
 test("a failed stock sync leaves no index and no staging directory", () => {

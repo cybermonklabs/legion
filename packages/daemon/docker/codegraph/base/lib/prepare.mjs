@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { alignStats, differences } from "./check.mjs";
@@ -515,34 +516,38 @@ function parseSync(stdout) {
   return { added: count("Added"), modified: count("Modified"), removed: count("Removed") };
 }
 
-// Moves the staged index directory into place: the old index directory (a database without CodeGraph's schema, an empty
-// directory, the write holder) goes aside first, as a directory rename cannot replace a directory that holds files.
+// The files of the index directory that belong to its database: stock CodeGraph's write-ahead log and its index (db/
+// index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
+const SIDECARS = ["-wal", "-shm", "-journal"];
+
+// Puts the staged index into the index directory and leaves the directory's other files as they are (the .gitignore,
+// the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database into it,
+// deletes the old database's sidecars, renames the database into place (one atomic rename over the old one), then the
+// receipt. The index directory and the write holder in it stay at their paths throughout.
 function publishIndex(staging, indexDir) {
-  const aside = path.join(
-    path.dirname(indexDir),
-    `.codegraph-replaced-${crypto.randomBytes(8).toString("hex")}`
-  );
-  let moved = false;
-  try {
-    fs.renameSync(indexDir, aside);
-    moved = true;
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+  const db = path.join(staging, "codegraph.db");
+  if (fs.existsSync(`${db}-wal`)) {
+    const handle = new DatabaseSync(db);
+    try {
+      handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      handle.close();
+    }
+    if (fs.existsSync(`${db}-wal`) && fs.statSync(`${db}-wal`).size > 0)
+      throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
   }
-  try {
-    fs.renameSync(staging, indexDir);
-  } catch (error) {
-    if (moved) fs.renameSync(aside, indexDir);
-    throw error;
-  }
-  if (moved) fs.rmSync(aside, { recursive: true, force: true });
+  const target = path.join(indexDir, "codegraph.db");
+  for (const suffix of SIDECARS) fs.rmSync(`${target}${suffix}`, { force: true });
+  fs.renameSync(db, target);
+  fs.renameSync(path.join(staging, "base-receipt.json"), path.join(indexDir, "base-receipt.json"));
+  fsyncPath(indexDir);
 }
 
 // Installs the store's base where.db, of commit, into the checkout: copies it into a staging index directory beside the
 // index directory (a name of one component under .codegraph-, which CodeGraph's scan skips), aligns it, runs stock sync
-// there through CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the directory into place. So
-// the index directory holds no index or a ready one, never a base that sync has not finished. Returns the receipt, or
-// throws an Outcome.
+// there through CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the database into the index
+// directory (publishIndex). So the index directory holds no index or a ready one, never a base that sync has not
+// finished. Returns the receipt, or throws an Outcome.
 async function install({ commit, where, env, t, root, indexDir, finish }) {
   const d = await t.step("differences", () => differences(root, commit));
   fs.mkdirSync(indexDir, { recursive: true });
@@ -582,6 +587,7 @@ async function install({ commit, where, env, t, root, indexDir, finish }) {
     });
     fs.writeFileSync(path.join(staging, "base-receipt.json"), `${JSON.stringify(receipt)}\n`);
     publishIndex(staging, indexDir);
+    await pausePoint("published", env);
     return receipt;
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
