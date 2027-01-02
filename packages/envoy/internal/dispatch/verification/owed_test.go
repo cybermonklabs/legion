@@ -343,6 +343,12 @@ func TestAnInputWriteMarksTheIssueOwed(t *testing.T) {
 			write: `insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
 				values ('OWE-1', md5('{repo}')::uuid, 1, 'done', 'pass', '{a}', '{}')`,
 			want: []string{"OWE-1"}},
+		{name: "a task report's waiting decision passes",
+			given: []string{owedLaunch, `insert into workflow_run_reports
+				(issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+				values ('OWE-1', md5('{repo}')::uuid, 1, 'done', 'pass', '{a}', '{}', 'waiting')`},
+			write: `update workflow_run_reports set task_decision = 'pass' where issue_key = 'OWE-1' and run_id = md5('{repo}')::uuid`,
+			want:  []string{"OWE-1"}},
 		{name: "a task slot", write: `insert into workflow_task_slots (issue_key, task_key, task_id) values ('OWE-1', '{branch}', 't-{branch}')`,
 			want: []string{"OWE-1"}},
 		{name: "a task's pull request binding",

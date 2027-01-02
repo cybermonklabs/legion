@@ -105,13 +105,81 @@ func TestRemovingTheLastOwnerReplacesTheFormerSuccess(t *testing.T) {
 	r.exec(`insert into issue_external_links (issue_key, url, kind)
 		values ($1, 'https://github.com/' || $2 || '/pull/1', 'pull_request')`, issue1, wRepo)
 	r.reader.pass(issue1, 1, head1)
-	r.round()
+	r.passOf(r.writer)
 	r.wantConclusion(head1, "success", "the pull request belonged to the issue that linked it")
+	conclusion, revision, posted, err := Published(t.Context(), r.db.Pool, wRepo, head1)
+	if err != nil || conclusion != "success" || revision == 0 || !posted {
+		t.Fatalf("with its owner the run was (%s, %d, %t, %v), want a posted success", conclusion, revision, posted, err)
+	}
 	r.exec(`delete from issue_external_links where issue_key = $1`, issue1)
+	conclusion, after, posted, err := Published(t.Context(), r.db.Pool, wRepo, head1)
+	if err != nil || conclusion != "success" || after != revision || posted {
+		t.Fatalf("after unlinking, the earlier run was (%s, %d, %t, %v), want the success at revision %d to be owed", conclusion, after, posted, err, revision)
+	}
 	r.round()
 	run := r.runs()[head1]
 	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#1 has no issue") || r.marks(issue1) != 0 {
 		t.Fatalf("removing the last issue link left %+v, want a no-owner failure with the old owner's mark served", run)
+	}
+}
+
+func TestScopeReentryReplacesSuccessAfterLastOwnerRemoval(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, "")
+	r.exec(`insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/' || $2 || '/pull/1', 'pull_request')`, issue1, wRepo)
+	r.reader.pass(issue1, 1, head1)
+	r.passOf(r.writer)
+	r.wantConclusion(head1, "success", "the pull request belonged to the issue that linked it")
+
+	narrowed := r.writerOf(wApp, wRepo2)
+	r.catchUp(narrowed)
+	r.exec(`delete from issue_external_links where issue_key = $1`, issue1)
+	if n := r.marks(issue1); n != 1 {
+		t.Fatalf("removing the last issue link left %d marks for %s, want one", n, issue1)
+	}
+	r.passOf(narrowed)
+	if n := r.marks(issue1); n != 0 {
+		t.Fatalf("the writer outside the repository left %d marks for %s, want none", n, issue1)
+	}
+	r.wantConclusion(head1, "success", "the head was outside the writer's scope")
+
+	r.passOf(r.writerOf(wApp, wRepo))
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#1 has no issue") {
+		t.Fatalf("the repository's return to scope left %+v, want a no-owner failure", run)
+	}
+}
+
+func TestPullRequestReopenedAfterScopeReentryLosesItsFormerSuccess(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t)
+	r.pull(1, head1, "")
+	r.exec(`insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/' || $2 || '/pull/1', 'pull_request')`, issue1, wRepo)
+	r.reader.pass(issue1, 1, head1)
+	r.passOf(r.writer)
+	r.wantConclusion(head1, "success", "the pull request belonged to the issue that linked it")
+
+	narrowed := r.writerOf(wApp, wRepo2)
+	r.catchUp(narrowed)
+	r.exec(`delete from issue_external_links where issue_key = $1`, issue1)
+	r.passOf(narrowed)
+	if n := r.marks(issue1); n != 0 {
+		t.Fatalf("the writer outside the repository left %d marks for %s, want none", n, issue1)
+	}
+	r.wantConclusion(head1, "success", "the head was outside the writer's scope")
+
+	restored := r.writerOf(wApp, wRepo)
+	r.catchUp(restored)
+	r.exec(`update pull_request_heads set state = 'closed' where repo = $1 and number = 1`, wRepo)
+	r.roundOf(restored)
+	r.exec(`update pull_request_heads set state = 'open' where repo = $1 and number = 1`, wRepo)
+	r.passOf(restored)
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#1 has no issue") {
+		t.Fatalf("reopening the pull request at the same head left %+v, want a no-owner failure", run)
 	}
 }
 
