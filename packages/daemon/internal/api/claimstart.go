@@ -219,7 +219,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if working == "" {
 		return 0, "", nil, false
 	}
-	fact := intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token}
+	fact := intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh && s.pool == nil, Claim: c.Token}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
