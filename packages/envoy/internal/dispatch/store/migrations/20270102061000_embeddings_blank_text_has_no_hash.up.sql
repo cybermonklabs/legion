@@ -13,14 +13,16 @@ begin
       using hint = 'Run the release before this one until the log says "dispatch: meaning vector fill finished", then upgrade again.';
   end if;
   -- meaning_vectors_owner answers nothing for an owner that is deleted or has no project. Its texts have no copy on
-  -- purpose, because no search may find them. It reads tables for each text, so it is asked last.
+  -- purpose, because no search may find them. It reads tables for each text, so it is asked last. The join reads every
+  -- row and leaves the texts out, which are gigabytes. Each row that is left looks up its own by the key.
   with uncopied as materialized (
-    select e.kind, e.id, e.text_snapshot from public.embeddings e
+    select e.kind, e.id from public.embeddings e
      where e.embedding is not null and e.embedded_hash is not null
        and not exists (select from public.meaning_vectors v where v.kind = e.kind and v.id = e.id and v.model = e.model)
   )
   select count(*) into v_uncopied from uncopied u
-   where u.text_snapshot ~ '[^[:space:]]' and exists (select from public.meaning_vectors_owner(u.kind, u.id));
+   where (select e.text_snapshot from public.embeddings e where e.kind = u.kind and e.id = u.id) ~ '[^[:space:]]'
+     and exists (select from public.meaning_vectors_owner(u.kind, u.id));
   if v_uncopied > 0 then
     raise exception 'dispatch: % search vectors stand in embeddings.embedding alone, so the column must stay', v_uncopied
       using hint = 'On the release before this one, call public.meaning_vectors_owner_copy(kind, split_part(id, ''#'', 1), id) for each of them, then upgrade again.';
