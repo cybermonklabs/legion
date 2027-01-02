@@ -1620,7 +1620,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.unpark(metadata)
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "project", "", "seq", hint.Revision, "dispatch_answer", "[]")
-			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
+			c.returnDispatchMessage(message, metadata)
 			return
 		}
 		if err != nil {
