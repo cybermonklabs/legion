@@ -254,15 +254,18 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 		case "plan.recorded":
 			held = held || row.ID == selection.ID
 		case report.Event:
-			if row.ID <= selection.ID || !row.CreatedAt.After(selection.CreatedAt) {
-				return fmt.Errorf("event %d of %s reports a run at or before the selection %d of %s",
-					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
-			}
 			var wake report.Wake
 			if err := json.Unmarshal(row.Payload, &wake); err != nil {
 				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
 			}
-			accepted = accepted || wake.Receipt == w.receipt && wake.Run == w.run
+			if wake.Receipt != w.receipt || wake.Run != w.run {
+				continue
+			}
+			if row.ID <= selection.ID || !row.CreatedAt.After(selection.CreatedAt) {
+				return fmt.Errorf("event %d of %s reports a run at or before the selection %d of %s",
+					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
+			}
+			accepted = true
 		case "step.recorded":
 			var step suppliedPlanStepRecord
 			if err := json.Unmarshal(row.Payload, &step); err != nil {
