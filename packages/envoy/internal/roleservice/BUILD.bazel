@@ -64,6 +64,8 @@ go_test(
         "pass_test.go",
         "read_test.go",
         "receipt_test.go",
+        "renew_ids_test.go",
+        "renew_test.go",
         "scene_test.go",
         "send_test.go",
         "signals_test.go",

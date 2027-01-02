@@ -1015,10 +1015,21 @@ func (r *orders) release(a *client, mode string) {
 	})
 }
 
-func (r *orders) messageOf(copyID string) *message {
+// copiesOf are the ids that a copy of m can have: that of its first copy, and that of a new copy after the
+// receipt under each epoch that a holder heard (rolelease.RenewedCopyID).
+func (r *orders) copiesOf(m *message) []string {
 	from := rolelease.Sender{Kind: rolelease.CallerSession, Session: r.sender.by.Session}
+	first := rolelease.CopyID(from, m.id, orderRole)
+	ids := []string{first}
+	for _, heard := range r.epochs {
+		ids = append(ids, rolelease.RenewedCopyID(first, heard.epoch))
+	}
+	return ids
+}
+
+func (r *orders) messageOf(copyID string) *message {
 	for _, m := range r.messages {
-		if rolelease.CopyID(from, m.id, orderRole) == copyID {
+		if slices.Contains(r.copiesOf(m), copyID) {
 			return m
 		}
 	}
@@ -1293,10 +1304,9 @@ func (r *orders) checkMessages() {
 }
 
 func (r *orders) received(m *message) bool {
-	from := rolelease.Sender{Kind: rolelease.CallerSession, Session: r.sender.by.Session}
-	id := rolelease.CopyID(from, m.id, orderRole)
+	ids := r.copiesOf(m)
 	for at := range r.receipts {
-		if at.id == id {
+		if slices.Contains(ids, at.id) {
 			return true
 		}
 	}

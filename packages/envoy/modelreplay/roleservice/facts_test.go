@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	nobody     = "nobody"
 	fromDaemon = "from a daemon"
 	decideEnd  = "decide the end"
 
@@ -46,9 +47,12 @@ type world struct {
 }
 
 type message struct {
-	Copy          bool
-	Stored, EndOf int64
-	Outcome, End  string
+	Copy            bool
+	Stored, EndOf   int64
+	Outcome, End    string
+	ReadBy, AnewFor string
+	ReadAt          int64
+	Readers         []string
 }
 
 type act struct {
@@ -56,6 +60,8 @@ type act struct {
 	Number int64
 	Todo   []string
 	End    string
+	By     string
+	At     int64
 }
 
 type byName[T any] map[string]T
@@ -188,7 +194,24 @@ func recorded(x message) *rolelease.Outcome {
 	if x.End != "none" {
 		o.Ended, o.Sequence, o.EndedAt = x.End, uint64(x.EndOf), endedAt
 	}
+	if x.End == rolelease.EndConfirmed && x.ReadBy != nobody {
+		o.ConfirmedEpoch, o.ConfirmedBy = micros(x.ReadAt), x.ReadBy
+	}
 	return o
+}
+
+// first is the outcome of the first copy of a message whose copy the model replaced by a new one. It names
+// the new copy and the sessions whose receipts confirmed the copies before it. The model keeps no more of it,
+// so its answer is stored.
+func first(x message) *rolelease.Outcome {
+	if len(x.Readers) == 0 {
+		return nil
+	}
+	return &rolelease.Outcome{
+		Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox, Ended: rolelease.EndConfirmed,
+		Sequence: 1, EndedAt: endedAt, ConfirmedEpoch: micros(1), ConfirmedBy: x.Readers[0],
+		Renewed: micros(1), ReadBefore: slices.Clone(x.Readers),
+	}
 }
 
 var endedAt = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)

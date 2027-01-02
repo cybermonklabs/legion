@@ -31,7 +31,9 @@ type message struct {
 	record  rolelease.CopyRecord
 }
 
-func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest, now time.Time) (message, error) {
+// newMessage is the message of ask: its first copy for an epoch of 0, and else the new copy after the receipt
+// under that epoch (rolelease.RenewedCopyID).
+func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Public, ask SendRequest, now time.Time, renewedAfter uint64) (message, error) {
 	var stated contracts.Envelope
 	if err := json.Unmarshal(native.StatedEnvelope(ask.Envelope), &stated); err != nil {
 		return message{}, fmt.Errorf("%w: its envelope cannot be read: %w", ErrInvalidSend, err)
@@ -41,6 +43,9 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
+	if renewedAfter != 0 {
+		m.id = rolelease.RenewedCopyID(m.id, renewedAfter)
+	}
 	item, body, err := textOf(by, m.id, stated, ask.Envelope, now)
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)

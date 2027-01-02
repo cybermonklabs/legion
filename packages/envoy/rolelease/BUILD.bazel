@@ -39,6 +39,8 @@ go_test(
         "held_test.go",
         "lease_test.go",
         "link_test.go",
+        "outcome_test.go",
+        "renew_test.go",
         "role_test.go",
         "send_test.go",
         "strict_test.go",

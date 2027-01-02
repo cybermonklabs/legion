@@ -15,6 +15,7 @@ module role_service_ci {
   val theFirstEndDecides = M::theFirstEndDecides
   val noEffectOfAFormerHolder = M::noEffectOfAFormerHolder
   val noActOfAFormerHolder = M::noActOfAFormerHolder
+  val noSecondCopyForAReader = M::noSecondCopyForAReader
   val noAgentShutOut = M::noAgentShutOut
   observation delivered = M::delivered
   observation endedByAge = M::endedByAge

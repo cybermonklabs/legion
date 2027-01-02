@@ -39,6 +39,9 @@ const (
 // mailbox already, which has to be looked for before a refusal counts. Words is WordsOf the message and EventID its
 // event id, which Dispatch makes anew for each try. There and ThereEventID are those of the copy that was found,
 // or empty where it is the message itself or nobody can read it.
+// Recorded is the outcome of the copy that the send is decided for. First is nil for the message's first
+// copy. For a new copy that a repeat was decided anew for (Send), First is the outcome of the first copy
+// that names the new copy: its ReadBefore lists the sessions whose receipts confirmed the copies before.
 type SendInput struct {
 	Facts
 	By           Caller
@@ -52,6 +55,7 @@ type SendInput struct {
 	There        string
 	ThereEventID string
 	Recorded     *Outcome
+	First        *Outcome
 	Mailbox      string
 	Public       Public
 }
@@ -82,17 +86,39 @@ type AnswerHolder struct {
 }
 
 // SendDecision is the answer of a send and what has to be written before it is given: the copy, then
-// Record under the copy's id.
+// Record under the copy's id. A decision with Renew decides none of that: the send is decided again for
+// the copy named RenewedCopyID(the id of the first copy, Renew), with the outcome of that copy, and with a
+// First that names that copy with Renewed and ReadBefore. ReadBefore is the list of the first copy's outcome
+// with the session whose receipt confirmed the copy that the new copy takes the place of. FromFirst says
+// that the answer is the one of First, and so speaks of the first copy.
 type SendDecision struct {
-	Answer SendAnswer
-	Store  bool
-	Record *Outcome
+	Answer     SendAnswer
+	Store      bool
+	Record     *Outcome
+	Renew      uint64
+	ReadBefore []string
+	FromFirst  bool
 }
 
 // Send decides one send. It is delivered if a running agent holds the role and sees the message as far as its
 // lease says. A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was
 // written for, and hears of the holder in it only if that session holds the role now and the sender sees it, or if
 // the sender sees every holder. A message that is in the mailbox already is never refused, also not when another try of it was.
+//
+// A repeat hears the answer of its outcome but for one case. If a session's receipt confirmed the copy, and the
+// role is now held by nobody or by a session that confirmed no copy of the message, the repeat is decided anew
+// for the role as it is now. Then Renew is the epoch of that receipt, and the send is decided again for a new
+// copy with an id and an outcome of its own (RenewedCopyID). So a session that claims the role after the
+// receipt of another one gets the message once, and a repeat after that hears the answer of the new copy. A
+// repeat whose copy is still in the mailbox hears the answer of its outcome, so the next holder reads the one
+// copy that is there. So does a repeat while the role is held by a session that confirmed a copy of the
+// message, also under a later epoch, after it gave the role back and claimed it again.
+//
+// The decision for a new copy records an outcome only where the copy is stored or delivered. A refusal,
+// for example while nobody holds the role, is not recorded and so does not stay with the message: a
+// later repeat is decided anew again. A new copy that has no outcome yet is not decided while a session
+// that confirmed a copy before holds the role: the repeat hears the answer of the first copy. The words of
+// the first copy's outcome count for a new copy that has no outcome and is not found.
 //
 // A send through a listener whose ceiling leaves the role's project out is refused before all of that and
 // leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
@@ -115,6 +141,10 @@ func Send(in SendInput) SendDecision {
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox && (in.Recorded.Answer.Result != SendRefused || !in.Found)
 	sees, other := in.By.Sees(in.Lease.Role.Project, in.Public), in.otherWords()
+	var readBefore []string
+	if in.First != nil {
+		readBefore = in.First.ReadBefore
+	}
 	switch {
 	case sees == Unknown:
 		return SendDecision{Answer: sendLater()}
@@ -123,7 +153,16 @@ func Send(in SendInput) SendDecision {
 	case other:
 		answer = refuseSend(SendKeyTaken, nil)
 	case recorded:
-		return SendDecision{Answer: in.named(in.repeat())}
+		if epoch := in.Recorded.renewsAfter(in.Held(), readBefore); epoch != 0 {
+			readers := slices.Clone(readBefore)
+			if !slices.Contains(readers, in.Recorded.ConfirmedBy) {
+				readers = append(readers, in.Recorded.ConfirmedBy)
+			}
+			return SendDecision{Renew: epoch, ReadBefore: readers}
+		}
+		return SendDecision{Answer: in.named(in.repeat(in.Recorded))}
+	case in.First != nil && in.Held().byOneOf(readBefore):
+		return SendDecision{Answer: in.repeat(in.First), FromFirst: true}
 	default:
 		answer = in.choose()
 	}
@@ -135,14 +174,14 @@ func Send(in SendInput) SendDecision {
 	}
 	answer = in.named(answer)
 	d := SendDecision{Answer: answer, Store: answer.Result != SendRefused && !in.Found}
-	if !recorded {
+	if !recorded && (in.First == nil || answer.Result != SendRefused) {
 		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox, Words: in.Words}
 	}
 	return d
 }
 
-func (in SendInput) repeat() SendAnswer {
-	answer := in.Recorded.repeat()
+func (in SendInput) repeat(o *Outcome) SendAnswer {
+	answer := o.repeat()
 	if answer.Holder == nil {
 		return answer
 	}
@@ -165,6 +204,8 @@ func (in SendInput) otherWords() bool {
 		first = in.There
 	case in.Recorded != nil:
 		first = in.Recorded.Words
+	case in.First != nil:
+		first = in.First.Words
 	}
 	return first != "" && first != in.Words
 }

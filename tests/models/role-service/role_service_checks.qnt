@@ -12,6 +12,7 @@ module role_service_deep {
   val theFirstEndDecides = M::theFirstEndDecides
   val noEffectOfAFormerHolder = M::noEffectOfAFormerHolder
   val noActOfAFormerHolder = M::noActOfAFormerHolder
+  val noSecondCopyForAReader = M::noSecondCopyForAReader
   val noAgentShutOut = M::noAgentShutOut
   observation delivered = M::delivered
   observation endedByAge = M::endedByAge
@@ -20,35 +21,64 @@ module role_service_deep {
 
 /// The traces of the replay. It compares single decisions, so they are short and start in any mix of a
 /// lease and messages, also in one that no order of events leads to. A message may start with an end of
-/// either kind for its first or second copy, and with either of them stored.
+/// either kind for its first or second copy, and with either of them stored. An end "confirmed" names the
+/// session that read the copy, or none, and the sessions that read a copy before may name either session,
+/// also where the message has no outcome, as after a new copy was named and not stored. A receipt, a
+/// refusal or the pass may have one end under way, for a message whose copy is stored and has no end, so
+/// that each end is decided often: DECIDE is its next write. The session of a receipt is the holder. Half
+/// the starts aim at a repeat that is decided anew: the holder gave nothing back, each message has a
+/// confirmed copy that the other session read, and that session is the only reader.
 module role_service_replay {
   import role_service(BUDGETS = Set()) as M from "./role_service"
   action init = {
-    nondet kind = Set("none", "gap", "released", "held").oneOf()
+    nondet aimed = Set(false, true).oneOf()
+    nondet drawn = Set("none", "gap", "released", "held").oneOf()
     nondet by = M::SESSIONS.oneOf()
-    nondet back = Set(false, true).oneOf()
+    nondet other = M::SESSIONS.exclude(Set(by)).oneOf()
+    val kind = if (aimed) "held" else drawn
+    nondet drawnBack = Set(false, true).oneOf()
+    val back = drawnBack and not(aimed)
     nondet copies = M::MESSAGES.setOfMaps(Set(false, true)).oneOf()
     nondet numbers = M::MESSAGES.setOfMaps(Set(1, 2)).oneOf()
     nondet outcomes = M::MESSAGES.setOfMaps(Set("none", "stored", "refused")).oneOf()
-    nondet ends = M::MESSAGES.setOfMaps(Set(M::NO_END, "confirmed", "expired", "recipient_refused")).oneOf()
+    nondet drawnEnds = M::MESSAGES.setOfMaps(Set(M::NO_END, "confirmed", "expired", "recipient_refused")).oneOf()
+    val ends = M::MESSAGES.mapBy(m => if (aimed) "confirmed" else drawnEnds.get(m))
     nondet endsOf = M::MESSAGES.setOfMaps(Set(1, 2)).oneOf()
+    nondet drawnReadBy = M::MESSAGES.setOfMaps(Set(M::NOBODY, "a", "b")).oneOf()
+    nondet readAt = M::MESSAGES.setOfMaps(Set(1, 2, 3)).oneOf()
+    nondet drawnReaders = M::MESSAGES.setOfMaps(Set(Set(), Set("a"), Set("b"), Set("a", "b"))).oneOf()
+    val readBy = M::MESSAGES.mapBy(m => if (aimed) other else drawnReadBy.get(m))
+    val readers = M::MESSAGES.mapBy(m => if (aimed) drawnReaders.get(m).intersect(Set(other)) else drawnReaders.get(m))
+    nondet drawnDeciding = Set(M::NO_END, "confirmed", "expired", "recipient_refused").oneOf()
+    val deciding = if (aimed) M::NO_END else drawnDeciding
+    nondet decidingOf = M::MESSAGES.oneOf()
     val holder = if (kind == "held") by else M::NOBODY
-    M::startFrom({
+    val reader = if (deciding == "confirmed") by else M::NOBODY
+    val under = {
+      of: decidingOf, number: numbers.get(decidingOf), todo: [M::DECIDE], late: false, end: deciding,
+      twin: false, by: reader, at: if (reader == M::NOBODY) 0 else 3,
+    }
+    M::startWith({
       budget: { messages: M::MESSAGES, sends: 9, holders: 9, losses: 9 },
       lease: {
         kind: kind, holder: holder, handedBack: kind == "held" and back,
         epoch: if (Set("released", "held").contains(kind)) 3 else 0,
       },
       mail: M::MESSAGES.mapBy(m =>
-        val ended = ends.get(m) != M::NO_END
+        val open = deciding != M::NO_END and m == decidingOf
+        val ended = ends.get(m) != M::NO_END and not(open)
+        val stored = copies.get(m) or open
+        val read = ended and ends.get(m) == "confirmed" and readBy.get(m) != M::NOBODY
         {
-          copy: copies.get(m), stored: numbers.get(m), outcome: if (ended) "stored" else outcomes.get(m),
-          end: ends.get(m), endOf: if (ended) endsOf.get(m) else 0,
-          fate: "waits", received: if (copies.get(m)) 0 else numbers.get(m), told: M::NO_END,
+          copy: stored, stored: numbers.get(m), outcome: if (ended) "stored" else outcomes.get(m),
+          end: if (ended) ends.get(m) else M::NO_END, endOf: if (ended) endsOf.get(m) else 0,
+          fate: "waits", received: if (stored) 0 else numbers.get(m), told: M::NO_END,
+          readBy: if (read) readBy.get(m) else M::NOBODY, readAt: if (read) readAt.get(m) else 0,
+          readers: readers.get(m), anewFor: M::NOBODY,
         }),
       epochs: [1, 2, 3], owner: holder, formerActed: false,
       sends: 0, losses: 0,
-    })
+    }, if (deciding == M::NO_END) Set() else Set(under))
   }
   action step = M::step
 }

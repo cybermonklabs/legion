@@ -22,10 +22,18 @@ type ender struct {
 	role     rolelease.Role
 	side     Side
 	identity string
+	epoch    uint64
+	session  string
 }
 
 func (e *Engine) ender(role rolelease.Role, side Side) rolemailbox.Ender {
 	return &ender{Engine: e, role: role, side: side}
+}
+
+// confirmer is the ender of a receipt by this reader, whose session and holder epoch MayAct checked against
+// the lease. Decide writes both into the outcome of the copy that the receipt confirms.
+func (e *Engine) confirmer(role rolelease.Role, side Side, r *reader) rolemailbox.Ender {
+	return &ender{Engine: e, role: role, side: side, epoch: r.epoch, session: r.by.Session}
 }
 
 func (e *ender) mailbox(ctx context.Context) (string, error) {
@@ -43,7 +51,7 @@ func (e *ender) mailbox(ctx context.Context) (string, error) {
 // returns the end that stands. The outcome is written under the revision that was read, and only while the
 // copy is stored at its sequence. So of a receipt, a refusal and the pass that end one copy at once, the first
 // write decides and the others finish its end, and a call that holds a copy that is gone decides nothing
-// for the message that is stored under its id now.
+// for the message that is stored under its id now. A receipt's end names the session and epoch of its reader.
 func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) (rolemailbox.End, error) {
 	if _, err := copyRecord(c); err != nil {
 		return rolemailbox.End{}, err
@@ -72,10 +80,14 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 			return rolemailbox.End{}, fmt.Errorf("%w: copy %s at %d is stored again at %d", rolemailbox.ErrGone, c.ID, c.Sequence, stored.Sequence)
 		}
 		how.Sequence, how.At = c.Sequence, time.UnixMilli(e.now().UnixMilli()).UTC()
-		landed, err := e.writeOutcome(ctx, string(c.ID), rolelease.EndOutcome(before, rolelease.Outcome{
+		ends := rolelease.EndOutcome(before, rolelease.Outcome{
 			Answer: rolelease.SendAnswer{EventID: item.EventID}, Mailbox: identity, Ended: reasonOf(how), Sequence: how.Sequence, EndedAt: how.At,
 			Words: wordsOf(e.role, c.Body),
-		}), revision)
+		})
+		if how.Confirmed {
+			ends.ConfirmedEpoch, ends.ConfirmedBy = e.epoch, e.session
+		}
+		landed, err := e.writeOutcome(ctx, string(c.ID), ends, revision)
 		if err != nil {
 			return rolemailbox.End{}, err
 		}

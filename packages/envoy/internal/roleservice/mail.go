@@ -60,7 +60,7 @@ func CopyOf(by rolelease.Caller, ask SendRequest, public rolelease.Public) (role
 	if err != nil {
 		return rolemailbox.Copy{}, fmt.Errorf("%w: %w", ErrInvalidSend, err)
 	}
-	m, err := newMessage(by, role, public, ask, time.Now())
+	m, err := newMessage(by, role, public, ask, time.Now(), 0)
 	if err != nil {
 		return rolemailbox.Copy{}, err
 	}

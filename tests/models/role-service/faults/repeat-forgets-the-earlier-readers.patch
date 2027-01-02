@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -135,7 +135,7 @@
+   /// Whether a repeat is decided anew: a session's receipt confirmed the newest copy, and the role is held by
+   /// nobody or by a session that confirmed no copy of the message, under any epoch.
+   def renews(x: Message, h: { who: str, how: str }): bool =
+-    x.end == "confirmed" and x.readBy != NOBODY and not(x.readers.union(Set(x.readBy)).contains(h.who))
++    x.end == "confirmed" and x.readBy != NOBODY and x.readBy != h.who
+ 
+   /// The answer to a claim of session s: "granted" is a new epoch, and "held" the present one again.
+   def claimAnswer(s: str, hard: bool, silent: bool, over: bool): str =

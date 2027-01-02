@@ -10,6 +10,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -106,6 +107,13 @@ func NewCopy(m Message) (CopyRecord, error) {
 // its outcome. Every text goes in with its length, so no two senders share a name.
 func CopyID(from Sender, messageID string, to Role) string {
 	return digestOf(sha256.New(), "envoy-role-copy-v1", string(from.Kind), from.Principal, from.Session, messageID, to.Mailbox())
+}
+
+// RenewedCopyID names the new copy that a repeat of a message gets (Send) after a receipt under epoch
+// confirmed the copy before it, and the holder of that epoch left the role. First is the id of the message's
+// first copy, so no id rests on the id of another new copy.
+func RenewedCopyID(first string, epoch uint64) string {
+	return digestOf(sha256.New(), "envoy-role-copy-renewed-v1", first, strconv.FormatUint(epoch, 10))
 }
 
 func digestOf(h hash.Hash, texts ...string) string {
