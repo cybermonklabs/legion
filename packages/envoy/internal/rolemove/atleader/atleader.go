@@ -18,6 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemove"
 )
 
+// AnswerLimit is how long a question waits for its answer, and a write for the word that it is stored. A mover that
+// waits longer learns too late that its stop has lasted too long, and nobody serves the group in a stop. A whole reading
+// has no limit, since the first one asks for every message of a log.
+const AnswerLimit = 10 * time.Second
+
 const (
 	readTry   = 250 * time.Millisecond
 	readPause = 2 * time.Millisecond
@@ -99,11 +104,29 @@ func Pause(ctx context.Context) error {
 	}
 }
 
+// Patience is how long a caller looks for what a leader has to show, as its own last write. It begins with the first
+// look in vain, and lasts as long as a question waits for its answer.
+type Patience struct{ ends time.Time }
+
+// Pause waits for a moment before the next look. It fails at the end of ctx, and once the patience is over.
+func (p *Patience) Pause(ctx context.Context) error {
+	now := time.Now()
+	switch {
+	case p.ends.IsZero():
+		p.ends = now.Add(AnswerLimit)
+	case now.After(p.ends):
+		return context.DeadlineExceeded
+	}
+	return Pause(ctx)
+}
+
 func (s Stream) ask(ctx context.Context, verb string, question any) (answer, error) {
 	body, err := json.Marshal(question)
 	if err != nil {
 		return answer{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, AnswerLimit)
+	defer cancel()
 	for {
 		said, err := s.askOnce(ctx, verb, body)
 		if err == nil || NoMessage(err) || NoStream(err) || errors.Is(err, bus.ErrPublishDenied) {
@@ -207,7 +230,12 @@ func (r Request) write(ctx context.Context, message *nats.Msg, answer any) (role
 	if ctx.Err() != nil {
 		return Refused("not sent: " + ctx.Err().Error()), false
 	}
+	ctx, cancel := context.WithTimeout(ctx, AnswerLimit)
+	defer cancel()
 	reply, err := r(ctx, message)
+	for errors.Is(err, nats.ErrNoResponders) && Pause(ctx) == nil {
+		reply, err = r(ctx, message)
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, nats.ErrNoResponders):
@@ -223,7 +251,8 @@ func (r Request) write(ctx context.Context, message *nats.Msg, answer any) (role
 	return rolemove.WriteResult{}, true
 }
 
-// Write stores message once, and says what became of it.
+// Write stores message once, and says what became of it. While a stream elects its leader nobody takes a message, so Write
+// sends it again until AnswerLimit.
 func (r Request) Write(ctx context.Context, message *nats.Msg) rolemove.WriteResult {
 	var stored struct {
 		Error *nats.APIError `json:"error"`

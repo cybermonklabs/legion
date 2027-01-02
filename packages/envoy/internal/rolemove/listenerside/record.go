@@ -97,7 +97,7 @@ func (s *Side) WriteNotice(ctx context.Context, write rolemove.NoticeWrite) role
 		return refused("the notice cannot be written: " + err.Error())
 	}
 	notice.Header.Set(nats.MsgIdHdr, id)
-	return s.send(ctx, on(notice, condition))
+	return s.request.Write(ctx, on(notice, condition))
 }
 
 func (s *Side) held(seq uint64) *mail {

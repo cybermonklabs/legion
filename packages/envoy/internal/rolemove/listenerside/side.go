@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -36,7 +37,7 @@ type listeners interface {
 // Side is the listeners' side for one group. Its writes may run at once, and its readings run one after the other.
 type Side struct {
 	group    contracts.CutoffGroup
-	request  request
+	request  atleader.Request
 	bus      listeners
 	sessions registrations
 	public   rolelease.Public
@@ -72,7 +73,7 @@ func New(ctx context.Context, listeners *bus.Client, options rolemove.SideOption
 	}, options)
 }
 
-func newSide(of listeners, ask request, sessions registrations, options rolemove.SideOptions) (*Side, error) {
+func newSide(of listeners, ask atleader.Request, sessions registrations, options rolemove.SideOptions) (*Side, error) {
 	switch {
 	case options.Group != contracts.CutoffSmall && options.Group != contracts.CutoffRest:
 		return nil, fmt.Errorf("listenerside: %q is no group of roles", options.Group)
@@ -91,6 +92,9 @@ func newSide(of listeners, ask request, sessions registrations, options rolemove
 // its time cuts off goes on in the next. A mark of a lane counts only if it lies before the cutoff that the request
 // names for it. The person of a holder is the one in the newest registration of its session: where the request names no
 // cutoff, as before a first stop, each registration is read again, and else those of new holders and those that changed.
+//
+// Each question has the limit atleader.AnswerLimit. The records of the takeovers take a question each, so there the
+// client's own limit for a question counts, which it keeps only under a context without a deadline.
 func (s *Side) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -140,7 +144,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	}
 	q.over = over
 	if s.log.takeovers {
-		if s.takeovers, err = s.bus.TakeoverRecords(ctx, ""); err != nil {
+		if s.takeovers, err = s.takeoverRecords(ctx); err != nil {
 			return read, fmt.Errorf("read the records of takeovers: %w", err)
 		}
 		s.log.takeovers = false
@@ -206,7 +210,7 @@ func (s *Side) passedOver(ctx context.Context, q question, positions []rolemove.
 		case lane && nameless == nil:
 			gaps = append(gaps, s.log.unreadable(q, role, subject, positions)...)
 		case session != "":
-			floor, known, err := s.bus.SessionReadFloorAsItStands(ctx, session)
+			floor, known, err := s.readFloor(ctx, session)
 			if err != nil {
 				return nil, fmt.Errorf("read how far session %s has read: %w", session, err)
 			}
@@ -220,6 +224,19 @@ func (s *Side) passedOver(ctx context.Context, q question, positions []rolemove.
 	return gaps, nil
 }
 
+func (s *Side) readFloor(ctx context.Context, session string) (uint64, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, atleader.AnswerLimit)
+	defer cancel()
+	return s.bus.SessionReadFloorAsItStands(ctx, session)
+}
+
+func (s *Side) takeoverRecords(ctx context.Context) ([]bus.StoredTakeoverRecord, error) {
+	undated, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, cancel)()
+	return s.bus.TakeoverRecords(undated, "")
+}
+
 func (s *Side) confirmations(ctx context.Context, waiting []*mail) error {
 	sessions := map[string][]*mail{}
 	for _, m := range waiting {
@@ -231,7 +248,7 @@ func (s *Side) confirmations(ctx context.Context, waiting []*mail) error {
 	reads.SetLimit(atOnce)
 	for name, unread := range sessions {
 		reads.Go(func() error {
-			floor, known, err := s.bus.SessionReadFloorAsItStands(ctx, name)
+			floor, known, err := s.readFloor(ctx, name)
 			if err != nil {
 				return fmt.Errorf("read how far session %s has read: %w", name, err)
 			}

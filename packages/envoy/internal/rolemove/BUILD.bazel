@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 exports_files(
     ["steps.go"],
     visibility = ["//packages/envoy:__subpackages__"],
@@ -16,6 +18,8 @@ go_library(
         "status.go",
         "steps.go",
         "stores.go",
+        "waits_nohooks.go",
+        "waits_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolemove",
     visibility = ["//packages/envoy:__subpackages__"],
