@@ -350,6 +350,9 @@ func (c RoleCover) requiredUnder(root string) []string {
 // reads the session store's login (OMP_SESSION_SQL_DSN_FILE): role-init reads the login from the
 // launcher's descriptor DSNFD and writes it there, mode 0400, in a memory filesystem it mounts for
 // the role over the file's directory, a directory of its own directly under FixedRoot.
+//
+// Preloads says that Argv starts Oh My Pi itself and not the shim, so role-init gives it the preload that the
+// environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
 	Role       string    `json:"role"`
@@ -358,6 +361,7 @@ type RoleInitConfig struct {
 	Argv       []string  `json:"argv"`
 	MicroVM    bool      `json:"microVM"`
 	OwnHome    bool      `json:"ownHome,omitempty"`
+	Preloads   bool      `json:"preloads,omitempty"`
 	DSNFile    string    `json:"dsnFile,omitempty"`
 	DSNFD      int       `json:"dsnFd,omitempty"`
 	Stdout     io.Writer `json:"-"`
@@ -371,6 +375,9 @@ type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
+
+	PreloadsFlag      = "preloads"
+	PreloadsFlagUsage = "this role-init starts Oh My Pi itself and no shim, so it gives it the preload that its environment names"
 
 	OwnHomeFlag      = "own-home"
 	OwnHomeFlagUsage = "this role-init runs a command of the launcher for the role, so it builds a home layer of its own in memory and a stage of its own, and leaves the role's program's home layer and stage alone"
@@ -561,6 +568,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	if cfg.OwnHome {
 		argv = append(argv, "--"+OwnHomeFlag)
+	}
+	if cfg.Preloads {
+		argv = append(argv, "--"+PreloadsFlag)
 	}
 	if cfg.DSNFD != 0 {
 		argv = append(argv, "--"+DSNFileFlag, cfg.DSNFile, "--"+DSNFDFlag, strconv.Itoa(cfg.DSNFD))

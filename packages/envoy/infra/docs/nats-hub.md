@@ -362,6 +362,19 @@ publish so a lagging assigned member is distinguished from a deleted stream). `S
 holds neither, so a session holding that set alone reads no stored message itself and takes its
 own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
 `legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`.
+
+A listener also uses this get to answer which sessions replaced a session.
+It reads the last message on `notifications.envoy.list.<session>`, the list of a session that gets its mail from the read service.
+A replacement on that path stands in no handover record of the listener, and the same entry says which person or service the session is, so the listener names no successor of anyone else.
+The lookup uses these rights, which `ListenerPermissions` held before it:
+
+- `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` reads that one entry from the stream's leader, so the answer is never an older one of a lagging server.
+- `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` shows that the stream holds no message on the subject.
+- The two leader reads of `KV_envoy_transfers` show whether a session with a list is back on the old path, where the list no longer says who it is.
+  A host's listener holds neither and goes by the list alone.
+
+For a caller from whom it may have to hide a session, the listener reads no list.
+
 `ListenerPermissions` and the sets built on it (except `EdgePermissions`) hold, for each key-value
 bucket they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside
 its info and create: a start, and the program's keeper every 30 seconds after, raises a bucket with
@@ -2820,6 +2833,8 @@ With no step every client sits in one account, where the grants alone keep the r
 `FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
 Its stores `KV_envoy_fanout` and `KV_envoy_fanout_liveness` sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut.
 At the first hold `CLIENTS` imports `$JS.API.>`, `$JS.ACK.>` and `$JS.FC.>` from `JETSTREAM`, so each call on the two stores crosses, and the grants and denies alone hold a client back.
+At the containment cut the operator's two calls on the notes of a lost message, `sign.<slice>` of `envoy_fanout`, cross into `CLIENTS`: the direct get of one and the write that ends it.
+At either step `CLIENTS` also takes the operator's step-down and stored-message get of the log and of `ENVOY_MAILBOXES` from the accounts that hold them (`natsgrant.FanoutSignCalls`, for [`envoy-infra fanout sign`](../README.md#a-lost-message-stops-fan-out)).
 The answering login sits in `CLIENTS`, where Dispatch asks it.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.

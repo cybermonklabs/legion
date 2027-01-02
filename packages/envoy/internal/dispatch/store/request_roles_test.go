@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -42,6 +44,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 		{"public.dispatch_event_actor(bigint)", true},
+		{"public.dispatch_block_live_placement(text)", true},
 		{"public.dispatch_meaning_owners_queued(text)", true},
 		{"public.dispatch_conversation_first(text,uuid)", true},
 		{"public.dispatch_session_of_another(text,text)", true},
@@ -248,7 +251,7 @@ func TestTheViewerFunctionsReadTheViewerAndFailClosed(t *testing.T) {
 		}
 		if i == 0 {
 			viewed := WithViewer(ctx, Viewer{Sees: []string{"A", "B"}, Person: "person@example.com", Session: "s", HeldTo: "B", Open: true})
-			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com", "conversation:session:s", "conversation:project:A", "conversation:project:B"], "project": "B", "request": true, "session": "s", "projects": ["A", "B"]}`
+			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com", "conversation:session:s", "conversation:project:A", "conversation:project:B", "conversation:project:*"], "project": "B", "request": true, "session": "s", "projects": ["A", "B", "*"]}`
 			if err := request.QueryRow(viewed, read).Scan(&got); err != nil || got != want {
 				t.Fatalf("viewer settings=%s: %v", got, err)
 			}

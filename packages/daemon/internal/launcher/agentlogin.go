@@ -28,15 +28,16 @@ type roleCommands interface {
 }
 
 const (
-	agentSecretsKeyDirVariable = "AGENT_SECRETS_KEY_DIR"
-	agentSecretsTokenDirName   = "agent-secrets-token"
-	agentSecretsBinary         = "agent-secrets"
-	agentSecretsEnrollmentFile = "enrollment"
-	dispatchURLVariable        = "DISPATCH_URL"
-	besideKeyBytes             = 64 * 1024
-	agentSecretsKeygenBound    = 30 * time.Second
-	agentSecretsRenewDelay     = 5 * time.Second
-	agentSecretsRefusedExit    = 76
+	agentSecretsKeyDirVariable  = "AGENT_SECRETS_KEY_DIR"
+	agentSecretsTokenDirName    = "agent-secrets-token"
+	agentSecretsExchangeDirName = "agent-secrets-exchange"
+	agentSecretsBinary          = "agent-secrets"
+	agentSecretsEnrollmentFile  = "enrollment"
+	dispatchURLVariable         = "DISPATCH_URL"
+	besideKeyBytes              = 64 * 1024
+	agentSecretsKeygenBound     = 30 * time.Second
+	agentSecretsRenewDelay      = 5 * time.Second
+	agentSecretsRefusedExit     = 76
 )
 
 type loginState int
@@ -141,6 +142,14 @@ func podTokenFileOf(cfg Config) string {
 		return filepath.Join(cfg.RolesDir, CipherTokenDirName, AgentSecretsTokenFile)
 	}
 	return filepath.Join(cfg.fixedRoot(), agentSecretsTokenDirName, AgentSecretsTokenFile)
+}
+
+func exchangeTokenFileOf(cfg Config) string {
+	exchange := filepath.Join(cfg.fixedRoot(), agentSecretsExchangeDirName, AgentSecretsExchangeFile)
+	if _, err := os.Stat(exchange); errors.Is(err, os.ErrNotExist) {
+		return podTokenFileOf(cfg)
+	}
+	return exchange
 }
 
 // Open answers the environment that the program is started with.
