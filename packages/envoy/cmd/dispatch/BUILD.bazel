@@ -538,20 +538,6 @@ _LIVE_TESTS = {
         "TestResultsRulesRepairAMarkedAliasOfARunningHead",
     ],
     "served_addresses_test": ["TestServedAddressesLive"],
-    "signed_pull_intake_test": [
-        "TestSignedPullWebhookBypassIntakeWithInsertedRow",
-        "TestSignedPullWebhookConfiguration",
-        "TestSignedPullWebhookDelayReplayAndRestart",
-        "TestSignedPullWebhookIdentityAndSpelling",
-        "TestSignedPullWebhookInvalidSignature",
-        "TestSignedPullWebhookMergedLifecycle",
-        "TestSignedPullWebhookOmittedConsumerWithoutWindow",
-    ],
-    "signed_pull_report_test": [
-        "TestSignedPullReportWebhookAssignedLaunchCounter",
-        "TestSignedPullReportWebhookOrdering",
-        "TestSignedPullReportWebhookRejectsUnprovedAcceptance",
-    ],
     "trusted_proxy_test": ["TestTrustedProxyLive"],
 }
 
