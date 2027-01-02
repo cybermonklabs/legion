@@ -1,0 +1,51 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/control_checkout_read.go b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
+new file mode 100644
+index 0000000000000..d1b981ea8a21b
+--- /dev/null
++++ b/packages/daemon/internal/runtime/sandbox/control_checkout_read.go
+@@ -0,0 +1,25 @@
++package sandbox
++
++import (
++	"context"
++	"os"
++	"os/exec"
++	"strings"
++)
++
++// controlCheckoutRead is the Task E c-sandbox control K-C1 (INFRA-9487): the dirty-work refusal restored on the
++// candidate's own due-replacement path. It reads the pod's tracked diff and its commits on no remote branch.
++func controlCheckoutRead(ctx context.Context, namespace, name string) (changed, unpushed string, err error) {
++	config := os.Getenv("LEGION_E2E_UPGRADE_KUBE_AUDIT")
++	diff, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", config, "-n", namespace,
++		"exec", name, "--", "jj", "--ignore-working-copy", "diff", "--name-only").Output()
++	if err != nil {
++		return "", "", err
++	}
++	log, err := exec.CommandContext(ctx, "kubectl", "--kubeconfig", config, "-n", namespace,
++		"exec", name, "--", "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "remote_bookmarks()..@-", "-T", `commit_id ++ " "`).Output()
++	if err != nil {
++		return "", "", err
++	}
++	return strings.TrimSpace(string(diff)), strings.TrimSpace(string(log)), nil
++}
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+index 4d5d329e5ed96..dc0c68673dd4e 100644
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -469,6 +469,15 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due
+ 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+ 		return err
+ 	}
++	changed, unpushed, err := controlCheckoutRead(ctx, r.namespace, name)
++	if err != nil {
++		return fmt.Errorf("control replacement-dirty-old-hold could not read the checkout: %w", err)
++	}
++	if changed != "" || unpushed != "" {
++		r.log.Info("control replacement-dirty-old-hold reached its guard", "pod", podUID, "changed", changed, "unpushed", unpushed)
++		return fmt.Errorf("control replacement-dirty-old-hold kept pod %s: changed %q, unpushed %q", podUID, changed, unpushed)
++	}
++	r.log.Info("control replacement-dirty-old-hold admitted a clean checkout whose work is all on a remote", "pod", podUID)
+ 	if err := due(ctx); err != nil {
+ 		return err
+ 	}

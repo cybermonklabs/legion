@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/drift.go b/packages/daemon/internal/runtime/sandbox/drift.go
+index 4d5d329e5ed96..458c744d36cb9 100644
+--- a/packages/daemon/internal/runtime/sandbox/drift.go
++++ b/packages/daemon/internal/runtime/sandbox/drift.go
+@@ -460,7 +460,7 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due
+ 		return fmt.Errorf("replace %s's pod: %w", of, err)
+ 	}
+ 	v := r.viewOf(name, s)
+-	if podTaken(s, v.pod, podUID) {
++	if s == nil || s.mode() == modeSuspended || !ownedBy(v.pod, s.UID) {
+ 		return nil
+ 	}
+ 	if err := r.checkScopedDisk(s); err != nil {

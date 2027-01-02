@@ -180,7 +180,10 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	}
 	verdictFile, _ := envValue(o.environment(), bootProbeVerdictFile)
 	p.probe = func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
-		sandboxed, ok := rt.(*sandbox.Runtime)
+		sandboxed, ok := rt.(interface {
+			ProbeImage(context.Context, sandbox.ImageProbe) (bootprobe.ImageReport, error)
+			ProbeInputDigest(sandbox.ImageProbe) (string, error)
+		})
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}

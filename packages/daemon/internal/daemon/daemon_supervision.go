@@ -205,6 +205,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	if p.wrapRuntime != nil {
+		rt = p.wrapRuntime(rt)
+	}
 	if panes, ok := rt.(*tmux.Runtime); ok {
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}

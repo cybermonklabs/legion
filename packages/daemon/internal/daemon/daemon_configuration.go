@@ -41,6 +41,7 @@ import (
 
 type overrides struct {
 	runtime                 runtimeFactory
+	wrapRuntime             func(runtime.Runtime) runtime.Runtime
 	clock                   supervise.Clock
 	podStartClock           supervise.Clock
 	noWakeJitter            bool
@@ -258,6 +259,7 @@ type plan struct {
 	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
 	streamListen            func(network, address string) (net.Listener, error)
+	wrapRuntime             func(runtime.Runtime) runtime.Runtime
 	fleetAlerts             func(*fleetalert.Writer)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
@@ -357,7 +359,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
-		fleetAlerts: o.fleetAlerts,
+		fleetAlerts: o.fleetAlerts, wrapRuntime: o.wrapRuntime,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,
 	}
 	if cfg.Runtime.Name == "kubernetes" {
