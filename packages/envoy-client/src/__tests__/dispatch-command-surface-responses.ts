@@ -72,6 +72,7 @@ export function issueReadBody(key = ISSUE, parts: readonly string[] = []) {
     ...(parts.includes("open_asks") ? { open_asks } : {}),
     ...(parts.includes("children") ? { children } : {}),
     ...(parts.includes("check_in") ? { check_in: null } : {}),
+    ...(parts.includes("coverage") ? { coverage: coverageBody() } : {}),
     ...(parts.includes("reach")
       ? {
           reach: {
@@ -314,7 +315,7 @@ export function checkResultRecordedBody() {
   };
 }
 
-export function coverageBody() {
+function coverageBody() {
   return {
     issue: ISSUE,
     spec_artifact_id: ARTIFACT_ID,

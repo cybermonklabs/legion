@@ -20,7 +20,6 @@ import {
   checkResultRecordedBody,
   commentBody,
   commentFollowersBody,
-  coverageBody,
   deployBody,
   finishedIssueBody,
   handoffBody,
@@ -343,7 +342,6 @@ function answerFor(
     }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
-    if (rest === "coverage") return response(coverageBody());
     if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (rest === "handoffs" && query.has("phase")) {
       return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });

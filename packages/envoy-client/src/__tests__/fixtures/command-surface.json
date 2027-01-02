@@ -2897,7 +2897,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/coverage",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts&include=coverage",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

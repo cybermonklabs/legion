@@ -138,14 +138,14 @@ describe("dispatch read of an issue at a past time", () => {
     }
   });
 
-  test("asks who holds the route and the claim, what Legion does and when the agent checks in at the present only, and names all four as left out", async () => {
+  test("asks who holds the route and the claim, the coverage, what Legion does and when the agent checks in at the present only, and names all five as left out", async () => {
     const present = await standIn.run(READ_FORMS.issue);
     const past = await standIn.run([...READ_FORMS.issue, "--as-of", CUT]);
 
     const asked = includesOf(present);
-    // The command sends these two at the same time, so either can arrive first.
+    // The command sends the two of each pair at the same time, so either can arrive first.
     expect(asked.slice(0, 2).sort()).toEqual([["check_in"], ["open_asks", "progress", "reach"]]);
-    expect(asked.slice(2)).toEqual([["legion"]]);
+    expect(asked.slice(2).sort()).toEqual([["coverage"], ["legion"]]);
     expect(includesOf(past)).toEqual([["open_asks", "progress"]]);
     expect(leftOutParts(past.stdout, CUT)).toEqual(
       expect.arrayContaining([

@@ -113,7 +113,12 @@ function stubDispatch(reads: boolean, writes = reads) {
         );
       }
       if (version === "v2" && part === undefined && request.method === "GET") {
-        return Response.json({ ...answered(reads, issue), artifacts: [], open_asks: [] });
+        return Response.json({
+          ...answered(reads, issue),
+          artifacts: [],
+          open_asks: [],
+          coverage: { gaps: [] },
+        });
       }
       if (version === "v2" && part === undefined && request.method === "PATCH") {
         const refusal = refused(body);
@@ -130,7 +135,6 @@ function stubDispatch(reads: boolean, writes = reads) {
         return Response.json(answered(writes, routeAnswer("PATCH /api/v2/issues/{key}", stored)));
       }
       if (part === "/events") return Response.json([]);
-      if (part === "/coverage") return Response.json({ gaps: [] });
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     }),
   });

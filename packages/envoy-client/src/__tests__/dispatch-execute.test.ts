@@ -5310,7 +5310,17 @@ describe("executeDispatchTool", () => {
   test("dispatch_read prints one Coverage line per gap, and names a read it could not make", async () => {
     const read = async (coverage: Record<string, unknown> | null | number) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        const pathname = new URL(String(url)).pathname;
+        const { pathname, searchParams } = new URL(String(url));
+        if (
+          pathname === "/api/v2/issues/DSP-7" &&
+          partsAskedIn(searchParams).includes("coverage")
+        ) {
+          if (coverage === null) return response({ key: "DSP-7" });
+          if (typeof coverage === "number") {
+            return response({ error: "the coverage read failed", code: "INTERNAL" }, coverage);
+          }
+          return response({ key: "DSP-7", coverage });
+        }
         if (pathname === "/api/v2/issues/DSP-7") {
           return response({
             key: "DSP-7",
@@ -5337,15 +5347,6 @@ describe("executeDispatchTool", () => {
             due_date: null,
             route: null,
           });
-        }
-        if (pathname === "/api/v2/issues/DSP-7/coverage") {
-          if (coverage === null) {
-            return response({ error: "no such route", code: "NOT_FOUND" }, 404);
-          }
-          if (typeof coverage === "number") {
-            return response({ error: "the coverage read failed", code: "INTERNAL" }, coverage);
-          }
-          return response(coverage);
         }
         if (pathname === "/api/v1/issues/DSP-7/events") return response([]);
         if (pathname === "/api/v2/issues/DSP-7/reference-summary") return response(EMPTY_SUMMARY);
@@ -5442,7 +5443,10 @@ describe("executeDispatchTool", () => {
     });
     expect(covered).not.toContain("Coverage:");
 
-    expect(await read(null)).toContain("Coverage: unavailable\nExternal links:");
+    expect(await read(null)).toContain(
+      "Coverage: unavailable: Dispatch answered issue DSP-7 without its coverage.\nExternal links:"
+    );
+    expect(await read(404)).toContain("Coverage: unavailable\nExternal links:");
     const failed = await read(500);
     expect(failed).toContain("Coverage: unavailable: ");
     expect(failed).toContain("the coverage read failed");
@@ -14314,6 +14318,13 @@ describe("executeDispatchTool", () => {
               approval: { ...stale, kind: "plan_review", by: { kind: "session", id: session } },
             },
           ],
+          coverage: {
+            issue: "DSP-42",
+            spec_artifact_id: "artifact-42",
+            has_plan: true,
+            requirements: [],
+            gaps: [],
+          },
         });
       }
       if (target.pathname === "/api/v1/artifacts/artifact-43/text") {
@@ -14323,15 +14334,6 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/issues/DSP-42/comments") return response([]);
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response(EMPTY_SUMMARY);
-      }
-      if (target.pathname === "/api/v2/issues/DSP-42/coverage") {
-        return response({
-          issue: "DSP-42",
-          spec_artifact_id: "artifact-42",
-          has_plan: true,
-          requirements: [],
-          gaps: [],
-        });
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("artifact"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -22052,6 +22054,13 @@ describe("executeDispatchTool", () => {
             { id: "legion-first", inherited: true },
           ],
           advances_revision: 12,
+          coverage: {
+            issue: "DSP-42",
+            spec_artifact_id: "artifact-1",
+            has_plan: false,
+            requirements: [],
+            gaps: [],
+          },
         });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
@@ -22124,15 +22133,6 @@ describe("executeDispatchTool", () => {
           status: "todo",
           start_wait: "approval",
           start_hold_reason: "design_gate",
-        });
-      }
-      if (target.pathname === "/api/v2/issues/DSP-42/coverage") {
-        return response({
-          issue: "DSP-42",
-          spec_artifact_id: "artifact-1",
-          has_plan: false,
-          requirements: [],
-          gaps: [],
         });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -22481,6 +22481,13 @@ describe("executeDispatchTool", () => {
             labels: [],
             advances: [],
             advances_revision: 0,
+            coverage: {
+              issue: "DSP-42",
+              spec_artifact_id: "artifact-spec",
+              has_plan: false,
+              requirements: [],
+              gaps: [],
+            },
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
@@ -22494,15 +22501,6 @@ describe("executeDispatchTool", () => {
               404
             )
           );
-        }
-        if (target.pathname === "/api/v2/issues/DSP-42/coverage") {
-          return response({
-            issue: "DSP-42",
-            spec_artifact_id: "artifact-spec",
-            has_plan: false,
-            requirements: [],
-            gaps: [],
-          });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/artifacts/chart-png") {
           return response({
