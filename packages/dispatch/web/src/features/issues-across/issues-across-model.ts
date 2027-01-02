@@ -33,8 +33,8 @@ export function listedIssues(pages: readonly IssuesAcrossPage[]): IssueSummary[]
 }
 
 export type NeighbourRank =
-  | { readonly before: string; readonly after?: never }
-  | { readonly after: string; readonly before?: never };
+  | { readonly before: string; readonly after?: string }
+  | { readonly after: string; readonly before?: string };
 
 export interface RankMove {
   readonly rank: NeighbourRank;
@@ -45,13 +45,15 @@ export function planListMove(
   key: string,
   rank: NeighbourRank
 ): readonly IssueSummary[] | undefined {
-  const neighbourKey = rank.before === undefined ? rank.after : rank.before;
+  const neighbourKey = rank.after ?? rank.before;
   const from = shown.findIndex((issue) => issue.key === key);
   const moved: IssueSummary | undefined = shown[from];
   const rows = shown.filter((issue) => issue.key !== key);
   const beside = rows.findIndex((issue) => issue.key === neighbourKey);
-  if (moved === undefined || beside < 0 || neighbourKey === key) return undefined;
-  const to = rank.before === undefined ? beside + 1 : beside;
+  if (moved === undefined || beside < 0 || rank.after === key || rank.before === key) {
+    return undefined;
+  }
+  const to = rank.after === undefined ? beside : beside + 1;
   if (to === from) return undefined;
   rows.splice(to, 0, moved);
   return rows;

@@ -66,7 +66,8 @@ function calledOff(signal: AbortSignal): Promise<never> {
   return promise;
 }
 
-async function pageShown(signal: AbortSignal | undefined): Promise<void> {
+export async function pageShown(signal: AbortSignal | undefined): Promise<void> {
+  signal?.throwIfAborted();
   if (focusManager.isFocused()) return;
   const { promise, resolve } = Promise.withResolvers<void>();
   const stop = focusManager.subscribe((focused) => {

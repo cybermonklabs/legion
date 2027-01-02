@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { DispatchEvent, IssueSummary } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -212,10 +212,10 @@ test("a drag keeps its preview when the original row scrolls out of the virtual 
 });
 
 test.each([
-  ["J", "K", 0, { after: "BB-1" }],
-  ["K", "J", 2, { before: "CC-1" }],
+  ["J", "K", 0, { after: "BB-1", before: "CC-1" }],
+  ["K", "J", 2, { before: "CC-1", after: "BB-1" }],
 ] as const)(
-  "Shift+%s sends the one neighbour the issue lands next to, and a refusal reads the list again",
+  "Shift+%s sends the shown neighbours of its destination, and a refusal reads the list again",
   async (direction, pastEdge, from, rank) => {
     const user = userEvent.setup();
     const items = [issue("BB-1"), issue("CC-1")];
@@ -279,7 +279,7 @@ test("a drop on the last row moves the issue after it, and the list is read agai
       fireEvent.mouseMove(document, { clientX: 10, clientY: 60 });
     });
     await act(async () => {
-      fireEvent.mouseMove(document, { clientX: 10, clientY: 250 });
+      fireEvent.mouseMove(document, { clientX: 10, clientY: 150 });
     });
     await act(async () => {
       fireEvent.mouseUp(document, { clientX: 10, clientY: 250 });
@@ -328,41 +328,49 @@ test("a drop below every row writes nothing", async () => {
   expect(shownKeys()).toEqual(["AA-1", "BB-1", "CC-1"]);
 });
 
-test("a drop over the sticky heading clears the target and writes nothing", async () => {
-  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
-  const writes: unknown[] = [];
-  answerRequests(
-    http.patch("/api/v1/issues/CC-1", async ({ request }) => {
-      writes.push(await request.json());
-      return Response.json({});
-    })
-  );
-  const restoreLayout = layRowsOut("[data-issue-row]", 0);
-  const { client } = renderPage(items);
-  try {
-    const row = await screen.findByRole("row", { name: "CC-1 Work CC-1" });
-    const heading = screen.getByRole("columnheader", { name: "Key" });
-    Object.defineProperty(heading, "getBoundingClientRect", {
-      value: () => new DOMRect(0, 0, 88, 75),
-    });
-    await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 250 }));
+test.each(["paused", "quick"] as const)(
+  "a %s drop over the sticky heading writes nothing",
+  async (release) => {
+    const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+    const writes: unknown[] = [];
+    answerRequests(
+      http.patch("/api/v1/issues/CC-1", async ({ request }) => {
+        writes.push(await request.json());
+        return Response.json({});
+      })
+    );
+    const restoreLayout = layRowsOut("[data-issue-row]", 0);
+    const { client } = renderPage(items);
     try {
-      await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 235 }));
-      await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 90 }));
-      expect(screen.getByText("Over AA-1.")).toBeTruthy();
-      await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 50 }));
-      await nextFrame();
-      expect(screen.getByText("No issue at the drop point.")).toBeTruthy();
+      const row = await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+      const heading = screen.getByRole("columnheader", { name: "Key" });
+      Object.defineProperty(heading, "getBoundingClientRect", {
+        value: () => new DOMRect(0, 0, 88, 75),
+      });
+      await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 250 }));
+      try {
+        await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 235 }));
+        await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 90 }));
+        expect(screen.getByText("Over AA-1.")).toBeTruthy();
+        if (release === "paused") {
+          await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 50 }));
+          await nextFrame();
+          expect(screen.getByText("No issue at the drop point.")).toBeTruthy();
+        }
+      } finally {
+        await act(async () => {
+          if (release === "quick") fireEvent.mouseMove(document, { clientX: 10, clientY: 50 });
+          fireEvent.mouseUp(document, { clientX: 10, clientY: 50 });
+        });
+      }
+      expect(screen.getByText("CC-1 was not moved.")).toBeTruthy();
+      expect(client.isMutating()).toBe(0);
+      expect(writes).toEqual([]);
     } finally {
-      await act(async () => fireEvent.mouseUp(document, { clientX: 10, clientY: 50 }));
+      restoreLayout();
     }
-    expect(screen.getByText("CC-1 was not moved.")).toBeTruthy();
-    expect(client.isMutating()).toBe(0);
-    expect(writes).toEqual([]);
-  } finally {
-    restoreLayout();
   }
-});
+);
 
 test("two Shift+J presses while a write is pending send two successive drawn neighbours", async () => {
   const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
@@ -383,11 +391,14 @@ test("two Shift+J presses while a write is pending send two successive drawn nei
     await user.keyboard("{Shift>}J{/Shift}");
     await waitFor(() => expect(shownKeys()).toEqual(["BB-1", "AA-1", "CC-1"]));
     await user.keyboard("{Shift>}J{/Shift}");
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     expect(shownKeys()).toEqual(["BB-1", "CC-1", "AA-1"]);
     await act(async () => first.resolve());
     await waitFor(() =>
-      expect(writes).toEqual([{ rank: { after: "BB-1" } }, { rank: { after: "CC-1" } }])
+      expect(writes).toEqual([
+        { rank: { after: "BB-1", before: "CC-1" } },
+        { rank: { after: "CC-1" } },
+      ])
     );
   } finally {
     await act(async () => first.resolve());
@@ -411,15 +422,129 @@ test("an accepted queued move still sends after the reader opens an issue and co
   const user = userEvent.setup();
   try {
     await user.keyboard("{Shift>}JJ{/Shift}");
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     await user.click(screen.getByRole("link", { name: "AA-1 Work AA-1" }));
     await user.click(await screen.findByRole("button", { name: "Back to Issues" }));
     await act(async () => first.resolve());
     await waitFor(() =>
-      expect(writes).toEqual([{ rank: { after: "BB-1" } }, { rank: { after: "CC-1" } }])
+      expect(writes).toEqual([
+        { rank: { after: "BB-1", before: "CC-1" } },
+        { rank: { after: "CC-1" } },
+      ])
     );
   } finally {
     await act(async () => first.resolve());
+  }
+});
+
+test("Back waits for a fresh list before drawing rows after a revocation", async () => {
+  const privateRow = issue("BB-1");
+  const fresh = Promise.withResolvers<void>();
+  let revoked = false;
+  const { client, reads } = renderPage([privateRow], async (offset) => {
+    if (revoked) await fresh.promise;
+    return pageOf(revoked ? [] : [privateRow], offset);
+  });
+  const user = userEvent.setup();
+  try {
+    await user.click(await screen.findByRole("link", { name: "BB-1 Work BB-1" }));
+    revoked = true;
+    await user.click(await screen.findByRole("button", { name: "Back to Issues" }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(shownKeys()).toEqual([]);
+    expect(screen.queryByText(/1 open issue /)).toBeNull();
+    expect(client.getQueryData(issuesAcrossListKey("alice"))).toBeUndefined();
+    await act(async () => fresh.resolve());
+    await screen.findByText(/0 open issues/);
+  } finally {
+    await act(async () => fresh.resolve());
+  }
+});
+
+function renameEvent(client: QueryClient, key: string) {
+  refreshQueries(
+    client,
+    eventRefreshTargets(
+      {
+        id: 1,
+        type: "issue.updated",
+        issue_key: key,
+        project: "AA",
+        payload: { changed: ["title"] },
+      } as DispatchEvent,
+      "alice"
+    )
+  );
+}
+
+test("a rename during paging refreshes the changed row when its older page lands", async () => {
+  const first = issue("AA-1");
+  const later = issue("AA-2");
+  const page = Promise.withResolvers<void>();
+  const { client, reads } = renderPage([first, later], async (offset, key) => {
+    if (key === later.key) return pageOf([{ ...later, title: "Renamed" }], 0);
+    if (offset > 0) await page.promise;
+    return pageOf([first, later], offset, 1);
+  });
+  try {
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => renameEvent(client, later.key));
+    await act(async () => page.resolve());
+    await screen.findByRole("row", { name: "AA-2 Renamed" });
+    expect(reads.map((read) => new URLSearchParams(read).get("key"))).toEqual([
+      null,
+      null,
+      later.key,
+    ]);
+  } finally {
+    await act(async () => page.resolve());
+  }
+});
+
+test("an empty exact-key answer leaves the ranked read to the close event", async () => {
+  const first = issue("AA-1");
+  const { client, reads } = renderPage([first], (offset, key) =>
+    pageOf(key === null ? [first] : [], offset)
+  );
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  act(() => renameEvent(client, first.key));
+  await waitFor(() => {
+    expect(reads).toHaveLength(2);
+    expect(client.isFetching()).toBe(0);
+  });
+  await nextFrame();
+  expect(reads.map((read) => new URLSearchParams(read).get("key"))).toEqual([null, first.key]);
+});
+
+test("a rename waits for visibility if the tab hides while its list read is still pending", async () => {
+  const first = issue("AA-1");
+  const full = Promise.withResolvers<void>();
+  let hold = false;
+  const { client, reads } = renderPage([first], async (offset, key) => {
+    if (key !== null) return pageOf([{ ...first, title: "Renamed" }], 0);
+    if (hold) await full.promise;
+    return pageOf([first], offset);
+  });
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  try {
+    hold = true;
+    const listKey = issuesAcrossListKey("alice");
+    act(() => refreshQueries(client, [{ queryKey: listKey }]));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    act(() => {
+      renameEvent(client, first.key);
+      focusManager.setFocused(false);
+    });
+    await act(async () => full.resolve());
+    await waitFor(() => expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle"));
+    await nextFrame();
+    expect(reads).toHaveLength(2);
+    act(() => focusManager.setFocused(true));
+    await screen.findByRole("row", { name: "AA-1 Renamed" });
+    expect(reads).toHaveLength(3);
+  } finally {
+    act(() => focusManager.setFocused(undefined));
+    await act(async () => full.resolve());
   }
 });
 
@@ -457,19 +582,21 @@ test("renaming a loaded issue takes one key read with two pages loaded", async (
   expect(screen.getByRole("row", { name: "AA-4 Work AA-4" })).toBe(untouched);
 });
 
-test("an overlapping ranked read cannot erase a newer exact-key answer", async () => {
-  const first = issue("AA-1");
-  const renamed = { ...first, title: "Renamed", last_seq: 5 };
+test("an exact-key answer cannot overwrite newer holder liveness with the same sequence", async () => {
+  const first = {
+    ...issue("AA-1"),
+    claim_liveness: { holder_state: "live", last_seen: null, takeable_at: null },
+  };
+  const gone = { ...first, claim_liveness: { ...first.claim_liveness, holder_state: "gone" } };
   const exactReply = Promise.withResolvers<void>();
-  const fullReply = Promise.withResolvers<void>();
-  let holdList = false;
+  let fullReads = 0;
   const { client, reads } = renderPage([first], async (offset, key) => {
     if (key !== null) {
       await exactReply.promise;
-      return pageOf([renamed], 0);
+      return pageOf([first], 0);
     }
-    if (holdList) await fullReply.promise;
-    return pageOf([first], offset);
+    fullReads += 1;
+    return pageOf(fullReads === 1 ? [first] : [gone], offset);
   });
   await screen.findByRole("row", { name: "AA-1 Work AA-1" });
   const rowKey = [...issuesAcrossRowsKey, first.key, "alice"];
@@ -477,24 +604,15 @@ test("an overlapping ranked read cannot erase a newer exact-key answer", async (
   try {
     act(() => refreshQueries(client, [{ queryKey: rowKey }]));
     await waitFor(() => expect(reads).toHaveLength(2));
-    holdList = true;
+    const holder = () =>
+      client.getQueryData(listKey)?.pages[0]?.items[0]?.claim_liveness?.holder_state;
     act(() => refreshQueries(client, [{ queryKey: listKey }]));
-    await waitFor(() => expect(reads).toHaveLength(3));
-    await act(async () => {
-      exactReply.resolve();
-      await nextFrame();
-    });
-    await act(async () => fullReply.resolve());
-    await waitFor(() => {
-      expect(client.getQueryState(listKey)?.fetchStatus).toBe("idle");
-      expect(client.getQueryState(rowKey)?.fetchStatus).toBe("idle");
-    });
-    await screen.findByRole("row", { name: "AA-1 Renamed" });
+    await waitFor(() => expect(holder()).toBe("gone"));
+    await act(async () => exactReply.resolve());
+    await waitFor(() => expect(client.getQueryState(rowKey)?.fetchStatus).toBe("idle"));
+    expect(holder()).toBe("gone");
   } finally {
-    await act(async () => {
-      exactReply.resolve();
-      fullReply.resolve();
-    });
+    await act(async () => exactReply.resolve());
   }
 });
 
@@ -554,13 +672,13 @@ test("a rank event during a move preserves the pending order and reads after set
 test.each(["keyboard", "arrow"] as const)(
   "%s movement at the page boundary loads the next row before a second press moves it",
   async (control) => {
-    const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+    const items = [issue("AA-1"), issue("BB-1"), issue("CC-1"), issue("DD-1")];
     const secondPage = Promise.withResolvers<void>();
     const writes: unknown[] = [];
     answerRequests(
       http.patch("/api/v1/issues/BB-1", async ({ request }) => {
         writes.push(await request.json());
-        items.push(...items.splice(1, 1));
+        items.splice(2, 0, ...items.splice(1, 1));
         return Response.json({});
       })
     );
@@ -581,12 +699,43 @@ test.each(["keyboard", "arrow"] as const)(
       await screen.findByRole("row", { name: "CC-1 Work CC-1" });
       expect(writes).toEqual([]);
       await press();
-      await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1" } }]));
+      await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1", before: "DD-1" } }]));
     } finally {
       await act(async () => secondPage.resolve());
     }
   }
 );
+
+test("moving past the last loaded row waits for the next page's other neighbour", async () => {
+  const rows = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const later = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  answerRequests(
+    http.patch("/api/v1/issues/AA-1", async ({ request }) => {
+      writes.push(await request.json());
+      rows.splice(1, 0, ...rows.splice(0, 1));
+      return Response.json({});
+    })
+  );
+  const { client } = renderPage(rows, async (offset) => {
+    if (offset > 0) await later.promise;
+    return pageOf(rows, offset, 2);
+  });
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  focusIssue("AA-1");
+  const user = userEvent.setup();
+  try {
+    await user.keyboard("{Shift>}J{/Shift}");
+    expect(client.isMutating()).toBe(0);
+    expect(writes).toEqual([]);
+    await act(async () => later.resolve());
+    await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
+  } finally {
+    await act(async () => later.resolve());
+  }
+});
 
 test.each(["PAGE_TOKEN_EXPIRED", "PAGE_TOKEN_INVALID", "PAGE_TOKEN_FILTERS"])(
   "%s starts a new continued list from the first page",
@@ -649,7 +798,7 @@ test("an access change drops queued moves and keeps the in-flight refusal's reas
   const user = userEvent.setup();
   try {
     await user.keyboard("{Shift>}JJ{/Shift}");
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     allowed = false;
     act(() => refreshRank(client, "project.access_changed"));
     await waitFor(() => expect(shownKeys()).toEqual([]));
@@ -658,11 +807,128 @@ test("an access change drops queued moves and keeps the in-flight refusal's reas
     await act(async () => reply.resolve());
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(await screen.findByRole("alert")).toHaveTextContent("This issue can no longer be moved");
-    expect(writes).toEqual([{ rank: { after: "BB-1" } }]);
+    expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]);
     expect(shownKeys()).toEqual([]);
   } finally {
     await act(async () => reply.resolve());
   }
+});
+
+test("a late refusal cannot replace the unsent count from a newer batch", async () => {
+  const rows = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const older = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  let version = 0;
+  answerRequests(
+    http.patch("/api/v1/issues/AA-1", async ({ request }) => {
+      writes.push(await request.json());
+      await older.promise;
+      return Response.json(
+        { code: "ISSUE_FORBIDDEN", error: "Older request was refused" },
+        { status: 403 }
+      );
+    })
+  );
+  const { client } = renderPage(rows, (offset) =>
+    pageOf(
+      rows.map((row) => ({ ...row, title: `List ${version}` })),
+      offset
+    )
+  );
+  const user = userEvent.setup();
+  try {
+    const original = await screen.findByRole("row", { name: "AA-1 List 0" });
+    act(() => original.focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
+    version = 1;
+    act(() => refreshRank(client, "project.access_changed"));
+    const reloaded = await screen.findByRole("row", { name: "AA-1 List 1" });
+    act(() => reloaded.focus());
+    await user.keyboard("{Shift>}JJ{/Shift}");
+    expect(shownKeys()).toEqual(["BB-1", "CC-1", "AA-1"]);
+    version = 2;
+    act(() => refreshRank(client, "project.access_changed"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("2 later moves were not sent.");
+    await act(async () => older.resolve());
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(screen.getByRole("alert")).toHaveTextContent("2 later moves were not sent.");
+    expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]);
+  } finally {
+    await act(async () => older.resolve());
+  }
+});
+
+test("a rank move refused by a reused idempotency key reports a definite refusal", async () => {
+  const rows = [issue("AA-1"), issue("BB-1")];
+  answerRequests(
+    http.patch("/api/v1/issues/AA-1", () =>
+      Response.json(
+        { code: "KEY_REUSED", error: "The internal key abc-123 names another request." },
+        { status: 422 }
+      )
+    )
+  );
+  renderPage(rows);
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  focusIssue("AA-1");
+  await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Dispatch did not make the move\.$/);
+  expect(shownKeys()).toEqual(["AA-1", "BB-1"]);
+});
+
+test("unordered shown neighbours refuse the move, restore the list, and reread", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1"), issue("DD-1")];
+  const reply = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  answerRequests(
+    http.patch("/api/v1/issues/CC-1", async ({ request }) => {
+      writes.push(await request.json());
+      await reply.promise;
+      return Response.json(
+        { code: "RANK_INPUT", error: "rank neighbours are not ordered" },
+        { status: 400 }
+      );
+    })
+  );
+  const { reads } = renderPage(items);
+  await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+  focusIssue("CC-1");
+  try {
+    await userEvent.setup().keyboard("{Shift>}K{/Shift}");
+    await waitFor(() => expect(writes).toEqual([{ rank: { before: "BB-1", after: "AA-1" } }]));
+    expect(shownKeys()).toEqual(["AA-1", "CC-1", "BB-1", "DD-1"]);
+    await act(async () => reply.resolve());
+    expect(await screen.findByRole("alert")).toHaveTextContent("rank neighbours are not ordered");
+    expect(shownKeys()).toEqual(["AA-1", "BB-1", "CC-1", "DD-1"]);
+    await waitFor(() => expect(reads).toHaveLength(2));
+  } finally {
+    await act(async () => reply.resolve());
+  }
+});
+
+test("a confirmed sign-in can return to a viewer whose earlier identity check mismatched", async () => {
+  const rows = [issue("AA-1"), issue("BB-1")];
+  const identity = (login: string) => ({ login, kind: "user" as const, event_head: "0" });
+  let login = "alice";
+  answerRequests(
+    http.get("/auth/whoami", () => Response.json(identity(login))),
+    http.patch("/api/v1/issues/AA-1", () => {
+      login = "bob";
+      return Response.json({ code: "LOGIN_CHANGED", error: "Sign-in changed" }, { status: 409 });
+    })
+  );
+  const { client } = renderPage(rows, (offset) =>
+    pageOf(login === "alice" ? rows : [issue("ZZ-1")], offset)
+  );
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  focusIssue("AA-1");
+  await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+  await screen.findByRole("row", { name: "ZZ-1 Work ZZ-1" });
+  login = "alice";
+  act(() => client.setQueryData(whoAmIQuery().queryKey, identity(login)));
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 test("the mounted query stays in the cache when React repeats effect setup", async () => {
@@ -690,23 +956,23 @@ test("a move inside the loaded page cancels an older next-page read and resumes 
       triedLaterPage = true;
       oldRead.resolve();
       await oldPage.promise;
-      return pageOf([issue("AA-1"), issue("CC-1"), issue("BB-1"), issue("DD-1")], offset, 2);
+      return pageOf([issue("AA-1"), issue("CC-1"), issue("BB-1"), issue("DD-1")], offset, 3);
     }
-    return pageOf(items, offset, 2);
+    return pageOf(items, offset, 3);
   });
   try {
     await act(async () => oldRead.promise);
     focusIssue("AA-1");
     await userEvent.setup().keyboard("{Shift>}J{/Shift}");
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     await waitFor(() => expect(shownKeys()).toEqual(["BB-1", "AA-1", "CC-1", "DD-1"]));
     await act(async () => oldPage.resolve());
     expect(shownKeys()).toEqual(["BB-1", "AA-1", "CC-1", "DD-1"]);
     expect(reads.map((read) => new URLSearchParams(read).get("page_token"))).toEqual([
       null,
-      "2",
+      "3",
       null,
-      "2",
+      "3",
     ]);
   } finally {
     await act(async () => oldPage.resolve());
@@ -733,7 +999,7 @@ test("changing login stops old queued moves and lets the new reader page before 
   focusIssue("AA-1");
   try {
     await userEvent.setup().keyboard("{Shift>}JJ{/Shift}");
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     signedInAsBob = true;
     act(() =>
       client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "bob" })
@@ -742,7 +1008,7 @@ test("changing login stops old queued moves and lets the new reader page before 
     expect(shownKeys()).toEqual(["DD-1", "EE-1", "FF-1"]);
     await act(async () => oldReply.resolve());
     await waitFor(() => expect(client.isMutating()).toBe(0));
-    expect(writes).toEqual([{ rank: { after: "BB-1" } }]);
+    expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]);
     expect(shownKeys()).toEqual(["DD-1", "EE-1", "FF-1"]);
   } finally {
     await act(async () => oldReply.resolve());
@@ -888,13 +1154,13 @@ test("a stopped move after a network error reports doubt and reads the server's 
   });
 });
 
-test("a drop on a row from a later page writes that row as the neighbour", async () => {
-  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+test("a drop on a later page writes the two shown neighbours of the destination", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1"), issue("DD-1")];
   const writes: unknown[] = [];
   answerRequests(
     http.patch("/api/v1/issues/AA-1", async ({ request }) => {
       writes.push(await request.json());
-      items.push(...items.splice(0, 1));
+      items.splice(2, 0, ...items.splice(0, 1));
       return Response.json({});
     })
   );
@@ -915,10 +1181,10 @@ test("a drop on a row from a later page writes that row as the neighbour", async
     await act(async () => {
       fireEvent.mouseUp(document, { clientX: 10, clientY: 250 });
     });
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1" } }]));
-    expect(await screen.findByText("Moving AA-1 after CC-1.")).toBeTruthy();
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1", before: "DD-1" } }]));
+    expect(await screen.findByText("Moving AA-1 before DD-1.")).toBeTruthy();
     await waitFor(() => expect(reads).toHaveLength(4));
-    expect(shownKeys()).toEqual(["BB-1", "CC-1", "AA-1"]);
+    expect(shownKeys()).toEqual(["BB-1", "CC-1", "AA-1", "DD-1"]);
   } finally {
     restoreLayout();
   }
@@ -946,7 +1212,7 @@ test("a keypress immediately places the issue beside the drawn neighbour even af
       });
       fireEvent.keyDown(row, { key: "J", code: "KeyJ", shiftKey: true });
     });
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1", before: "CC-1" } }]));
     expect(shownKeys()).toEqual(["BB-1", "AA-1", "CC-1"]);
   } finally {
     await act(async () => reply.resolve());
@@ -1039,6 +1305,76 @@ test.each(["same row", "missing row", "focus left"] as const)(
     }
   }
 );
+
+test("an expired continuation whose replacement is refused focuses the page heading", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const page = Promise.withResolvers<void>();
+  let expired = false;
+  const { client } = renderPage(items, async (offset) => {
+    if (offset > 0) {
+      await page.promise;
+      expired = true;
+      return Response.json({ code: "PAGE_TOKEN_EXPIRED" }, { status: 410 });
+    }
+    return expired
+      ? Response.json({ code: "FORBIDDEN", error: "List access changed" }, { status: 403 })
+      : pageOf(items, 0, 2);
+  });
+  await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+  focusIssue("BB-1");
+  try {
+    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+    await act(async () => page.resolve());
+    await waitFor(() =>
+      expect(client.getQueryState(issuesAcrossListKey("alice"))?.error).toMatchObject({
+        status: 403,
+      })
+    );
+    expect(screen.getByRole("heading", { name: "Issues" })).toHaveFocus();
+  } finally {
+    await act(async () => page.resolve());
+  }
+});
+
+test("a wheel action cancels expired-page focus while the recovered row is still virtual", async () => {
+  const target = issue("BB-1");
+  const first = issue("CC-1");
+  const items = [issue("AA-1"), target, first];
+  const replacement = [
+    first,
+    ...Array.from({ length: 40 }, (_, index) => issue(`DD-${index + 1}`)),
+    target,
+  ];
+  const page = Promise.withResolvers<void>();
+  let expired = false;
+  renderPage(items, async (offset) => {
+    if (offset > 0) {
+      await page.promise;
+      expired = true;
+      return Response.json({ code: "PAGE_TOKEN_EXPIRED" }, { status: 410 });
+    }
+    return expired ? pageOf(replacement, 0) : pageOf(items, 0, 2);
+  });
+  await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+  focusIssue("BB-1");
+  try {
+    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+    await act(async () => page.resolve());
+    await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+    expect(screen.queryByRole("row", { name: "BB-1 Work BB-1" })).toBeNull();
+    const scroller = screen.getByTestId("issues-across-scroll");
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: 500 });
+      scroller.scrollTop = 2_300;
+      fireEvent.scroll(scroller);
+      await nextFrame();
+    });
+    const mounted = await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+    expect(mounted).not.toHaveFocus();
+  } finally {
+    await act(async () => page.resolve());
+  }
+});
 
 test.each([false, true])(
   "a malformed third-page link restarts the list once (repeats: %s)",

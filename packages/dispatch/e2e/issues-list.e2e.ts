@@ -2,11 +2,13 @@
 import { createIssue, createProject, patchIssue } from "./api";
 import { afterPress, holdRequests } from "./held-press";
 import {
+  among,
   boardOrder,
   dragOnto,
   everyRow,
   expectContinued,
   grabPoint,
+  holdLiveEvents,
   isMoveOf,
   listReads,
   openOrder,
@@ -15,6 +17,7 @@ import {
   seedInOrder,
   seedMany,
   shownOn,
+  storedRanks,
   viewport,
 } from "./issues-list-page";
 import { sql } from "./psql";
@@ -25,7 +28,7 @@ import { asUser } from "./users";
 test.use({ signedIn: "bob" });
 
 // SLOW(>=2s): it seeds three projects, one private, and moves issues by keyboard, by drag and after a reload.
-test("a reader moves issues of two projects by keys and drag, and a hidden project's issue keeps its place", async ({
+test("a reader moves issues of two projects by keys and drag, and a hidden project's issue between the two shown neighbours keeps its stored rank", async ({
   page,
 }) => {
   await createProject({ key: "AA", name: "Alpha" });
@@ -37,12 +40,12 @@ test("a reader moves issues of two projects by keys and drag, and a hidden proje
   const last = await createIssue({ project: "AA", title: "Last Alpha issue" });
   const closed = await createIssue({ project: "BB", title: "Closed Beta issue" });
   await patchIssue(closed.key, { status: "done" });
-  await patchIssue(closed.key, { rank: { after: first.key } });
+  await patchIssue(closed.key, { rank: { after: beta.key } });
   await patchIssue(hidden.key, { rank: { after: closed.key } });
-  await patchIssue(beta.key, { rank: { after: hidden.key } });
-  await patchIssue(last.key, { rank: { after: beta.key } });
   await sql("update projects set visibility = 'private' where key = 'HID'");
-  expect(await boardOrder()).toEqual([first.key, closed.key, hidden.key, beta.key, last.key]);
+  expect(await boardOrder()).toEqual([first.key, beta.key, closed.key, hidden.key, last.key]);
+  const between = [closed.key, hidden.key];
+  const kept = await storedRanks(between);
 
   await page.setViewportSize(viewport);
   await page.goto("/");
@@ -60,13 +63,28 @@ test("a reader moves issues of two projects by keys and drag, and a hidden proje
   await expect(body).not.toContainText(hidden.key);
   await expect(body).not.toContainText("Secret hidden issue");
 
-  const moved = page.waitForRequest(isMoveOf(first.key));
+  const moved = page.waitForResponse((response) => isMoveOf(first.key)(response.request()));
   await rows.nth(0).focus();
   await page.keyboard.press("Shift+J");
-  expect((await moved).postDataJSON()).toEqual({ rank: { after: beta.key } });
+  const answer = await moved;
+  expect(answer.request().postDataJSON()).toEqual({
+    rank: { after: beta.key, before: last.key },
+  });
+  expect(answer.status()).toBe(200);
   await expect.poll(shown).toEqual([beta.key, first.key, last.key]);
   await expect(rows.nth(1)).toBeFocused();
-  await expect.poll(boardOrder).toEqual([closed.key, hidden.key, beta.key, first.key, last.key]);
+  const afterKeys = await boardOrder();
+  expect(among(afterKeys, [beta.key, first.key, last.key])).toEqual([
+    beta.key,
+    first.key,
+    last.key,
+  ]);
+  expect(among(afterKeys, [beta.key, ...between, last.key])).toEqual([
+    beta.key,
+    ...between,
+    last.key,
+  ]);
+  expect(await storedRanks(between), "the closed and hidden issues' stored ranks").toEqual(kept);
 
   await page.reload();
   await expect.poll(shown).toEqual([beta.key, first.key, last.key]);
@@ -75,7 +93,8 @@ test("a reader moves issues of two projects by keys and drag, and a hidden proje
   await dragOnto(page, rows.nth(2).getByRole("cell", { name: "AA", exact: true }), rows.nth(0));
   expect((await dropped).postDataJSON()).toEqual({ rank: { before: beta.key } });
   await expect.poll(shown).toEqual([last.key, beta.key, first.key]);
-  await expect.poll(boardOrder).toEqual([closed.key, hidden.key, last.key, beta.key, first.key]);
+  await expect.poll(async () => (await boardOrder()).slice(0, 2)).toEqual([last.key, beta.key]);
+  expect(await storedRanks(between), "the closed and hidden issues' stored ranks").toEqual(kept);
   await page.reload();
   await expect.poll(shown).toEqual([last.key, beta.key, first.key]);
   await expect(body).not.toContainText(hidden.key);
@@ -101,36 +120,41 @@ test("scrolling the Issues page reads the next page of the continued list and dr
 
 async function holdTwoReadersMoves(page: Page, other: Page) {
   await createProject({ key: "AA", name: "Alpha" });
-  const [a1, a2, a3, a4] = await seedInOrder("AA", ["One", "Two", "Three", "Four"]);
+  const seeded = await seedInOrder("AA", ["One", "Two", "Three", "Four", "Five", "Six"]);
+  const [a1, a2, a3, a4, a5, a6] = seeded;
   if (a1 === undefined || a2 === undefined || a3 === undefined || a4 === undefined) {
-    throw new Error("The seed holds fewer than four issues.");
+    throw new Error("The seed holds fewer than six issues.");
   }
-  expect(await boardOrder()).toEqual([a1, a2, a3, a4]);
+  if (a5 === undefined || a6 === undefined)
+    throw new Error("The seed holds fewer than six issues.");
+  expect(await boardOrder()).toEqual(seeded);
   await page.setViewportSize(viewport);
   for (const reader of [page, other]) {
     await reader.goto("/issues");
-    await expect.poll(shownOn(reader)).toEqual([a1, a2, a3, a4]);
+    await expect.poll(shownOn(reader)).toEqual(seeded);
   }
   const aliceMoves = await holdRequests(other, "PATCH", /\/api\/v1\/issues\//);
   const bobMoves = await holdRequests(page, "PATCH", /\/api\/v1\/issues\//);
   const aliceSent = other.waitForRequest(isMoveOf(a2));
   await rowsOf(other).nth(1).focus();
   await other.keyboard.press("Shift+J");
-  expect((await aliceSent).postDataJSON()).toEqual({ rank: { after: a3 } });
-  const bobSent = page.waitForRequest(isMoveOf(a3));
-  await rowsOf(page).nth(2).focus();
+  expect((await aliceSent).postDataJSON()).toEqual({ rank: { after: a3, before: a4 } });
+  const bobSent = page.waitForRequest(isMoveOf(a5));
+  await rowsOf(page).nth(4).focus();
   await page.keyboard.press("Shift+J");
-  expect((await bobSent).postDataJSON()).toEqual({ rank: { after: a4 } });
+  expect((await bobSent).postDataJSON()).toEqual({ rank: { after: a6 } });
   expect([aliceMoves.count(), bobMoves.count()]).toEqual([1, 1]);
-  expect(await boardOrder()).toEqual([a1, a2, a3, a4]);
+  expect(await boardOrder()).toEqual(seeded);
   return {
     a1,
     a2,
     a3,
     a4,
+    a5,
+    a6,
     aliceLanded: other.waitForResponse((response) => isMoveOf(a2)(response.request())),
     aliceMoves,
-    bobLanded: page.waitForResponse((response) => isMoveOf(a3)(response.request())),
+    bobLanded: page.waitForResponse((response) => isMoveOf(a5)(response.request())),
     bobMoves,
   };
 }
@@ -144,15 +168,15 @@ test("two readers who move at nearly the same time both land, and both open page
   try {
     const other = await alice.newPage();
     const held = await holdTwoReadersMoves(page, other);
-    const { a1, a2, a3, a4 } = held;
+    const { a1, a2, a3, a4, a5, a6 } = held;
     await held.aliceMoves.release();
     expect((await held.aliceLanded).status()).toBe(200);
-    expect(await boardOrder()).toEqual([a1, a3, a2, a4]);
+    expect(await boardOrder()).toEqual([a1, a3, a2, a4, a5, a6]);
     await held.bobMoves.release();
     expect((await held.bobLanded).status()).toBe(200);
-    expect(await boardOrder()).toEqual([a1, a2, a4, a3]);
+    expect(await boardOrder()).toEqual([a1, a3, a2, a4, a6, a5]);
     for (const reader of [page, other]) {
-      await expect.poll(shownOn(reader)).toEqual([a1, a2, a4, a3]);
+      await expect.poll(shownOn(reader)).toEqual([a1, a3, a2, a4, a6, a5]);
     }
   } finally {
     await alice.close();
@@ -168,21 +192,13 @@ test("two readers' held moves let go at once both land, and both open pages conv
   try {
     const other = await alice.newPage();
     const held = await holdTwoReadersMoves(page, other);
-    const { a1, a2, a3, a4 } = held;
+    const { a1, a2, a3, a4, a5, a6 } = held;
     await Promise.all([held.aliceMoves.release(), held.bobMoves.release()]);
     const answers = await Promise.all([held.aliceLanded, held.bobLanded]);
     expect(answers.map((answer) => answer.status())).toEqual([200, 200]);
-    const stored = await boardOrder();
-    expect([
-      [a1, a2, a4, a3],
-      [a1, a4, a3, a2],
-    ]).toContainEqual(stored);
-    test.info().annotations.push({
-      description: stored[1] === a2 ? "Alice's move" : "Bob's move",
-      type: "landed first",
-    });
+    expect(await boardOrder()).toEqual([a1, a3, a2, a4, a6, a5]);
     for (const reader of [page, other]) {
-      await expect.poll(shownOn(reader)).toEqual(stored);
+      await expect.poll(shownOn(reader)).toEqual([a1, a3, a2, a4, a6, a5]);
     }
   } finally {
     await alice.close();
@@ -190,7 +206,7 @@ test("two readers' held moves let go at once both land, and both open pages conv
 });
 
 // SLOW(>=2s): it seeds seven issues, closes two and moves two of the rest by keys.
-test("a move next to a neighbour keeps a closed issue right across that neighbour in its place", async ({
+test("a move between two shown neighbours keeps a closed issue that lies between them at its stored rank", async ({
   page,
 }) => {
   await createProject({ key: "AA", name: "Alpha" });
@@ -205,25 +221,36 @@ test("a move next to a neighbour keeps a closed issue right across that neighbou
   await patchIssue(c1, { status: "done" });
   await patchIssue(c2, { status: "done" });
   expect(await boardOrder()).toEqual([m, n, c1, d, c2, p, q]);
+  const closedRanks = await storedRanks([c1, c2]);
 
   await page.setViewportSize(viewport);
   await page.goto("/issues");
   const shown = shownOn(page);
   await expect.poll(shown).toEqual([m, n, d, p, q]);
 
-  const down = page.waitForRequest(isMoveOf(m));
+  const down = page.waitForResponse((response) => isMoveOf(m)(response.request()));
   await rowsOf(page).nth(0).focus();
   await page.keyboard.press("Shift+J");
-  expect((await down).postDataJSON()).toEqual({ rank: { after: n } });
-  await expect.poll(boardOrder).toEqual([n, m, c1, d, c2, p, q]);
+  const downAnswer = await down;
+  expect(downAnswer.request().postDataJSON()).toEqual({ rank: { after: n, before: d } });
+  expect(downAnswer.status()).toBe(200);
   await expect.poll(shown).toEqual([n, m, d, p, q]);
+  const afterDown = await boardOrder();
+  expect(among(afterDown, [n, m, d, p, q])).toEqual([n, m, d, p, q]);
+  expect(among(afterDown, [n, c1, d, c2, p])).toEqual([n, c1, d, c2, p]);
+  expect(await storedRanks([c1, c2]), "the closed issues' stored ranks").toEqual(closedRanks);
 
-  const up = page.waitForRequest(isMoveOf(q));
+  const up = page.waitForResponse((response) => isMoveOf(q)(response.request()));
   await rowsOf(page).nth(4).focus();
   await page.keyboard.press("Shift+K");
-  expect((await up).postDataJSON()).toEqual({ rank: { before: p } });
-  await expect.poll(boardOrder).toEqual([n, m, c1, d, c2, q, p]);
+  const upAnswer = await up;
+  expect(upAnswer.request().postDataJSON()).toEqual({ rank: { after: d, before: p } });
+  expect(upAnswer.status()).toBe(200);
   await expect.poll(shown).toEqual([n, m, d, q, p]);
+  const afterUp = await boardOrder();
+  expect(among(afterUp, [n, m, d, q, p])).toEqual([n, m, d, q, p]);
+  expect(among(afterUp, [n, c1, d, c2, p])).toEqual([n, c1, d, c2, p]);
+  expect(await storedRanks([c1, c2]), "the closed issues' stored ranks").toEqual(closedRanks);
 
   await page.reload();
   await expect.poll(shown).toEqual([n, m, d, q, p]);
@@ -274,7 +301,7 @@ test("a project Board open in a second tab follows a move made on the Issues pag
 });
 
 // SLOW(>=2s): it swipes, drags with a held finger and taps arrows in a touch browser at phone size.
-test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrow each name one neighbour, and the end arrows send nothing", async ({
+test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrows name the shown neighbours, and the end arrows send nothing", async ({
   browser,
 }) => {
   await createProject({ key: "AA", name: "Alpha" });
@@ -282,14 +309,12 @@ test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrow e
     "AA",
     Array.from({ length: 16 }, (_, index) => `Phone issue ${index + 1}`)
   );
-  const [first, second] = keys;
-  const [beforeLast, last] = keys.slice(-2);
-  if (
-    first === undefined ||
-    second === undefined ||
-    beforeLast === undefined ||
-    last === undefined
-  ) {
+  const [first, second, third] = keys;
+  const [twoBeforeLast, beforeLast, last] = keys.slice(-3);
+  if (first === undefined || second === undefined || third === undefined) {
+    throw new Error("The seed holds fewer than sixteen issues.");
+  }
+  if (twoBeforeLast === undefined || beforeLast === undefined || last === undefined) {
     throw new Error("The seed holds fewer than sixteen issues.");
   }
   const context = await asUser(browser, "bob", {
@@ -326,9 +351,9 @@ test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrow e
     const dragged = phone.waitForResponse((response) => isMoveOf(first)(response.request()));
     await touchDrag(phone, await grabPoint(rows.nth(0)), await grabPoint(rows.nth(1)), 400);
     const dragAnswer = await dragged;
-    expect(dragAnswer.request().postDataJSON()).toEqual({ rank: { after: second } });
+    expect(dragAnswer.request().postDataJSON()).toEqual({ rank: { after: second, before: third } });
     expect(dragAnswer.status()).toBe(200);
-    expect(patches).toEqual([{ rank: { after: second } }]);
+    expect(patches).toEqual([{ rank: { after: second, before: third } }]);
     await expect(rows.first()).toHaveAttribute("data-issue-row", second);
     expect(await boardOrder()).toEqual([second, first, ...keys.slice(2)]);
 
@@ -356,11 +381,13 @@ test("on a phone a swipe moves nothing, a press-and-hold drag and the up arrow e
     await afterPress(phone);
     const control = phone.waitForResponse((response) => isMoveOf(last)(response.request()));
     await phone.getByRole("button", { exact: true, name: `Move ${last} up` }).tap();
-    expect((await control).request().postDataJSON()).toEqual({ rank: { before: beforeLast } });
+    expect((await control).request().postDataJSON()).toEqual({
+      rank: { after: twoBeforeLast, before: beforeLast },
+    });
     expect(patches).toEqual([
-      { rank: { after: second } },
+      { rank: { after: second, before: third } },
       { rank: { before: second } },
-      { rank: { before: beforeLast } },
+      { rank: { after: twoBeforeLast, before: beforeLast } },
     ]);
   } finally {
     await context.close();
@@ -405,7 +432,7 @@ test("the shortcut help from a focused Issues row pairs the move keys, and Shift
   await rowsOf(page).nth(0).focus();
   await page.keyboard.press("Shift+J");
   expect((await control).status()).toBe(200);
-  expect(patches).toEqual([{ rank: { after: keys[1] } }]);
+  expect(patches).toEqual([{ rank: { after: keys[1], before: keys[2] } }]);
 });
 
 // SLOW(>=2s): it holds one move's answer while the reader queues a second move, opens an issue and comes back.
@@ -440,7 +467,7 @@ test("a move queued behind a held move is still sent after the reader opens an i
   await page.locator(`tr[data-issue-row="${c}"]`).focus();
   await page.keyboard.press("Shift+J");
   await expect.poll(shown, "the queued move is drawn").toEqual([b, a, d, c]);
-  expect(patches).toEqual([{ body: { rank: { after: b } }, key: a }]);
+  expect(patches).toEqual([{ body: { rank: { after: b, before: c } }, key: a }]);
 
   await page.locator(`tr[data-issue-row="${d}"] [data-issue-link]`).click();
   await expect(page).toHaveURL(new RegExp(`/${d}(?:[?#].*)?$`));
@@ -459,7 +486,7 @@ test("a move queued behind a held move is still sent after the reader opens an i
     .toBe(true);
   if (patches.length > 1) {
     expect(patches).toEqual([
-      { body: { rank: { after: b } }, key: a },
+      { body: { rank: { after: b, before: c } }, key: a },
       { body: { rank: { after: d } }, key: c },
     ]);
     await expect.poll(boardOrder).toEqual([b, a, d, c]);
@@ -468,4 +495,55 @@ test("a move queued behind a held move is still sent after the reader opens an i
     await expect.poll(boardOrder).toEqual([b, a, c, d]);
   }
   await expect.poll(shown).toEqual(await boardOrder());
+});
+
+// SLOW(>=2s): Alice reorders two issues through the API while Bob's page hears no event, then Bob moves an issue between them and the list read after the refusal is held.
+test("a move whose two shown neighbours were reordered under the page is refused, puts the order back, says why, and reads the list again", async ({
+  page,
+}) => {
+  await createProject({ key: "AA", name: "Alpha" });
+  const [x, a, b] = await seedInOrder("AA", [
+    "Draft the migration plan",
+    "Book the design review",
+    "Ship the audit log",
+  ]);
+  if (x === undefined || a === undefined || b === undefined) {
+    throw new Error("The seed holds fewer than three issues.");
+  }
+  const events = await holdLiveEvents(page);
+  const shown = shownOn(page);
+  await page.setViewportSize(viewport);
+  await page.goto("/issues");
+  await expect.poll(shown).toEqual([x, a, b]);
+  const kept = await storedRanks([x]);
+
+  events.hold();
+  await patchIssue(b, { rank: { before: a } });
+  expect(await boardOrder()).toEqual([x, b, a]);
+  const reread = await holdRequests(page, "GET", /\/api\/v2\/issues\?/);
+  const refused = page.waitForResponse((response) => isMoveOf(x)(response.request()));
+  await rowsOf(page).nth(0).focus();
+  await page.keyboard.press("Shift+J");
+  const answer = await refused;
+  expect(answer.request().postDataJSON()).toEqual({ rank: { after: a, before: b } });
+  expect(answer.status()).toBe(400);
+  const problem = await answer.text();
+  expect(JSON.parse(problem).code).toBe("RANK_INPUT");
+  expect(problem).toMatch(/rank neighbou?rs are not ordered/);
+  await expect(
+    page.getByRole("alert").filter({ hasText: /rank neighbou?rs are not ordered/ })
+  ).toBeVisible();
+  await expect
+    .poll(() => reread.count(), { message: "the list read after the refusal" })
+    .toBeGreaterThan(0);
+  await expect.poll(shown, "the order put back while the new read is held").toEqual([x, a, b]);
+  expect(await storedRanks([x]), "the refused issue's stored rank").toEqual(kept);
+
+  await reread.release();
+  await expect.poll(shown, "the order the new read answers").toEqual([x, b, a]);
+  events.release();
+  await afterPress(page);
+  await expect.poll(shown).toEqual([x, b, a]);
+  expect(await boardOrder()).toEqual([x, b, a]);
+  expect(await storedRanks([x]), "the refused issue's stored rank").toEqual(kept);
 });

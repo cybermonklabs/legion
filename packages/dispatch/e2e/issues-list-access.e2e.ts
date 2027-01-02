@@ -8,7 +8,7 @@ import {
   putProjectAccessPerson,
   userHeaders,
 } from "./api";
-import { afterPress } from "./held-press";
+import { afterPress, holdRequests } from "./held-press";
 import {
   boardOrder,
   dragOnto,
@@ -26,6 +26,7 @@ import {
   shownOn,
   signInOnNextStart,
   storedOrder,
+  storedRanks,
   summary,
   viewport,
   watchWords,
@@ -102,6 +103,71 @@ test("a project the reader loses leaves the open page, and an answer read before
     expect(await saw()).toEqual([]);
     await expect.poll(shown).toEqual([pubFirst.key, pubLast.key]);
     await expect(summary(page)).toHaveText(/^2 open issues in board order/);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): it opens an issue from the Issues page, takes the reader's access to a private project away, and comes back with Back while the access event and the new list read are held.
+test("a reader who comes back with Back after losing a private project sees no key, title or count of it, before or after the new list read answers", async ({
+  browser,
+}) => {
+  await createProject({ key: "PUB", name: "Public" });
+  await createProject({ key: "PRIV", name: "Private" });
+  const pubFirst = await createIssue({ project: "PUB", title: "Public first issue" });
+  const privFirst = await createIssue({ project: "PRIV", title: "Private first issue" });
+  const pubLast = await createIssue({ project: "PUB", title: "Public last issue" });
+  const privLast = await createIssue({ project: "PRIV", title: "Private last issue" });
+  await sql("update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'");
+  const reader = "bob@example.com";
+  await putProjectAccessPerson("PRIV", reader);
+  const privateWords = [
+    privFirst.key,
+    privFirst.title,
+    privLast.key,
+    privLast.title,
+    "4 open issues",
+  ];
+
+  const context = await asUser(browser, reader, { viewport });
+  try {
+    const watch = await reportWords(context, privateWords);
+    const page = await context.newPage();
+    const events = await holdLiveEvents(page);
+    await page.goto("/issues");
+    const shown = shownOn(page);
+    await expect.poll(shown).toEqual([pubFirst.key, privFirst.key, pubLast.key, privLast.key]);
+    await expect(summary(page)).toHaveText(/^4 open issues in board order/);
+
+    await page.locator(`tr[data-issue-row="${pubFirst.key}"] [data-issue-link]`).click();
+    await expect(page).toHaveURL(new RegExp(`/${pubFirst.key}(?:[?#].*)?$`));
+    const body = page.locator("body");
+    await expect(body).toContainText(pubFirst.title);
+    for (const word of privateWords) await expect(body).not.toContainText(word);
+
+    events.hold();
+    const revoked = await fetch(
+      new URL(`/api/v2/projects/PRIV/access/persons/${encodeURIComponent(reader)}`, baseUrl),
+      { headers: await userHeaders(), method: "DELETE" }
+    );
+    expect(revoked.ok, await revoked.text()).toBe(true);
+    const reads = await holdRequests(page, "GET", /\/api\/v2\/issues\?/);
+    watch.arm();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/issues$/);
+    await expect.poll(() => reads.count(), { message: "the new list read" }).toBeGreaterThan(0);
+    await afterPress(page);
+    await page.waitForTimeout(300);
+    expect(watch.seen, "private words drawn while the new list read is held").toEqual([]);
+
+    await reads.release();
+    await expect.poll(shown).toEqual([pubFirst.key, pubLast.key]);
+    await expect(summary(page)).toHaveText(/^2 open issues in board order/);
+    events.release();
+    await patchIssue(pubLast.key, { title: "Public last issue, renamed" });
+    await expect(rowsOf(page).nth(1)).toContainText("Public last issue, renamed");
+    expect(watch.seen, "private words drawn after Back").toEqual([]);
+    await expect.poll(shown).toEqual([pubFirst.key, pubLast.key]);
   } finally {
     await context.close();
   }
@@ -234,7 +300,7 @@ test("a move the server refuses shows the server's reason and then the server's 
     rowsOf(page).nth(1)
   );
   const answer = await refused;
-  expect(answer.request().postDataJSON()).toEqual({ rank: { before: s1.key } });
+  expect(answer.request().postDataJSON()).toEqual({ rank: { after: p1.key, before: s1.key } });
   expect(answer.status()).toBe(400);
   expect((await answer.json()).code).toBe("RANK_INPUT");
   await expect(
@@ -296,7 +362,7 @@ test("a move queued behind Alice's held move is never sent once she signs out an
     await expect(rowsOf(lister).nth(1)).toBeFocused();
     await lister.keyboard.press("Shift+J");
     await expect.poll(shownOn(lister)).toEqual([a2, a3, a1, a4]);
-    expect(sent).toEqual([{ rank: { after: a2 } }]);
+    expect(sent).toEqual([{ rank: { after: a2, before: a3 } }]);
 
     lister.on("dialog", (dialog) => void dialog.accept());
     await (await openSignOut(lister)).click();
@@ -314,7 +380,7 @@ test("a move queued behind Alice's held move is never sent once she signs out an
     test.info().annotations.push({ description: await answered.promise, type: "held answer" });
     await afterPress(lister);
     await lister.waitForTimeout(500);
-    expect(sent).toEqual([{ rank: { after: a2 } }]);
+    expect(sent).toEqual([{ rank: { after: a2, before: a3 } }]);
     expect(await boardOrder()).toEqual(committedOrder);
     for (const tab of [shell, lister]) await expect.poll(shownOn(tab)).toEqual(committedOrder);
 
@@ -322,7 +388,7 @@ test("a move queued behind Alice's held move is never sent once she signs out an
     await rowsOf(lister).nth(1).focus();
     await lister.keyboard.press("Shift+K");
     expect((await bobMoved).status()).toBe(200);
-    expect(sent).toEqual([{ rank: { after: a2 } }, { rank: { before: a2 } }]);
+    expect(sent).toEqual([{ rank: { after: a2, before: a3 } }, { rank: { before: a2 } }]);
     expect(await boardOrder()).toEqual([a1, a2, a3, a4]);
     for (const tab of [lister, shell]) await expect.poll(shownOn(tab)).toEqual([a1, a2, a3, a4]);
   } finally {
@@ -336,19 +402,24 @@ test("a move that rewrites a run of equal ranks with a hidden member sends the r
   await createProject({ key: "PUB", name: "Public" });
   await createProject({ key: "HID", name: "Hidden" });
   const above = await createIssue({ project: "PUB", title: "Rotate the staging keys" });
+  const start = await createIssue({ project: "PUB", title: "Book the team offsite" });
   const first = await createIssue({ project: "PUB", title: "Archive old invoices" });
   const hidden = await createIssue({ project: "HID", title: "Secret merger term sheet" });
   const last = await createIssue({ project: "PUB", title: "Repaint the lobby wall" });
   const below = await createIssue({ project: "PUB", title: "Order more coffee filters" });
   await sql(
-    `update issues set rank = (select rank from issues where key = '${first.key}') where key in ('${hidden.key}', '${last.key}')`
+    `update issues set rank = (select rank from issues where key = '${start.key}') where key in ('${first.key}', '${hidden.key}', '${last.key}')`
   );
   await sql("update projects set owner = 'alice', visibility = 'private' where key = 'HID'");
-  expect(await boardOrder()).toEqual([above.key, first.key, hidden.key, last.key, below.key]);
-  const runRanks = () =>
-    sql(
-      `select string_agg(rank, ',' order by key) from issues where key in ('${hidden.key}', '${last.key}')`
-    );
+  expect(await boardOrder()).toEqual([
+    above.key,
+    start.key,
+    first.key,
+    hidden.key,
+    last.key,
+    below.key,
+  ]);
+  const runRanks = () => storedRanks([first.key, hidden.key, last.key]);
   const ranksBefore = await runRanks();
   const words = [hidden.key, hidden.title];
 
@@ -359,19 +430,32 @@ test("a move that rewrites a run of equal ranks with a hidden member sends the r
   await page.setViewportSize(viewport);
   await page.goto("/issues");
   const shown = shownOn(page);
-  await expect.poll(shown).toEqual([above.key, first.key, last.key, below.key]);
+  await expect.poll(shown).toEqual([above.key, start.key, first.key, last.key, below.key]);
   const framesBefore = frames.length;
 
   const moved = page.waitForResponse((response) => isMoveOf(above.key)(response.request()));
   await rowsOf(page).nth(0).focus();
   await page.keyboard.press("Shift+J");
   const answer = await moved;
-  expect(answer.request().postDataJSON()).toEqual({ rank: { after: first.key } });
+  expect(answer.request().postDataJSON()).toEqual({
+    rank: { after: start.key, before: first.key },
+  });
   expect(answer.status()).toBe(200);
   const answerBody = await answer.text();
-  expect(await boardOrder()).toEqual([first.key, above.key, hidden.key, last.key, below.key]);
-  expect(await runRanks()).not.toBe(ranksBefore);
-  await expect.poll(shown).toEqual([first.key, above.key, last.key, below.key]);
+  expect(await boardOrder()).toEqual([
+    start.key,
+    above.key,
+    first.key,
+    hidden.key,
+    last.key,
+    below.key,
+  ]);
+  const ranksAfter = await runRanks();
+  expect(
+    ranksAfter.filter((rank) => ranksBefore.includes(rank)),
+    "ranks of the run the move kept"
+  ).toEqual([]);
+  await expect.poll(shown).toEqual([start.key, above.key, first.key, last.key, below.key]);
   await expect
     .poll(() => frames.slice(framesBefore).some((frame) => frame.includes(last.key)))
     .toBe(true);

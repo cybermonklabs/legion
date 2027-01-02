@@ -23,6 +23,17 @@ export async function storedOrder(where: string): Promise<string[]> {
 export const boardOrder = () => storedOrder("");
 export const openOrder = () => storedOrder("where closed_at is null");
 
+export async function storedRanks(keys: readonly string[]): Promise<string[]> {
+  const named = keys.map((key) => `'${key}'`).join(", ");
+  const ranks = await sql(
+    `select string_agg(key || '=' || rank, ',' order by key collate "C") from issues where key in (${named})`
+  );
+  return ranks === "" ? [] : ranks.split(",");
+}
+
+export const among = (order: readonly string[], keys: readonly string[]) =>
+  order.filter((key) => keys.includes(key));
+
 export const rowsOf = (page: Page) =>
   page.getByRole("table", { name: "Issues across projects" }).locator("[data-issue-row]");
 export const shownOn = (page: Page) => () =>

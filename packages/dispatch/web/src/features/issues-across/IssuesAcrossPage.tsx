@@ -1,4 +1,5 @@
 import {
+  type CollisionDetection,
   DndContext,
   DragOverlay,
   MouseSensor,
@@ -102,15 +103,15 @@ function continuationRefused(cause: unknown): boolean {
   );
 }
 
-function dragRank(
-  keys: readonly string[],
-  active: string,
-  over: string
-): NeighbourRank | undefined {
-  const from = keys.indexOf(active);
-  const to = keys.indexOf(over);
-  if (from === -1 || to === -1 || from === to) return undefined;
-  return to < from ? { before: over } : { after: over };
+function rankPast(keys: readonly string[], from: number, to: number): NeighbourRank | undefined {
+  const neighbour = keys[to];
+  if (from < 0 || neighbour === undefined || from === to) return undefined;
+  if (to < from) {
+    const after = keys[to - 1];
+    return after === undefined ? { before: neighbour } : { before: neighbour, after };
+  }
+  const before = keys[to + 1];
+  return before === undefined ? { after: neighbour } : { after: neighbour, before };
 }
 
 function issuesPageOf(
@@ -214,16 +215,17 @@ function IssuesAcrossTable({
     focusedTableRow(layout.scrollRef.current, ISSUE_ROW_ATTRIBUTE)?.getAttribute(
       ISSUE_ROW_ATTRIBUTE
     );
+  const issueKeys = useMemo(() => issues.map(({ key }) => key), [issues]);
   const moveRow = (key: string, step: 1 | -1) => {
     const origin = document.activeElement;
-    const from = issues.findIndex((issue) => issue.key === key);
+    const from = issueKeys.indexOf(key);
     if (from < 0) return;
-    const neighbour = issues[from + step];
-    if (neighbour === undefined) {
-      if (step === 1 && hasMore) void onLoadMore(key);
+    const rank = rankPast(issueKeys, from, from + step);
+    if (step === 1 && hasMore && rank?.before === undefined) {
+      void onLoadMore(key);
       return;
     }
-    if (move(key, step < 0 ? { before: neighbour.key } : { after: neighbour.key })) {
+    if (rank !== undefined && move(key, rank)) {
       if (origin !== null && document.activeElement === origin) {
         followed.current = { key, origin, previous: issues };
       }
@@ -260,9 +262,47 @@ function IssuesAcrossTable({
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
   );
-  const dragKeys = useMemo(() => issues.map(({ key }) => key), [issues]);
   const [draggedKey, setDraggedKey] = useState<string>();
   const dragged = issues.find(({ key }) => key === draggedKey);
+  const collisionFrame = useRef<Parameters<CollisionDetection>[0] | undefined>(undefined);
+  const releasedRank = useRef<NeighbourRank | undefined>(undefined);
+  const { scrollRef } = layout;
+  const collide = useCallback<CollisionDetection>(
+    (args) => {
+      const heading = scrollRef.current?.querySelector("thead th");
+      const point = args.pointerCoordinates;
+      if (heading != null && point !== null && point.y < heading.getBoundingClientRect().bottom) {
+        return [];
+      }
+      return pointerWithin(args);
+    },
+    [scrollRef]
+  );
+  useLayoutEffect(() => {
+    const released = (event: MouseEvent | TouchEvent) => {
+      const frame = collisionFrame.current;
+      const point = "changedTouches" in event ? event.changedTouches[0] : event;
+      if (frame === undefined || point === undefined) return;
+      const [hit] = collide({
+        ...frame,
+        pointerCoordinates: { x: point.clientX, y: point.clientY },
+      });
+      releasedRank.current =
+        hit === undefined
+          ? undefined
+          : rankPast(
+              issueKeys,
+              issueKeys.indexOf(String(frame.active.id)),
+              issueKeys.indexOf(String(hit.id))
+            );
+    };
+    document.addEventListener("mouseup", released, true);
+    document.addEventListener("touchend", released, true);
+    return () => {
+      document.removeEventListener("mouseup", released, true);
+      document.removeEventListener("touchend", released, true);
+    };
+  }, [collide, issueKeys]);
   const accessibility: ComponentProps<typeof DndContext>["accessibility"] = {
     screenReaderInstructions: {
       draggable: "Focus an issue row and press Shift+J to move it down or Shift+K to move it up.",
@@ -271,9 +311,8 @@ function IssuesAcrossTable({
       onDragStart: ({ active }) => `Picked up ${active.id}.`,
       onDragOver: ({ over }) =>
         over === null ? "No issue at the drop point." : `Over ${over.id}.`,
-      onDragEnd: ({ active, over }) => {
-        const rank =
-          over === null ? undefined : dragRank(dragKeys, String(active.id), String(over.id));
+      onDragEnd: ({ active }) => {
+        const rank = releasedRank.current;
         if (rank === undefined) return `${active.id} was not moved.`;
         return rank.before === undefined
           ? `Moving ${active.id} after ${rank.after}.`
@@ -303,11 +342,17 @@ function IssuesAcrossTable({
     rowAttribute: ISSUE_ROW_ATTRIBUTE,
     stopIn: (row) => (row instanceof HTMLElement ? row : undefined),
   });
+  const focusingRecovery = useRef<AbortSignal | undefined>(undefined);
   useLayoutEffect(() => {
     if (recoveryFocus === undefined || recoveryFocus.landing.signal.aborted) return;
     if (issues.some(({ key }) => key === recoveryFocus.key)) {
-      recoveryFocus.landing.abort();
-      focusRow(recoveryFocus.key, undefined, "nearest");
+      const { landing } = recoveryFocus;
+      if (focusingRecovery.current === landing.signal) return;
+      focusingRecovery.current = landing.signal;
+      const cancel = focusRow(recoveryFocus.key, undefined, "nearest", () => landing.abort());
+      if (!landing.signal.aborted) {
+        landing.signal.addEventListener("abort", cancel, { once: true });
+      }
     } else if (!hasMore || !canSeekFocus || moreError !== undefined) {
       recoveryFocus.landing.abort();
       fallbackFocus.current?.focus({ preventScroll: true });
@@ -347,29 +392,33 @@ function IssuesAcrossTable({
         <DndContext
           accessibility={accessibility}
           collisionDetection={(args) => {
-            const heading = layout.scrollRef.current?.querySelector("thead th");
-            const point = args.pointerCoordinates;
-            if (
-              heading != null &&
-              point !== null &&
-              point.y < heading.getBoundingClientRect().bottom
-            ) {
-              return [];
-            }
-            return pointerWithin(args);
+            collisionFrame.current = args;
+            return collide(args);
           }}
-          onDragCancel={() => setDraggedKey(undefined)}
-          onDragStart={({ active }) => setDraggedKey(String(active.id))}
-          onDragEnd={({ active, over }) => {
+          onDragCancel={() => {
+            collisionFrame.current = undefined;
             setDraggedKey(undefined);
-            if (over === null) return;
+          }}
+          onDragStart={({ active }) => {
+            releasedRank.current = undefined;
+            setDraggedKey(String(active.id));
+          }}
+          onDragEnd={({ active }) => {
+            collisionFrame.current = undefined;
+            setDraggedKey(undefined);
+            const rank = releasedRank.current;
+            if (rank === undefined) return;
             const key = String(active.id);
-            const rank = dragRank(dragKeys, key, String(over.id));
-            if (rank !== undefined) move(key, rank);
+            if (rank.before === undefined && hasMore) {
+              releasedRank.current = undefined;
+              void onLoadMore(key);
+            } else if (!move(key, rank)) {
+              releasedRank.current = undefined;
+            }
           }}
           sensors={sensors}
         >
-          <SortableContext items={dragKeys} strategy={verticalListSortingStrategy}>
+          <SortableContext items={issueKeys} strategy={verticalListSortingStrategy}>
             <DataTable
               empty="No open issues."
               fillColumn="title"
@@ -481,6 +530,10 @@ function IssuesAcross({
     waitForMoves,
   } = useListMoves(listKey, viewer);
   const client = useQueryClient();
+  useEffect(
+    () => () => client.removeQueries({ exact: true, queryKey: listKey }),
+    [client, listKey]
+  );
   const [pagingMoveStopped, setPagingMoveStopped] = useState(false);
   const watchPageRecovery = useDelayedFocus();
   const [recoveryFocus, setRecoveryFocus] = useState<PageRecoveryFocus>();
@@ -561,7 +614,7 @@ function IssuesAcross({
   );
   const keptRows = useMemo(() => listedIssues(issues.data?.pages ?? []), [issues.data]);
   const rows = useMemo(() => keptRows.filter(({ closed_at }) => closed_at == null), [keptRows]);
-  useRankedRowRefreshes(listKey, rows, accessEpoch, isViewer, waitForMoves);
+  useRankedRowRefreshes(listKey, rows, issues.isFetching, accessEpoch, isViewer, waitForMoves);
   const tokenRefused = continuationRefused(issues.error);
   const callerRefused =
     issues.error instanceof ApiError && issues.error.code === "PAGE_TOKEN_CALLER";
@@ -603,6 +656,19 @@ function IssuesAcross({
     total === undefined || accessLost || tokenRefused || wrongTotal
       ? undefined
       : total - (keptRows.length - rows.length);
+  const listFailed = accessLost || wrongTotal || (total === undefined && issues.isError);
+  useLayoutEffect(() => {
+    if (
+      tokenRefused ||
+      !listFailed ||
+      recoveryFocus === undefined ||
+      recoveryFocus.landing.signal.aborted
+    ) {
+      return;
+    }
+    recoveryFocus.landing.abort();
+    fallbackFocus.current?.focus({ preventScroll: true });
+  }, [fallbackFocus, listFailed, recoveryFocus, tokenRefused]);
   const moreError = issues.isFetchNextPageError ? issues.error : undefined;
   const refetchError = issues.isRefetchError ? issues.error : undefined;
   const moveNotice =
@@ -623,7 +689,7 @@ function IssuesAcross({
           {moveNotice}
         </p>
       )}
-      {accessLost || tokenRefused || wrongTotal || (total === undefined && issues.isError) ? (
+      {tokenRefused || listFailed ? (
         <QueryError
           error={tokenRefused ? undefined : issues.error}
           message="Could not load open issues."

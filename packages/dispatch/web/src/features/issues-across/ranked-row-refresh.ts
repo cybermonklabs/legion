@@ -1,10 +1,11 @@
 import type { IssueSummary } from "@legion/contracts";
-import { QueryObserver, useQueryClient } from "@tanstack/react-query";
+import { focusManager, QueryObserver, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
+import { pageShown } from "../../api/background-budget";
 import { api } from "../../api/client";
 import { issuesAcrossRowsKey } from "../../api/issue-query";
 import { readOut } from "../../api/query-client";
-import { ownQuery, refreshQueries } from "../../api/query-refresh";
+import { ownQuery, refreshQueries, watchUnmatchedRefreshes } from "../../api/query-refresh";
 import { sameRead } from "../../api/read-purpose";
 import type { IssuesAcrossListKey } from "./issues-across-model";
 import { lostListAccess } from "./useListMoves";
@@ -12,25 +13,43 @@ import { lostListAccess } from "./useListMoves";
 export function useRankedRowRefreshes(
   listKey: IssuesAcrossListKey,
   rows: readonly IssueSummary[],
+  listReading: boolean,
   accessEpoch: { readonly current: number },
   isViewer: () => boolean,
   waitForMoves: () => Promise<void> | undefined
 ): void {
   const client = useQueryClient();
-  const readers = useRef(new Map<string, () => void>());
+  const readers = useRef(new Map<string, { read: () => void; stop: () => void }>());
+  const pending = useRef(new Set<string>());
+  useLayoutEffect(
+    () =>
+      watchUnmatchedRefreshes(client, ({ queryKey }) => {
+        const [kind, key] = queryKey;
+        if (kind !== issuesAcrossRowsKey[0] || typeof key !== "string") return;
+        const list = client.getQueryState(listKey);
+        if (list === undefined) return;
+        if (
+          list.fetchStatus !== "idle" ||
+          list.data?.pages.some(({ items }) => items.some((row) => row.key === key))
+        ) {
+          pending.current.add(key);
+        }
+      }),
+    [client, listKey]
+  );
   useLayoutEffect(() => {
     const active = readers.current;
     return () => {
-      for (const stop of active.values()) stop();
+      for (const reader of active.values()) reader.stop();
       active.clear();
     };
   }, []);
   useLayoutEffect(() => {
     const active = readers.current;
     const present = new Set(rows.map(({ key }) => key));
-    for (const [key, stop] of active) {
+    for (const [key, reader] of active) {
       if (present.has(key)) continue;
-      stop();
+      reader.stop();
       active.delete(key);
     }
     for (const key of present) {
@@ -48,12 +67,13 @@ export function useRankedRowRefreshes(
           if (moving !== undefined) await moving;
           const fullRead = readOut(client, listKey);
           if (fullRead !== undefined) await fullRead.catch(() => undefined);
+          while (!focusManager.isFocused()) await pageShown(signal);
           if (signal.aborted || epoch !== accessEpoch.current || !isViewer()) return null;
-          const current = client.getQueryData(listKey);
-          if (!current?.pages.some(({ items }) => items.some((row) => row.key === key))) {
-            return null;
-          }
-          const discard = [{ queryKey: listKey, exact: true, discardData: true }] as const;
+          const current = client.getQueryState(listKey);
+          const before = current?.data?.pages
+            .flatMap(({ items }) => items)
+            .find((row) => row.key === key);
+          if (current === undefined || before === undefined) return null;
           let updated: IssueSummary | undefined;
           try {
             const answer = await read(() =>
@@ -62,37 +82,57 @@ export function useRankedRowRefreshes(
             updated = answer.items?.find((row) => row.key === key);
           } catch (cause) {
             if (!lostListAccess(cause)) throw cause;
+            if (!signal.aborted && epoch === accessEpoch.current && isViewer()) {
+              refreshQueries(client, [{ queryKey: listKey, exact: true, discardData: true }]);
+            }
+            return null;
           }
-          const overlappingRead = updated === undefined ? undefined : readOut(client, listKey);
-          if (overlappingRead !== undefined) await overlappingRead.catch(() => undefined);
-          if (signal.aborted || epoch !== accessEpoch.current || !isViewer()) return null;
-          if (updated === undefined) {
-            refreshQueries(client, discard);
-          } else {
-            client.setQueryData(listKey, (data) => {
-              if (data === undefined) return undefined;
+          if (
+            updated === undefined ||
+            signal.aborted ||
+            epoch !== accessEpoch.current ||
+            !isViewer() ||
+            client.getQueryState(listKey)?.dataUpdatedAt !== current.dataUpdatedAt
+          )
+            return null;
+          client.setQueryData(
+            listKey,
+            (data) => {
+              if (data === undefined || updated.last_seq < before.last_seq) return undefined;
               const pages = data.pages.map((page) => {
-                const index = page.items.findIndex(
-                  (row) => row.key === key && row.last_seq <= updated.last_seq
-                );
+                const index = page.items.indexOf(before);
                 if (index < 0) return page;
                 const items = page.items.slice();
                 items[index] = updated;
                 return { ...page, items };
               });
-              return { ...data, pages };
-            });
-          }
+              return pages.some((page, index) => page !== data.pages[index])
+                ? { ...data, pages }
+                : undefined;
+            },
+            { updatedAt: current.dataUpdatedAt }
+          );
           return null;
         },
       });
       const unsubscribe = observer.subscribe(() => undefined);
       const reader = ownQuery(client, queryKey, () => reader.read());
-      active.set(key, () => {
-        reader.stop();
-        unsubscribe();
-        client.removeQueries({ exact: true, queryKey });
+      active.set(key, {
+        read: reader.read,
+        stop: () => {
+          reader.stop();
+          unsubscribe();
+          client.removeQueries({ exact: true, queryKey });
+        },
       });
     }
-  }, [accessEpoch, client, isViewer, listKey, rows, waitForMoves]);
+    for (const key of pending.current) {
+      const reader = active.get(key);
+      if (reader !== undefined) {
+        pending.current.delete(key);
+        reader.read();
+      }
+    }
+    if (!listReading) pending.current.clear();
+  }, [accessEpoch, client, isViewer, listKey, listReading, rows, waitForMoves]);
 }

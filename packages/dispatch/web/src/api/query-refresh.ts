@@ -155,6 +155,19 @@ interface SchedulerState {
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
 
 const readWatchers = new WeakMap<QueryClient, Set<() => void>>();
+const unmatchedRefreshes = new WeakMap<QueryClient, Set<(target: RefreshTarget) => void>>();
+
+export function watchUnmatchedRefreshes(
+  client: QueryClient,
+  receive: (target: RefreshTarget) => void
+): () => void {
+  const watchers = unmatchedRefreshes.get(client) ?? new Set();
+  unmatchedRefreshes.set(client, watchers);
+  watchers.add(receive);
+  return () => {
+    watchers.delete(receive);
+  };
+}
 
 export type ReadAfterDiscard = "answered" | "failed" | "reading";
 
@@ -733,7 +746,11 @@ function queriesReached(
       const { when } = target;
       const check: RefreshCheck | undefined =
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
-      for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
+      const queries = cache.findAll({ exact: target.exact, queryKey: target.queryKey });
+      if (queries.length === 0) {
+        for (const receive of unmatchedRefreshes.get(queryClient) ?? []) receive(target);
+      }
+      for (const query of queries) {
         const current = reached.get(query);
         if (target.matchesKey?.(query.queryKey) === false) {
           continue;

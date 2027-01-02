@@ -22,6 +22,15 @@ test("a move follows a named neighbour even when its position in the cache has c
   ]);
 });
 
+test("optimistic placement uses after when the two neighbours have a row between them", () => {
+  expect(keys(planListMove(shown, "AA-2", { after: "AA-1", before: "CC-1" }) ?? [])).toEqual([
+    "AA-1",
+    "AA-2",
+    "BB-1",
+    "CC-1",
+  ]);
+});
+
 test("self placement, an unchanged position or a missing row does not change the cache", () => {
   expect(planListMove(shown, "AA-1", { before: "AA-1" })).toBeUndefined();
   expect(planListMove(shown, "AA-1", { before: "BB-1" })).toBeUndefined();

@@ -2,9 +2,9 @@ kind: Added
 body: |-
   The Issues page (`/issues`, in the sidebar) lists the open issues of every project the reader may see,
   in the one board order that Legion reads to choose which issue to start and merge next. A drag, a row's
-  up or down arrow, or Shift+J and Shift+K on a focused row moves an issue above or below its neighbour,
-  also of another project: the move names that one neighbour, so issues the page does not show keep
-  their places. If Dispatch refuses a move, the page shows the reason and reads the list again.
+  up or down arrow, or Shift+J and Shift+K on a focused row moves an issue between the two issues shown
+  on each side of its new place, also of another project. Issues the page does not show keep their places.
+  If Dispatch refuses a move, the page puts the issue back, shows the reason and reads the list again.
 time: 2027-01-02T07:15:44Z
 custom:
   Issue: INFRA-8126
