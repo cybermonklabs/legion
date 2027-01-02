@@ -217,6 +217,39 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 	}
 }
 
+// TestTheSweepLeavesAConversationWhoseRunIsAtWork: a run started eight days ago, whose plan was approved
+// late, is still queued or working, and the sweep leaves its conversation. A stopped run of the same age
+// is removed by the same pass.
+func TestTheSweepLeavesAConversationWhoseRunIsAtWork(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	working := createTestRun(t, pool, "bob")
+	claimTestRun(t, pool, "agent", working.ID)
+	queued := createTestRun(t, pool, "alice")
+	stopped := createTestRun(t, pool, "carol")
+	if err := Stop(ctx, pool, stopped.ID, atSignIn("carol"), "stopped by its person"); err != nil {
+		t.Fatal(err)
+	}
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '8 days',
+		finished_at = case when finished_at is null then null else now() - interval '8 days' end where id = any($1::uuid[])`,
+		[]string{queued.ID, working.ID, stopped.ID})
+	if err := Sweep(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, id string
+		want     int
+	}{{"the queued run", queued.ID, 1}, {"the working run", working.ID, 1}, {"the stopped run", stopped.ID, 0}} {
+		var left int
+		if err := pool.QueryRow(ctx, `select count(*) from going_runs where id = $1`, tc.id).Scan(&left); err != nil {
+			t.Fatal(err)
+		}
+		if left != tc.want {
+			t.Errorf("after the sweep, %s started eight days ago is left %d times; want %d", tc.name, left, tc.want)
+		}
+	}
+}
+
 func TestAConversationReadsItsTurnsWithTheirStepsAndFrames(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
