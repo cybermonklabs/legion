@@ -81,20 +81,20 @@ func (r *WindowReconcile) readinessCovered(ctx context.Context) bool {
 }
 
 func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases duty.Leases, first time.Time) {
-	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowReadinessSweepInterval,
+	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock,
 		Pass: func(ctx context.Context) time.Time {
-			if now := r.clock.Now(); now.Before(first) {
+			now := r.clock.Now()
+			if now.Before(first) {
 				return first
 			}
-			next := r.clock.Now().Add(windowReadinessSweepInterval)
-			if duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
+			if duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, now, windowReadinessSweepInterval, func(ctx context.Context) {
 				if err := r.readGitHubReadinessRepositories(ctx, true); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window readiness sweep", "error", err)
 				}
 			}) {
-				next = r.nextReadinessRead()
+				return r.nextReadinessRead()
 			}
-			return next
+			return now.Truncate(windowReadinessSweepInterval).Add(windowReadinessSweepInterval)
 		},
 	})
 }
@@ -105,9 +105,10 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 
 func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, onDue bool) error {
 	errs := make([]error, len(r.readiness))
+	repeats, endRepeats := context.WithCancel(ctx)
+	defer endRepeats()
 	var firstReads atomic.Int64
 	firstReads.Store(int64(len(r.readiness)))
-	firstEnded := make(chan struct{})
 	var repos sync.WaitGroup
 	for i, full := range r.readiness {
 		var due time.Time
@@ -115,15 +116,24 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 			due = r.readinessDue(full)
 		}
 		repos.Go(func() {
-			read := r.awaitReadinessRead(ctx, due, nil)
+			read := r.awaitReadinessRead(ctx, due)
 			if read {
 				errs[i] = r.readGitHubReadinessRepository(ctx, full)
 			}
 			if firstReads.Add(-1) == 0 {
-				close(firstEnded)
+				endRepeats()
 			}
-			for read && r.awaitReadinessRead(ctx, r.readinessDue(full), firstEnded) {
-				errs[i] = errors.Join(errs[i], r.readGitHubReadinessRepository(ctx, full))
+			for read {
+				next := r.readinessDue(full)
+				if !r.awaitReadinessRead(repeats, next) {
+					return
+				}
+				err := r.readGitHubReadinessRepository(repeats, full)
+				if err != nil && repeats.Err() != nil {
+					r.setReadinessDue(full, next)
+					return
+				}
+				errs[i] = errors.Join(errs[i], err)
 			}
 		})
 	}
@@ -131,29 +141,16 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) awaitReadinessRead(ctx context.Context, due time.Time, firstEnded <-chan struct{}) bool {
-	select {
-	case <-firstEnded:
-		return false
-	default:
-	}
+func (r *WindowReconcile) awaitReadinessRead(ctx context.Context, due time.Time) bool {
 	if due.After(r.clock.Now()) {
 		timer := r.clock.NewTimerAt(due)
 		defer timer.Stop()
 		select {
 		case <-timer.C():
-		case <-firstEnded:
-			return false
 		case <-ctx.Done():
-			return false
 		}
 	}
-	select {
-	case <-firstEnded:
-		return false
-	default:
-		return ctx.Err() == nil
-	}
+	return ctx.Err() == nil
 }
 
 func (r *WindowReconcile) readinessDue(full string) time.Time {
@@ -162,12 +159,21 @@ func (r *WindowReconcile) readinessDue(full string) time.Time {
 	return r.readinessDueAt[full]
 }
 
+func (r *WindowReconcile) setReadinessDue(full string, due time.Time) {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	if r.readinessDueAt == nil {
+		r.readinessDueAt = map[string]time.Time{}
+	}
+	r.readinessDueAt[full] = due
+}
+
 func (r *WindowReconcile) nextReadinessRead() time.Time {
 	r.readinessDueMu.Lock()
 	defer r.readinessDueMu.Unlock()
-	var next time.Time
-	for i, full := range r.readiness {
-		if due := r.readinessDueAt[full]; i == 0 || due.Before(next) {
+	next := r.clock.Now().Add(windowReadinessSweepInterval)
+	for _, full := range r.readiness {
+		if due, ok := r.readinessDueAt[full]; ok && due.Before(next) {
 			next = due
 		}
 	}
@@ -176,12 +182,7 @@ func (r *WindowReconcile) nextReadinessRead() time.Time {
 
 func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) error {
 	start := r.clock.Now()
-	r.readinessDueMu.Lock()
-	if r.readinessDueAt == nil {
-		r.readinessDueAt = map[string]time.Time{}
-	}
-	r.readinessDueAt[full] = start.Add(windowReadinessSweepInterval)
-	r.readinessDueMu.Unlock()
+	r.setReadinessDue(full, start.Add(windowReadinessSweepInterval))
 	repo, err := settingRepo(full)
 	if err != nil {
 		return err

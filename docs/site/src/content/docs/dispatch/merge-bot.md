@@ -369,11 +369,19 @@ The readiness sweep reads each repository of the merge window on its own, at
 the same time as the others: at a process's start, and then once five minutes
 have passed since the repository's last read began. While the first read of
 another repository of the same sweep has not ended, a repository whose read
-has ended reads again on the same rule, so a slow repository holds neither the
-read nor the next read of another. Repositories of one owner share one GitHub
-App installation, which sends one request at a time for the sweeps of all
-Dispatch processes, so their reads take turns request by request, and each read
-keeps its own share of 18 seconds of each minute of GitHub time.
+has ended reads again on the same rule. The sweep ends when its last first read
+ends. It cuts short a second read that still runs then, and that repository
+stays due as from the read before it. So a slow first read delays neither the
+read nor the next read of another repository, and a second read never delays a
+sweep. One Dispatch process at a time holds the sweep's lease, and a process
+that the lease refuses tries again at the start of the next five-minute period.
+Each process keeps its own due times, so a process's sweep reads at once each
+repository that the process has not read itself. Repositories of one owner
+share one GitHub App installation, which has one bulk GraphQL request in flight
+at a time for the sweeps of all Dispatch processes, so their reads take turns
+request by request. Each read paces itself on its own, to 18 seconds of GitHub
+time in each minute, so two repositories of one owner that read at the same
+time can use up to 36 seconds of each minute of that installation's bulk GraphQL time.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read
