@@ -452,7 +452,6 @@ function ThreadEarlierReplies({
   return (
     <EarlierReplies
       count={total}
-      framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
     >
