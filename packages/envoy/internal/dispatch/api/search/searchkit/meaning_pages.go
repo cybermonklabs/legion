@@ -99,8 +99,8 @@ const (
 	meaningPagesWarmFailedLine = "dispatch: reading the pages of meaning_vectors into memory failed; searches by meaning read them from the disk until the next load"
 )
 
-// keepMeaningPages reads the pages that a search by meaning reads into the memory of the database's machine, again in every meaningPagesWarmPeriod, until ctx ends.
-// One process of all reads them in a period, under a lease.
+// keepMeaningPages reads the pages that a search by meaning reads into the memory of the database's machine, again in every meaningPagesWarmPeriod and after each start of the database server, until ctx ends.
+// One process of all reads them each time, under a lease.
 //
 // It reads every page each time and looks at no sign of whether the page is still there: no statistic of
 // PostgreSQL tells a page in the machine's memory from one on the disk, and to read the page is what
@@ -121,8 +121,16 @@ func warmMeaningPages(ctx context.Context, c clock.Clock, logger *slog.Logger, d
 			logger.Warn(meaningPagesWarmFailedLine, "scope", prewarm.Scope.String(), "error", err)
 		}
 	}
-	due := c.Now()
-	served, err := duty.PeriodServed(ctx, database.Pool, meaningPagesWarmLease, due, meaningPagesWarmPeriod)
+	started, err := store.ReadServerStart(ctx, database.Pool)
+	if err != nil {
+		failed(err)
+		return 0
+	}
+	due := c.Now().Truncate(meaningPagesWarmPeriod)
+	if started.After(due) {
+		due = started
+	}
+	served, err := duty.PeriodServed(ctx, database.Pool, meaningPagesWarmLease, due, time.Microsecond)
 	if err != nil || served {
 		failed(err)
 		return 0
@@ -136,7 +144,7 @@ func warmMeaningPages(ctx context.Context, c clock.Clock, logger *slog.Logger, d
 		return 0
 	}
 	lease := &duty.HeldLease{Leases: database.Pool}
-	duty.ExclusiveOn(ctx, c, logger, lease, meaningPagesWarmLease, due, meaningPagesWarmPeriod, func(ctx context.Context) {
+	duty.ExclusiveOn(ctx, c, logger, lease, meaningPagesWarmLease, due, time.Microsecond, func(ctx context.Context) {
 		err := database.EnsureMeaningVectorPrewarm(ctx)
 		var relations []store.SearchPages
 		if err == nil {

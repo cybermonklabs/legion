@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/url"
@@ -20,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pausedClock is a clock whose time passes in the sleeps alone. It calls pause at the start of each.
+// pausedClock is a clock whose time passes in the sleeps alone, from midnight after the start of the database on. It calls pause at the start of each.
 type pausedClock struct {
 	*clocktest.Fake
 	pause func()
 }
 
 func newPausedClock() *pausedClock {
-	return &pausedClock{clocktest.New(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)), func() {}}
+	return &pausedClock{clocktest.New(time.Now().Add(24 * time.Hour).Truncate(24 * time.Hour)), func() {}}
 }
 
 func (c *pausedClock) Sleep(ctx context.Context, d time.Duration) error {
@@ -85,11 +86,13 @@ func loaded(t *testing.T, database *store.Store) (blocks map[string]int64, other
 	return blocks, other
 }
 
-// Every page of the graphs, the rows, the keys and the full vectors is read once in each period of 15 minutes, by one process of all, in pg_prewarm's mode read, which leaves shared buffers alone.
+// Every page of the graphs, the rows, the keys and the full vectors is read once in each period of 15 minutes, and once more after a start of the database in it, by one process of all, in pg_prewarm's mode read, which leaves shared buffers alone.
 // A turn in the same period reads nothing, whichever process takes it. So where the machine has no room for the pages, a period costs one read of them from the disk, and no more.
 // The load reads at most 80 MB in a second of its clock.
 //
-// Negative control: a load without a period reads the pages at each turn, and one without the rate ends at once.
+// A function of the same name that the search_path puts first stands in for PostgreSQL's time of the start.
+//
+// Negative control: a load without a period reads the pages at each turn, one that does not ask for the start reads nothing after it, and one without the rate ends at once.
 func TestTheMeaningPagesAreReadOnceInEachPeriod(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -123,8 +126,19 @@ func TestTheMeaningPagesAreReadOnceInEachPeriod(t *testing.T) {
 	turn("the last turn of the period", nil)
 	c.Set(started.Add(searchkit.MeaningPagesWarmPeriodForTest))
 	turn("the first turn of the next period", want)
-	if lines := strings.Count(log.String(), `complete=true left_out=""`); lines != 2 {
-		t.Errorf("two loads wrote %d closing lines that leave nothing out, want 2:\n%s", lines, log)
+	restarted := c.Now().Add(time.Second)
+	if _, err := noted.Pool.Exec(ctx, fmt.Sprintf(`create function noted_reads.pg_postmaster_start_time() returns timestamptz language sql as $$ select timestamptz '%s' $$`, restarted.Format(time.RFC3339Nano))); err != nil {
+		t.Fatal(err)
+	}
+	noted.Pool.Reset()
+	c.Set(restarted.Add(time.Minute))
+	turn("a turn after a later start, before the graphs are recorded,", nil)
+	searchkit.NewMeaningVectorResidency().Prewarm(ctx, noted, time.Minute)
+	loaded(t, noted)
+	turn("the first turn after a later start in the same period", want)
+	turn("a second turn after that start", nil)
+	if lines := strings.Count(log.String(), `complete=true left_out=""`); lines != 3 {
+		t.Errorf("three loads wrote %d closing lines that leave nothing out, want 3:\n%s", lines, log)
 	}
 }
 

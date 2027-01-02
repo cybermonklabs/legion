@@ -107,9 +107,9 @@ What several processes share, and what each keeps of its own:
   A process that stops before its pass has ended records nothing, and the next one begins again.
   A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
 
-- One `worker` process with an embedder reads the pages of `meaning_vectors` into the memory of the database's machine in every 15 minutes, as part of the job `meaning vector prewarm`, under the lease `meaning-pages-warm`.
+- One `worker` process with an embedder reads the pages of `meaning_vectors` into the memory of the database's machine in every 15 minutes, and after each start of the database, as part of the job `meaning vector prewarm`, under the lease `meaning-pages-warm`.
   It holds one connection of the shared pool while it reads, about 10 minutes for 46 GB.
-  `duty_passes` records the load by its 15 minutes, so no other process repeats it.
+  `duty_passes` records the load by its 15 minutes or by that start, so no other process repeats it.
   A process that stops before its load has ended records nothing, and the next one begins again.
   A load in which a read fails is recorded, and the next one comes 15 minutes later.
 

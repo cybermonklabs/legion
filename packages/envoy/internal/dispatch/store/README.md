@@ -1766,7 +1766,7 @@ A search by meaning over all projects reads about 5,200 pages of `meaning_vector
 The prewarm above reads a graph once, until the database restarts or the graph's file changes, and it reads no full vector.
 On 2 January 2027 nobody searched in production after it, and 49 minutes later the pages had left memory: a search then took about 3.0 s.
 
-So one `worker` process reads all these pages again in every 15 minutes (`keepMeaningPages`): the keys of the tables that hold the items, then the graphs, rows and keys of `meaning_vectors`, then the full vectors, the small relations first.
+So one `worker` process reads all these pages again in every 15 minutes, and after each start of the database (`keepMeaningPages`): the keys of the tables that hold the items, then the graphs, rows and keys of `meaning_vectors`, then the full vectors, the small relations first.
 `DISPATCH_MEANING_PREWARM_SCOPE=graphs` leaves the full vectors out.
 It reads them with the mode `read` of `pg_prewarm`, into the memory of the machine, and not into shared buffers.
 

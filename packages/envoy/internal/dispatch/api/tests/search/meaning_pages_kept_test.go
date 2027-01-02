@@ -46,7 +46,7 @@ type hurriedClock struct {
 }
 
 func newHurriedClock() hurriedClock {
-	now := time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
+	now := time.Now().Add(24 * time.Hour)
 	return hurriedClock{clock.Real(), &sync.Mutex{}, &now}
 }
 
