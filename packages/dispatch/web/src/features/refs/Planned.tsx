@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useContext, useEffect, useId } from "react";
 
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { badgeMed, diffAddedText, selectedCardBorder } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { drewRows, type PagePlan, usePagePlan } from "../going/page/page-plan";
@@ -57,6 +58,7 @@ function viewOf(row: PlanRow, page: PagePlan): RowView {
 function ChangesOf({ page, row }: { readonly page: PagePlan; readonly row: PlanRow }): ReactNode {
   const view = viewOf(row, page);
   const lines = view.changes.length === 0 ? [undefined] : view.changes;
+  const keys = occurrenceKeys(lines, (change) => change?.field ?? "");
   return (
     <span
       className={`inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 rounded-md border border-dashed px-2 py-1 ${selectedCardBorder}`}
@@ -64,8 +66,7 @@ function ChangesOf({ page, row }: { readonly page: PagePlan; readonly row: PlanR
     >
       <span className="shrink-0 text-xs font-semibold">Planned</span>
       {lines.map((change, at) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: a row's change lines are drawn once from the plan and never reorder
-        <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1" key={at}>
+        <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1" key={keys[at]}>
           {change === undefined ? <Parts parts={view.sentence} /> : <ChangeLine change={change} />}
         </span>
       ))}
