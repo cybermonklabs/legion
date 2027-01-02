@@ -1,0 +1,103 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+const mostExcerptedLinks = 100_000
+
+func init() {
+	lockRows = append(lockRows, lockRow{name: "X", probe: true, cites: mostExcerptedLinks, run: (*lockHolds).excerptsOfLinks})
+}
+
+// Scratch of the tester of INFRA-7364, from implementer-11's file: it times the server's own steps that write all excerpts
+// of a document, none of which stands, hold by hold, and then the steps that mark them all as stale.
+func (h *lockHolds) excerptsOfLinks(t *testing.T, run int) {
+	ctx := context.Background()
+	ofItsOwn := func(links int) string {
+		return paragraphs(paragraphsOfSmallDocument, func(index int) string {
+			text := fmt.Sprintf("Own-%05d", index)
+			for link := range links {
+				text += fmt.Sprintf(" CORE-%d", firstCitedIssue+index*links+link)
+			}
+			return text
+		})
+	}
+	most := most(mostExcerptedLinks/paragraphsOfSmallDocument, ofItsOwn)
+	for _, made := range []struct{ slug, markdown string }{
+		{"shared-12", paragraphsOfLinks("Old", 12)},
+		{"own-12", ofItsOwn(12)},
+		{"own-26", ofItsOwn(26)},
+		{fmt.Sprintf("shared-%d", most), paragraphsOfLinks("Old", most)},
+		{fmt.Sprintf("own-%d", most), ofItsOwn(most)},
+	} {
+		document := h.indexed(t, h.service, fmt.Sprintf("excerpts-%s-%d", made.slug, run), made.markdown)
+		version := h.newest(t, document)
+		schema := pmdoc.ServedSchema()
+		markdown, blocks, hasState, err := h.service.indexedRead(ctx, document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := refs.ReadIndexedVersion(ctx, h.database.Pool, document, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := refs.NewReader(ctx, h.database.Pool, record.Writer, "artifact", document, h.service.origins)
+		excerpts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), h.service.origins)
+		owe := func(version any) {
+			h.replica(t, `update refs set excerpt_version = $2::integer, excerpt_block_id = null, excerpt_text = null where from_kind = 'artifact' and from_id = $1::text`, document, version)
+			h.replica(t, `delete from reference_excerpt_freshness where artifact_id = $1::uuid`, document)
+			h.replica(t, `delete from reference_excerpt_owed where artifact_id = $1::uuid`, document)
+		}
+		state := func() (written, owed, all int) {
+			if err := h.database.Pool.QueryRow(ctx, `select count(*) filter (where excerpt_version = $2), count(*) filter (where excerpt_version is null), count(*)
+				from refs where from_kind = 'artifact' and from_id = $1::text`, document, version).Scan(&written, &owed, &all); err != nil {
+				t.Fatal(err)
+			}
+			return written, owed, all
+		}
+		report := func(what string, measured *lockMeasurement) {
+			var held time.Duration
+			for index, hold := range measured.holds {
+				held += hold.Held()
+				say("EXCERPTS %s, hold %d: %s", measured.name(), index+1, rounded(hold.Held()))
+			}
+			written, owed, all := state()
+			say("EXCERPTS %s: all in %s, longest hold %s of %d, %s held together, %d stopped; now %d %s, %d owed, %d references", measured.name(),
+				rounded(measured.took), rounded(measured.longest().Held()), len(measured.holds), rounded(held), measured.stopped, written, what, owed, all)
+		}
+		cut := &markdown
+		if !hasState {
+			cut = nil
+		}
+		for again := 1; again <= 3; again++ {
+			owe(nil)
+			report("written", h.measure(t, lockMeasurement{row: "X", run: again, what: fmt.Sprintf("the %d excerpts of %s", len(excerpts), made.slug), limit: lockHoldLimit}, lockHoldStop, nil,
+				func(ctx context.Context) (time.Time, error) {
+					outcome, err := h.service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: version}, excerpts, cut, schema)
+					if err == nil && outcome != excerptRecorded {
+						err = fmt.Errorf("outcome %d, want the excerpts recorded", outcome)
+					}
+					return time.Now(), err
+				}))
+		}
+		for again := 1; again <= 3; again++ {
+			owe(0)
+			report("written", h.measure(t, lockMeasurement{row: "X", run: again, what: "the marks of stale excerpts of " + made.slug, limit: lockHoldLimit}, lockHoldStop, nil,
+				func(ctx context.Context) (time.Time, error) {
+					marked, err := refs.MarkStaleExcerpts(ctx, h.service.store.Pool)
+					say("EXCERPTS the walk of %s marked %d references of all documents", made.slug, marked)
+					return time.Now(), err
+				}))
+		}
+		h.forget(t, document)
+	}
+}
