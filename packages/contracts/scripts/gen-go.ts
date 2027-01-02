@@ -334,6 +334,7 @@ import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSessionListGo } from "./gen-go-envoy-native-session-list";
 import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
 import { renderEnvoyNativeSessionReadGo } from "./gen-go-envoy-native-session-read";
+import { renderEnvoyNativeSessionSendGo } from "./gen-go-envoy-native-session-send";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
@@ -2681,6 +2682,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/heartbeat_generated.go"),
     rendered: renderEnvoyNativeHeartbeatGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_send_generated.go"),
+    rendered: renderEnvoyNativeSessionSendGo(),
     language: "go",
   },
   {

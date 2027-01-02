@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { AskRead, CommentRead, IssueReferenceSummary } from "@legion/contracts";
+import type {
+  AskRead,
+  CommentRead,
+  IssueReferenceSummary,
+  MessageWithTrees,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -8,7 +13,6 @@ import { movedMessage } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { MessageWithTrees } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { PlainText } from "./plain-text";

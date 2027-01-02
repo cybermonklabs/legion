@@ -187,7 +187,7 @@ func deliveryWritePhysical(t *testing.T, history int) ([]deliveryWriteStatement,
 	deliveryWriteAnalyze(t, database)
 	broker := events.NewBroker()
 	var written []model.Event
-	deliveryWriteMeasure(t, database, history, "broker_append_and_insert_bridge", func() {
+	deliveryWriteMeasure(t, database, history, "broker_append_and_insert_trigger", func() {
 		trace.during("append", func() {
 			for index := range 40 {
 				issue := fmt.Sprintf("T-%d", index%20+1)
@@ -267,7 +267,7 @@ func deliveryWritePhysical(t *testing.T, history int) ([]deliveryWriteStatement,
 	claim("claim_fresh_and_owner_window", 40)
 	deliveryWriteMeasure(t, database, history, "settlement_partial_ack_and_backoff", func() { record("settlement_partial", partial) })
 	deliveryWriteAssertEvents(t, database, original, written)
-	deliveryWriteMeasure(t, database, history, "claims_and_catch_up", func() {
+	deliveryWriteMeasure(t, database, history, "claims_and_reads", func() {
 		claim("claim_future_retry", 0)
 		trace.during("retry", func() { deliveryWriteRetry(t, box) })
 		trace.during("oldest", func() {
@@ -289,11 +289,6 @@ func deliveryWritePhysical(t *testing.T, history int) ([]deliveryWriteStatement,
 		})
 		trace.during("answers_position", func() {
 			if _, err := sessionanswers.PositionAt(t.Context(), database.Pool, *model.ServerViewer, written[len(written)-1].ID, fixtureTime.Add(-48*time.Hour)); err != nil {
-				t.Fatal(err)
-			}
-		})
-		trace.during("catchup", func() {
-			if _, err := database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -607,7 +602,7 @@ func deliveryWriteReplay(t *testing.T, database *store.Store, history int, mode 
 
 func deliveryWriteRequireFamilies(t *testing.T, statements []deliveryWriteStatement) {
 	t.Helper()
-	for _, family := range []string{"claim_fresh_and_owner_window", "claim_future_retry", "claim_due_retry_and_owner_window", "retry", "oldest", "owed_oldest", "owed_count", "mention_holder_and_role_rule", "answers_position", "catchup", "append", "settlement_partial", "settlement_complete"} {
+	for _, family := range []string{"claim_fresh_and_owner_window", "claim_future_retry", "claim_due_retry_and_owner_window", "retry", "oldest", "owed_oldest", "owed_count", "mention_holder_and_role_rule", "answers_position", "append", "settlement_partial", "settlement_complete"} {
 		if !slices.ContainsFunc(statements, func(statement deliveryWriteStatement) bool { return statement.Family == family }) {
 			t.Errorf("query measurement missed required production entry point %s", family)
 		}
@@ -637,13 +632,13 @@ func deliveryWriteHistorySQL() string {
 
 func deliveryWriteHistory(t *testing.T, database *store.Store, count int) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_insert`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_inserted`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), deliveryWriteHistorySQL(), count, fixtureTime.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_insert`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_inserted`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update issues set last_seq = $1 where project_key = 'TT'`, count/20); err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
@@ -40,7 +41,7 @@ const (
 )
 
 type agentRoutesFixture struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	stream  *agentstream.Memory
 	message string
 	files   map[string]string
@@ -79,13 +80,13 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 			privateAgent: {Pod: "private-pod", Owner: apitest.SightControl}, publicAgent: {Pod: "public-pod"},
 		}},
 	})
-	fixture.SightFixture = testserver.SightFixtureOn(t, rig, func(sight *testserver.SightFixture) { fixture.plant(t, sight) })
+	fixture.SightFixture = routedrives.SightFixtureOn(t, rig, func(sight *routedrives.SightFixture) { fixture.plant(t, sight) })
 	apitest.SeedExec(t, rig.Database, "tie the agents to their people", `insert into session_owners (session_id, login) values ($1, $2), ($3, $4)`,
 		privateAgent, apitest.SightControl, publicAgent, apitest.SightOutsider)
 	return fixture
 }
 
-func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture) {
+func (f *agentRoutesFixture) plant(t *testing.T, sight *routedrives.SightFixture) {
 	t.Helper()
 	rig := sight.Rig
 	apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -126,7 +127,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.plantOnIssue(t, sight, privateAgent, sight.Seen.Issue, plantedWord+" public issue")
 	file := f.files[publicAgent]
 	f.plantPosts(t, sight, publicAgent, nil, &file, openWord+" file")
-	(&testserver.AnswersFixture{Database: rig.Database}).CatchUpAnswers(t)
+	(&testserver.AnswersFixture{Database: rig.Database}).SettleAnswers(t)
 }
 
 func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, login string) *httptest.ResponseRecorder {
@@ -136,7 +137,7 @@ func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, lo
 	}, login, keyFor("block-reply", login))
 }
 
-func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixture, agent, message, reply string) {
+func (f *agentRoutesFixture) deliver(t *testing.T, sight *routedrives.SightFixture, agent, message, reply string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:' || $2, 2, 'btw', $2, 'sent')`, message, agent)
@@ -145,7 +146,7 @@ func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixtur
 		select issue_key, direct_session_id, id, id, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text from comments where id = $1`, message, agent, reply)
 }
 
-func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightFixture, agent, issue, words string) {
+func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *routedrives.SightFixture, agent, issue, words string) {
 	t.Helper()
 	f.plantPosts(t, sight, agent, &issue, nil, words)
 	message := apitest.CreateIssueMessage(t, sight.Rig.Handler, issue, map[string]any{
@@ -154,7 +155,7 @@ func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightF
 	f.deliver(t, sight, agent, message.ID, words+" reply")
 }
 
-func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFixture, agent string, issue, artifact *string, words string) {
+func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *routedrives.SightFixture, agent string, issue, artifact *string, words string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, words+" posts delivered to "+agent, `
 		with answered as (
@@ -179,9 +180,12 @@ func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFix
 				union all
 				select 1002, 'comment.created', to_jsonb(said) from said
 			) written
-			returning id
+			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $3, 'published', 1, true, false, created_at from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {

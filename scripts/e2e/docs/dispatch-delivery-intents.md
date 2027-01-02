@@ -142,21 +142,21 @@ Each item below names a case and how it is driven, then what each session's cons
   each message stored once in `dintents-a`'s stream, in the order they were written:
   each one's `Envoy-Stream-Seq` is higher than the one before it
 
-- `order-burst-killed` — 10 direct messages to `dintents-a` with the run holding the outbox's publisher hold while the person writes, each sent once the one before it has committed its delivery intent (read in `delivery_intents`) rather than once it has answered, and the server `SIGKILL`ed on the last answer and started again
+- `order-burst-killed` — 10 direct messages to `dintents-a` with the run holding the outbox's publisher hold while the person writes, each sent once the one before it has committed its delivery intent (an attempt with a `send_key`, read in `comment_deliveries`) rather than once it has answered, and the server `SIGKILL`ed on the last answer and started again
 
   every create answers `pending`, and, as in `order-burst`, the stream holds each message once, in the order they were written:
   the next process relays the whole burst, its intent pass and its event batches side by side
 
 - `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
 
-  no copy for either session, the write answered the hook's 500, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt.
+  no copy for either session, the write answered the hook's 500, `comment_deliveries` holds as many queued attempts as before it, and the rolled-back write left no comment of its own and no delivery attempt.
   The rows are read for the same reason `killed-before-the-commit` reads them, below
 
 - `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
 
-  no copy for either session, `delivery_intents` holds the rows it held before it, and the killed write left no comment of its own and no delivery attempt:
+  no copy for either session, `comment_deliveries` holds as many queued attempts as before it, and the killed write left no comment of its own and no delivery attempt:
   a kill between a write's delivery intents and its commit leaves nothing at all.
-  The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
+  The rows are read because the copies alone would not see a comment and an attempt that did commit outside the queue: no build sends an attempt that is not in the queue
 
 Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
 The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service.

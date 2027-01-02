@@ -286,12 +286,12 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		`, post.ID)
 		rig.Exec(t, `
 			create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
-			create trigger refuse_the_record before update of state on delivery_intents for each row execute function refuse_the_record()
+			create trigger refuse_the_record before update of send_outcome on comment_deliveries for each row execute function refuse_the_record()
 		`)
 		if err := testserver.RelayOnce(t, rig.server, rig.database, post.ID); err == nil || !strings.Contains(err.Error(), "the process is gone") {
 			t.Fatalf("the relay that cannot record its send answered %v, want the record's failure", err)
 		}
-		rig.Exec(t, `drop trigger refuse_the_record on delivery_intents`)
+		rig.Exec(t, `drop trigger refuse_the_record on comment_deliveries`)
 		neverAnswered("75 hours", "73 hours")(t, rig, post)
 	}
 	const (

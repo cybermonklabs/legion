@@ -26,6 +26,7 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 		Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"},
 		Role:     "moved-role",
 	})
+	movedExec(t, database.Pool, `update search_upkeep_state set marking = true, activated_at = now() where id`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}

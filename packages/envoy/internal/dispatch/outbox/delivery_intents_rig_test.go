@@ -237,7 +237,7 @@ func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Me
 			values ($1, 1, 'steer', '', 'pending', now(), $2)
 			returning claimed_at
 		)
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+		insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
 		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
 		id, author, target, created.ID, owner, created.Seq, addressee, model.MessageIdempotencyKey(id, "steer"),
 	); err != nil {
@@ -355,7 +355,7 @@ const intentRowColumns = `id::text, post_kind, post_id::text, target, attempt, e
 // delivery_intents, with args), oldest first.
 func readDeliveryIntents(ctx context.Context, database *store.Store, where string, args ...any) ([]model.DeliveryIntent, error) {
 	rows, err := database.Pool.Query(ctx,
-		`select `+intentRowColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
+		`select `+intentRowColumns+` from delivery_intents d where `+where+` order by d.created_at, d.id`, args...)
 	if err != nil {
 		return nil, err
 	}

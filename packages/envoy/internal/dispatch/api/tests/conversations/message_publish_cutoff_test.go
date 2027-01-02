@@ -601,7 +601,7 @@ func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
 				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
 			for _, kind := range []string{model.IntentPostMessage, model.IntentPostComment} {
 				apitest.SeedExec(t, database, "the "+kind+" intent", `
-					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+					insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
 					values ($1, $2::uuid, $3, 1, null, 'agent:s1', 0, 's1', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, kind, post, target)
 			}
 			if row.before != "" {

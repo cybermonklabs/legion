@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { CommentDelivery } from "../../api/types";
+import type { CommentDelivery } from "@legion/contracts";
 import { agentThreadOf, replyTargets } from "./composer-model";
 
 const written = (target: string) => ({ target });

@@ -14,6 +14,7 @@ go_library(
         "bridge_rest_testhooks.go",
         "bridge_shared_testhooks.go",
         "handler_errors.go",
+        "limited_followers.go",
         "related_routes.go",
         "route_api_v1_artifacts_{id}_asks+post.go",
         "route_api_v1_asks_open+get.go",

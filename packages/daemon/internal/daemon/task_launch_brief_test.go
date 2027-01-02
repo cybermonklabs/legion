@@ -61,14 +61,17 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		"Preserve caller-visible outcomes.", "acme/widgets#17", "2222222222222222222222222222222222222222",
 		"0123456789abcdef0123456789abcdef01234567", "Prepared the exact input.",
 		"review-finding", "The caller retries before observing cancellation.", "The second timeout disappears.", "missing-finding",
-		"/api/v2/issues/LEGION-209/runs/review/reports/review-finding",
-		"/api/v2/issues/LEGION-209/runs/test/reports/test-finding",
+		"Report receipt review-finding (attempt review).",
+		"Report receipt test-finding (attempt test).",
 		"Report test-finding from task default/test at revision 3333333333333333333333333333333333333333.",
 		"Checks that did not pass: `a-proof`, `c-proof`.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("worker brief omitted %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "/reports/") {
+		t.Errorf("worker brief names a receipt address that its worker cannot read:\n%s", got)
 	}
 	const failedRevision = "1111111111111111111111111111111111111111"
 	const retryJob = "retry-matrix (linux)"
@@ -352,10 +355,13 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			 "report":{"id":"other-receipt","run":"review-other","commit":"3333333333333333333333333333333333333333","summary":"This is a different task's review."}}
 		]
 	}`
-	const reference = "/api/v2/issues/LEGION-209/runs/review-previous/reports/previous-receipt"
+	const reference = "Preceding review report previous-receipt (attempt review-previous) at revision 1111111111111111111111111111111111111111."
 	t.Run("repeat review", func(t *testing.T) {
 		got := deliverTaskBriefForTest(t, input, claim.RoleReviewer)
-		briefParagraphWith(t, got, reference, "1111111111111111111111111111111111111111")
+		briefParagraphWith(t, got, reference)
+		if strings.Contains(got, "/reports/") {
+			t.Errorf("review brief names a receipt address that its worker cannot read:\n%s", got)
+		}
 		briefParagraphWith(t, got, "acme/widgets", "4444444444444444444444444444444444444444")
 		briefParagraphWith(t, got, "Input report new-work-receipt (attempt review-work-new, launch 2).", "4444444444444444444444444444444444444444")
 		for _, want := range []string{
@@ -428,7 +434,7 @@ func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
 					Facts: report.Facts{Commit: commit, Summary: "Rework the cancellation path.", Body: body}},
 			})
 			got := text.String()
-			if !strings.Contains(got, "/runs/earlier-run/reports/confirmed-receipt at revision "+prior) ||
+			if !strings.Contains(got, "Preceding review report confirmed-receipt (attempt earlier-run, launch 1) at revision "+prior) || strings.Contains(got, "/reports/") ||
 				!strings.Contains(got, tc.command) || !strings.Contains(got, body) ||
 				strings.Contains(got, "different-receipt") || strings.Contains(got, "Stale summary.") {
 				t.Fatalf("the repeat brief must use the confirmed receipt and comparison: %s", got)

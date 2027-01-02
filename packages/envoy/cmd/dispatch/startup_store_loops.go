@@ -145,6 +145,7 @@ func (startup *startupState) startStoreLoops() {
 		}
 	}
 	startup.startVersionPass()
+	startup.startGraphCopy()
 	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
@@ -163,9 +164,6 @@ func (startup *startupState) startStoreLoops() {
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
-	})
-	runner.startJob(jobRecipientsCatchUp, func() {
-		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
 	})
 }
 

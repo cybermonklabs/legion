@@ -142,7 +142,7 @@ func earlierUnreadIntentSQL(relayOnly, readsOn bool) string {
 		        and coalesce(earlier.send_event_owner, '') = coalesce(d.send_event_owner, '')
 		        and ` + attempts.PlaceSQL("earlier") + ` < ` + attempts.PlaceSQL("d") + `
 		        and not ` + attempts.ReplacedSQL("earlier") + `
-		        and not ` + model.MentionAttemptDeliveredLaterSQL("earlier") + `
+		        and (select not ` + model.MentionAttemptDeliveredLaterSQL("earlier") + `)
 		  )`
 }
 

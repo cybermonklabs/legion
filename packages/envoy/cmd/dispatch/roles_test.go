@@ -32,7 +32,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream presence",
 		"GitHub call receipts", "caller shares", "commit stamps", "GitHub rate publisher", "index build overdue check", "private projects", "database sampler", "event wakes",
 	}
-	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm", "socket access refresh", "recipients' catch-up"}
+	api := []string{"sign-in discovery", "service token discovery", "GitHub snippet evictions", "comment list warm-up", "embedder keep-warm", "socket access refresh"}
 	rooms := []string{"schema admission"}
 	apiAndWorker := []string{"GitHub rate reading", "event horizon observer"}
 	api = append(api, "change planner")
@@ -42,7 +42,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"owed index build", "merge window journal prune",
 		"search upkeep", "search upkeep recount",
 		"settlement resumption", "term statistics refresh", "search item lengths", "task progress reconciliation", "reference excerpt reconciliation",
-		"compaction sweep", "display tree fill", "version pass", "version words", "HNSW freeze", "edit notices", "block index reconciliation", "object nodes",
+		"compaction sweep", "display tree fill", "version pass", "graph copy", "version words", "HNSW freeze", "edit notices", "block index reconciliation", "object nodes",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
 		"delivery reconcile", "deploy fan-out", "push sender", "delivery intakes", "Legion state intake", "search coverage report",

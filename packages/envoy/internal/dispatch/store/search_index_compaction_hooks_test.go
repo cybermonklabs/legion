@@ -335,10 +335,8 @@ func requireNoHoldOnThePast(t *testing.T, application, lease, otherLease string,
 		if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.Before(cut) {
 			t.Errorf("beside the step, which began at %s, the reach is %s (%v, %v), want a time after that start", start, reach, ok, err)
 		}
-		for _, privilege := range []string{"INSERT", "UPDATE"} {
-			if oldest, hidden, err := oldestOpenWriter(ctx, s.Pool, privilege); err != nil || hidden || oldest != nil && !oldest.After(start) {
-				t.Errorf("with %s the oldest open writer began at %v (hidden %v, %v), want none as old as the step's %s", privilege, oldest, hidden, err, start)
-			}
+		if oldest, hidden, err := oldestOpenWriter(ctx, s.Pool); err != nil || hidden || oldest != nil && !oldest.After(start) {
+			t.Errorf("the oldest open writer began at %v (hidden %v, %v), want none as old as the step's %s", oldest, hidden, err, start)
 		}
 	}
 	if err := run(ctx, s); err != nil || !reached {

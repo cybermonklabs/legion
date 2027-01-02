@@ -8,7 +8,7 @@ load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # k
 _DOWN_FILES = ["TestEveryDownFileRestoresTheSchemaBeforeItsUp"]
 
 # keep
-_DOWN_FILE_PARTS = 20
+_DOWN_FILE_PARTS = 10
 
 # keep
 _BY_SERVICE = {
@@ -91,6 +91,16 @@ _GENERATED_SQL = [
 ]
 
 # keep
+_DELIVERY_COLUMNS = [
+    "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
+    "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
+    "TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue",
+    "TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits",
+    "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
+    "TestTheEventLogHoldsNoDeliveryColumn",
+]
+
+# keep
 _CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
 
 # keep: each checks the set of migrations and needs no database, so a new migration must run them in the required ci
@@ -125,12 +135,10 @@ go_library(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
-        "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/listenerwire/native",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
@@ -235,7 +243,6 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
@@ -282,6 +289,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_delivery_columns_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_DELIVERY_COLUMNS),
     ],
     deadline = 60,
     services = ["postgres"],

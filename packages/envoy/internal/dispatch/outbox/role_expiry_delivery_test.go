@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -427,7 +428,7 @@ func TestReleaseOnesExpiryPassSettlesTheKeptRoleCopiesOfMovedPosts(t *testing.T)
 		t.Fatalf("seed the attempt of the edit's mention: %v", err)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, state, settled_at)
+		insert into delivery_intents (`+storetest.DeliveryIntentColumns+`, state, settled_at)
 		values ('comment', $1, $2, 1, null, 'issue:T-1', 0, $3, 'mention', 'aside', false, $4, now(), 'queued', now())
 	`, edited.ID, "role:"+role, role, edited.ID+":aside"); err != nil {
 		t.Fatalf("seed the comment intent of the edit's mention: %v", err)

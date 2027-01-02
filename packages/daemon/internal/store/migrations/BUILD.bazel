@@ -27,3 +27,11 @@ go_test(
         "//packages/envoy/migrationid",
     ],
 )
+
+# keep
+exports_files(
+    [
+        "20261212082621_tree_locks.up.sql",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

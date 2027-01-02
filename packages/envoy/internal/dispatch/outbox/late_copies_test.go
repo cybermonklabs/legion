@@ -388,6 +388,20 @@ func listedToTheReader(t *testing.T, database *store.Store) []string {
 	return listed
 }
 
+func changedForTheReader(t *testing.T, database *store.Store, position sessionanswers.Position, upTo int64) []string {
+	t.Helper()
+	change, err := sessionanswers.Changes(t.Context(), database.Pool, *model.ServerViewer, laneReader, false, position, upTo, time.Now().Add(-time.Hour), false, false)
+	if err != nil {
+		t.Fatalf("read what changed in the session's answers: %v", err)
+	}
+	named := make([]string, len(change.Changed))
+	for index, item := range change.Changed {
+		named[index] = item.ID
+	}
+	slices.Sort(named)
+	return named
+}
+
 func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) string {
 	t.Helper()
 	comment, _ := commentOf(event)
@@ -399,30 +413,12 @@ func writeTheCommentOf(t *testing.T, database *store.Store, event model.Event) s
 	return comment.ID
 }
 
-func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
-	t.Helper()
-	testwait.Until(t, "the recipients' catch-up pass to go by the last event", func() (struct{}, bool) {
-		if _, err := s.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-			t.Fatalf("catch up the recipients: %v", err)
-		}
-		var passed bool
-		if err := s.database.Pool.QueryRow(t.Context(), `
-			select exists (
-				select from event_recipients_catch_up k join event_delivery e on (k.published_at, k.event_id) >= (e.published_at, e.id) where e.id = $1
-			)
-		`, eventID).Scan(&passed); err != nil {
-			t.Fatalf("read whether the catch-up pass went by event %d: %v", eventID, err)
-		}
-		return struct{}{}, passed
-	})
-}
-
-func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
+func TestALateCopyIsListedOnceItsEventIsPublished(t *testing.T) {
 	t.Parallel()
-	withAndWithoutRecordedRecipients(t, requireListedPastTheCatchUpPass)
+	withAndWithoutRecordedRecipients(t, requireListedOnceItsEventIsPublished)
 }
 
-func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
+func requireListedOnceItsEventIsPublished(t *testing.T, recorded bool) {
 	t.Helper()
 	scene := newLaneScene(t)
 	if !recorded {
@@ -438,19 +434,25 @@ func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
 	lapseHold(t, scene.database, scene.outbox.instance)
 	next, hold := scene.successorOffTheProxy(t)
 	next.publishAsTheNextHolder(t, hold, written)
-	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
-	before := []string{}
+	before, changed := []string{}, copied
 	if recorded {
-		before = copied
+		before, changed = copied, []string{}
 	}
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, before) {
 		t.Fatalf("before its late copies are recorded the session's answers list %v, want %v", listed, before)
+	}
+	position, err := sessionanswers.PositionAt(t.Context(), scene.database.Pool, *model.ServerViewer, written[len(written)-1].ID, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("read the position before the late copies are recorded: %v", err)
 	}
 	answer()
 	scene.requireFenced(t, run)
 	scene.recordLate(t)
 	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, copied) {
 		t.Errorf("the session's answers list %v, want the comments whose copies it got, %v", listed, copied)
+	}
+	if named := changedForTheReader(t, scene.database, position, position.ID); !slices.Equal(named, changed) {
+		t.Errorf("an after read from before the late copies were recorded names %v, want %v", named, changed)
 	}
 }
 
@@ -467,7 +469,7 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 	lateOfAgent.PersonWords = false
 	standing := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true}
 	reader := []string{laneReaderSubject()}
-	tooLong := randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))
+	tooLong := randRole(3000 - len(contracts.AgentTopicPrefix))
 	for index, row := range []struct {
 		name, session                    string
 		byAgent, edited, message, marked bool
@@ -478,14 +480,14 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 		want                             []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
-		{name: "a person's comment to a session whose subject is past the record's bound", session: tooLong},
+		{name: "a person's comment to a session whose id is past Envoy's bound", session: tooLong, names: []string{contracts.LegacyAgentSubject(tooLong)}},
 		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
 		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
 		{name: "an agent's comment", byAgent: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
 		{name: "an agent's edit of its comment", byAgent: true, edited: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
-		{name: "an agent's comment to a session whose subject is past the record's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
+		{name: "an agent's comment to a session whose id is past Envoy's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
 		{name: "an agent's message", byAgent: true, message: true, names: reader},
 	} {
 		copied := copiedComment(index + 1)
@@ -522,7 +524,7 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 			},
 			outcome: outcome{reached: reached},
 		}
-		sent.outcome.recipients, sent.outcome.unrecorded = deps.lookupPathRecipients(sent), unrecordedCopies(sent)
+		sent.outcome.recipients = deps.lookupPathRecipients(sent)
 		deps.late.keep([]*batchEvent{sent}, false, nil)
 		if err := deps.late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)

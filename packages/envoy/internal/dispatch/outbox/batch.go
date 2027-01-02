@@ -19,10 +19,10 @@ import (
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
 // (`publish route "role:reviewer": …`), since a subject alone does not say which of the event's
-// destinations it was. subject is also what published_destinations records once it is reached, but
-// for one that model.MaxRecordedSubjectBytes keeps out of it. A role route's subject is its role
-// topic and role its role; forward is how the batch reaches the role's holder (resolveRoleHolders),
-// nil for every other destination, which is published to subject itself.
+// destinations it was. subject is also what published_destinations records once it is reached. A
+// role route's subject is its role topic and role its role; forward is how the batch reaches the
+// role's holder (resolveRoleHolders), nil for every other destination, which is published to subject
+// itself.
 type destination struct {
 	subject  string
 	topic    string

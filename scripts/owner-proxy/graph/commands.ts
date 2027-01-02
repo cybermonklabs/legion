@@ -1,4 +1,6 @@
+import { asOfNotice } from "./as-of-notice.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
+import type { DispatchAnswer } from "./source.ts";
 
 export interface CommandResult {
   code: number | null;
@@ -141,16 +143,27 @@ export function ghAnswer(stdout: string, code: number | null): Answer {
   }
 }
 
-export function dispatchApiAnswer(code: number | null, stdout: string, stderr: string): Answer {
+export function dispatchApiAnswer(
+  code: number | null,
+  stdout: string,
+  stderr: string
+): DispatchAnswer {
   if (code === 0) {
     try {
-      return { status: 200, body: JSON.parse(stdout) };
+      const body: unknown = JSON.parse(stdout);
+      const notice = asOfNotice(stderr);
+      return notice === null ? { status: 200, body } : { status: 200, body, absent: notice.absent };
     } catch {
       return {
         status: 500,
         body: { error: `dispatch api printed no JSON: ${stdout.slice(0, 200)}` },
       };
     }
+  }
+  const reportedStatus =
+    code === 1 ? /^dispatch: status: ([45]\d\d)$/m.exec(stderr)?.[1] : undefined;
+  if (reportedStatus !== undefined) {
+    return { status: Number(reportedStatus), body: { error: (stdout || stderr).trim() } };
   }
   const text = (stderr || stdout).trim();
   return {

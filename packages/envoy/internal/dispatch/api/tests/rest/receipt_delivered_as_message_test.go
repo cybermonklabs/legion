@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,7 +48,7 @@ func TestTheReceiptOfARepeatedSendSaysDuplicate(t *testing.T) {
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 			values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
 		apitest.SeedExec(t, database, "the base's intent", `
-			insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+			insert into delivery_intents (`+storetest.DeliveryIntentColumns+`)
 			values ($2, $1::uuid, $3, 1, null, 'agent:s1', 0, 's1', 'direct', 'steer', false, $1::uuid::text || ':steer', now())`, post, kind, target)
 		return post
 	}

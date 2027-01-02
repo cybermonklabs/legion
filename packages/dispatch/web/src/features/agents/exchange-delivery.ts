@@ -1,4 +1,5 @@
-import type { AgentComment, AgentCommentRow, CommentDelivery, MyReplyRow } from "../../api/types";
+import type { CommentDelivery, MyReplyRow } from "@legion/contracts";
+import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { type ComposerOwner, threadWith } from "../conversation/composer-model";
 import { attemptsToSession } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";

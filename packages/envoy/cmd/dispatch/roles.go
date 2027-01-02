@@ -44,7 +44,6 @@ const (
 	jobCommentListWarm
 	jobEmbedderKeepWarm
 	jobSocketAccessRefresh
-	jobRecipientsCatchUp
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobEventWakes
@@ -78,6 +77,7 @@ const (
 	jobCompactionSweep
 	jobDisplayTreeFill
 	jobVersionPass
+	jobGraphCopy
 	jobVersionWords
 	jobHNSWFreeze
 	jobEditNotices
@@ -149,7 +149,6 @@ var jobs = [...]struct {
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
-	jobRecipientsCatchUp:              {"recipients' catch-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobEventWakes:                     {"event wakes", roles.All, nil, nil},
@@ -183,6 +182,7 @@ var jobs = [...]struct {
 	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
 	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
 	jobVersionPass:                    {"version pass", workerRole, nil, nil},
+	jobGraphCopy:                      {"graph copy", workerRole, nil, nil},
 	jobVersionWords:                   {"version words", workerRole, nil, []string{"version-words:"}},
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},

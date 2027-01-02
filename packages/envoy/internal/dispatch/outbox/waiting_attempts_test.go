@@ -152,7 +152,7 @@ func TestTheWaitingAttemptsCountAsTheRowsOfTheOldQueue(t *testing.T) {
 		}
 		seedExec(t, database, "its place in the queue", `
 			insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, state, settled_at, created_at)
-			values ('comment', $1, $2, 1, $3, split_part($2, ':', 2), 'mention', 'steer', $1::text, $4, case when $4 <> 'pending' then now() end,
+			values ('comment', $1::uuid, $2, 1, $3, split_part($2, ':', 2), 'mention', 'steer', $1::uuid::text, $4, case when $4 <> 'pending' then now() end,
 			        now() - make_interval(hours => $5))
 		`, post, row.target, row.event, row.sending, row.hours)
 	}

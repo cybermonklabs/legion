@@ -1745,8 +1745,6 @@ const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
 
 var dispatchTestParallelism = 8
 
-var stopFailoverBroker func() error
-
 var twoBuildCLIDir string
 
 const serverTag = "testhooks"
@@ -1784,25 +1782,13 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				templatesFailed := makeReleaseOneTemplates(m)
-				if code := testwait.Run(m); code != 0 || !templatesFailed {
-					return code
-				}
-				return 1
+				return testwait.Run(m)
 			}, !lazy, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
-				if code == 0 {
-					code = 1
-				}
-			}
-		}
-		if stopFailoverBroker != nil {
-			if err := stopFailoverBroker(); err != nil {
-				fmt.Fprintf(os.Stderr, "stop the failover drill's broker server and remove its directory: %v\n", err)
 				if code == 0 {
 					code = 1
 				}

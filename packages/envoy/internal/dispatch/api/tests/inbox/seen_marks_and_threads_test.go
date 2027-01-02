@@ -315,7 +315,11 @@ func TestADismissedPagePassesOverAnAgentConversationItsCallerCannotRead(t *testi
 			t.Fatalf("GET /api/v2/me/threads?kind=agent&%s: %d %s", query, response.Code, response.Body.String())
 		}
 		page := apitest.DecodeBody[apiinbox.MyThreadsV2ForTest](t, response)
-		return threadsOf(page.Items), page.Total
+		rows := make([]displaymodel.MyReplyRow, len(page.Items))
+		for index, item := range page.Items {
+			rows[index] = item.MyReplyRow
+		}
+		return threadsOf(rows), page.Total
 	}
 	position := func(thread string) string {
 		t.Helper()

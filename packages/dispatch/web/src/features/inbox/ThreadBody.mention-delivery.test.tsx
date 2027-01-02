@@ -20,7 +20,7 @@ import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import {
   deliveryEvent,
   GATE_REFUSAL,
@@ -119,14 +119,13 @@ function FedThread(): ReactNode {
 
 function openPage(page: ReactNode, before?: (client: QueryClient) => void): QueryClient {
   answerRequests(
-    http.get("/api/v1/agents/known", ({ request }) =>
-      Response.json({
-        sessions: new URL(request.url).searchParams
-          .getAll("id")
-          .filter((id) => id === MARLIN.session)
-          .map((id) => ({ session_id: id, title: MARLIN.title })),
-      })
-    )
+    http.get("/api/v2/known-sessions", ({ request }) => {
+      const items = new URL(request.url).searchParams
+        .getAll("id")
+        .filter((id) => id === MARLIN.session)
+        .map((id) => ({ session_id: id, title: MARLIN.title }));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    })
   );
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },

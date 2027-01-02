@@ -806,6 +806,7 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 			"id": w.reply, "reply_to": w.root,
 			"mentions": []any{map[string]any{"target": "session:" + mention.session, "delivery": "steer", "session_id": mention.session}},
 		}})
+		seedUnqueuedAttempt(t, database, w.reply, "session:"+mention.session, 1, model.DeliveryStatePending)
 		insertPendingMentionIntent(t, database, appended[index], w.reply, mention.session)
 		ids[index] = appended[index].ID
 	}

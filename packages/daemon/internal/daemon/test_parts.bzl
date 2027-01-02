@@ -126,13 +126,15 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
-# Each of these tests runs a daemon, a Dispatch server and eight workers, and two together do not fit
-# one small test's 60 s on a busy runner. So each has a part of its own.
+# Each of these tests runs a daemon, a Dispatch server and workers for one task after another, and
+# two together do not fit one small test's 60 s on a busy runner. In a shard of daemon_test, such a
+# test can start after most of the shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
     "daemon_dependency_swap_x_test": "TestDependencySwapKeepsAttestationTargetsWhenXNeedsTheReport",
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
 PART_TESTS = (

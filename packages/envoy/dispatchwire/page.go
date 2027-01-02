@@ -9,3 +9,10 @@ type Page[T any] struct {
 	Limit  int `json:"limit"`
 	Offset int `json:"offset"`
 }
+
+// List is one page of a list that names its next page. A list that says more embeds it.
+type List[T any] struct {
+	Items []T     `json:"items" nullable:"false"`
+	Total int     `json:"total" doc:"How many things the filters keep, of those that the caller may see."`
+	Next  *string `json:"next" doc:"The address of the next page, to be sent as it stands. It is null on the last page and with limit=0."`
+}

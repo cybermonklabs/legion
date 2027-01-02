@@ -678,7 +678,7 @@ func conversationLinksFrom(linked string) string {
 		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
 		when linked.to_kind = '` + KindAsk + `' then exists (
 			select 1 from asks a
-			where a.id = linked.to_id::uuid and a.issue_key = issue.key and a.state <> 'open'
+			where a.id = linked.to_id::uuid and a.issue_key = issue.key and ` + model.AskRowNotOpenOf(`a`) + `
 			  and jsonb_typeof(a.answer) = 'object'
 			  and (coalesce(jsonb_typeof(a.answer->'act'), 'null') <> 'object' or a.answer->'act'->'scopes' ? '` + model.ScopeApprove + `'))
 		when linked.to_kind in ('` + KindComment + `', '` + KindMessage + `') then exists (

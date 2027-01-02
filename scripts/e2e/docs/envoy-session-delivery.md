@@ -200,8 +200,10 @@ each listener through `ENVOY_LISTEN_FD`, Dispatch through `DISPATCH_LISTEN_FD`, 
 The keepers use Unix sockets in a short, private directory under `/tmp`, separate from the evidence path.
 The script removes that directory after the keepers stop.
 A restart serves the same port, and nothing else can take it while the server is down.
-A kept port with no server still listens: the kernel queues a connection and nothing answers it.
-A client of a server a window has stopped therefore waits rather than being refused, and the script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s).
+Until a kept port's first server starts, the kernel queues a connection to it and that server answers it.
+Once a window has stopped the server, its keeper resets each connection until the server starts again, so a client of the stopped server gets a reset right after it connects rather than waiting.
+A reset is not a refusal: Envoy's clients count a refused connection as a request that reached nothing, and a reset as one that got no answer.
+The script polls every kept port with a timeout (`curl --max-time`, and for a proxy a read of natsd's `INFO` line within 2 s), which also ends a poll made before the server first starts.
 Only a listener of a `--build-from` revision that takes no `ENVOY_LISTEN_FD` (`c3d09eec` and `926040d9` take none) binds a number:
 it can bind only the `PORT` it is given, so it gets a port picked free below the kernel's ephemeral range, and its restart binds the same number again.
 
@@ -238,7 +240,7 @@ So a client that the listener refused during the move must register again by its
 The listener sends go to listener `dispatch`, and to listener `shared` in window d.
 Every Dispatch mention is expected once, whatever Dispatch answered, in every window but d: Dispatch sends it through listener `dispatch` on its own identity, so one it records failed, a send the listener refused among them, fails the run.
 Window d alone kills that listener, by the rig's design, so there Dispatch cannot reach it:
-its listener calls wait on the killed listener's kept port (a picked port refuses the connection), so its answer comes after the script's 20 s or its mention's attempt, read again from `GET /api/v1/comments/{id}` until it leaves `pending`, is failed with no envelope.
+its listener calls get a reset from the killed listener's kept port (a picked port refuses the connection), so its mention's attempt, read again from `GET /api/v1/comments/{id}` until it leaves `pending`, is failed with no envelope; an answer that misses the script's 20 s counts the same.
 Nothing was published for such a mention, and window d expects it 0 times (`/0` in the table).
 
 After each window, the script waits up to `SESSION_DELIVERY_SETTLE_S` for every marker to reach its session, then `SESSION_DELIVERY_HOLD_S` more for a repeat.
