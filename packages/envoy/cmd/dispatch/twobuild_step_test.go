@@ -589,7 +589,7 @@ func (w *t6World) legionState(t *testing.T) {
 		_, _ = fmt.Fprintf(rw, `{"daemon":{"project":%q,"schemaVersion":%d,"stateSeq":1,"stateId":%q,"stateRun":%q},
 			"settings":{"dispatch_url":"http://dispatch.internal.example"},
 			"issues":{%q:{"key":%q,"phase":"planning","tree":%q,"status":"doing","slot":{"index":0}}}}`,
-			seedProject, takeoverStateSchema, takeoverStateID, takeoverStateRun, w.issue, w.issue, w.issue)
+			seedProject, 20261126163320, "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47", "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80", w.issue, w.issue, w.issue)
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
