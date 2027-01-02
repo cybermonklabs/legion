@@ -4,3 +4,6 @@ agent-recovery.sh --program omp --case suspended-pod --spec-file agent-recovery-
 agent-recovery.sh --program claude-code --case lost-disk --spec-file agent-recovery-texts/disk.md
 agent-recovery.sh --program claude-code --case kept-disk --spec-file agent-recovery-texts/disk.md
 agent-recovery.sh --program claude-code --case suspended-pod --spec-file agent-recovery-texts/disk.md
+agent-recovery.sh --program codex --case lost-disk --spec-file agent-recovery-texts/disk.md
+agent-recovery.sh --program codex --case kept-disk --spec-file agent-recovery-texts/disk.md
+agent-recovery.sh --program codex --case suspended-pod --spec-file agent-recovery-texts/disk.md

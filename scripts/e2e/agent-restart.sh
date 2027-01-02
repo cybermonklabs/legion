@@ -811,14 +811,15 @@ self_test_hung() {
 # itself. Oh My Pi tells the launcher the title of a call, which holds its command, and the notice can name either.
 # shellcheck disable=SC2016
 talk='
-  def tools($run): {"tool-call-hangs": ["Read", "bash"], "daemon-down": ["Read", "bash"], "architect-hangs": ["Read", "bash"],
-    "subagent-hangs": ["Agent", "eval"], "slow-subagent": ["Agent", "eval"], "own-deadline": ["Bash", "bash"],
-    "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"]}[$run];
+  def tools($run): {"tool-call-hangs": ["Read", "bash", "exec"], "daemon-down": ["Read", "bash", "exec"],
+    "architect-hangs": ["Read", "bash", "exec"], "subagent-hangs": ["Agent", "eval", "spawn_agent"],
+    "slow-subagent": ["Agent", "eval", "spawn_agent"], "own-deadline": ["Bash", "bash", "exec"],
+    "paused": ["Bash", "bash", "exec"], "tool-call": ["Read", "bash", "exec"], "no-daemon": ["Bash", "bash", "exec"]}[$run];
   def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
   def broken: .name as $name | .text // "" | cut_off or
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
-  def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash")) and (.text | contains("agent-restart-call")))];
+  def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash", "exec")) and (.text | contains("agent-restart-call")))];
   def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
   def cancels: said and (.text | contains("was cancelled, because one call in it did not end"));
   # The place of the call in the conversation. A call of the model begins with the result that its request carries.
@@ -1222,8 +1223,8 @@ esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
 if [ -n "$on_staging" ]; then
   case $program in
-    omp | claude-code) ;;
-    *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
+    omp | claude-code | codex) ;;
+    *) unknown "the conversation of $program cannot be read, only those of omp, claude-code and codex" ;;
   esac
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then

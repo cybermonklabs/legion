@@ -11,7 +11,7 @@ Each call first asks the pass-through, and ends when it does not run or does not
 
 ## The faults
 
-`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue, or with a `DOOR` those at that door alone.
+`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue, or with the name of a door or an action those alone.
 An issue can have several faults, and the strongest one that a request meets acts on it.
 A fault that nobody ended goes away after three hours.
 
@@ -22,6 +22,7 @@ A fault that nobody ended goes away after three hours.
 |`model`|What the pods ask the model gateway|Requests from the issue's pod|
 |`daemon`|The connections of the pods to the daemon, as bytes|Connections from the issue's pod|
 |`store`|The connections of the pods to the database of the agents' sessions, as bytes|Connections from the issue's pod|
+|`nats`|The connection of the daemon to NATS, which brings it Envoy's events|Messages to the daemon that name the issue, and for `refuse` its connections|
 
 |Action|What happens|
 |---|---|
@@ -31,6 +32,7 @@ A fault that nobody ended goes away after three hours.
 |`status:CODE`|The client gets this status, and nobody else sees the request|
 |`hold`|The request waits until `off`, and goes on then if the client still waits|
 |`late`|The client gets the status 200 at once, and the request goes on only at `off`|
+|`lose`|The message never arrives, also when the stream sends it again and after `off`|
 |`refuse`|The connection closes without an answer|
 
 The door `envoy` alone takes `late`, which stands for a message that Envoy took and delivers late.
@@ -41,12 +43,30 @@ It is lost when the pass-through itself ends.
 The doors `daemon` and `store` take `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
 
+The door `nats` takes `count`, `hold`, `lose` and `refuse`, and no `--from`.
+Only the events that a stream of NATS sends to the daemon meet a fault.
+What an agent's pod gets through it, also the controller's, stays as it is, and so do the daemon's reads of its own position in a stream.
+It knows such a read by the end of the consumer's name, which `packages/daemon/internal/intake/scoped_read.go` gives it: `-probe` or `-probe-leader`.
+The daemon asks NATS for one event at a time, so the door ends that request when it takes the event, and the daemon asks for the next one.
+A message has the method `MSG`, its path is its subject, and its body is its payload without its headers.
+A `count` there counts only what the daemon gets: not a lost message, and a held one when it goes on.
+The stream sends a message again while nobody confirms it, and a `hold` lets only one copy through, at `off`.
+The door confirms a lost message in the daemon's name, because NATS would otherwise wait for the daemon's answer to it.
+A `refuse` cuts the daemon's open connections, for every issue of the project, so its run must be the only one in the project.
+The door takes the other servers out of what NATS tells its clients, because the daemon would connect to them past the door.
+It does not read TLS.
+
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
+With `--answer`, `--from daemon` counts only answers to a sender that is no agent's pod, because the controller and other agents read the issue too.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
+`--answer REGEX` goes with `count`, which then counts answers in place of requests.
+At the door `daemon` the answer is the first bytes that the daemon sends on a new connection of the pod, so `--answer ^` counts the connections that reached it.
+At the other doors it is the body of the answer, and an answer that names the issue also counts.
 `--times N` ends the effect after N requests.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `at`, `same` and `most`.
+`at` has the time of each of the `requests`, in Unix seconds.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
@@ -128,7 +148,7 @@ Times are in Unix seconds.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
-- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
+- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, `codex`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
 
@@ -145,6 +165,8 @@ Times are in Unix seconds.
   An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
+  Codex's conversation is its rollout file on the disk of the pod, below `<slot>/codex/sessions`, for the session of the claim.
+  A call of Codex in code mode is `exec` with a script as its input, and the commands of `tools.exec_command` in it give its `command`.
   The conversations of other programs cannot be read.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
@@ -171,7 +193,7 @@ Times are in Unix seconds.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
-  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's ACP adapter, and `v1` for one below `legion worker-shim`.
+  `way` is `v2` for a program that the launcher runs, which is a child of Claude Code's or Codex's ACP adapter, and `v1` for one below `legion worker-shim`.
   `conversation` has the `id`, the `first` entry and the number of `entries` of the stored conversation, or is null.
   Claude Code's conversation is a file on the disk of the pod, and Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   Where the door `store` stands before that database, this reading is a connection of the pod there: a fault counts it, and a `refuse` makes the reading fail.
@@ -195,6 +217,7 @@ Times are in Unix seconds.
 Its image has `bun` and `kubectl`, and its account may list pods there.
 `AGENT_STAGING_DOORS` has one `DOOR=PORT=http://HOST:PORT` for each service behind it, with spaces between them.
 The daemon has one entry for its API and one for its worker stream.
+For the door `nats`, `HOST:PORT` is the client port of NATS, and the `nats_urls` of the daemon name the pass-through alone.
 The settings of the daemon name the pass-through in place of these services.
 Dispatch must accept requests that the daemon signed for that address (`DISPATCH_PROOF_ORIGINS`).
 
@@ -202,7 +225,7 @@ While a fault stands at a door, the pass-through reads which pod has which addre
 When it cannot, it refuses what comes through that door, and the senders try again.
 Where only a `count` stands, or a fault that has used up its `--times`, it hands everything on and counts by its last reading.
 It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
-It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
+It sees no NATS connection but those at the door `nats`, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
 
 The other calls need `AGENT_STAGING_NAMESPACE`, `AGENT_STAGING_DAEMON` (the name of the daemon's Deployment), `AGENT_STAGING_DISPATCH_HOST` (the host that the pass-through must stand before), `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`.
@@ -220,7 +243,7 @@ It takes only a context whose name starts with `kind-`, and only the Dispatch th
 It knows no target but `staging`, the default, and `scratch`.
 
 [`kind-case/agent-staging.yaml`](../kind-case/agent-staging.yaml) has the pass-through for a copy in a kind cluster, with its Service and its account.
-It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, the model and the database on the machine that runs the cluster.
+It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, NATS, the model and the database on the machine that runs the cluster.
 `PODS_REACH` is the address of that machine for a pod, which is also the `AGENT_STAGING_DISPATCH_HOST` of the other calls, and `LEGION_E2E_IMAGE` is the worker image:
 
 ```sh

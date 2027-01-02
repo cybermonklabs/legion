@@ -7,8 +7,8 @@
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
 # next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
 # scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
-# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code can be
-# read.
+# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Claude Code,
+# Oh My Pi and Codex can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -603,7 +603,10 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
+case $program in
+  claude-code | omp | codex) ;;
+  *) unknown "only the conversations of claude-code, omp and codex can be read, not those of $program" ;;
+esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 
@@ -652,7 +655,7 @@ second_start() {
 }
 heard_both() { gathered && wrong=$(judge_told "$dir" "$mark") && [[ $wrong != *"in the conversation" && $wrong != *"after the two messages" ]]; }
 branches_of_issue() {
-  gh api --hostname github.com "repos/$repo/git/matching-refs/heads/legion/$issue" >"$dir/refs.json" &&
+  github "repos/$repo/git/matching-refs/heads/legion/$issue" >"$dir/refs.json" &&
     jq --arg issue "$issue" '[.[] | {ref, sha: .object.sha} | select(.ref | ltrimstr("refs/heads/legion/" + $issue) | . == "" or startswith("."))] | sort' "$dir/refs.json" >"$dir/$1.json"
 }
 saved_report() { keep reports disk && jq -e 'any(.[]; .answer == null)' "$dir/disk.json" >/dev/null; }
