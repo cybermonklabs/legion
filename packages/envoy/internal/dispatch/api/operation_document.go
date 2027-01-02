@@ -35,9 +35,9 @@ func StampedOperations(file OpenAPIFile, composed []core.Route) []humaserve.Stam
 	return operations
 }
 
-func operationRoutes(version core.ApiVersion, composed []core.Route) []core.ApiRoute {
+func operationRoutes(document string, composed []core.Route) []core.ApiRoute {
 	var routes []core.ApiRoute
-	for _, operation := range StampedOperations(OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version)}, composed) {
+	for _, operation := range StampedOperations(OpenAPIFile{Path: document}, composed) {
 		routes = append(routes, operation.Route())
 	}
 	return routes

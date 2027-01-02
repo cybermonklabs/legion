@@ -1927,8 +1927,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The two issue lists send a statement of their own (`internal/dispatch/api/issues/lists/issue_list_v2_as_of.go`), because the statement of the present list reads tables that keep no past form.
   `workflow_nodes` and `workflow_tuples` hold no row at a past time, except for a read whose cut asks for them with `WithWorkflowRecords` (`internal/dispatch/asof/shadows_workflow.go`): that read builds each node from the values that its tuples recorded by then.
   Each handler names each member that the records of that time do not give by its place in the `/api/v2` answer.
-  The row declares those places in `AbsentFields`, and the `/api/v2` document then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
-  The document states one requirement for each schema, so where two rows answer the same schema, each of them marks the member.
+  The row or operation declares those places in `AbsentFields`, and each document that states it then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
+  The document states one requirement for each schema, so where two rows or operations answer the same schema, each of them marks the member.
   A form of the read that the row does not answer at a past time, a parameter or one value of it, is refused `400 AS_OF_NOT_SERVED`.
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/usecases/route_callers.go`).

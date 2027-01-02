@@ -130,7 +130,8 @@ type openAPIEmitter struct {
 }
 
 func newOpenAPIEmitter(version core.ApiVersion, routes, operations []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
-	bodies, bothDirections := openAPIRequestBodyTypes(routes)
+	stated := slices.Concat(routes, operations)
+	bodies, bothDirections := openAPIRequestBodyTypes(stated)
 	emitter := &openAPIEmitter{
 		version:       version,
 		reflector:     openapi31.NewReflector(),
@@ -138,7 +139,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes, operations []core.ApiRou
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
-		leftOutAtACut: membersLeftOutAtACut(slices.Concat(routes, operations)),
+		leftOutAtACut: membersLeftOutAtACut(stated),
 		schemas:       map[reflect.Type]map[string]any{},
 		declared:      map[string]bool{},
 		declaredAs:    map[reflect.Type]string{},

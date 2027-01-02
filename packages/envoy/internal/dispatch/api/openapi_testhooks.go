@@ -21,7 +21,7 @@ func openAPIHookRoutes(composed []core.Route) []core.ApiRoute {
 }
 
 func withOpenAPIHooks(files []OpenAPIFile, composed []core.Route) ([]OpenAPIFile, error) {
-	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(composed), operationRoutes(0, composed), openAPIHooksInfo(), apicode.HookCodes())
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(composed), operationRoutes(OpenAPITestHooksDocumentPath, composed), openAPIHooksInfo(), apicode.HookCodes())
 	if err != nil {
 		return nil, fmt.Errorf("emit the test hooks' OpenAPI document: %w", err)
 	}

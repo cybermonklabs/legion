@@ -77,19 +77,19 @@ func joinOpenAPIFailures(failures []string) string {
 
 func emitVersion(version core.ApiVersion, composed []core.Route) func() (*openAPIEmitter, *openapi31.Spec, error) {
 	return func() (*openAPIEmitter, *openapi31.Spec, error) {
-		return openAPIDocumentFor(version, openAPIRoutes(version, composed), operationRoutes(version, composed))
+		return openAPIDocumentFor(version, openAPIRoutes(version, composed), operationRoutes(openAPIDocumentPathOf(version), composed))
 	}
 }
 
 func emitInternalCalls(composed []core.Route) func() (*openAPIEmitter, *openapi31.Spec, error) {
 	return func() (*openAPIEmitter, *openapi31.Spec, error) {
-		return internalOpenAPIDocument(requestkit.ServedInternally(openAPITable(composed)))
+		return internalOpenAPIDocument(requestkit.ServedInternally(openAPITable(composed)), composed)
 	}
 }
 
 func renderV2OpenAPIDocument(composed []core.Route) func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
 	return func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
-		emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes, operationRoutes(core.ApiV2, composed))
+		emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes, operationRoutes(OpenAPIV2DocumentPath, composed))
 		if err != nil {
 			return nil, err
 		}
@@ -97,12 +97,14 @@ func renderV2OpenAPIDocument(composed []core.Route) func(routes []core.ApiRoute,
 	}
 }
 
-func renderInternalOpenAPIDocument(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
-	emitter, spec, err := internalOpenAPIDocument(routes)
-	if err != nil {
-		return nil, err
+func renderInternalOpenAPIDocument(composed []core.Route) func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
+	return func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
+		emitter, spec, err := internalOpenAPIDocument(routes, composed)
+		if err != nil {
+			return nil, err
+		}
+		return renderServedOpenAPI(emitter, spec, invocationsDeclared)
 	}
-	return renderServedOpenAPI(emitter, spec, invocationsDeclared)
 }
 
 func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, invocationsDeclared bool) ([]byte, error) {
@@ -113,7 +115,7 @@ func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, invocati
 	return encodeOpenAPI(spec)
 }
 
-func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
+func internalOpenAPIDocument(routes []core.ApiRoute, composed []core.Route) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	for _, route := range routes {
 		codes = append(codes, codesOf(route, operationCodes)...)
@@ -121,7 +123,7 @@ func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi3
 	for _, mount := range internalMounts() {
 		codes = append(codes, mount.Refusals...)
 	}
-	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, nil, internalOpenAPIInfo(), codes)
+	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, operationRoutes(OpenAPIInternalDocumentPath, composed), internalOpenAPIInfo(), codes)
 	if err != nil {
 		return nil, nil, err
 	}

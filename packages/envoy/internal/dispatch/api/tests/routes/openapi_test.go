@@ -1003,6 +1003,46 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	return required
 }
 
+type (
+	openAPISharedPart struct {
+		Size int `json:"size"`
+	}
+	openAPITakesPart struct {
+		Part openAPISharedPart `json:"part"`
+	}
+	openAPIAnswersPart struct {
+		Part openAPISharedPart `json:"part"`
+	}
+)
+
+// TestAnObjectThatOnlyAnOperationAnswersIsAnAnswers holds the schema of an object in a row's body to the
+// form of an answer's where an operation answers it, since the operations' own part states it in that form.
+func TestAnObjectThatOnlyAnOperationAnswersIsAnAnswers(t *testing.T) {
+	t.Parallel()
+	row := core.ApiRoute{Version: core.ApiV2, Method: http.MethodPost, Pattern: "/api/v2/scratch-parts", Shape: core.RouteShape{Request: openAPITakesPart{}}}
+	operation := core.ApiRoute{Version: core.ApiV2, Method: http.MethodGet, Pattern: "/api/v2/scratch-parts", Shape: core.RouteShape{Response: openAPIAnswersPart{}}}
+	for name, test := range map[string]struct {
+		operations []core.ApiRoute
+		closed     any
+		required   []string
+	}{
+		"no operation answers it": {nil, nil, nil},
+		"an operation answers it": {[]core.ApiRoute{operation}, false, []string{"size"}},
+	} {
+		emitter, _ := api.NewOpenAPIEmitterForTest(core.ApiV2, []core.ApiRoute{row}, test.operations)
+		if _, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPITakesPart{}); err != nil {
+			t.Fatal(err)
+		}
+		part := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas["OpenAPISharedPart"]
+		if part == nil {
+			t.Fatalf("%s: the document holds no schema OpenAPISharedPart", name)
+		}
+		if required := openAPIRequiredOf(t, name, part); part["additionalProperties"] != test.closed || !slices.Equal(required, test.required) {
+			t.Errorf("%s: additionalProperties is %v and required is %v, want %v and %v", name, part["additionalProperties"], required, test.closed, test.required)
+		}
+	}
+}
+
 type openAPIPointerMembers struct {
 	Carried int `json:"carried"`
 }
