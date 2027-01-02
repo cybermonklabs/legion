@@ -225,11 +225,13 @@
 ["TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent"]	300
 ["TestAZombieOfThePodIsNoRefusal"]	300
 ["TestAdminSignerHelper"]	300
+["TestAnActorRolesOhMyPiReachesThePoolerWithTLSStartedAtOnce"]	300
 ["TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedAtASizeItsDepthDoesNotSet"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedWithTheRoleChosenNameQuoted"]	300
 ["TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo"]	300
 ["TestAnAgentKeepsWritingPastItsCredentialsExpiry"]	300
+["TestAnAgentProgramsRoleInitGetsTheSessionLoginOfItsStart"]	300
 ["TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport"]	300
 ["TestAnEntryExactlyTheMinimumAgeOldIsDeletedAndOneASecondInsideItIsKept"]	300
 ["TestAnEntryIsAsFreshAsTheNewestFileAnywhereInIt"]	300
