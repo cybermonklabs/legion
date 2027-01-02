@@ -98,13 +98,12 @@ func assertStands(t *testing.T, name string, codec doctext.Codec, after *pmdoc.R
 	if got, want := fmt.Sprint(after.Layout.Blocks()), fmt.Sprint(fresh.Layout.Blocks()); got != want {
 		t.Errorf("%s: the blocks are laid out as\n%s, want\n%s", name, got, want)
 	}
-	if got, want := placesOf(after.Offsets), placesOf(fresh.Offsets); !slices.Equal(got, want) {
+	if got, want := writtenPlacesOf(after.Offsets), writtenPlacesOf(fresh.Offsets); !slices.Equal(got, want) {
 		t.Errorf("%s: the blocks stand at\n%q, want\n%q, in\n%s", name, got, want, after.Markdown)
 	}
 }
 
-// A writer gives no place of a list item, nor of what stands in a table. The list of a reading does.
-func placesOf(offsets []pmdoc.BlockOffset) []string {
+func writtenPlacesOf(offsets []pmdoc.BlockOffset) []string {
 	var places []string
 	table := 0
 	for _, offset := range offsets {
@@ -457,7 +456,7 @@ func TestSpliceWritesAsTheWholeDocument(t *testing.T) {
 		}
 		after := spliced(t, codec, before, changes...)
 		want := writeOne(t, doctext.Go(), doctext.Run{Blocks: after.Tree.Children, Place: doctext.Whole})
-		if after.Markdown != want.Markdown || !slices.Equal(placesOf(after.Offsets), placesOf(want.Offsets)) {
+		if after.Markdown != want.Markdown || !slices.Equal(writtenPlacesOf(after.Offsets), writtenPlacesOf(want.Offsets)) {
 			t.Errorf("round %d: written as\n%s\nwant\n%s\nbefore\n%s", round, after.Markdown, want.Markdown, before.Markdown)
 			continue
 		}
@@ -497,6 +496,8 @@ func TestSpliceRefusesAChangeThatIsPutTogetherWrongly(t *testing.T) {
 		"a unit that the block has not":          {{From: 1, To: 2, Blocks: table, Inside: &doctext.Within{}, Units: []int{2}}},
 		"a text without the start of its block":  {{From: 0, To: 1, Blocks: words, Written: &doctext.Writing{Markdown: "New\n", Same: true}}},
 		"a text that does not end its blocks":    {{From: 0, To: 1, Blocks: newBlocks(t, "A\n\nB\n"), Written: &doctext.Writing{Markdown: "A B\n", Starts: []int{0, 2}, Same: true}}},
+		"a text with a path for an id":           {{From: 0, To: 1, Blocks: words, Written: &doctext.Writing{Markdown: "New\n", Starts: []int{0}, Same: true, Offsets: []pmdoc.BlockOffset{{ID: "/0", Type: "paragraph", To: 3}}}}},
+		"a text without the place of its block":  {{From: 0, To: 1, Blocks: words, Written: &doctext.Writing{Markdown: "New\n", Starts: []int{0}, Same: true}}},
 		"an empty text of a paragraph":           {{From: 0, To: 1, Blocks: words, Written: &doctext.Writing{Starts: []int{0}, Same: true}}},
 		"a part with an offset past its end":     {{From: 0, To: 1, Blocks: words, Inside: &doctext.Within{}, Written: &doctext.Writing{Markdown: "x", Same: true, Offsets: []pmdoc.BlockOffset{{ID: words[0].ID(), To: 9}}}}},
 		"a part with the place of a strange one": {{From: 0, To: 1, Blocks: words, Inside: &doctext.Within{}, Written: &doctext.Writing{Markdown: "x", Same: true, Offsets: []pmdoc.BlockOffset{{ID: "strange", To: 1}}}}},

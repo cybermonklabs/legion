@@ -45,9 +45,10 @@ func closesAround(text string, size int) bool {
 			return false
 		}
 		at += found
-		if line := strings.TrimRight(firstLine(text[at:]), " \t\n"); run(line) == len(line) && len(line) >= size {
+		colons := run(text[at:])
+		at += colons
+		if rest := strings.TrimLeft(text[at:], " \t"); colons >= size && (rest == "" || rest[0] == '\n') {
 			return true
 		}
-		at += run(text[at:])
 	}
 }

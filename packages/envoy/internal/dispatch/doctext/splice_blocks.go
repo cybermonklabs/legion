@@ -256,13 +256,12 @@ func (s *splice) write(ctx context.Context, codec Codec) (*pmdoc.RenderedDocumen
 			return nil, err
 		}
 	}
-	for index, writing := range writings {
+	for _, writing := range writings {
 		if writing.Refused != nil && !readsOtherwise(writing.Refused) {
 			return nil, writing.Refused
 		}
 		s.unsure = s.unsure || !writing.Same
-		run := s.runs[index]
-		s.put = appendText(s.put, Piece{Markdown: writing.Markdown, Source: Stored, Place: run.Place, Parent: run.Parent, Footnotes: run.Footnotes})
+		s.grow(writing.Counts, 1)
 	}
 	stretches, err := s.stretches(writings)
 	if err != nil {

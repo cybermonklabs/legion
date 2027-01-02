@@ -1,8 +1,10 @@
 package pmdoc
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
@@ -22,11 +24,11 @@ type PieceForm struct {
 }
 
 // PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
-// each of Blocks starts, or -1 for a block that no byte stands for and for a table right after the
-// lines of a paragraph. Open says that the last construct is not closed in the piece, and Links that
-// the piece held a link definition. Open is false for a text that is nested too deep to read. Elements,
-// Nodes and Cells are what the size limits count. Broken lists each typed block whose content breaks
-// the rule of its type, also where the piece is refused for it.
+// each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last construct
+// is not closed in the piece, and Links that the piece held a link definition. Open is false for a text
+// that is nested too deep to read. Elements, Nodes and Cells are what the size limits count. Broken
+// lists each typed block whose content breaks the rule of its type, also where the piece is refused for
+// it.
 //
 // A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
 // so that a caller can count the tasks of a document that the schema refuses. Where its links would
@@ -43,13 +45,15 @@ type PieceReading struct {
 
 // PieceWriting is what WritePiece writes. Starts holds the byte of Markdown where each block starts.
 // Where Markdown reads back otherwise, or cannot be read back, Same is false and Refused says why
-// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text.
+// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text. Elements,
+// Nodes and Cells are what the size limits count in Markdown, where it was read back.
 type PieceWriting struct {
-	Markdown string
-	Starts   []int
-	Offsets  []BlockOffset
-	Same     bool
-	Refused  error
+	Markdown               string
+	Starts                 []int
+	Offsets                []BlockOffset
+	Elements, Nodes, Cells int
+	Same                   bool
+	Refused                error
 }
 
 // ReadPiece reads a piece of Markdown. A block has an id only where the Markdown carries one. It makes
@@ -60,7 +64,7 @@ func ReadPiece(markdown string, form PieceForm) PieceReading {
 	if read.Refused != nil {
 		return read
 	}
-	referred := labelsBut(referredLabels(markdown, form.Footnotes), FootnoteDefinitionLabels(documentOf(read.Blocks)))
+	referred := labelsBut(form.referred(markdown), FootnoteDefinitionLabels(documentOf(read.Blocks)))
 	if len(referred) == 0 {
 		return read
 	}
@@ -82,6 +86,16 @@ func ReadPiece(markdown string, form PieceForm) PieceReading {
 	read.Nodes = referring.Nodes - added.Nodes
 	read.Cells = referring.Cells - added.Cells
 	return read
+}
+
+func (form PieceForm) referred(markdown string) []string {
+	if !form.Stored {
+		return referredLabels(markdown, form.Footnotes)
+	}
+	if !strings.Contains(markdown, "[^") {
+		return nil
+	}
+	return KeyFootnoteLabels(form.Footnotes).Written(markdown)
 }
 
 func documentOf(blocks []*Node) *Node { return &Node{Type: "doc", Children: blocks} }
@@ -152,6 +166,15 @@ func (form PieceForm) storedSource(markdown string) []SourceBlock {
 		return nil
 	}
 	return blocks
+}
+
+func pieceStart(block ast.Node, source []byte) int {
+	table, ok := block.(*extensionast.Table)
+	if !ok {
+		return sourceStart(block)
+	}
+	start := table.FirstChild().Pos()
+	return start + len(source[start:]) - len(bytes.TrimLeft(source[start:], " \t"))
 }
 
 func (form PieceForm) opensFrontmatter(source []byte) bool {
@@ -255,7 +278,7 @@ type readableNode struct {
 func (r readableText) blocks(block ast.Node) []readableNode {
 	if !r.listsOnly {
 		if node := readableBlock(block, r.source, r.labels); node != nil {
-			return []readableNode{{node, sourceStart(block)}}
+			return []readableNode{{node, pieceStart(block, r.source)}}
 		}
 	}
 	var inside []readableNode
@@ -280,7 +303,7 @@ func (r readableText) blocks(block ast.Node) []readableNode {
 	for _, child := range inside {
 		shell.Children = append(shell.Children, child.node)
 	}
-	return []readableNode{{shell, sourceStart(block)}}
+	return []readableNode{{shell, pieceStart(block, r.source)}}
 }
 
 func readableBlock(block ast.Node, source []byte, labels map[int]string) (node *Node) {
@@ -339,29 +362,56 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 		writing.Offsets[index].From -= from
 		writing.Offsets[index].To -= from
 	}
-	writing.Refused = form.misreadOf(doc, markdown)
-	writing.Same = writing.Refused == nil
+	counts, err := form.readBack(doc, markdown)
+	writing.Elements, writing.Nodes, writing.Cells = counts.elements, counts.nodes, counts.cells
+	writing.Same, writing.Refused = err == nil, err
 	return writing
 }
 
-func (form PieceForm) misreadOf(doc *Node, markdown string) error {
+func (form PieceForm) readBack(doc *Node, markdown string) (textCounts, error) {
 	var kept *WrittenReadBack
+	var counts textCounts
 	if !form.Whole {
 		form.Stored = true
 		back := ReadPiece(markdown, form)
+		counts = textCounts{elements: back.Elements, nodes: back.Nodes, cells: back.Cells}
 		kept = &WrittenReadBack{Markdown: markdown, Tree: documentOf(back.Blocks), refused: back.Refused, schema: ServedSchema()}
 	}
 	reading, refused, err := storedMisread(doc, markdown, kept)
 	switch {
 	case err != nil:
-		return err
+		return textCounts{}, err
 	case refused != nil:
-		return fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+		return textCounts{}, fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+	}
+	if form.Whole {
+		counts = reading.read.reading.counts
 	}
 	if found := reading.misread(); found.reason != "" {
-		return fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
+		return counts, fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
 	}
-	return nil
+	return counts, nil
+}
+
+// UnderPaths is a copy of blocks in which each block without an id has its path for one, with a slash
+// before it, such as /2.0.1. The numbers are those of SourceBlock.Path.
+func UnderPaths(blocks []*Node) []*Node { return underPaths(blocks, "/") }
+
+func underPaths(blocks []*Node, above string) []*Node {
+	named := make([]*Node, len(blocks))
+	for index, block := range blocks {
+		named[index] = block
+		if isInlineNodeType(block.Type) {
+			continue
+		}
+		path := above + strconv.Itoa(index)
+		named[index] = shallowCopy(block)
+		if block.ID() == "" {
+			named[index].SetID(path)
+		}
+		named[index].Children = underPaths(block.Children, path+".")
+	}
+	return named
 }
 
 func standInParagraph() *Node {

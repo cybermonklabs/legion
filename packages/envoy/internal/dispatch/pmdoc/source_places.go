@@ -133,7 +133,7 @@ func (l *sourceList) start(block ast.Node) int {
 	case *typedDirective:
 		return block.opener
 	case *extensionast.Table:
-		return l.pastSpaces(block.FirstChild().Pos())
+		return pieceStart(block, l.source)
 	case *extensionast.TableCell:
 		if lines := block.Lines(); lines.Len() > 0 && lines.At(0).Start < lines.At(0).Stop {
 			return lines.At(0).Start

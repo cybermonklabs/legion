@@ -35,6 +35,7 @@ func (e *NeedBlocks) Unwrap() error { return ErrNeedBlocks }
 // equal for an insertion, and Blocks is empty for a deletion.
 //
 // Written is the finished Markdown of Blocks. Splice uses it as it is and asks the Codec for nothing.
+// Its Offsets name the blocks by their ids, so a path of Reading.Written has to be replaced before.
 // Grew then says how much more it counts than the text whose place it takes. Without Written, Splice
 // writes and counts the blocks.
 //
@@ -217,10 +218,20 @@ func eachWritten(blocks []*pmdoc.Node, written Writing) ([]pmdoc.Stretch, error)
 		if !utf8.ValidString(each[index].Markdown) || (from == to) != pmdoc.ShapeOf(block).Unwritten {
 			return misfit()
 		}
+		orders, _ := orderOf(block)
+		placed := block.ID() == ""
 		for _, offset := range written.Offsets {
-			if offset.From >= from && offset.From <= to {
-				each[index].Offsets = append(each[index].Offsets, moved(offset, -from))
+			if offset.From < from || offset.From > to {
+				continue
 			}
+			if _, stands := orders[offset.ID]; !stands {
+				return nil, fmt.Errorf("%w: a text has a place for the block %q, which its blocks do not hold", ErrRequest, offset.ID)
+			}
+			placed = placed || offset.ID == block.ID()
+			each[index].Offsets = append(each[index].Offsets, moved(offset, -from))
+		}
+		if !placed {
+			return nil, fmt.Errorf("%w: a text has no place for its block %q", ErrRequest, block.ID())
 		}
 	}
 	return each, nil

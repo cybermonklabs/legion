@@ -77,8 +77,6 @@ func (s *splice) askForPart(block *splicedBlock, part *splicedPart) {
 	part.run = s.ask(run)
 }
 
-// A table has a heading and one row or more, so rows go to the Codec below their heading, and a row
-// that stands for none goes along where no other does.
 func (s *splice) askForRows(block *splicedBlock, part *splicedPart) {
 	stored := s.stored(block.old)
 	heading := stored[:headingEnd(stored)]
@@ -94,7 +92,7 @@ func (s *splice) askForRows(block *splicedBlock, part *splicedPart) {
 			rows.Children = append(rows.Children, block.node.Children[unit])
 		}
 	}
-	filler, text := fillerRow(len(block.node.Children[0].Children))
+	filler, text := fillerRow(block.node.Children[0])
 	if part.filled = len(rows.Children) == 1 || headingEnd(gone) == len(gone); part.filled {
 		rows.Children, gone = append(rows.Children, filler), gone+"\n"+text
 	}
@@ -107,14 +105,16 @@ func (s *splice) askForRows(block *splicedBlock, part *splicedPart) {
 	part.run = s.ask(Run{Blocks: []*pmdoc.Node{&rows}, Place: Inside, Footnotes: s.labels})
 }
 
-func fillerRow(columns int) (*pmdoc.Node, string) {
+func fillerRow(heading *pmdoc.Node) (*pmdoc.Node, string) {
 	row := &pmdoc.Node{Type: "table_row"}
-	for range columns {
-		row.Children = append(row.Children, &pmdoc.Node{Type: "table_cell", Children: []*pmdoc.Node{
+	for _, over := range heading.Children {
+		cell := &pmdoc.Node{Type: "table_cell", Attrs: over.Attrs, Children: []*pmdoc.Node{
 			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}},
-		}})
+		}}
+		cell.SetID("")
+		row.Children = append(row.Children, cell)
 	}
-	return row, "|" + strings.Repeat(" x |", columns)
+	return row, "|" + strings.Repeat(" x |", len(heading.Children))
 }
 
 func columnsOf(table string) int {

@@ -87,18 +87,19 @@ type Piece struct {
 // A block of Blocks has an id only where its Markdown carries one: the caller gives the others. The
 // checks that need the live document are the caller's too: pmdoc.RepeatedBlockID, and for a piece that
 // goes into a document pmdoc.RefuseUncreatable. Starts holds the byte of Piece.Markdown where each of
-// Blocks starts, or -1 for a block that no byte stands for and for a table right after the lines of a
-// paragraph. Open says that a code block, a typed block or front matter at the end of the piece is not
-// closed in it, so that the caller hands over more. It is never set for a whole document, nor for a
-// text that is nested too deep to read. Links says that the piece held a link definition. Source lists
-// each block of the piece, nested ones too, with its place, and a typed block's attributes as written.
-// Broken lists each typed block whose content breaks the rule of its type, such as a question with text
-// after its options. A copy can read such a block as paragraphs and refuse nothing, so look here before
-// you look for the block in Blocks: each path that takes a Sent text refuses it, and no Stored text is
-// refused for it.
+// Blocks starts, or -1 for a block that no byte stands for. Open says that a code block, a typed block
+// or front matter at the end of the piece is not closed in it, so that the caller hands over more. It
+// is never set for a whole document, nor for a text that is nested too deep to read. Links says that
+// the piece held a link definition. Source lists each block of the piece, nested ones too, with its
+// place, and a typed block's attributes as written. Broken lists each typed block whose content breaks
+// the rule of its type, such as a question with text after its options. A copy can read such a block as
+// paragraphs and refuse nothing, so look here before you look for the block in Blocks: each path that
+// takes a Sent text refuses it, and no Stored text is refused for it.
 //
 // Written is the answer for WriteBack. It is nil where the piece is refused, and where a typed block
-// has no id: its Markdown holds the id, so the caller gives the ids and calls Write.
+// has no id: its Markdown holds the id, so the caller gives the ids and calls Write. Its Offsets hold
+// the blocks without an id too, each under its path in Blocks with a slash before it, such as /2.0.1
+// (pmdoc.SourceBlock.Path). The caller puts the ids there that it gives these blocks.
 //
 // A refused Stored piece keeps its Counts and Source, and in Blocks what can be read without the
 // refused blocks. Where its links would add more than pmdoc.MaxDocumentBytes of addresses, Blocks holds
@@ -148,17 +149,19 @@ type Run struct {
 // table. Markdown ends with a line feed. One empty paragraph that does not stand for a whole document
 // has an empty Markdown, with an offset all the same.
 //
+// Counts are what the size limits count in Markdown, where it was read back: always where Same is true.
+// A run that stands in a document adds them to the document's.
+//
 // Same says that Markdown reads back as the same blocks. Where it does not, Refused is
 // pmdoc.ErrMisreadRendering or pmdoc.ErrRenderingRefused, and the text stands beside it. A Writing
-// with any other refusal holds no text. Counts is what the limits count in Markdown, where it was read
-// back.
+// with any other refusal holds no text.
 type Writing struct {
 	Markdown string
 	Starts   []int
 	Offsets  []pmdoc.BlockOffset
+	Counts   Counts
 	Same     bool
 	Refused  error
-	Counts   Counts
 }
 
 // Check refuses a piece that a caller put together wrongly (ErrRequest). Each Codec makes it before
