@@ -45,6 +45,14 @@ func (s State) PgError() *pgconn.PgError { return s.err }
 
 func (s State) Is(codes ...string) bool { return s.code != "" && slices.Contains(codes, s.code) }
 
+// HitTimeLimit says whether the server ended a statement or its transaction at its time limit.
+// PostgreSQL gives the limit of a statement and a cancel by request one code, and only the message
+// tells them apart.
+func (s State) HitTimeLimit() bool {
+	return s.Is(TransactionTimeout) ||
+		s.Is(pgerrcode.QueryCanceled) && s.err != nil && strings.Contains(s.err.Message, "statement timeout")
+}
+
 func (s State) CardinalityViolation() bool {
 	return pgerrcode.IsCardinalityViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.CardinalityViolation[:2])
 }

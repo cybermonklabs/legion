@@ -95,6 +95,26 @@ func TestSQLStateReadsEachClassAsThePrefixDid(t *testing.T) {
 	}
 }
 
+func TestACancelByRequestIsNoTimeLimit(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a statement's limit":   {&pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}, true},
+		"a transaction's limit": {&pgconn.PgError{Code: TransactionTimeout}, true},
+		"a cancel by request":   {&pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}, false},
+		"no error":              {nil, false},
+	} {
+		if got := Read(tt.err).HitTimeLimit(); got != tt.want {
+			t.Errorf("%s: HitTimeLimit() = %v, want %v", name, got, tt.want)
+		}
+	}
+	if Of(pgerrcode.QueryCanceled).HitTimeLimit() {
+		t.Error("a code without its message says that a time limit ended the statement")
+	}
+}
+
 func TestReadCancellationTellsATimeoutFromACallerThatLeft(t *testing.T) {
 	t.Parallel()
 	live := context.Background()

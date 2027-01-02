@@ -20,8 +20,8 @@ type MeaningVectorsFillBatchResult struct {
 }
 
 func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFillBatchResult, error) {
-	var start string
-	if err := s.Pool.QueryRow(ctx, `select pg_current_wal_insert_lsn()::text`).Scan(&start); err != nil {
+	start, err := WALPosition(ctx, s.Pool)
+	if err != nil {
 		return MeaningVectorsFillBatchResult{}, fmt.Errorf("read WAL before meaning vector batch: %w", err)
 	}
 	var result MeaningVectorsFillBatchResult
@@ -39,8 +39,7 @@ func (s *Store) FillMeaningVectorsBatch(ctx context.Context) (MeaningVectorsFill
 	if result.Paused && !result.Done {
 		return result, ErrMeaningVectorsFillPaused
 	}
-	if err := s.Pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).
-		Scan(&result.WALBytes); err != nil {
+	if result.WALBytes, err = WALSince(ctx, s.Pool, start); err != nil {
 		return result, fmt.Errorf("read WAL after meaning vector batch: %w", err)
 	}
 	return result, nil

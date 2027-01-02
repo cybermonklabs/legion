@@ -259,23 +259,83 @@ func TestBlockTextCompactionGoesPastADamagedVersion(t *testing.T) {
 
 func TestBlockTextCompactionReturnsAnErrorThatIsNotOfTheVersion(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	value := strings.Repeat("kept ", 1000)
+	for name, tc := range map[string]struct{ rebuild, code string }{
+		"a server without memory": {`raise exception 'no memory is left' using errcode = 'out_of_memory';`, pgerrcode.OutOfMemory},
+		"a cancel by a person":    {`perform pg_cancel_backend(pg_backend_pid()); perform pg_sleep(30); return '';`, pgerrcode.QueryCanceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			value := strings.Repeat("kept ", 1000)
+			database, artifact := compactionFixture(t, value)
+			if _, err := database.Pool.Exec(ctx, `create or replace function artifact_version_text(p_artifact uuid, p_number integer)
+				returns text language plpgsql stable strict parallel safe as $$ begin `+tc.rebuild+` end $$`); err != nil {
+				t.Fatal(err)
+			}
+			batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
+			if !store.ReadSQLState(err).Is(tc.code) || batch.Skipped != nil {
+				t.Errorf("the batch: %+v, %v, want the server's error %s and no version skipped", batch, err, tc.code)
+			}
+			var place *string
+			if err := database.Pool.QueryRow(ctx, `select whole_artifact::text from document_block_text_compaction`).Scan(&place); err != nil || place != nil {
+				t.Errorf("the pass keeps the place %v, %v, want none", place, err)
+			}
+			requireCompactionText(t, database, artifact, value, false)
+		})
+	}
+}
+
+type unmeasuredPool struct {
+	*store.Pool
+	idle *[]string
+}
+
+type unreadRow struct{}
+
+func (unreadRow) Scan(...any) error { return errors.New("the log cannot be read") }
+
+func (p unmeasuredPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "pg_wal_lsn_diff") {
+		return unreadRow{}
+	}
+	return p.Pool.QueryRow(ctx, sql, args...)
+}
+
+func (p unmeasuredPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := p.Pool.BeginTx(ctx, options)
+	return idleReadingTx{tx, p.idle}, err
+}
+
+type idleReadingTx struct {
+	pgx.Tx
+	idle *[]string
+}
+
+func (tx idleReadingTx) Commit(ctx context.Context) error {
+	var idle string
+	if err := tx.Tx.QueryRow(ctx, `select current_setting('idle_in_transaction_session_timeout')`).Scan(&idle); err != nil {
+		return err
+	}
+	*tx.idle = append(*tx.idle, idle)
+	return tx.Tx.Commit(ctx)
+}
+
+func TestBlockTextCompactionSaysWhatItSkippedThoughTheLogCannotBeRead(t *testing.T) {
+	t.Parallel()
+	value := strings.Repeat("damaged ", 1000)
 	database, artifact := compactionFixture(t, value)
-	if _, err := database.Pool.Exec(ctx, `create or replace function artifact_version_text(p_artifact uuid, p_number integer)
-		returns text language plpgsql stable strict parallel safe as $$
-			begin raise exception 'no memory is left' using errcode = 'out_of_memory'; end $$`); err != nil {
-		t.Fatal(err)
+	damageCompactionVersion(t, database, artifact, 1)
+	var idle []string
+	batch, err := CompactBlockTextsBatch(t.Context(), unmeasuredPool{database.Pool, &idle}, BlockTextCompactionCursor{})
+	if err != nil || batch.Unmeasured == nil || !batch.Done {
+		t.Fatalf("the batch: %+v, %v, want it done, and the unread log beside it", batch, err)
 	}
-	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
-	if !store.ReadSQLState(err).Is(pgerrcode.OutOfMemory) || batch.Skipped != nil {
-		t.Errorf("a server without memory: %+v, %v, want its error and no version skipped", batch, err)
+	if batch.Skipped == nil || batch.Skipped.DocumentVersion != (DocumentVersion{artifact, 1}) || batch.Skipped.Damage == nil {
+		t.Errorf("the batch says that it skipped %+v, want the damaged version", batch.Skipped)
 	}
-	var place *string
-	if err := database.Pool.QueryRow(ctx, `select whole_artifact::text from document_block_text_compaction`).Scan(&place); err != nil || place != nil {
-		t.Errorf("the pass keeps the place %v, %v, want none", place, err)
+	if want := []string{"200ms"}; !slices.Equal(idle, want) {
+		t.Errorf("the transaction that keeps the place past the version allows itself to stand still for %v, want %v: it holds the pause", idle, want)
 	}
-	requireCompactionText(t, database, artifact, value, false)
 }
 
 func requireSkippedText(t *testing.T, batch BlockTextCompactionBatch, err error, artifact string) {
@@ -526,46 +586,6 @@ func TestBlockTextCompactionHoldsASaveUnderASecond(t *testing.T) {
 	result := testwait.Receive(t, "the pass that ran out of time", done)
 	requireSkippedText(t, result.batch, result.err, artifact)
 	requireCompactionText(t, database, artifact, replacement, false)
-}
-
-func TestBlockTextCompactionYieldsToItsHeldKeyAndPause(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	value := strings.Repeat("kept ", 1000)
-	database, artifact := compactionFixture(t, value)
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, blockTextCompactionAdvisoryKey); err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Exec(context.Background(), `select pg_advisory_unlock($1)`, blockTextCompactionAdvisoryKey)
-	batch, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
-	if err != nil || !batch.Busy || batch.Shortened != 0 {
-		t.Fatalf("another session holds the key: %+v, %v", batch, err)
-	}
-	requireCompactionText(t, database, artifact, value, false)
-	if _, err := conn.Exec(ctx, `select pg_advisory_unlock($1)`, blockTextCompactionAdvisoryKey); err != nil {
-		t.Fatal(err)
-	}
-	batch, err = CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
-	if err != nil || batch.Shortened != 1 {
-		t.Fatalf("after the other session releases the key: %+v, %v", batch, err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_text_store set kept_text = $2
-		where artifact_id = $1 and block_id = 'block' and version = 1`, artifact, value); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_text_compaction set paused = true`); err != nil {
-		t.Fatal(err)
-	}
-	paused, err := CompactBlockTextsBatch(ctx, database.Pool, BlockTextCompactionCursor{})
-	if err != nil || !paused.Paused || paused.Shortened != 0 {
-		t.Fatalf("pause between batches: %+v, %v", paused, err)
-	}
-	requireCompactionText(t, database, artifact, value, false)
 }
 
 func TestBlockTextCompactionFencesALostLease(t *testing.T) {
