@@ -59,7 +59,7 @@ func endsInClosedList(block *Node) bool {
 
 func (r *renderer) spacingAfterList(list, next *Node) (*Node, int) {
 	quotes := r.scope().quotes
-	container := quoteListOrDefinition(next)
+	container := next != nil && quoteListOrDefinition(next)
 	inTyped := r.inQuotedTypedBlock()
 	var spaced *Node
 	blanks := 1

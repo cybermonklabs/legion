@@ -233,7 +233,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
-		r.block(n, prefix)
+		r.block(r.withoutIdleLines(n), prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}

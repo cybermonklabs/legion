@@ -244,20 +244,23 @@ func parseWrite(markdown string, leading leadingMark, readFrontmatter bool, with
 
 func settledWithoutDefinitions(doc *Node, found bool) *Node {
 	if !found {
-		return doc
+		return settledBesideUnwritten(doc)
 	}
-	return SettleDerived(&Node{Type: "doc"}, doc, func(block *Node) BlockReadBack {
-		missingID := false
-		Walk(block, func(node *Node) bool {
-			missingID = IsTypedBlock(node.Type) && node.ID() == ""
-			return !missingID
-		})
-		if missingID {
-			block = cloneNode(block)
-			ensureBlockIDs(block, newBlockID)
-		}
-		return ReadBackBlock(block)
+	return SettleDerived(&Node{Type: "doc"}, doc, readBackIdentified)
+}
+
+func readBackIdentified(block *Node) BlockReadBack {
+	missingID := false
+	Walk(block, func(node *Node) bool {
+		missingID = IsTypedBlock(node.Type) && node.ID() == ""
+		return !missingID
 	})
+	if missingID {
+		identified := cloneNode(block)
+		ensureBlockIDs(identified, newBlockID)
+		return ReadBackBlock(identified)
+	}
+	return ReadBackBlock(block)
 }
 
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (doc *Node, stands *StandIns, found bool, err error) {
