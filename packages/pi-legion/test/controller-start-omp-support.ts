@@ -474,6 +474,7 @@ async function startDaemonController(
     readonly heartbeatMs?: number;
     readonly stuckToolDeadlineMs?: number;
     readonly extensions?: readonly string[];
+    readonly args?: readonly string[];
     readonly environment?: (base: string) => Promise<Readonly<Record<string, string>>>;
   } = {}
 ): Promise<DaemonController> {
@@ -543,7 +544,7 @@ async function startDaemonController(
     });
     return { rpc, closed };
   };
-  let life = spawn([]);
+  let life = spawn(launch.args ?? []);
 
   const waitFor = async <T>(
     what: string,
