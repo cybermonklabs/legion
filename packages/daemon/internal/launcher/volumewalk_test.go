@@ -778,6 +778,100 @@ func TestFileAllocationRefusesMissingStat(t *testing.T) {
 	}
 }
 
+func TestTheWalkReportsMissingAllocationStats(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	clock := newFakeClock()
+	target := filepath.Join(root, "target")
+	mkdirFixture(t, target)
+	unread := filepath.Join(root, "unread")
+	nested := filepath.Join(target, "unread")
+	good := filepath.Join(target, "good")
+	for _, path := range []string{unread, nested, good} {
+		writeAged(t, path, clock.at)
+	}
+	withoutStat := func(info os.FileInfo, err error) (os.FileInfo, error) {
+		if err == nil && info.Name() == "unread" {
+			info = walkFileInfo{FileInfo: info, stat: struct{}{}}
+		}
+		return info, err
+	}
+	stat := walkStat{
+		lstat: func(dir *dirHandle, name string) (os.FileInfo, error) {
+			return withoutStat(dir.Lstat(name))
+		},
+		info: func(entry os.DirEntry) (os.FileInfo, error) {
+			return withoutStat(entry.Info())
+		},
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, stat.measure).run(context.Background())
+	wantMissing := []shimwire.LauncherVolumeMissing{{Path: unread, Reason: "file allocation stat unavailable"}}
+	if !slices.Equal(result.Missing, wantMissing) || slices.ContainsFunc(result.Sizes, func(size shimwire.LauncherVolumeSize) bool {
+		return size.Path == unread
+	}) {
+		t.Errorf("top-level allocation error reported as missing %+v and sizes %+v, want only the missing entry %+v", result.Missing, result.Sizes, wantMissing)
+	}
+	wantSize := shimwire.LauncherVolumeSize{
+		Path: target, Bytes: allocatedWalkFileBytes(t, good), Refused: nested, Refusals: 1,
+	}
+	at := slices.IndexFunc(result.Sizes, func(size shimwire.LauncherVolumeSize) bool { return size.Path == target })
+	if at < 0 || result.Sizes[at] != wantSize {
+		t.Errorf("nested allocation error reported in sizes %+v, want %+v", result.Sizes, wantSize)
+	}
+	if line := walkShortfall(result); !strings.Contains(line, "unavailable allocation metadata") {
+		t.Errorf("the walk shortfall does not mention unavailable allocation metadata: %s", line)
+	}
+}
+
+func TestTheWalkReportsItsHardLinkLimitAndCountsAdditionalLinks(t *testing.T) {
+	t.Parallel()
+	const largeInodes, largeBytes = 4097, 1 << 20
+	clock := newFakeClock()
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	mkdirFixture(t, target)
+	old := clock.at.Add(-48 * time.Hour)
+	for i := range largeInodes {
+		path := filepath.Join(target, fmt.Sprintf("large-%04d", i))
+		writeAged(t, path, old)
+		if err := os.Link(path, path+"-alias"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	small := filepath.Join(target, "small")
+	writeAged(t, small, clock.at)
+	if err := os.Link(small, small+"-alias"); err != nil {
+		t.Fatal(err)
+	}
+	smallBytes := allocatedWalkFileBytes(t, small)
+	if smallBytes <= 0 || smallBytes >= largeBytes {
+		t.Fatalf("the small linked file allocates %d bytes, want fewer than %d", smallBytes, largeBytes)
+	}
+	stat := walkStat{
+		lstat: (*dirHandle).Lstat,
+		info: func(entry os.DirEntry) (os.FileInfo, error) {
+			info, err := entry.Info()
+			if err != nil || !strings.HasPrefix(entry.Name(), "large-") {
+				return info, err
+			}
+			allocated := *info.Sys().(*syscall.Stat_t)
+			allocated.Blocks = largeBytes / 512
+			return walkFileInfo{FileInfo: info, stat: &allocated}, nil
+		},
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, stat.measure).run(context.Background())
+	const oldBytes = (largeInodes + 1) * largeBytes
+	want := []shimwire.LauncherVolumeSize{{
+		Path: target, Bytes: oldBytes + 2*smallBytes, BytesOverHour: oldBytes, BytesOverDay: oldBytes,
+		HardLinkLimitReached: true,
+	}}
+	if !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk reported %+v, want %+v with no reads missed", result, want)
+	}
+}
+
 func TestEachSizeCarriesItsTwoAgeSplits(t *testing.T) {
 	t.Parallel()
 	clock := &fakeClock{at: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)}
@@ -1625,10 +1719,24 @@ func TestTheWalkKeepsTheLargestSizesInTheOrderItMeasuredThem(t *testing.T) {
 
 //nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
-	const names, sample, bound = 20000, 2000, 1 << 20
+	t.Run("single links", func(t *testing.T) {
+		checkSizeWalkHeap(t, 20000, false)
+	})
+	t.Run("small hard links", func(t *testing.T) {
+		checkSizeWalkHeap(t, 50000, true)
+	})
+}
+
+func checkSizeWalkHeap(t *testing.T, names int, hardLinked bool) {
+	t.Helper()
+	const sample, bound = 2000, 1 << 20
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "target", "wide")
 	mkdirFixture(t, wide)
+	links := filepath.Join(dir, "links")
+	if hardLinked {
+		mkdirFixture(t, links)
+	}
 	name := func(at int) string {
 		return filepath.Join(wide, fmt.Sprintf("%05d", at)+strings.Repeat("n", 195))
 	}
@@ -1636,6 +1744,11 @@ func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 		path := name(at)
 		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
+		}
+		if hardLinked {
+			if err := os.Link(path, filepath.Join(links, filepath.Base(path))); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	filesystem, err := os.Open(wide)
@@ -1678,8 +1791,10 @@ func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 	if asked != names+1 {
 		t.Fatalf("the walk asked its context %d times, want once for the directory and once for each of its %d names", asked, names)
 	}
-	if rise := peak - before; rise > bound {
-		t.Errorf("the live heap rose %d bytes over the walk of a directory of %d names, want no more than %d: the walk held the level whole", rise, names, bound)
+	rise := peak - before
+	t.Logf("heap walk sampled %d names, peak live heap rose %d bytes", names, rise)
+	if rise > bound {
+		t.Errorf("the live heap rose %d bytes over the walk of a directory of %d names, want no more than %d", rise, names, bound)
 	}
 }
 
