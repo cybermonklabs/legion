@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Nobody is refused the login for a record that is missing: 503 TRANSACTION_TIMEOUT says that it was not all stored and that the broker can send it again. " +
 			"A body that names no session or no project, or a session id that is too long, is 400 INVALID_BODY. " +
 			"Only a verified service-account token whose subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names records one. " +
-			"Other verified service-account tokens and other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED.",
+			"A verified service-account token that the list does not name receives 403 ACCESS_ACCOUNT_REQUIRED.",
 		Handler: (&Server{Server: s}).postIssuedLogin, Resource: "logins", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: cipheroauth.IssuedLogin{}},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
