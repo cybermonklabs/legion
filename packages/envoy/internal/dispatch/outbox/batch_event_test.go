@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// No reader but one of every project gets the event of a batch, and the measures of delivery read its numbers from what
-// the outbox sends. So the outbox, which is the server, sends it whole.
+// The measures of delivery read the numbers of a batch from what the outbox sends, so the outbox sends each number that the
+// answer for the event's own subject has.
 func TestABatchEventStillLeavesWithItsNumbers(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -63,7 +63,7 @@ func TestABatchEventStillLeavesWithItsNumbers(t *testing.T) {
 	}
 
 	publisher := &recordingPublisher{}
-	stop := run(t, database, publisher, broker)
+	stop := runDeps(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, OwnSubjectEvents: wholeOwnSubjects}))
 	defer stop()
 	for project, id := range rows {
 		waitFor(t, "the batch's event on "+project, func() bool { return publishedAt(t, database, id) != nil })
