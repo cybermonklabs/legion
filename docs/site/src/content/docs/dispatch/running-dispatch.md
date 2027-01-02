@@ -241,6 +241,11 @@ started on one server completes on whichever server the issuer sends the browser
 what it needs travels in a signed cookie, as long as every server has the same
 `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS`.
 
+Where Dispatch refuses a sign-in, or the callback of a GitHub link, a browser gets a page that says
+what happened and links to a new start: a sign-in that ends on the page the person wanted, or the
+GitHub section of Settings. The page has the status and the code of the refusal. A program, whose
+`Accept` header names no `text/html`, gets the refusal as JSON.
+
 A person is their email address, so an address that passes from one account to another is one
 person to Dispatch. With Google directly, Dispatch also records the Google account (its `sub`,
 which Google never reuses) that signed in to each address: when another account signs in to the
@@ -2160,6 +2165,7 @@ This version does none of the work that they finish, and reads what that work wr
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
    If a later release last served the database, run the query below first: where it answers `0`, this work is done, so go on with step 5.
+   Where the query fails because `task_run_starts_fill_unreadable` does not exist, a release that needs this work done has already served the database, so go on with step 5 too.
 
    Before `legion-envoy-v79.6.0` migrates the database, stop every server of a release before `legion-envoy-v64.4.0`.
    Those servers learn from a trigger that an issue closed or reopened, and `legion-envoy-v79.6.0` drops that trigger.
@@ -2346,7 +2352,6 @@ On such a backup, take step 4 first, run `envoy-dispatch migrate` from the relea
    ```sql
    begin;
    insert into projects (key, name, default_assignee, visibility) values ('<KEY>', '<KEY>', '<email>', 'private');
-   insert into project_rank_orders (project_key) values ('<KEY>') on conflict do nothing;
    commit;
    ```
 
@@ -2656,10 +2661,10 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts two background repairs, and a step-on one a third; none of them holds up serving.
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-`retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
+`retire-plain-refresh-tokens` and then `rewrite-links` run on one lease-pool reservation, each under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
@@ -2682,6 +2687,10 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
+- The link repair, `rewrite-links`, gives each stored link of an issue the address that Dispatch stores for it now
+  ([Links to GitHub](/legion/dispatch/issues-and-projects/#links-to-github)).
+  It waits until every live server serves one build, since an earlier one still stores a link as it was typed, and logs that it waits.
+  It changes only the address of such a link, removes none, and logs `dispatch: stored the links to GitHub by their usual address` with the count `rewritten`.
 - The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
@@ -2769,9 +2778,8 @@ earlier release neither reads nor writes the table, so the two roll side by side
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`. This release reads and writes `project_rank_orders` only in a project create,
-whose row names only the key and so holds the column's default, so the table's drop ships no
-earlier than the release after the one that stops reading and writing it. The migration drops the check without `cascade` and adds the
+`board_rank_alone`. This release neither reads nor writes `project_rank_orders`, so a later release
+drops the table once no server of a release that still uses it runs. The migration drops the check without `cascade` and adds the
 wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
 narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
 `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under

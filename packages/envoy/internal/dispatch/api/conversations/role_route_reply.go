@@ -14,13 +14,10 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolefence"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 )
 
 const replyForbiddenSession = "session may reply only to its own delivery, to one sent for a role it holds while it is live, or to one the listener handed it from a session it replaced"
-
-func AttemptIsFor(attemptSession, session string) bool {
-	return attemptSession != "" && attemptSession == session
-}
 
 func answeredBy(target, named, state, replier string) string {
 	if named == "" || routeRole(target) != "" && state == model.DeliveryStatePending {
@@ -59,7 +56,7 @@ func (by roleReplier) epochFor(target, attemptSession, state, session string, st
 	switch {
 	case by.kept.Takes(target, attemptSession, state, session):
 		return by.kept.epoch, true
-	case !by.again && AttemptIsFor(attemptSession, session):
+	case !by.again && conversationkit.AttemptIsFor(attemptSession, session):
 		return stored, false
 	}
 	return by.reply.Epoch(), false

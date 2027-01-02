@@ -156,9 +156,11 @@ func normalizeReadAsBefore(encoded []byte) []byte {
 const ReadAsBeforeLastSeen = 1762000000000
 
 const (
-	ReadAsBeforeStopped    = "stopped"
-	ReadAsBeforeGone       = "gone"
-	ReadAsBeforeUnreadable = "unreadable"
+	ReadAsBeforeStopped      = "stopped"
+	ReadAsBeforeGone         = "gone"
+	ReadAsBeforeUnreadable   = "unreadable"
+	ReadAsBeforeEnded        = "ended"
+	ReadAsBeforeUnresponsive = "unresponsive"
 )
 
 const (
@@ -194,6 +196,13 @@ type ReadAsBeforeListener struct {
 	stalls []readAsBeforeStall
 
 	unreadSuccessors map[string]bool
+	registries       map[string]string
+	nextReads        map[string][]readAsBeforeRead
+}
+
+type readAsBeforeRead struct {
+	registry string
+	after    time.Duration
 }
 
 type ReadAsBeforeSuccessors struct {
@@ -209,6 +218,78 @@ func (l *ReadAsBeforeListener) NameSuccessors(session string, answer ReadAsBefor
 	l.unreadSuccessors[session] = answer.Unavailable
 }
 
+// AnswerRegistry makes the listener answer each later registry read of session as registry, one of
+// the ReadAsBefore registry values, or as a running session where registry is empty.
+func (l *ReadAsBeforeListener) AnswerRegistry(session, registry string) {
+	l.mu.Lock()
+	l.registries[session] = registry
+	l.mu.Unlock()
+	l.stand(session, registry)
+}
+
+func (l *ReadAsBeforeListener) stand(id, registry string) {
+	session := l.sessions[id]
+	row := envoytest.Live(id, session.Title, session.Capabilities...)
+	switch registry {
+	case ReadAsBeforeGone, ReadAsBeforeEnded:
+		l.Forget(id)
+		return
+	case ReadAsBeforeStopped:
+		row = envoytest.Stopped(id, session.Title, time.UnixMilli(ReadAsBeforeLastSeen), session.Capabilities...)
+	case ReadAsBeforeUnresponsive:
+		row = envoytest.Away(id, session.Title, time.Now(), session.Capabilities...)
+	}
+	row.MachineID, row.Host = "m1", "m1"
+	l.Set(row)
+}
+
+func (l *ReadAsBeforeListener) unreadable(session string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.registries[session] == ReadAsBeforeUnreadable
+}
+
+func (l *ReadAsBeforeListener) takeNextReads(ctx context.Context, sessions []string) error {
+	for _, session := range sessions {
+		l.mu.Lock()
+		registry, known := l.registries[session]
+		queued, queues := l.nextReads[session]
+		var after time.Duration
+		if len(queued) > 0 {
+			registry, after, l.nextReads[session] = queued[0].registry, queued[0].after, queued[1:]
+		}
+		l.mu.Unlock()
+		if !queues || !known && len(queued) == 0 {
+			continue
+		}
+		if after > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(after):
+			}
+		}
+		l.stand(session, registry)
+	}
+	return nil
+}
+
+// AnswerNextReads makes the listener answer the next registry reads of session, one each, as
+// registries, before it goes back to its standing answer.
+func (l *ReadAsBeforeListener) AnswerNextReads(session string, registries ...string) {
+	for _, registry := range registries {
+		l.AnswerNextReadAfter(session, registry, 0)
+	}
+}
+
+// AnswerNextReadAfter makes the listener answer the next registry read of session as registry, after
+// it waits for after.
+func (l *ReadAsBeforeListener) AnswerNextReadAfter(session, registry string, after time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.nextReads[session] = append(l.nextReads[session], readAsBeforeRead{registry: registry, after: after})
+}
+
 type readAsBeforeStall struct {
 	body    string
 	attempt int
@@ -218,16 +299,9 @@ type readAsBeforeStall struct {
 func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSession, roles map[string]string) *ReadAsBeforeListener {
 	t.Helper()
 	listener := &ReadAsBeforeListener{Envoy: envoytest.New(t), sessions: sessions, gates: map[string]chan struct{}{},
-		unreadSuccessors: map[string]bool{}}
+		unreadSuccessors: map[string]bool{}, registries: map[string]string{}, nextReads: map[string][]readAsBeforeRead{}}
 	for id, session := range sessions {
-		row := envoytest.Live(id, session.Title, session.Capabilities...)
-		if session.Registry == ReadAsBeforeStopped {
-			row = envoytest.Stopped(id, session.Title, time.UnixMilli(ReadAsBeforeLastSeen), session.Capabilities...)
-		}
-		row.MachineID, row.Host = "m1", "m1"
-		if session.Registry != ReadAsBeforeGone {
-			listener.Set(row)
-		}
+		listener.AnswerRegistry(id, session.Registry)
 		if session.Answer == ReadAsBeforeDuplicate || session.Answer == ReadAsBeforeDuplicateStopped {
 			listener.AlreadyHolds(id)
 		}
@@ -240,7 +314,12 @@ func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSessi
 		if err := listener.wait(ctx, listener.gateOf(call)); err != nil {
 			return err
 		}
-		if call.LooksUp("") && slices.ContainsFunc(call.Sessions, func(id string) bool { return sessions[id].Registry == ReadAsBeforeUnreadable }) {
+		if call.Ask == envoytest.AskPresent {
+			if err := listener.takeNextReads(ctx, call.Sessions); err != nil {
+				return err
+			}
+		}
+		if call.LooksUp("") && slices.ContainsFunc(call.Sessions, listener.unreadable) {
 			return envoytest.Unavailable("no responders")
 		}
 		if call.Ask == envoytest.AskSuccessors && listener.successorsUnread(call.Sessions[0]) {

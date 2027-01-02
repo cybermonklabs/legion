@@ -634,6 +634,18 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestTheProcessMountsNoAPIAddress"],
+        rule = dict(
+            name = "dispatch_process_mounts_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
             name = "event_store_refused_boot_test",
@@ -1459,6 +1471,7 @@ go_test(
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
@@ -2424,12 +2437,26 @@ _RELEASE_ONE_MOVED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
-    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
-    ["TestTwoBuildsRoomWritersExcludeEachOther"],
-    ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
+    [
+        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
+        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
+        "TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone",
+    ],
+    [
+        "TestTwoBuildsRoomWritersExcludeEachOther",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+        "TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike",
+    ],
+    [
+        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+    ],
     [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
+        "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
     ],
 ]
 
@@ -2876,22 +2903,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/infra/gcp:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_all_any_go_but_all_any_test_go_all_testdata_all",
-    srcs = glob(
-        ["**/*.go"],
-        exclude = [
-            "**/*_test.go",
-            "**/testdata/**",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api/tests/routes:__pkg__",
-        "//packages/envoy/internal/textcheck:__pkg__",
     ],
 )
 

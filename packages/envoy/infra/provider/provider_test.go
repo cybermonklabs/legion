@@ -398,8 +398,9 @@ func TestSchemaServesTheFanoutComponent(t *testing.T) {
 	require.True(t, fanout.IsComponent)
 	required := []string{"namespace", "name", "image", "natsUrls", "natsAudience"}
 	require.ElementsMatch(t, required, fanout.RequiredInputs)
-	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "replicas", "cpu", "memory", "metricsNamespaces"),
+	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "instructionsFrom", "quietCopies", "sourceCheck", "replicas", "cpu", "memory", "metricsNamespaces"),
 		slices.Collect(maps.Keys(fanout.InputProperties)))
+	require.Equal(t, "boolean", fanout.InputProperties["sourceCheck"].Type)
 	require.True(t, fanout.InputProperties["kubeconfig"].Secret)
 	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(fanout.Properties)))
 }

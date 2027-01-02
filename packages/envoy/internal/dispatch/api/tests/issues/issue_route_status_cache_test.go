@@ -235,6 +235,22 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 	}
 }
 
+func TestARosterReadWaitsAsLongAsItsTestGivesTheListener(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(issuestest.RosterTestStart)
+	served, calls, release := heldRosterServerOn(t, testserver.TestServerOptions{Clock: fake, EnvoyTimeout: apitest.PastTheRun})
+
+	answer := startRosterRead(served)
+	apitest.AwaitCalls(t, calls, 1)
+	fake.Advance(2 * core.RouteRosterTimeoutForTest)
+	release()
+	roster := receiveRoster(t, "the read's answer once the listener answered", answer)
+	if !core.RouteRosterAnsweredForTest(&roster) {
+		t.Fatalf("a read whose listener answered after %s ended with %v, want the listener's answer, since the test gives each listener call %s",
+			2*core.RouteRosterTimeoutForTest, core.RouteRosterErrForTest(&roster), apitest.PastTheRun)
+	}
+}
+
 func TestAFetchThatCannotReadTheStoredAnswerAsksTheListener(t *testing.T) {
 	t.Parallel()
 	fake, gate, roster := clocktest.New(issuestest.RosterTestStart), storetest.NewStatementGate(), &apitest.FakeRoster{}

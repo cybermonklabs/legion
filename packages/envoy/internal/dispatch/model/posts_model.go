@@ -488,6 +488,40 @@ type MessageDelivery struct {
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
+// The values of CommentDelivery.WriteReceipt.
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptUnconfirmed = "unconfirmed"
+	WriteReceiptWritten     = "written"
+	WriteReceiptNotWritten  = "not_written"
+)
+
+// WriteReceipts are the values comment_deliveries.write_receipt holds.
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptUnconfirmed, WriteReceiptWritten, WriteReceiptNotWritten}
+
+// WriteReceiptStepSQL is the one rule by which a write moves a try's write receipt: the
+// assignments of write_receipt, write_receipt_at and write_receipt_promised_at for an update that
+// proposes the SQL value proposed, a text or null. It names columns and no table. A receipt only
+// goes forward: from null to pending, from pending to unconfirmed, and from either of those to
+// written or not_written, which nothing replaces. So unconfirmed is the one settled value a later
+// receipt replaces. A proposal at or below the stored step, null included, leaves the columns as
+// they are, and one above it stores it with the transaction's now(). write_receipt_promised_at
+// holds the time of the pending step alone, which no later step overwrites, so a read of an earlier
+// moment still answers pending for a try that stood pending then. A receipt that was never
+// promised leaves it null.
+func WriteReceiptStepSQL(proposed string) string {
+	advances := "(" + writeReceiptStep("("+proposed+")::text") + " > " + writeReceiptStep("write_receipt") + ")"
+	promises := "(" + advances + " and (" + proposed + ")::text = '" + WriteReceiptPending + "')"
+	return "write_receipt = case when " + advances + " then (" + proposed + ")::text else write_receipt end, " +
+		"write_receipt_at = case when " + advances + " then now() else write_receipt_at end, " +
+		"write_receipt_promised_at = case when " + promises + " then now() else write_receipt_promised_at end"
+}
+
+func writeReceiptStep(value string) string {
+	return "(case " + value + " when '" + WriteReceiptPending + "' then 1 when '" + WriteReceiptUnconfirmed +
+		"' then 2 when '" + WriteReceiptWritten + "' then 3 when '" + WriteReceiptNotWritten + "' then 3 else 0 end)"
+}
+
 const connectedOnlyMark = "connected_only"
 
 // ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a

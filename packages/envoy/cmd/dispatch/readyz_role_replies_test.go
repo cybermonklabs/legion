@@ -103,22 +103,38 @@ func (h *rightHub) connections(t *testing.T, name string) int {
 	return count
 }
 
+type roleHealth struct {
+	Database bool    `json:"db"`
+	Replies  *string `json:"role_service_replies"`
+}
+
+func (p *dispatchProcess) readRoleHealth(t *testing.T) (told roleHealth, healthy bool) {
+	t.Helper()
+	answer := p.send(t, http.MethodGet, "/healthz", "", asUser(dispatchTestLogin))
+	if err := json.Unmarshal(answer.body, &told); err != nil {
+		t.Fatalf("read /healthz: %v: %s", err, answer.body)
+	}
+	if answer.status != http.StatusOK && told.Database {
+		t.Fatalf("GET /healthz: status %d, want %d: %s", answer.status, http.StatusOK, answer.body)
+	}
+	return told, answer.status == http.StatusOK
+}
+
 func (p *dispatchProcess) roleReplies(t *testing.T) *string {
 	t.Helper()
-	var told struct {
-		Replies *string `json:"role_service_replies"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/healthz", "", http.StatusOK), &told); err != nil {
-		t.Fatalf("read /healthz: %v", err)
-	}
+	var told roleHealth
+	testwait.Eventually(t, "/healthz to answer from a database probe that did not run out of its time", func() (healthy bool) {
+		told, healthy = p.readRoleHealth(t)
+		return healthy
+	})
 	return told.Replies
 }
 
 func (p *dispatchProcess) awaitRoleReplies(t *testing.T, want string) {
 	t.Helper()
-	testwait.Eventually(t, "/healthz to say that the replies are "+want, func() bool {
-		replies := p.roleReplies(t)
-		return replies != nil && *replies == want
+	testwait.Eventually(t, "/healthz to answer 200 and say that the replies are "+want, func() bool {
+		told, healthy := p.readRoleHealth(t)
+		return healthy && told.Replies != nil && *told.Replies == want
 	})
 }
 

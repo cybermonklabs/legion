@@ -249,6 +249,7 @@ go_library(
         "//packages/envoy/internal/session",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/exactwait",
         "//packages/envoy/natsconn",
         "//packages/envoy/relaywire",
         "//packages/envoy/testnatsstream",

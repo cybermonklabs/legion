@@ -317,7 +317,7 @@ func (s *Server) answerCommentAttempt(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !by.reply.Allows(attempt.Target) {
+	if !conversationkit.AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor && !by.reply.Allows(attempt.Target) {
 		dropDirectRefusal(r.Context(), comment)
 		shown, err := ShowsAttempt(r.Context(), tx, attempt)
 		if err == nil && !shown {

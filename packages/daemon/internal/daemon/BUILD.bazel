@@ -209,7 +209,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shards = 110,  # keep
+    shards = 109,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:10",
@@ -461,6 +461,29 @@ go_tagged_test(
     tools = [
         "jj",
         "quint",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issue_create_standin_test",
+    size = "small",
+    timeout = "short",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestIssueCreateStandinRoutesOwnRole"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    gotags = ["e2e"],
+    images = [],
+    race = "off",
+    services = [],
+    tools = [
+        "git",
+        "jj",
     ],
 )
 
