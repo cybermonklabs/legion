@@ -154,6 +154,11 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
+//
+// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
+// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
+// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
@@ -161,6 +166,7 @@ type Hooks struct {
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
 	Recovery               *Recovery
+	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
