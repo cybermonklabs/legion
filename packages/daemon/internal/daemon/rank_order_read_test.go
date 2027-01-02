@@ -517,8 +517,8 @@ func TestThePassesBesideTheOwedPassGoByTheOrderThatDispatchHas(t *testing.T) {
 			rig.addWaiting(t, first, "C")
 			rig.haveOrder(t, backlogStopRoot, backlogStopWaiting, first)
 			rig.move(t, backlogStopRoot, "backlog")
-			if got := rig.slotHolder(t); got != "" {
-				t.Fatalf("%s holds the slot that must be free before %s", got, tc.name)
+			if got := rig.slotHolder(t); got != backlogStopRoot {
+				t.Fatalf("the slot is at %q before %s, want it at the stopped %s, for that pass to hand on", got, tc.name, backlogStopRoot)
 			}
 			rig.readOrder(0, func(ctx context.Context, _ string) (dispatch.RankOrder, error) {
 				end, limited := ctx.Deadline()
