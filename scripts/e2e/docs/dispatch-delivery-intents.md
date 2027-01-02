@@ -183,11 +183,11 @@ So each of the first five also reads the role service's own count, `envoy_role_s
 
 - `claimed-role-kept` — `dintents-a` holds `dintents-claimed-role`, which a listener serves, claims an issue and stops; the person comments on that issue, mentioning the role
 
-  the mention reads `queued`, and the comment is stored once: no second copy for the session that claimed the issue
+  the mention reads `queued`, and the comment is stored once, where the listener keeps the mention: no second copy for the session that claimed the issue
 
 - `claimed-role-moved` — the driver gives the roles to the role service, where `dintents-a` takes `dintents-claimed-role`, and claims an issue; the person comments on that issue, mentioning the role
 
-  the mention reads `sent`, and the comment is stored once, in the role service's `ENVOY_ROLE_MAILBOXES`; the session took the role through a listener, so the role service sends it no push for that message
+  the mention reads `sent`, and the comment is stored once, in the role's mailbox at the role service; the session took the role through a listener, so the role service sends it no push for that message
 
 The five below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
 Dispatch's `ENVOY_URL` is then a server of the driver's that refuses and records every request.
@@ -219,6 +219,7 @@ Only the last two send to a role, so the role service runs for them alone.
 A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
 
+`native-claimed-role` and `claimed-role-moved` run last, since they leave the roles at the role service.
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
 The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the two listeners, the role service and every server the driver started.

@@ -58,7 +58,8 @@
 #                              the stream until a session claims the role, then one copy
 #   claimed-role-kept          a comment that mentions a role whose holder has claimed the issue and
 #                              stopped: the comment is stored once
-#   claimed-role-moved         the same with a running holder and a role that the role service serves
+#   claimed-role-moved         the same with a running holder and a role that the role service serves:
+#                              the last case to run, since it leaves the roles there
 #
 # The last five run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
 # NATS alone, with the endpoints of a second listener at which no session registers. Its ENVOY_URL is
@@ -71,7 +72,7 @@
 #                              the one whose token names the project, and none for the other
 #   native-role                two messages to a role: one copy of the one whose mode the holder
 #                              takes, and the other fails with the name of the holder
-#   native-claimed-role        as claimed-role-moved
+#   native-claimed-role        as claimed-role-moved, and the last but one to run
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines

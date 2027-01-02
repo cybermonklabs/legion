@@ -368,8 +368,6 @@ async function roleMailStreams(): Promise<string[]> {
   return streams;
 }
 
-/** The server's err_code for a stream that holds no further message. A stream that does not exist
- *  answers the same code, 404, with another err_code. */
 const noMessageFound = 10037;
 
 async function storedSince(from: number, stream?: string): Promise<Stored[]> {
@@ -1780,6 +1778,7 @@ async function moveRolesToTheService(): Promise<void> {
 }
 
 async function issueOfTheRolesHolder(): Promise<string> {
+  await registerSession(sessionA);
   await claimRole(sessionA, claimedRole);
   const key = await newIssue("An issue that the holder of a role claims");
   await call(
@@ -1791,12 +1790,14 @@ async function issueOfTheRolesHolder(): Promise<string> {
   return key;
 }
 
-/** Counts a mention of the claimed role in the stream and in the role service's mailboxes, where the
- *  role's message lies once that service serves the role. */
+const listenersKeptLane = `notifications.envoy.kept.role.${claimedRole}`;
+const roleServicesMailbox = `notifications.envoy.mailbox.role._.${claimedRole}.`;
+
 async function onceForTheClaimant(
   key: string,
   marker: string,
-  want: "queued" | "sent"
+  want: "queued" | "sent",
+  place: string
 ): Promise<string | undefined> {
   const from = await lastStored();
   const state = await settledState(await comment(key, `role:${claimedRole}`, marker));
@@ -1806,31 +1807,30 @@ async function onceForTheClaimant(
   );
   const messages = await storedSince(from);
   for (const stream of await roleMailStreams()) messages.push(...(await storedSince(0, stream)));
-  const stored = messages.filter(
-    ({ subject, text }) => /\.(agent|role)\./.test(subject) && text.includes(marker)
-  );
-  const subjects = stored.map((message) => message.subject).join(", ");
-  note(`${marker}: the mention settled ${state}, and the comment lies on ${subjects}`);
+  const subjects = messages
+    .filter(({ subject, text }) => /\.(agent|role)\./.test(subject) && text.includes(marker))
+    .map((message) => message.subject);
+  const places = subjects.join(", ") || "no subject";
+  note(`${marker}: the mention settled ${state}, and the comment lies on ${places}`);
   if (state !== want) return `expected the mention to settle ${want}, read ${state}`;
-  return stored.length === 1
+  return subjects.length === 1 && subjects[0]?.startsWith(place)
     ? undefined
-    : `${sessionA} holds the role and the claim, and the comment is stored ${stored.length} times for it, want once`;
+    : `${sessionA} holds the role and the claim, and the comment is stored ${subjects.length} times for it, on ${places}; want it once, on ${place}`;
 }
 
 await runCase("claimed-role-kept", async () => {
   await startRoleService();
   const key = await issueOfTheRolesHolder();
   await atListener("DELETE", `/v1/sessions/${encodeURIComponent(sessionA)}`);
-  return onceForTheClaimant(key, markerFor("claimed-role-kept"), "queued");
+  return onceForTheClaimant(key, markerFor("claimed-role-kept"), "queued", listenersKeptLane);
 });
 
 async function claimedAtTheService(name: string): Promise<string | undefined> {
   await moveRolesToTheService();
   await startRoleService();
-  return onceForTheClaimant(await issueOfTheRolesHolder(), markerFor(name), "sent");
+  const key = await issueOfTheRolesHolder();
+  return onceForTheClaimant(key, markerFor(name), "sent", roleServicesMailbox);
 }
-
-await runCase("claimed-role-moved", () => claimedAtTheService("claimed-role-moved"));
 
 async function aroundFault(from: number): Promise<string | undefined> {
   const around = (await storedSince(from)).filter((message) => {
@@ -1954,6 +1954,8 @@ await runCase("native-claimed-role", async () => {
   const from = await lastStored();
   return (await claimedAtTheService("native-claimed-role")) ?? aroundFault(from);
 });
+
+await runCase("claimed-role-moved", () => claimedAtTheService("claimed-role-moved"));
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
 if (onlyCase !== "" && results.length === 0) {
