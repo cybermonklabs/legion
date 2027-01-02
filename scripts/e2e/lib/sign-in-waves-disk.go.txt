@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -15,6 +16,7 @@ import (
 const (
 	wavesShortestCommit = 600 * time.Microsecond
 	wavesCommitProbes   = 1000
+	wavesCommitGroup    = 20
 	wavesCommitSpare    = 60 * time.Microsecond
 	wavesCommitOff      = 30 * time.Microsecond
 	wavesCommitTries    = 6
@@ -64,8 +66,9 @@ func (d *wavesDisk) hold(least time.Duration) error {
 	return err
 }
 
-// oneCommit is how long a commit takes that nobody shares, the middle one of wavesCommitProbes, and how long the
-// writes of the log take in them on average. A commit that waits for another one's write does not move the middle.
+// oneCommit is how long a commit takes that nobody shares, and how long the write of the log takes in one. Both are
+// middle ones: that of wavesCommitProbes commits, and that of the averages of each wavesCommitGroup of them. So they
+// stay where they are when a few commits wait for another one's write, or the disk stands still for a moment.
 func (s *wavesServer) oneCommit(t *testing.T) (commit, write time.Duration) {
 	t.Helper()
 	writes := func() (count int64, ms float64) {
@@ -79,25 +82,34 @@ func (s *wavesServer) oneCommit(t *testing.T) (commit, write time.Duration) {
 		return count, ms
 	}
 	count, ms := writes()
-	took := make([]time.Duration, wavesCommitProbes)
+	took, each := make([]time.Duration, wavesCommitProbes), []time.Duration{}
 	for i := range took {
 		began := time.Now()
 		if _, err := s.control.Exec(t.Context(), `insert into waves_probe values (0)`); err != nil {
 			t.Fatal(err)
 		}
 		took[i] = time.Since(began)
+		if (i+1)%wavesCommitGroup != 0 {
+			continue
+		}
+		after, afterMs := writes()
+		if after > count {
+			each = append(each, time.Duration((afterMs-ms)/float64(after-count)*float64(time.Millisecond)))
+		}
+		count, ms = after, afterMs
 	}
 	slices.Sort(took)
-	commit = took[len(took)/2]
-	if after, afterMs := writes(); after > count {
-		write = time.Duration((afterMs - ms) / float64(after-count) * float64(time.Millisecond))
+	slices.Sort(each)
+	if len(each) > 0 {
+		write = each[len(each)/2]
 	}
-	return commit, write
+	return took[len(took)/2], write
 }
 
 // holdCommits makes a commit take the disk's target where the disk is faster, and writes down how long one takes
 // now. It aims wavesCommitSpare above the target, since the disk can get faster during a round, and sets the time of a
-// write again until a commit is no more than wavesCommitOff from that.
+// write again until a commit is no more than wavesCommitOff from that. Where a write takes clearly longer than its
+// shortest time, the disk is the slow part. That time then stays, since the disk can be fast again in the same round.
 func (s *wavesServer) holdCommits(t *testing.T, when string) {
 	t.Helper()
 	commit, write := s.oneCommit(t)
@@ -110,10 +122,13 @@ func (s *wavesServer) holdCommits(t *testing.T, when string) {
 		commit, write = s.oneCommit(t)
 		row["floor_us"], row["one_commit_us"], row["write_us"] = least.Microseconds(), commit.Microseconds(), write.Microseconds()
 		off := s.disk.target + wavesCommitSpare - commit
-		if off.Abs() <= wavesCommitOff || least == 0 && off < 0 {
+		settled := off.Abs() <= wavesCommitOff
+		if row["settled"] = settled; settled {
 			break
 		}
-		least = max(least+off, 0)
+		if off > 0 || write <= least+wavesCommitSpare {
+			least = max(least+off, 0)
+		}
 	}
 	wavesEmit(t, row)
 }
@@ -153,7 +168,7 @@ func (d *wavesDisk) time() (used int64, err error) {
 			return 0, err
 		}
 		took, err := wavesTime(pid, false)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH) {
 			return 0, err
 		}
 		used += took

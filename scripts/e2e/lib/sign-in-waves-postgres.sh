@@ -8,15 +8,18 @@ import os
 import pathlib
 import sys
 
-want, cores = int(sys.argv[1]), {}
+want, cores, limit = int(sys.argv[1]), {}, pathlib.Path("/sys/fs/cgroup/cpu.max")
 for processor in sorted(os.sched_getaffinity(0)):
     siblings = pathlib.Path(f"/sys/devices/system/cpu/cpu{processor}/topology/thread_siblings_list")
     cores.setdefault(siblings.read_text() if siblings.exists() else processor, []).append(processor)
 own, others = [], []
 for core in sorted(cores.values(), key=len, reverse=True):
     (own if len(own) + len(core) <= want else others).extend(core)
+quota, period = limit.read_text().split() if limit.exists() else ("max", "")
+every = len(own) + len(others) if quota == "max" else min(len(own) + len(others), int(quota) // int(period))
+others = others[:max(every - want, 0)]
 if len(own) < want or not others:
-    sys.exit(f"sign-in-waves: PostgreSQL takes {want} whole processors, and {sum(map(len, cores.values()))} are not enough for it and the sides")
+    sys.exit(f"sign-in-waves: PostgreSQL takes {want} whole processors, and {every} are not enough for it and the sides")
 print(",".join(map(str, own)), ",".join(map(str, others)))
 PY
 }
@@ -43,8 +46,7 @@ PY
 }
 
 waves_postgres_start() {
-  local root=$1 work=$2 evidence=$3 processors=$4 bin own port tool settings=()
-  for tool in cc curl taskset; do command -v "$tool" >/dev/null || { printf 'sign-in-waves: %s is not on PATH\n' "$tool" >&2; return 1; }; done
+  local root=$1 work=$2 evidence=$3 processors=$4 bin own port settings=()
   bin=$(_waves_postgres_programs "$root" "$work") || { printf 'sign-in-waves: no programs of PostgreSQL 18: set PGBIN to their directory\n' >&2; return 1; }
   own=$(_waves_processors "$processors") || return 1
   waves_other_processors=${own#* } own=${own% *}

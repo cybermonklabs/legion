@@ -15,7 +15,9 @@ PROBE_EVERY_MS = 10
 FULL = {"sessions": 21700, "rounds": 5}
 BUSY_SHARE = 0.9
 IDLE_SHARE = 0.25
+SHORTEST_SECOND_MS = 500
 SHORTEST_COMMIT_US = 600
+LATE_US = 30
 
 
 def ratios(waves, legacy, calm=False):
@@ -147,9 +149,11 @@ def use(configuration, events):
                 if used is None or not limit or not length:
                     continue
                 key = {"wave": event["wave"], "hang_ms": event["hang_ms"], "side": event["side"], "process": process}
-                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
+                row = rows.setdefault(tuple(key.values()), key | {"seconds": 0, "highest": 0, "full_s": 0, "idle_s": 0, "refused_full": 0, "refused_idle": 0})
                 row["seconds"] += length / 1000
                 share = used / (length * limit)
+                if length >= SHORTEST_SECOND_MS:
+                    row["highest"] = max(row["highest"], share)
                 name = "full" if share >= BUSY_SHARE else "idle" if share < IDLE_SHARE else None
                 if name:
                     row[f"{name}_s"] += length / 1000
@@ -158,18 +162,24 @@ def use(configuration, events):
 
 
 def commits(configuration, events):
-    """Why the run says nothing about production for the time that its commits took, and a line about that time. The record of an earlier driver names no time of production, and is judged without."""
-    rounds = [event for event in events if event["kind"] == "commit"]
-    took = [event["one_commit_us"] for event in rounds] + [event["before_us"] for event in rounds[1:] if "before_us" in event]
+    """Why the run says nothing about production for the time that its commits took, and a line about that time."""
+    rows = [event for event in events if event["kind"] == "commit"]
+    took = [event["one_commit_us"] for event in rows] + [event["before_us"] for event in rows[1:] if "before_us" in event]
     took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]
-    if "commit_us" not in configuration or not took:
-        return [], None
-    production = configuration["commit_us"]
+    production, reasons = configuration.get("commit_us"), []
     target = max(SHORTEST_COMMIT_US, production or 0)
-    reasons = [] if production else ["nobody named how long a commit of production takes (--commit-us)"]
-    if min(took) < target:
+    if not production:
+        reasons.append("nobody named how long a commit of production takes (--commit-us)")
+    else:
+        measured = {event["when"] for event in rows}
+        missing = [when for when in [f"round {turn}" for turn in range(configuration["rounds"])] + ["end"] if when not in measured]
+        reasons += [f"no commit was measured for {', '.join(missing)}"] if missing else []
+    if took and min(took) < target:
         reasons.append(f"a commit took {min(took)} us, under {target}")
-    return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted"
+    held = [event["floor_us"] + event["one_commit_us"] - event["write_us"] for event in rows if "floor_us" in event]
+    if held and min(held) + LATE_US < target:
+        reasons.append(f"the shortest time of a write lets a commit take {min(held)} us, under {target}")
+    return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted" if took else None
 
 
 def judge(events):
@@ -203,7 +213,7 @@ def show(summary):
     show_table(("wave", "hang_ms", "side", "refused", "last_ms", "ratio", "calm_ratio", "slow_stretches", "connection_cut", "ended_rows"), summary["table"])
     if summary.get("use"):
         print()
-        show_table(("wave", "hang_ms", "side", "process", "seconds", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
+        show_table(("wave", "hang_ms", "side", "process", "seconds", "highest", "full_s", "idle_s", "refused_full", "refused_idle"), summary["use"])
     if summary.get("commits"):
         print("\n" + summary["commits"])
     for failure in summary["failures"]:

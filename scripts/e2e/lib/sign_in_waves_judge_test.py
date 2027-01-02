@@ -36,6 +36,16 @@ def evidence(plan="stops", **configuration):
     return events
 
 
+def commits(production, changes=None):
+    """The commits that the driver measured before each of five rounds and at the end, with changes in the rows that it names by their place."""
+    took = max(600, production or 0) + 60
+    rows = [{"kind": "commit", "when": f"round {turn}", "before_us": took, "one_commit_us": took, "write_us": took - 30, "floor_us": took - 60} for turn in range(5)]
+    rows.append({"kind": "commit", "when": "end", "one_commit_us": took, "write_us": took - 30})
+    for at, values in (changes or {}).items():
+        rows[at].update(values)
+    return rows
+
+
 def changed(events, turns=range(5), **values):
     """events with values in the candidate's waves of known sessions at values["hang_ms"], in turns."""
     events, hang = copy.deepcopy(events), values.pop("hang_ms")
@@ -52,29 +62,42 @@ class Judge(unittest.TestCase):
         return result["failures"]
 
     def test_a_full_run_within_the_limits_qualifies(self):
-        self.assertEqual(self.failures(evidence()), [])
-        self.assertTrue(judge.judge(evidence())["qualifies"])
-        self.assertFalse(judge.judge(evidence(sessions=300))["qualifies"])
-        self.assertFalse(judge.judge(evidence(rounds=1))["qualifies"])
+        for values, qualifies in (({}, True), ({"sessions": 300}, False), ({"rounds": 1}, False)):
+            with self.subTest(values):
+                result = judge.judge(evidence(commit_us=450, **values) + commits(450))
+                self.assertEqual((result["failures"], result["unlike_production"], result["qualifies"]), ([], [], qualifies))
+        earlier = judge.judge(evidence())
+        self.assertEqual((earlier["passed"], earlier["qualifies"], earlier["unlike_production"]), (True, False, ["nobody named how long a commit of production takes (--commit-us)"]))
 
     def test_a_run_qualifies_only_where_its_commits_take_as_long_as_productions(self):
-        for production, took, qualifies, says in (
-            (450, [600, 611, 900], True, []),
-            (450, [611, 599], False, ["a commit took 599 us, under 600"]),
-            (800, [800, 805], True, []),
-            (800, [799, 805], False, ["a commit took 799 us, under 800"]),
-            (None, [700], False, ["nobody named how long a commit of production takes (--commit-us)"]),
+        for production, changes, says in (
+            (450, {}, []),
+            (450, {2: {"one_commit_us": 600}}, []),
+            (450, {2: {"one_commit_us": 599, "write_us": 569}}, ["a commit took 599 us, under 600"]),
+            (800, {}, []),
+            (800, {5: {"one_commit_us": 799}}, ["a commit took 799 us, under 800"]),
+            (450, {0: {"before_us": 300}}, []),
+            (450, {1: {"before_us": 590}}, ["a commit took 590 us, under 600"]),
+            (450, {3: {"one_commit_us": 870, "write_us": 740, "floor_us": 530}}, []),
+            (450, {3: {"one_commit_us": 870, "write_us": 740, "floor_us": 440}}, []),
+            (450, {3: {"one_commit_us": 870, "write_us": 740, "floor_us": 439}}, ["the shortest time of a write lets a commit take 569 us, under 600"]),
+            (None, {}, ["nobody named how long a commit of production takes (--commit-us)"]),
         ):
-            with self.subTest(production=production, took=took):
-                events = evidence(commit_us=production) + [{"kind": "database", "one_commit_us": 300}] + [{"kind": "commit", "one_commit_us": one} for one in took]
-                result = judge.judge(events)
-                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, qualifies, says))
+            with self.subTest(production=production, changes=changes):
+                result = judge.judge(evidence(commit_us=production) + [{"kind": "database", "one_commit_us": 300}] + commits(production, changes))
+                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, not says, says))
 
-    def test_the_commits_at_the_end_of_a_round_count_and_those_before_the_first_do_not(self):
-        for before, says in (((300, 600), []), ((300, 590), ["a commit took 590 us, under 600"])):
-            with self.subTest(before=before):
-                events = evidence(commit_us=450) + [{"kind": "commit", "before_us": one, "one_commit_us": 630} for one in before]
-                self.assertEqual(judge.judge(events)["unlike_production"], says)
+    def test_a_run_qualifies_only_with_a_commit_measured_at_each_round_and_the_end(self):
+        rows = commits(450)
+        for left, says in (
+            (rows[:-1], "no commit was measured for end"),
+            (rows[:2] + rows[3:], "no commit was measured for round 2"),
+            ([], "no commit was measured for round 0, round 1, round 2, round 3, round 4, end"),
+        ):
+            with self.subTest(says):
+                result = judge.judge(evidence(commit_us=450) + [{"kind": "database", "one_commit_us": 700}] + left)
+                self.assertEqual((result["passed"], result["qualifies"], result["unlike_production"]), (True, False, [says]))
+        self.assertEqual(judge.judge(evidence(commit_us=450))["unlike_production"], [says])
 
     def test_each_limit_is_held_at_its_edge(self):
         for hang, last in ((0, 3600), (200, 3600), (500, 3600), (1000, 6300)):
@@ -164,13 +187,14 @@ class Judge(unittest.TestCase):
             {"at_ms": 1000, "in": 10, "refused": 40, "cpu_ms": [1800, 499], "pod_cpu_ms": 18000},
             {"at_ms": 2000, "in": 20, "refused": 7, "cpu_ms": [1799, 2000], "pod_cpu_ms": 17999},
             {"at_ms": 2500, "in": 30, "refused": 1, "cpu_ms": [900, 0], "pod_cpu_ms": None},
+            {"at_ms": 2625, "in": 31, "refused": 0, "cpu_ms": [500, 0], "pod_cpu_ms": None},
         ]
         result = judge.judge(events)
         self.assertEqual(result["failures"], [])
         self.assertEqual(result["use"], [
-            {"wave": "known", "hang_ms": 0, "side": "main", "process": "0", "seconds": 2.5, "full_s": 1.5, "idle_s": 0, "refused_full": 41, "refused_idle": 0},
-            {"wave": "known", "hang_ms": 0, "side": "main", "process": "1", "seconds": 2.5, "full_s": 1, "idle_s": 1.5, "refused_full": 7, "refused_idle": 41},
-            {"wave": "known", "hang_ms": 0, "side": "main", "process": "pod", "seconds": 2, "full_s": 1, "idle_s": 0, "refused_full": 40, "refused_idle": 0},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "0", "seconds": 2.625, "highest": 0.9, "full_s": 1.625, "idle_s": 0, "refused_full": 41, "refused_idle": 0},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "1", "seconds": 2.625, "highest": 1, "full_s": 1, "idle_s": 1.625, "refused_full": 7, "refused_idle": 41},
+            {"wave": "known", "hang_ms": 0, "side": "main", "process": "pod", "seconds": 2, "highest": 0.9, "full_s": 1, "idle_s": 0, "refused_full": 40, "refused_idle": 0},
         ])
         for event in events:
             event.pop("processors", None)

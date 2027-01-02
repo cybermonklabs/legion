@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
@@ -49,7 +50,7 @@ done
 [[ $ended_rows =~ ^(0|[1-9][0-9]{0,5})$ ]] && [ "$ended_rows" -le 200000 ] || refuse '--ended-rows must be a whole number from 0 to 200000'
 [[ $copies =~ ^[1-9]?$ ]] || refuse '--copies must be a whole number from 1 to 9'
 [[ $processors =~ ^([1-9][0-9]?)?$ ]] || refuse '--processors must be a whole number from 1 to 99'
-[[ $pool =~ ^([1-9][0-9]?)?$ ]] || refuse '--pool-connections must be a whole number from 1 to 99'
+[[ $pool =~ ^([1-9]|[1-5][0-9]|6[0-4])?$ ]] || refuse '--pool-connections must be a whole number from 1 to 64'
 [ -z "$processors" ] || pool=${pool:-8}
 [[ $commit_us =~ ^(0|[1-9][0-9]{0,4})?$ ]] || refuse '--commit-us must be a whole number of microseconds from 0 to 99999'
 [[ $projects =~ ^([1-9]|[1-3][0-9]|40)$ ]] || refuse '--projects must be a whole number from 1 to 40'
@@ -59,7 +60,10 @@ for more in ${LEGION_WAVES_MORE:-}; do
   [[ $more =~ ^[a-z][a-z0-9-]*=[0-9a-f]{40}$ ]] || refuse "LEGION_WAVES_MORE holds $more, not a name and a full commit"
   case ${more%%=*} in legacy|main|candidate|driver) refuse "LEGION_WAVES_MORE cannot use the name ${more%%=*}" ;; esac
 done
-for tool in go git python3 tar sha256sum; do command -v "$tool" >/dev/null || refuse "$tool is not on PATH"; done
+tools=(go git python3 tar sha256sum)
+[ -z "$commit_us" ] || tools+=(cc taskset)
+[ -z "$commit_us" ] || [ -n "${PGBIN:-}" ] || tools+=(curl)
+for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse "$tool is not on PATH"; done
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 [ ! -e "$evidence/events.jsonl" ] || refuse 'the evidence directory already contains events.jsonl'
