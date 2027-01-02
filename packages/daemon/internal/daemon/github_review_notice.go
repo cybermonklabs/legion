@@ -235,6 +235,9 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 			return err
 		}
 	}
+	if due := row.CreatedAt.Add(time.Hour); r.now().Before(due) {
+		return wait.Until(due, "the GitHub review notice waits an hour for a branch holder")
+	}
 	return r.notice(ctx, row, payload)
 }
 
