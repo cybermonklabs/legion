@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "branch": {
+      "description": "The name of a branch. The space around it is not kept.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "branch"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session that writes, for a caller with a bearer token."
+    },
+    "architecture": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SourceBranch"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The branch that the project imports its architecture from, or null for none."
+    },
+    "spec": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SourceBranch"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The branch whose approved spec the project holds, or null for none."
+    }
+  },
+  "required": [
+    "architecture",
+    "spec"
+  ],
+  "type": "object"
+}

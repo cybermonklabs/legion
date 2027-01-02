@@ -1,0 +1,83 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "daemon": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Daemon"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "With include=daemon, the Legion daemon that the project's state is read from, or null where the project names none."
+    },
+    "default_assignee": {
+      "description": "The email of the person a project's unowned work lands on: who an issue goes to that is created without an assignee and without unassigned=true, under no parent or under a parent with nobody on it, and who a question without a recipient on an unassigned issue reaches.",
+      "type": "string"
+    },
+    "default_repository": {
+      "description": "The repository, owner/name, that an issue of the project resolves to when neither the issue nor an issue above it names one. Absent for none.",
+      "type": "string"
+    },
+    "gated_steps": {
+      "description": "The steps of the design gate that the Legion deployment of the project gates, in its order.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "key": {
+      "type": "string"
+    },
+    "labels": {
+      "description": "With include=labels, each label of an open or closed issue of the project once, in the order of the project's issue list.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "left_out": {
+      "description": "The members that the caller may not read, which the answer does not hold. Absent where there are none.",
+      "items": {
+        "enum": [
+          "name",
+          "open_asks",
+          "gated_steps",
+          "default_repository",
+          "proven_sessions",
+          "created_at",
+          "default_assignee"
+        ],
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "open_asks": {
+      "description": "The open asks on the project's open issues and its documents.",
+      "type": "integer"
+    },
+    "proven_sessions": {
+      "description": "Whether a role counts a writer's session only on a credential that proves it.",
+      "type": "boolean"
+    },
+    "sources": {
+      "description": "With include=sources, the repositories that the project reads, by name.",
+      "items": {
+        "$ref": "#/components/schemas/Source"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "key"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "architecture": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SourceArchitecture"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null where the project imports no architecture from the repository."
+    },
+    "repo": {
+      "description": "owner/name",
+      "type": "string"
+    },
+    "spec": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SourceSpec"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null where the project holds no spec of the repository."
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "repo",
+    "architecture",
+    "spec"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "state_url": {
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state_url",
+    "created_by",
+    "updated_at"
+  ],
+  "type": "object"
+}
