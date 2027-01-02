@@ -17,9 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/rolemove/listenerside"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -97,6 +98,10 @@ type moveBench struct {
 	open        bool
 }
 
+type tokenText string
+
+func (s tokenText) Read() (string, error) { return string(s), nil }
+
 func startMoveBench(t *testing.T) *moveBench {
 	t.Helper()
 	p := startPrograms(t)
@@ -112,7 +117,8 @@ func startMoveBench(t *testing.T) *moveBench {
 	b.traffic.watches(t, b.here, p, b.second)
 	b.traffic.watches(t, b.there, p, b.second)
 	agents := []*agent{b.here, b.there}
-	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(testnats.SeedOption(t, p.adminSeed), nil))
+	login, _ := natscred.RoleMove(tokenText(p.mint(t, roleMoveAccount, hubAudience, "")))
+	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)
 	t.Cleanup(listeners.Close)
 	b.stores = &moveStores{t: t, p: p, agents: agents, listeners: listeners}
@@ -219,6 +225,7 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
 	for {
 		d := m.Decide(ctx, time.Now)
+		require.NoError(t, ctx.Err(), "the mover to the %s has not ended, and is at step %d", m.State.Goal, m.State.Step)
 		if d.End != "" {
 			b.open = false
 			return d
