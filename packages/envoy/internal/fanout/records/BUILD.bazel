@@ -6,6 +6,7 @@ go_library(
     name = "records",
     srcs = [
         "decode.go",
+        "handovers.go",
         "records.go",
         "sessions.go",
     ],
@@ -41,11 +42,16 @@ go_test(
     ],
     deadline = 60,  # keep
     gotags = ["natslive"],  # keep
+    shards = 3,  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":records",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/catchup/duties",
         "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/lists",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",

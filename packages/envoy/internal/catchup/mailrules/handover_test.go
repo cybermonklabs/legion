@@ -167,6 +167,44 @@ func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 	}
 }
 
+func wordsFor(record MailboxNumbers, own bool) (words []string) {
+	for seq := uint64(6); seq <= 10; seq++ {
+		copied := Position{Seq: seq, LogID: "l", LogSeq: 10 * seq}
+		words = append(words, HandledElsewhere(record, copied, own, false, func() bool { return false }))
+	}
+	return words
+}
+
+func TestACopyThatIsMadeAgainIsJudgedByEachPlaceAlone(t *testing.T) {
+	t.Parallel()
+	record := MailboxNumbers{
+		MailboxID: "m", MaybeUpTo: MailboxSeq{"m", 5},
+		Place: Position{Seq: 5, LogID: "l", LogSeq: 90}, OthersPlace: Position{Seq: 5, LogID: "l", LogSeq: 70},
+	}
+	if got, want := wordsFor(record, true), []string{"maybe", "maybe", "no", "no", "no"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the session itself hears %q, want %q: no one else has handled what it has", got, want)
+	}
+	if got, want := wordsFor(record, false), []string{"maybe", "maybe", "maybe", "maybe", "no"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("who has replaced it hears %q, want %q", got, want)
+	}
+}
+
+func TestWithoutALossNoCopyBecomesUncertain(t *testing.T) {
+	t.Parallel()
+	record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: 7, LogID: "l", LogSeq: 70}, OthersPlace: Position{Seq: 9, LogID: "l", LogSeq: 90}}
+	if got, want := wordsFor(record, true), []string{"yes", "yes", "yes", "yes", "no"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the session itself hears %q, want %q", got, want)
+	}
+	if got, want := wordsFor(record, false), []string{"no", "no", "no", "no", "no"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("who has replaced it hears %q, want %q", got, want)
+	}
+	for _, own := range []bool{true, false} {
+		if got := HandledElsewhere(record, Position{Seq: 10, LogID: "l", LogSeq: 60}, own, false, func() bool { return false }); got != "no" {
+			t.Errorf("a copy that fan-out wrote late says %q where own is %v, want no: nobody has handled it", got, own)
+		}
+	}
+}
+
 func TestAHandoverThatGoesBackKeepsItsPlaceInTheChain(t *testing.T) {
 	t.Parallel()
 	first := ListEntry{LogID: "l", Number: 10, WriteID: "a-to-b", OfList: 4, OfWrite: "a", Count: 2, Kind: "handover"}

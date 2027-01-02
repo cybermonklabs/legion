@@ -753,7 +753,7 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		if err != nil {
 			t.Fatalf("build the former agent's machine: %v", err)
 		}
-		err = m.StartTaskProcess(ctx, "", supervise.EndsWithIssue, nil)
+		err = m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil)
 		if after := m.Claim(); after.Generation != held.Generation || !reflect.DeepEqual(after.Locator, held.Locator) {
 			t.Errorf("the start moved the claim from generation %d at %+v to generation %d at %+v", held.Generation, held.Locator, after.Generation, after.Locator)
 		}

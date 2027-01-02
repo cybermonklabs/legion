@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	// Named so, since the closure text of StepWrite.attributes would hide the package.
@@ -890,47 +891,13 @@ func appendTuples(ctx context.Context, tx pgx.Tx, fromKind, fromID string, tuple
 	return newest, nil
 }
 
-// stepAttributes is the node row's attributes as a step reads them. Answers is nil where the node
-// holds none, and points to an empty list where it holds [].
-type stepAttributes struct {
-	Issue        string        `json:"issue"`
-	Project      string        `json:"project"`
-	Generation   int64         `json:"generation"`
-	Task         string        `json:"task"`
-	Step         int           `json:"step"`
-	Kind         string        `json:"kind"`
-	Role         string        `json:"role"`
-	Type         string        `json:"type"`
-	Agent        string        `json:"agent"`
-	Session      string        `json:"session"`
-	Model        string        `json:"model"`
-	SetModel     string        `json:"set_model"`
-	Profile      string        `json:"profile"`
-	Answers      *[]StepAnswer `json:"answers"`
-	StartedAt    *time.Time    `json:"started_at"`
-	StartOrdinal *int64        `json:"start_ordinal"`
-	EndedAt      *time.Time    `json:"ended_at"`
-	Result       string        `json:"result"`
-	ReturnedTo   *int          `json:"returned_to"`
-	Report       string        `json:"report"`
-	Rating       int           `json:"rating"`
-	RatingReason string        `json:"rating_reason"`
-	Experiment   string        `json:"experiment"`
-	Variant      string        `json:"variant"`
-	StartCommit  string        `json:"start_commit"`
-	EndCommit    string        `json:"end_commit"`
-	FixCheck     string        `json:"fix_check"`
-	Repo         string        `json:"repo"`
-	PullRequest  int           `json:"pull_request"`
-}
-
 // stepFrom reads one node row's attributes as the step they hold, and madeBy, the row's made_by,
 // as the actor that made it. A rating of 0 is a run that holds none, since a write sets a rating
 // and its reason together or neither, an experiment of "" is a run that holds none, since a write
 // sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
 // pull request, for the same reason.
 func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
-	var held stepAttributes
+	var held graphstore.StepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
 	}

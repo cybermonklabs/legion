@@ -2,10 +2,25 @@
  * reason into the tree the card draws, resolves each reference's title and the live session's name,
  * and decides which closed asks the Inbox lists as Reply rows
  */
-import { answerAsk, createAsk, createComment, editAsk, resolveAsk } from "./api";
-import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssueArtifact,
+  editAsk,
+  requestApproval,
+  resolveAsk,
+  withOpenedAsk,
+} from "./api";
+import { answerCard, askCard, inboxPane, inboxRow, openAnswered, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { expectReadsReferences, readingText, seedReadingWorld } from "./reading-rows";
+import {
+  expectReadsReferences,
+  readingQuestionBlock,
+  readingText,
+  scopedTo,
+  seedReadingWorld,
+} from "./reading-rows";
 import { RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
@@ -96,6 +111,43 @@ test("answered-ask: an answered ask's question and answer draw every form of a s
   await expectReadsReferences(bodies.last(), world, "link");
 });
 
+// SLOW(>=2s): a database reset, the reading world, a document's approval request answered with a
+// request for changes and replied under, and the Inbox opened on the reply row.
+test("answered-ask: a request for changes draws every form of a stored reference in its question and its note through the renderer", async ({
+  page,
+}) => {
+  const seeded = await seedReadingWorld();
+  const notes = await createIssueArtifact(
+    seeded.host.key,
+    {
+      content: `# Cache notes\n\nThe cache warms before the queue drains.\n\n${readingQuestionBlock()}\n`,
+      name: "cache-notes.md",
+    },
+    asker
+  );
+  const world = await scopedTo(seeded, notes.artifact.id);
+  const { ask } = withOpenedAsk(
+    await requestApproval(notes.artifact.id, { summary: readingText(world) }, asker)
+  );
+  await answerAsk(ask.id, {
+    expected_edited_at: null,
+    selected: ["Request changes"],
+    text: readingText(world),
+  });
+  await createComment(seeded.host.key, { ask_id: ask.id, body: "Reading both now." }, asker);
+
+  await page.goto("/");
+  await selectRow(page, replyRowId(ask.id));
+  const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
+  await expect(card.locator('[data-ask-result="changes_requested"]')).toHaveCount(1);
+  const question = card.locator("[data-ask-header]").locator(RENDERED_BODY).first();
+  const note = card.locator("[data-ask-result-note]");
+  await expect(question).toBeVisible();
+  await expect(note).toHaveCount(1);
+  await expectReadsReferences(question, world, "link");
+  await expectReadsReferences(note, world, "link");
+});
+
 // SLOW(>=2s): a database reset, the reading world, an ask answered twice and replied under, and
 test("ask-answer-history: an ask card's earlier answer draws every form of a stored reference through the renderer", async ({
   page,
@@ -156,6 +208,32 @@ test("earlier-chosen-option: the option an ask card's earlier answer chose draws
   await record.getByText("Show 1 earlier answer").click();
   const history = record.locator("details").filter({ hasText: "Show 1 earlier answer" });
   await expectReadsReferences(history.locator(RENDERED_BODY), world, "link");
+});
+
+// SLOW(>=2s): a database reset, the reading world, an ask answered with one option, and Done
+// opened on its card.
+test("ask-option-text: an answered card draws the chosen label once, in its headline, with every form of a stored reference through the renderer", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const label = readingText(world);
+  const ask = await createAsk(
+    world.host.key,
+    { options: [{ label }, { label: "Later" }], question: PLAIN_QUESTION },
+    asker
+  );
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
+
+  await openAnswered(page, ask.id);
+  const result = answerCard(page, ask.id).locator('[data-ask-result="answered"]');
+  const headline = result.locator("[data-ask-result-headline]");
+  await expectReadsReferences(headline, world, "link");
+  const drawn = await headline.locator("[data-dispatch-ref]").count();
+  expect(drawn, "the headline draws the label's references").toBeGreaterThan(0);
+  await expect(result.locator("[data-dispatch-ref]")).toHaveCount(drawn);
+  await expect(result.getByRole("list", { name: "Not chosen" })).toHaveText(
+    /^Not chosen\s*Later$|^Later$/
+  );
 });
 
 // SLOW(>=2s): a database reset, the reading world, an ask replied under and resolved, and the

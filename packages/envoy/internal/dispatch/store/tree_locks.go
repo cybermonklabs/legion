@@ -22,22 +22,33 @@ type DependencyTree struct {
 func LockDependencyGraph(ctx context.Context, tx pgx.Tx, mode advisorystore.Mode) error {
 	take := advisorystore.LockDeploymentIssueDependencies(mode)
 	lock := AdvisoryLock{Key: "hashtext($1), 0", Arg: "dispatch-issue-dependencies-deployment"}
-	return lockTimed(ctx, tx, lock, take, take, turnModeOf(mode))
+	return LockRegistered(ctx, tx, lock, take, mode)
 }
 
-// LockAdvisoryTimed is LockAdvisory for a lock of the registry, which times and holds it: as waits
-// where it waits in Postgres, and as tries where it only tries.
-func LockAdvisoryTimed(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, waits, tries advisorystore.Take) error {
-	return lockTimed(ctx, tx, lock, waits, tries, turnExclusive)
+// LockRegistered is LockAdvisory for a lock of the registry, which times and holds it as take.
+func LockRegistered(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, take advisorystore.Take, mode advisorystore.Mode) error {
+	takes := []advisorystore.Take{take}
+	return lockTimed(ctx, tx, []turnLock{{advisory: lock}}, takes, takes, turnModeOf(mode), false)
 }
 
-func lockTimed(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, waits, tries advisorystore.Take, mode turnMode) error {
+// LockAdvisoriesLast takes the locks of LockAdvisories, each of them Last. They are locks of the
+// registry, which times and holds each one: as its take of waits where the write waits in Postgres, and
+// as its take of tries where it only tries.
+func LockAdvisoriesLast(ctx context.Context, tx pgx.Tx, key string, args []string, waits, tries []advisorystore.Take) error {
+	return lockTimed(ctx, tx, advisoriesOf(AdvisoryLock{Key: key, Last: true}, args), waits, tries, turnExclusive, true)
+}
+
+func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []advisorystore.Take, mode turnMode, listed bool) error {
 	turn := openingTurn(tx)
 	if turn == nil {
-		_, err := waits.Exec(ctx, tx)
-		return err
+		for _, take := range waits {
+			if _, err := take.Exec(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return turn.takeTimed(ctx, tx, []turnLock{{advisory: lock}}, []advisorystore.Take{tries}, mode)
+	return turn.takeTimed(ctx, tx, locks, tries, mode, listed)
 }
 
 // LockDependencyTrees takes the lock of each of trees, which stand in the order of their numbers. It
@@ -70,14 +81,14 @@ func LockDependencyTrees(ctx context.Context, tx pgx.Tx, trees []DependencyTree)
 		if len(locks) == 0 {
 			continue
 		}
-		if err := turn.takeTimed(ctx, tx, locks, takes, mode); err != nil {
+		if err := turn.takeTimed(ctx, tx, locks, takes, mode, true); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, takes []advisorystore.Take, mode turnMode) error {
+func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, takes []advisorystore.Take, mode turnMode, listed bool) error {
 	w, now := t.writer, time.Now()
 	if w.asked == nil {
 		w.asked = map[turnLock]time.Time{}
@@ -87,7 +98,7 @@ func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, tak
 			w.asked[lock] = now
 		}
 	}
-	if err := t.take(ctx, tx, locks, mode, true, nil); err != nil {
+	if err := t.take(ctx, tx, locks, mode, listed, nil); err != nil {
 		return err
 	}
 	for index, lock := range locks {

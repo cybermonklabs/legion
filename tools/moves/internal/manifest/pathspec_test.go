@@ -72,3 +72,24 @@ func TestMatchPathspec(t *testing.T) {
 		}
 	}
 }
+
+func TestMaySharePath(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"docs/guide.md", "docs/guide.md", true},
+		{"docs", "docs/guide/entry.md", true},
+		{"docs/**", "docs", true},
+		{"docs/*_list.go", "docs/one_list.go", true},
+		{"docs/one*.go", "docs/*_list.go", true},
+		{"docs/one*.go", "docs/two*.go", false},
+		{"docs/guide", "docs/guide.md", false},
+		{"api", "apicode/codes.go", false},
+	} {
+		if got, back := manifest.MaySharePath([]string{"other", tc.a}, []string{tc.b}), manifest.MaySharePath([]string{tc.b}, []string{"other", tc.a}); got != tc.want || back != tc.want {
+			t.Errorf("MaySharePath of %s and %s = %v, and %v the other way, want %v", tc.a, tc.b, got, back, tc.want)
+		}
+	}
+}

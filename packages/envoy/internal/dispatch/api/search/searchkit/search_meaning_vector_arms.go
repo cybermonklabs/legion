@@ -13,7 +13,7 @@ var (
 		reads: `
     join lateral (select * from issues i where i.key = v.owner_id limit 1) i on true`,
 		live: func(credential string) string {
-			return `i.project_key = v.project_key and ` + refs.VisibleKind("issue", "i.key", credential)
+			return `i.project_key = v.project_key and ` + refs.VisibleKindGated("issue", "i.key", credential)
 		},
 		readable: searchReadable("v.project_key"),
 		filters: func(window searchWindow) string {
@@ -29,7 +29,7 @@ var (
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at`,
 		reads: meaningVectorAskOwners(`v.owner_id::uuid`, askrows.Author, askrows.CreatedAt, askrows.EditedAt),
 		live: func(credential string) string {
-			return `coalesce(i.project_key, a.project_key) = v.project_key and ` + refs.VisibleKind("ask", "k.id::text", credential)
+			return `coalesce(i.project_key, a.project_key) = v.project_key and ` + refs.VisibleKindGated("ask", "k.id::text", credential)
 		},
 		readable: searchReadable("v.project_key"),
 		filters: func(window searchWindow) string {
@@ -45,7 +45,7 @@ var (
     join lateral (select * from messages m where m.id = v.owner_id::uuid limit 1) m on true
     join lateral (select * from issues i where i.key = m.issue_key limit 1) i on true`,
 		live: func(credential string) string {
-			return `i.project_key = v.project_key and m.deleted_at is null and ` + refs.VisibleKind("message", "m.id::text", credential)
+			return `i.project_key = v.project_key and m.deleted_at is null and ` + refs.VisibleKindGated("message", "m.id::text", credential)
 		},
 		readable: searchReadable("v.project_key"),
 		filters: func(window searchWindow) string {

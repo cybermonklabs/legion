@@ -420,11 +420,17 @@ const ASK_RESPONDS_TO_RULE =
   "responds_to places the ask beside an earlier ask or comment of its issue's conversation tree: name no project, artifact or anchor with it.";
 const COMMENT_RESPONDS_TO_RULE =
   "responds_to places the comment beside an earlier ask or comment of its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
+const ASK_REFUSAL_RULE =
+  "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
 const AFTER_RULE =
   "after goes with under: it names the node right above the new place among the nodes right under under's node, or the under address itself for the first place.";
 
 function afterHasUnder(input: Readonly<Record<string, unknown>>): boolean {
   return input["after"] === undefined || input["under"] !== undefined;
+}
+
+function refusalHasForce(input: Readonly<Record<string, unknown>>): boolean {
+  return input["refusal"] === undefined || input["force"] === true;
 }
 
 function standsUnderAlone(
@@ -451,10 +457,11 @@ function askProblem(value: unknown): string | undefined {
       ASK_RESPONDS_TO_RULE,
     ],
     [afterHasUnder(value as Readonly<Record<string, unknown>>), AFTER_RULE],
+    [refusalHasForce(value as Readonly<Record<string, unknown>>), ASK_REFUSAL_RULE],
   ]);
 }
 
-const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE}`;
+const ASK_RULE = `${askOwner.message} ${ASK_UNDER_RULE} ${ASK_RESPONDS_TO_RULE} ${AFTER_RULE} ${ASK_REFUSAL_RULE}`;
 
 const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => askProblem(value) === undefined,
@@ -1251,7 +1258,7 @@ function resultProblem(value: unknown): string | undefined {
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
   "issue's Verification document. With project, it prints stored spec-file check results at " +
-  "the commit. Use reads to list the project's historical CI-results run receipts there.";
+  "the commit.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1262,17 +1269,14 @@ function resultsProblem(value: unknown): string | undefined {
   if (project !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
-    }
-    if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results.`;
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -1309,8 +1313,11 @@ export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
 
 const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
-export function isSessionMoveAPIPath(path: string): boolean {
-  return path === SESSION_MOVE_API_PATH;
+const SESSION_MOVE_OF_SESSION = /^\/api\/internal\/session-moves\/[\w-]+$/;
+
+export function sessionMoveReservationMethod(path: string): "POST" | "PUT" | undefined {
+  if (path === SESSION_MOVE_API_PATH) return "POST";
+  return SESSION_MOVE_OF_SESSION.test(path) ? "PUT" : undefined;
 }
 
 export function isSessionMoveRoute(route: string): boolean {
@@ -1327,7 +1334,7 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, or is /api/internal/session-moves/<session_id>, sent with method PUT alone. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1338,8 +1345,9 @@ function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
   if (typeof path !== "string") return undefined;
   const named = JSON.stringify(path);
-  if (isSessionMoveAPIPath(path)) {
-    return method === "POST" ? undefined : `path ${named} requires method POST.`;
+  const reserves = sessionMoveReservationMethod(path);
+  if (reserves !== undefined) {
+    return method === reserves ? undefined : `path ${named} requires method ${reserves}.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;

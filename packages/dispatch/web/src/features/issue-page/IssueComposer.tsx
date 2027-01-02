@@ -58,11 +58,11 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 const KINDS: readonly OutlineKind[] = [
   {
     kind: "comment",
-    label: { mark: CONTROL_LABELS.composer_comment_mark, words: CONTROL_LABELS.composer_comment },
+    label: { sign: "comment", words: CONTROL_LABELS.composer_comment },
   },
   {
     kind: "ask",
-    label: { mark: CONTROL_LABELS.composer_question_mark, words: CONTROL_LABELS.composer_question },
+    label: { sign: "question", words: CONTROL_LABELS.composer_question },
   },
 ];
 
@@ -375,7 +375,6 @@ function WriteLine({
     discardDraft: CONTROL_LABELS.discard_draft,
     editing: documentQuote.active ? undefined : writer.editing,
     end,
-    endMark: CONTROL_LABELS.target_end_mark,
     kept: { issue: ANSWER_LINES.kept_on_issue, statement: ANSWER_LINES.kept_on_statement },
     kinds: writesKinds ? KINDS : [],
     names: NAMES,
@@ -483,7 +482,6 @@ function EditLine({
     cancelReply: CONTROL_LABELS.write_on_issue,
     discardDraft: CONTROL_LABELS.discard_draft,
     end: back,
-    endMark: CONTROL_LABELS.target_end_mark,
     kinds: [],
     names: NAMES,
     picker: PICKER,
