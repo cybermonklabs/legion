@@ -240,32 +240,45 @@ export default function (pi) {
         );
       }
     }
-    if (url.pathname.startsWith("/api/v1/")) {
+    if (url.pathname.startsWith("/api/v2/")) {
       if (request.headers.get("Authorization") !== `Bearer ${dispatchSecret}`) {
         return new Response(null, { status: 403 });
       }
-      if (url.pathname === `/api/v1/issues/${root}`) {
+      if (url.pathname === `/api/v2/issues/${root}`) {
         return Response.json({ primary_artifact_id: "spec" });
       }
-      if (url.pathname === "/api/v1/artifacts/spec") return Response.json({ slug: "spec" });
-      if (url.pathname === "/api/v1/artifacts/plan") return Response.json({ slug: "plan" });
-      if (url.pathname === "/api/v1/artifacts/spec/reviews") {
-        return Response.json([
-          { version, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
-        ]);
-      }
-      if (url.pathname === `/api/v1/artifacts/spec/versions/${version}`) {
+      if (url.pathname === "/api/v2/artifacts/spec/reviews") {
+        const actor = { kind: "user", id: "approver" };
         return Response.json({
-          number: version,
+          items: [{ id: "review", version, state: "approved", kind: "person", actor }],
+          total: 1,
+        });
+      }
+      const asked = Number(url.searchParams.get("version"));
+      if (url.pathname === "/api/v2/artifacts/spec" && asked === version) {
+        return Response.json({
+          slug: "spec",
+          selected_version: { number: version },
           markdown: `## Summary\n\nSpec version ${version}.`,
           blocks: [],
         });
       }
-      if (url.pathname === `/api/v1/artifacts/plan/versions/${planVersion}`) {
-        return Response.json({ number: planVersion, markdown: "Private plan text.", blocks: [] });
+      if (url.pathname === "/api/v2/artifacts/plan" && asked === planVersion) {
+        return Response.json({
+          slug: "plan",
+          selected_version: { number: planVersion },
+          markdown: "Private plan text.",
+          blocks: [],
+        });
       }
-      if (url.pathname === `/api/v1/issues/${root}/artifacts/goal-check-md/text`) {
-        return Response.json({ version: 1, markdown: "## Outcome\n\nOpen tasks reviewed." });
+      if (url.pathname === `/api/v2/issues/${root}/artifacts`) {
+        const markdown = "## Outcome\n\nOpen tasks reviewed.";
+        return Response.json({
+          items: [
+            { id: "goal-check", slug: "goal-check-md", version: 1, markdown, unsettled: false },
+          ],
+          total: 1,
+        });
       }
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
