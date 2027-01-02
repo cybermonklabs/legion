@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message that a person sends to a session from Dispatch starts the session's turn also where the session answers the listener's connection check slowly. The listener made the reads that the turn needs only after that check, so a slow check could leave them no time. The session then showed the message as a card.
+time: 2027-01-01T09:30:00Z
+custom:
+  Issue: INFRA-9352

@@ -39,19 +39,32 @@ func Handled(record stores.Session) (*mailrules.Handled, error) {
 	return &handled, nil
 }
 
-// HandledThrough is the highest number of the log logID that record's session has handled, or confirmed in its own
-// mailbox. Its LogSeq is 0 where neither counts under logID.
-func HandledThrough(record stores.Session, logID string) (mailrules.LogPosition, error) {
+// CountedIn gives at under name, one of the two names under which a number of log can stand: the present one, and the one
+// just before it. A number counts under both up to the last one that is right in both, and a higher one counts as that
+// one. Where at or name belongs to another log, at stays as it is.
+func CountedIn(log stores.Identity, at mailrules.LogPosition, name string) mailrules.LogPosition {
+	if at.LogSeq == 0 || at.LogID == name || at.LogID != log.Name && name != log.Name {
+		return at
+	}
+	if before, through, known := log.Previous(); known && (at.LogID == before || name == before) {
+		return mailrules.LogPosition{LogID: name, LogSeq: min(at.LogSeq, through)}
+	}
+	return at
+}
+
+// HandledThrough is the highest number that record's session has handled, or confirmed in its own mailbox, under the
+// present name of log. Its LogSeq is 0 where neither counts in log.
+func HandledThrough(record stores.Session, log stores.Identity) (mailrules.LogPosition, error) {
 	handled, err := Handled(record)
 	if err != nil {
 		return mailrules.LogPosition{}, err
 	}
 	var last mailrules.LogPosition
 	if handled != nil {
-		last = mailrules.LogPosition{LogID: handled.LogID, LogSeq: handled.LogSeq}
+		last = CountedIn(log, mailrules.LogPosition{LogID: handled.LogID, LogSeq: handled.LogSeq}, log.Name)
 	}
 	place := position(record.Place, record.LogID)
-	return mailrules.HigherPosition(last, mailrules.LogPosition{LogID: place.LogID, LogSeq: place.LogSeq}, logID), nil
+	return mailrules.HigherPosition(last, CountedIn(log, mailrules.LogPosition{LogID: place.LogID, LogSeq: place.LogSeq}, log.Name), log.Name), nil
 }
 
 // PutHandled writes handled into record with the fields that this build does not know, and takes it out where handled is
