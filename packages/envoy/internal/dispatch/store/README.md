@@ -1919,6 +1919,9 @@ So store the attempt first, and set its key, its event, `send_queued_at` and `se
 - A role too long for the key of the two tables of kept copies stands there as a digest, and the attempt has the whole role.
   `kept_copy_is_for` matches both.
 
+- No trigger passes a delete on, so a pruned row leaves the entry of the attempt as it is.
+  The build before prunes the two tables of kept copies without the lock of an attempt, and a trigger there would wait for attempts in the order of the pruned rows (`TestAttemptInOneRowOutlivesThePruneOfAKeptCopy`).
+
 - `deferred_by`, which component keeps the attempt, and `kept_expiry_envelope_id`, the envelope of the copy whose end failed it, are no part of the entry.
   Each build writes them on the attempt itself, so no trigger passes them on.
 

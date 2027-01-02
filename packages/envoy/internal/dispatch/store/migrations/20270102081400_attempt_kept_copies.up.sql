@@ -16,6 +16,9 @@
 -- to its row: the first cause stays, with its mode, and so do the first keep time and the first session. The program and the
 -- copy of the stored rows call them too, so that one rule holds for each writer.
 --
+-- No trigger takes a delete along. The build before prunes its two tables without the lock of an attempt, in no order of the
+-- attempts, and an entry goes with its attempt.
+--
 -- A role whose name is too long for the key of the two tables stands there as a digest. kept_copy_is_for matches both forms, and a
 -- write to the two tables takes the digest where PostgreSQL refuses the key with the whole name.
 --
