@@ -371,6 +371,13 @@ type connectionRelay struct {
 
 func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 	t.Helper()
+	return startConnectionRelayOver(t, databaseURL, (&net.Dialer{}).DialContext)
+}
+
+func startConnectionRelayOver(
+	t *testing.T, databaseURL string, dial func(ctx context.Context, network, addr string) (net.Conn, error),
+) *connectionRelay {
+	t.Helper()
 	target, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatalf("parse the database URL: %v", err)
@@ -396,7 +403,7 @@ func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 			if err != nil {
 				return
 			}
-			server, err := net.Dial("tcp", target.Host)
+			server, err := dial(context.Background(), "tcp", target.Host)
 			if err != nil {
 				_ = client.Close()
 				continue
@@ -408,7 +415,11 @@ func startConnectionRelay(t *testing.T, databaseURL string) *connectionRelay {
 				var both sync.WaitGroup
 				both.Go(func() {
 					_, _ = io.Copy(server, client)
-					_ = server.(*net.TCPConn).CloseWrite()
+					if tcp, ok := server.(*net.TCPConn); ok {
+						_ = tcp.CloseWrite()
+					} else {
+						_ = server.Close()
+					}
 				})
 				both.Go(func() {
 					_, _ = io.Copy(client, server)
