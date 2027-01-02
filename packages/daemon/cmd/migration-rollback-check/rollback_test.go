@@ -3288,7 +3288,9 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 // the full repository with no attributes file, and git asks the origin for the missing blobs once,
 // not once for each blob, also when a promisor remote listed before the origin cannot serve them.
 // That remote's git error goes to the checker's stderr after a line that names the remote. The
-// checker's stderr is otherwise empty.
+// checker's stderr is otherwise empty. The rows count each remote's requests by the end of the
+// git-upload-pack line in GIT_TRACE, the quoted path it serves, because the directories above that
+// path come from TMPDIR, which may hold any text.
 func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
 	const claims = daemon + "/store/claims.go"
@@ -3397,8 +3399,6 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 				if !strings.Contains(line, "run_command:") || !strings.Contains(line, "git-upload-pack") {
 					continue
 				}
-				// The line ends with the quoted path that git-upload-pack serves. The directories
-				// above that path come from TMPDIR, which may hold any text.
 				switch end := strings.TrimRight(line, `'\`); {
 				case strings.HasSuffix(end, "/.git"):
 					asked["origin"]++
