@@ -27,6 +27,8 @@ type StageRequest struct {
 	Ref       string        `json:"ref"`
 	ExpectSHA string        `json:"expect_sha"`
 	Proxy     *Proxy        `json:"proxy,omitempty"`
+	// Numbers, where set, asks for the comparison of numbered files that StageNumbers describes.
+	Numbers *StageNumbers `json:"numbers,omitempty"`
 }
 
 func (r StageRequest) secrets() []string { return r.remote().secrets() }
@@ -47,6 +49,9 @@ type StageAnswer struct {
 	Changed  bool           `json:"staging_changed"`
 	Pushed   bool           `json:"pushed"`
 	Method   int            `json:"method"`
+	// Numbers is the comparison that StageRequest.Numbers asked for; a worker that predates it
+	// leaves it out, so a caller that asked reads its absence as no comparison made.
+	Numbers *StageNumbersAnswer `json:"numbers,omitempty"`
 }
 
 type DeleteRefsRequest struct {
@@ -112,6 +117,9 @@ func parseStage(req StageRequest) (StageRequest, error) {
 				return StageRequest{}, err
 			}
 		}
+	}
+	if _, err := parseNumbers(req.Numbers); err != nil {
+		return StageRequest{}, err
 	}
 	if req.Push {
 		if req.Ref, err = parseStagingRef(req.Ref); err != nil {

@@ -575,13 +575,15 @@ func insertLandingDeparturesTx(ctx context.Context, tx pgx.Tx, lefts []mergebot.
 
 // landingDeparted holds where member m of staging s left its landing alone, at the head that s
 // holds: the merge bot's proof of the issue checks before the first merge found a check the run
-// did not prove, or a stack layer below it left, and the others merge from the same staging commit
-// with no new test. No other write gives a landing those reasons: a member that was not ready ends
-// the landing (failFor), so it counts. A departure stands after the landing fails, as the members
-// that merged stand on main.
+// did not prove, git found just before its merge that it adds a migration whose number main already
+// holds under another name (a conflict), or a stack layer below it left, and the others merge from
+// the same staging commit with no new test. No other write gives a staging that lands those
+// reasons: a conflict of its build ends the staging before any test, and a member that was not
+// ready ends the landing (failFor), so it counts. A departure stands after the landing fails, as
+// the members that merged stand on main.
 const landingDeparted = `exists (select 1 from merge_bot_staging_left d
 	where (d.repo,d.staging,d.number)=(s.repo,s.id,(m->>'number')::integer) and d.head=m->>'head'
-		and d.reason in ('` + mergebot.LeftCheckNotProven + `','` + mergebot.LeftLayerBelow + `'))`
+		and d.reason in ('` + mergebot.LeftCheckNotProven + `','` + mergebot.LeftConflict + `','` + mergebot.LeftLayerBelow + `'))`
 
 // anyLandingDeparted holds where a member left the landing of staging s (landingDeparted), so the
 // landed tree may differ from the tested tree.

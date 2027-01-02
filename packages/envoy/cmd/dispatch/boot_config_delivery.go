@@ -31,6 +31,7 @@ type deliveryBootConfig struct {
 	MergeBotMainFailureDocument    string
 	MergeBotGroupSizes             mergebot.GroupSizes
 	MergeBotStacks                 mergebot.Stacks
+	MergeBotMigrations             mergebot.Migrations
 	MergeBotProfiles               brokertokens.MergeBotProfiles
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
@@ -80,6 +81,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	if mergeWindowReposValid {
+		boot.MergeBotMigrations, err = mergeBotMigrations(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotMigrationsWithoutRepos(env)
+	}
+	problems.invalid(mergeBotMigrationsSetting, err)
 	boot.MergeBotNewStagingTester, err = mergeBotNewStagingTester(env)
 	problems.invalid("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER", err)
 	boot.MergeBotBuildTester, err = mergeBotBuildTester(env, boot.MergeBotNewStagingTester)
@@ -239,6 +246,23 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 func mergeBotStacksWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return nil
+}
+
+const mergeBotMigrationsSetting = "DISPATCH_MERGE_BOT_MIGRATIONS"
+
+func mergeBotMigrations(env settingValues, repos []string) (mergebot.Migrations, error) {
+	migrations, err := mergebot.ParseMigrations(env.get(mergeBotMigrationsSetting), repos)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", mergeBotMigrationsSetting, err)
+	}
+	return migrations, nil
+}
+
+func mergeBotMigrationsWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckMigrations(env.get(mergeBotMigrationsSetting)); err != nil {
+		return fmt.Errorf("%s: %w", mergeBotMigrationsSetting, err)
 	}
 	return nil
 }

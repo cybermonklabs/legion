@@ -121,6 +121,7 @@ type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
 	Stacks        Stacks
+	Migrations    Migrations
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore
