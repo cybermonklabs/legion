@@ -196,7 +196,7 @@ func newWriterRig(t *testing.T) *writerRig {
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	publisher := &recordingPublisher{real: &mergewindow.CheckPublisher{Pool: db.Pool, GitHub: client, CheckName: "Dispatch verification",
-		Tables: mergewindow.CheckRunTables, LogPrefix: "dispatch: verification:", Log: log, Clock: c}}
+		Tables: mergewindow.CheckRunTables, Log: log, Clock: c}}
 	reader := newWriterReader()
 	r := &writerRig{t: t, db: db, github: github, clock: c, reader: reader, publisher: publisher, logs: logs,
 		writer: &Writer{AppID: wApp, Pool: db.Pool, Reader: reader, Publisher: publisher, Repos: RepoEntries{{Repo: wRepo, Project: "ACME"}}, Log: log, Clock: c}}
@@ -232,7 +232,7 @@ func (r *writerRig) pull(number int, head, issue string) {
 func (r *writerRig) headRepo(number int, repo string) {
 	r.t.Helper()
 	r.exec(`insert into delivery_pull_requests (repo, number, title, url, author, attribution_head_repo)
-		values ($1, $2, 'pull', 'https://github.com/' || $1 || '/pull/' || $2, 'alice', $3)`, wRepo, number, repo)
+		values ($1, $2, 'pull', $3, 'alice', $4)`, wRepo, number, fmt.Sprintf("https://github.com/%s/pull/%d", wRepo, number), repo)
 }
 
 func (r *writerRig) clearMarks() { r.t.Helper(); r.exec(`delete from verification_owed`) }
@@ -266,10 +266,14 @@ func (r *writerRig) catchUp(w *Writer) {
 	}
 }
 
-// runs answers each head's run as the fake GitHub holds it now: its newest write's conclusion.
+// runs answers each head's run as the fake GitHub holds it now. An output-only patch sends no
+// conclusion, so the run keeps the newest conclusion a write sent, with the newest title and summary.
 func (r *writerRig) runs() map[string]mergewindowtest.PostedCheckRun {
 	runs := map[string]mergewindowtest.PostedCheckRun{}
 	for _, posted := range r.github.Posted() {
+		if posted.Conclusion == "" {
+			posted.Conclusion = runs[posted.Head].Conclusion
+		}
 		runs[posted.Head] = posted
 	}
 	return runs
@@ -354,7 +358,7 @@ func TestTwoWriterPassesWithOneDecisionAtOneHeadSendNoSecondPatch(t *testing.T) 
 		t.Fatalf("a changed decision text was handed %d times in all (%+v), want once more with the same conclusion", len(handed), handed)
 	}
 	writes := r.github.Posted()
-	if len(writes) != 2 || writes[1].Method != "PATCH" || writes[1].Conclusion != "success" || writes[1].ID != writes[0].ID {
+	if len(writes) != 2 || writes[1].Method != "PATCH" || writes[1].Conclusion != "" || writes[1].ID != writes[0].ID {
 		t.Fatalf("want exactly one output-only patch of the same run, got %+v", writes)
 	}
 }
@@ -739,8 +743,8 @@ func TestARevertedAppSwitchLeavesNoMarkThatHoldsAMerge(t *testing.T) {
 	if !posted {
 		t.Fatalf("a head with a stored decision and a confirmed run of App 5341305 reads not posted after the reverted switch: a mark of App 5341240 holds it")
 	}
-	if n := r.marks(issue2); n != 1 {
-		t.Fatalf("the older untagged mark of %s is gone (%d marks), want it kept for a round", issue2, n)
+	if n := r.count(`select count(*) from verification_owed where issue_key = $1 and app_id is null`, issue2); n != 1 {
+		t.Fatalf("the older untagged mark of %s: %d left, want it kept for a round", issue2, n)
 	}
 }
 
