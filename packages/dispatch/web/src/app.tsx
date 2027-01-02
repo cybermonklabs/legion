@@ -23,12 +23,14 @@ import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
+import { copyFocusedLink } from "./features/refs/link-copy";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { resetQuotes } from "./features/threads/quote-reply";
 import "./writes.generated";
 import { writesOf } from "./features/writes/useWrites";
+import { usePersonKeys } from "./hooks/keymap-keys";
 import { identifyBrowserUser } from "./lib/browser-timings";
 import { ShellSkeleton } from "./loading-frames";
 import { ConnectionErrorPage, ShellMessagePage, SignInPage } from "./message-pages";
@@ -64,8 +66,9 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       : (githubAccount.data ?? "pending")
   );
   useEventFeed();
+  const person = usePersonKeys(login);
   return (
-    <KeymapProvider>
+    <KeymapProvider first={copyFocusedLink} person={person}>
       <AgentRegistryPoller />
       {navigator.serviceWorker ? (
         <Suspense fallback={null}>

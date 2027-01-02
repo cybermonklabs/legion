@@ -1,0 +1,97 @@
+import type { ScopeTable } from "./keymap-entry";
+
+export const AGENT_LIVE_ACTIONS = {
+  "agent-close-pane": {
+    label: "Close active pane",
+    keys: ["w"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-focus-left": {
+    label: "Focus left pane",
+    keys: ["h"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-focus-right": {
+    label: "Focus right pane",
+    keys: ["l"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-move-left": {
+    label: "Move active agent to the left pane",
+    keys: ["Shift+H"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-move-right": {
+    label: "Move active agent to the right pane",
+    keys: ["Shift+L"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-next-row": {
+    label: "Next open agent",
+    keys: ["j"],
+    palette: false,
+    repeats: true,
+    surface: "agent-live",
+  },
+  "agent-previous-row": {
+    label: "Previous open agent",
+    keys: ["k"],
+    palette: false,
+    repeats: true,
+    surface: "agent-live",
+  },
+  "agent-open-row": {
+    label: "Open selected agent",
+    keys: ["o"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-enter-row": {
+    label: "Open selected agent",
+    keys: [],
+    fixedKeys: ["Enter"],
+    palette: false,
+    surface: "agent-live",
+  },
+  "agent-row-down": {
+    label: "Move selected agent down",
+    keys: ["Shift+J"],
+    palette: true,
+    repeats: true,
+    surface: "agent-live",
+  },
+  "agent-row-up": {
+    label: "Move selected agent up",
+    keys: ["Shift+K"],
+    palette: true,
+    repeats: true,
+    surface: "agent-live",
+  },
+  "agent-open-side": {
+    label: "Open selected agent to the side",
+    keys: ["s"],
+    palette: true,
+    surface: "agent-live",
+  },
+  "agent-pane-divider": {
+    label: "Resize agent panes",
+    keys: [],
+    fixedKeys: ["ArrowLeft", "ArrowRight"],
+    palette: false,
+    repeats: true,
+    surface: "agent-live",
+  },
+  "open-agents-resizer": {
+    label: "Resize open agents",
+    keys: [],
+    fixedKeys: ["ArrowLeft", "ArrowRight"],
+    palette: false,
+    repeats: true,
+    surface: "agent-live",
+  },
+} as const satisfies ScopeTable;

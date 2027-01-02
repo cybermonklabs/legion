@@ -17,7 +17,6 @@ function rows(documentAddress: string | undefined): {
       readPane: NOTHING,
       search: NOTHING,
     },
-    backFromText: false,
     copyControl: "[data-copy]",
     copyOpensRow: () => false,
     documentAddress: () => documentAddress,
@@ -33,9 +32,9 @@ function rows(documentAddress: string | undefined): {
     opensRow: () => false,
     reply: { box: "textarea", opensRow: false, takes: () => false },
     scroller: () => null,
-    searchLabel: "Search",
     showsRow: true,
     step: () => {},
+    table: "inbox",
   };
   return { keys: rowPaneKeys(page), went };
 }

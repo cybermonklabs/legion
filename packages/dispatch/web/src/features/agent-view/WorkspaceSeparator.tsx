@@ -10,14 +10,12 @@ import { useKeymap } from "../../hooks/keymap";
 export function WorkspaceSeparator({
   id,
   ...handle
-}: ResizeHandleProps & { readonly id: string }): ReactNode {
+}: ResizeHandleProps & { readonly id: "agent-pane-divider" | "open-agents-resizer" }): ReactNode {
   const ref = useRef<HTMLHRElement>(null);
   useKeymap("agent-live", [
     {
+      action: `agent-live.${id}`,
       effect: "moves nothing",
-      id,
-      keys: ["ArrowLeft", "ArrowRight"],
-      label: handle.label,
       run: (event) => handle.onResize(widthAfterArrow(event.key, handle)),
       when: () => document.activeElement === ref.current,
     },

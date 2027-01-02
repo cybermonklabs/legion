@@ -38,7 +38,7 @@ import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
-import { DIALOG_SCOPE, type KeymapScope, takesText } from "../../hooks/keymap";
+import { DIALOG_SCOPE, type KeymapScope, takesText, useActionKeys } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { LIST_BOX_PLACE } from "../../hooks/useFirstNewRow";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -525,8 +525,9 @@ function InboxBody({
     // every letter of it.
     changeFilter(keepingShownView({ ...filter, q: next === "" ? undefined : next }));
   };
+  const searchKey = useActionKeys("inbox.search")[0];
   const pageSearch = (list: InboxListPane): SearchBoxProps => ({
-    hint: list.phonePage || list.tightHead ? undefined : "f",
+    hint: list.phonePage || list.tightHead ? undefined : searchKey,
     label: "Search asks",
     onChange: typeQuery,
     placeholder: "Search",
@@ -560,7 +561,7 @@ function InboxBody({
         </h2>
         <SearchBox
           beside
-          hint="f"
+          hint={searchKey}
           inRow
           label="Search asks"
           // `capSearchQuery` again here, over the box's own `maxLength`: a paste the box takes

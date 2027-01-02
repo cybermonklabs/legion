@@ -10,7 +10,8 @@ import {
 import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
-import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
+import { menuHotkey, SplitButton, type SplitButtonItem } from "../../components/SplitButton";
+import { useActionKeys } from "../../hooks/keymap";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
@@ -143,6 +144,12 @@ export function useAskCardMenu({
   const [definition, setDefinition] = useState<SelectedWords | null>(null);
   const handOn = useCardAskHandOn(displayedAsk, completed === null);
   const handOnHeld = useHeldThroughAnswer(handOn.pending);
+  const rewriteKey = menuHotkey(useActionKeys("ask.rewrite"));
+  const rewriteWithInstructionsKey = menuHotkey(useActionKeys("ask.rewrite-with-instructions"));
+  const askBackKey = menuHotkey(useActionKeys("ask.ask-back"));
+  const handOnKey = menuHotkey(useActionKeys("ask.hand-on"));
+  const declineKey = menuHotkey(useActionKeys("ask.decline"));
+  const defineKey = menuHotkey(useActionKeys("ask.define"));
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
   const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
@@ -242,14 +249,14 @@ export function useAskCardMenu({
             ? []
             : [
                 {
-                  hotkey: "r",
+                  hotkey: rewriteKey,
                   id: "rewrite",
                   label: ASK_MENU_WORDS.rewrite,
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : readWait,
                   run: rewriting.start,
                 },
                 {
-                  hotkey: "R",
+                  hotkey: rewriteWithInstructionsKey,
                   id: "rewrite-with-instructions",
                   label: ASK_MENU_WORDS.rewrite_with_instructions,
                   refused: rewriting.running ? ASK_MENU_WORDS.rewrite_refused : readWait,
@@ -260,7 +267,7 @@ export function useAskCardMenu({
             ? []
             : [
                 {
-                  hotkey: "b",
+                  hotkey: askBackKey,
                   id: "ask-back",
                   label: ASK_MENU_WORDS.ask_back,
                   refused: refusing
@@ -272,7 +279,7 @@ export function useAskCardMenu({
                 },
               ]),
           {
-            hotkey: "a",
+            hotkey: handOnKey,
             id: "hand-on",
             label: ASK_MENU_WORDS.hand_on,
             refused: handOnHeld ? ASK_MENU_WORDS.hand_on_refused : readWait,
@@ -282,7 +289,7 @@ export function useAskCardMenu({
         declinable
           ? [
               {
-                hotkey: "n",
+                hotkey: declineKey,
                 id: "decline",
                 label: ASK_MENU_WORDS.decline,
                 run: () => setDeclineOpen(true),
@@ -291,7 +298,7 @@ export function useAskCardMenu({
           : [],
         [
           {
-            hotkey: "d",
+            hotkey: defineKey,
             id: "define",
             label: ASK_MENU_WORDS.define,
             refused: menuSelection === null ? ASK_MENU_WORDS.define_refused : readWait,

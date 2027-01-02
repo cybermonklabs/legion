@@ -24,7 +24,7 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { refusedFor } from "../../components/held-press";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { type ActionBinding, DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
 import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { remPixels } from "../../lib/rem-pixels";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -335,39 +335,28 @@ export function OpenAgentsColumn({
     },
   });
 
-  const rowKeys: KeyBinding[] = [
+  const rowKeys: ActionBinding[] = [
     {
       effect: "moves the reader",
-      id: "agent-next-row",
-      keys: "j",
-      label: "Next open agent",
-      palette: false,
+      action: "agent-live.agent-next-row",
       run: () => step(1),
       when: () => opened.length > 0,
     },
     {
       effect: "moves the reader",
-      id: "agent-previous-row",
-      keys: "k",
-      label: "Previous open agent",
-      palette: false,
+      action: "agent-live.agent-previous-row",
       run: () => step(-1),
       when: () => opened.length > 0,
     },
     {
       effect: "moves the reader",
-      id: "agent-open-row",
-      keys: "o",
-      label: "Open selected agent",
+      action: "agent-live.agent-open-row",
       run: () => openSelected(false),
       when: () => selectedRow() !== undefined,
     },
     {
       effect: "moves the reader",
-      id: "agent-enter-row",
-      keys: "Enter",
-      label: "Open selected agent",
-      palette: false,
+      action: "agent-live.agent-enter-row",
       run: () => openSelected(false),
       when: () =>
         selectedRow() !== undefined &&
@@ -375,17 +364,13 @@ export function OpenAgentsColumn({
     },
     {
       effect: "moves the reader",
-      id: "agent-row-down",
-      keys: "Shift+J",
-      label: "Move selected agent down",
+      action: "agent-live.agent-row-down",
       run: () => reorderStep(1),
       when: () => selectedRow() !== undefined,
     },
     {
       effect: "moves the reader",
-      id: "agent-row-up",
-      keys: "Shift+K",
-      label: "Move selected agent up",
+      action: "agent-live.agent-row-up",
       run: () => reorderStep(-1),
       when: () => selectedRow() !== undefined,
     },
@@ -393,9 +378,7 @@ export function OpenAgentsColumn({
   if (!compact) {
     rowKeys.push({
       effect: "moves the reader",
-      id: "agent-open-side",
-      keys: "s",
-      label: "Open selected agent to the side",
+      action: "agent-live.agent-open-side",
       run: () => openSelected(true),
       when: () => {
         const session = selectedRow();

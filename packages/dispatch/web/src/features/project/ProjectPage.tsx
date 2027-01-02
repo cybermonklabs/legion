@@ -263,9 +263,7 @@ function ProjectPageContent(): ReactNode {
   useKeymap("project", [
     {
       effect: "moves the reader",
-      id: "toggle-view",
-      keys: "v",
-      label: "Toggle List / Board",
+      action: "project.toggle-view",
       run: () => {
         const focused = document.activeElement;
         if (focused !== null && focused !== document.body) armAcceptedPress(focused);

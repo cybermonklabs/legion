@@ -1,6 +1,6 @@
 import type { Artifact, Ask } from "@legion/contracts";
 import { type ComponentProps, type RefObject, useCallback, useRef, useState } from "react";
-import type { KeyBinding } from "../../hooks/keymap";
+import type { ActionBinding } from "../../hooks/keymap";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { type DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
@@ -76,13 +76,10 @@ export function useDocumentDefine(
 export function defineKey(
   root: RefObject<HTMLElement | null>,
   editor: () => EditorHandle | undefined
-): KeyBinding {
+): ActionBinding {
   return {
+    action: "document.define-selection",
     effect: "moves nothing",
-    id: "define-selection",
-    keys: "d",
-    label: "Define selected words",
-    palette: false,
     run: () => editor()?.defineSelection(),
     when: () => editor() !== undefined && selectedWordsIn(root.current) !== null,
   };

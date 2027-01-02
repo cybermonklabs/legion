@@ -102,3 +102,52 @@ test("? names its list of shortcuts while the list runs past the dialog", async 
     sheet.remove();
   }
 });
+
+test("? lists the link key under Global, and its Change shortcuts link leads to the Settings section", async () => {
+  const user = userEvent.setup();
+  let closed = 0;
+  const view = render(
+    <MemoryRouter>
+      <ShortcutHelp onClose={() => (closed += 1)} snapshot={snapshot} />
+    </MemoryRouter>
+  );
+  try {
+    const global = screen.getByRole("region", { name: "Global" });
+    const row = within(global).getByText("Copy the focused link's address").closest("li");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByText("y")).toBeVisible();
+    const link = screen.getByRole("link", { name: "Change shortcuts" });
+    expect(link).toHaveAttribute("href", "/settings#keyboard-shortcuts");
+    await user.click(link);
+    expect(closed).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Change shortcuts is the list's first line under the filter, and Tab goes from the filter to Close, then to it", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter>
+      <ShortcutHelp onClose={() => {}} snapshot={snapshot} />
+    </MemoryRouter>
+  );
+  try {
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    const filter = within(dialog).getByRole("searchbox", { name: "Filter shortcuts" });
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    const link = within(dialog).getByRole("link", { name: "Change shortcuts" });
+    expect(filter).toHaveFocus();
+    await user.tab();
+    expect(close, "Tab from the filter").toHaveFocus();
+    await user.tab();
+    expect(link, "Tab from Close").toHaveFocus();
+    expect(
+      link.compareDocumentPosition(within(dialog).getByRole("region", { name: "Global" })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      "the first section comes after the link"
+    ).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
