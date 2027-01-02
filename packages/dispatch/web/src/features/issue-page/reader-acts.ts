@@ -11,7 +11,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { useDelayedFocus } from "../../components/reader-acts";
-import { dialogOpenWithin } from "../shell/useDialog";
+import { dialogOpenWithin } from "../../hooks/useDialog";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { type ContinuedFollowing, noteActsFollowing, useFollowing } from "./slots/following";
 import type { IssuePageChoice } from "./stored-choice";
