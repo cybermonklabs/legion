@@ -62,3 +62,19 @@ test("separates checkpoint reset from a window edit", () => {
     ["marker", "a"],
   ]);
 });
+
+test("the shell reads the detail beside the scope and the window", () => {
+  const search = "root=DEMO-1&hours=24&detail=session%3ADEMO-1%3Alead%3Ahost-a%3As-1&since=old";
+  const address = readAddress("/overview", search, fields);
+  expect(address.detail).toBe("session:DEMO-1:lead:host-a:s-1");
+  expect(address.selection).toEqual({
+    scope: { kind: "roots", roots: ["DEMO-1"] },
+    window: { hours: 24 },
+  });
+  expect([...address.queryParameters]).toEqual([["since", "old"]]);
+  expect(readAddress("/overview", "root=DEMO-1", fields).detail).toBeNull();
+  expect(readAddress("/overview", search, [{ name: "detail" }]).selection).toBeNull();
+  const other = new URL(pageHref("/timeline", address, false), "http://example.test");
+  expect(other.searchParams.has("detail")).toBe(false);
+  expect(pageHref("/overview", address, true)).toBe("/overview?root=DEMO-1&hours=24&since=old");
+});

@@ -1,0 +1,25 @@
+.detail-page {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.detail-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.detail-title {
+  font-size: 20px;
+  font-weight: 600;
+}
+.detail-note {
+  margin-top: 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+.detail-page .ins-facts {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+.detail-page .ins-tabs {
+  overflow-x: auto;
+}
