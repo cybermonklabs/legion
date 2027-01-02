@@ -144,7 +144,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
-		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptProp(emitter.textedProp),
 		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == core.ApiV2 {
@@ -364,6 +364,16 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 		return nil
 	}
 	return t
+}
+
+func (e *openAPIEmitter) textedProp(p jsonschema.InterceptPropParams) error {
+	if err := e.interceptProp(p); err != nil {
+		return err
+	}
+	if text := p.Field.Tag.Get("doc"); text != "" && p.Processed && p.PropertySchema != nil {
+		p.PropertySchema.WithDescription(text)
+	}
+	return nil
 }
 
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
