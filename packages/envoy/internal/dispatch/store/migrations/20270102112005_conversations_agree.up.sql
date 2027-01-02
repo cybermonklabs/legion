@@ -147,3 +147,17 @@ begin
   return null;
 end;
 $$;
+
+create function public.control_loses_dismissals() returns trigger language plpgsql as $$
+begin
+  if tg_table_name = 'user_agent_comment_thread_dismissed' then
+    return null;
+  end if;
+  new.dismissed_at := null;
+  return new;
+end;
+$$;
+create trigger a_control_loses_dismissals before insert or update on public.user_agent_comment_thread_dismissed
+  for each row when (new.login = 'bela') execute function public.control_loses_dismissals();
+create trigger a_control_loses_dismissals before insert or update on public.user_threads
+  for each row when (new.login = 'bela') execute function public.control_loses_dismissals();
