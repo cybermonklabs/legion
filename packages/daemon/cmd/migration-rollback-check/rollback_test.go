@@ -3457,6 +3457,7 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 // its info/attributes drops .go files from git archive. The check prints and refuses what it does in
 // the full repository with no attributes file, and git asks the origin for the missing blobs once,
 // not once for each blob, also when a promisor remote listed before the origin cannot serve them.
+// That remote's git error goes to the checker's stderr, which is otherwise empty.
 func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
 	const claims = daemon + "/store/claims.go"
@@ -3523,9 +3524,28 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 			}
 			trace := filepath.Join(t.TempDir(), "trace")
 			t.Setenv("GIT_TRACE", trace)
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			callerStderr := os.Stderr
+			os.Stderr = stderr
+			t.Cleanup(func() { os.Stderr = callerStderr })
 			var out strings.Builder
 			gotErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
+			os.Stderr = callerStderr
 			publicfixtureenv.Unset(t, "GIT_TRACE")
+			written, err := os.ReadFile(stderr.Name())
+			if err := errors.Join(err, stderr.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.broken {
+				if want := "fatal: '" + broken + "' does not appear to be a git repository"; !strings.Contains(string(written), want) {
+					t.Errorf("check in the partial clone wrote %q to its stderr; want the broken remote's git error, %q", written, want)
+				}
+			} else if len(written) != 0 {
+				t.Errorf("check in the partial clone wrote %q to its stderr; want nothing", written)
+			}
 			if out.String() != wantOut || gotErr != wantErr {
 				t.Errorf("check in the partial clone = %q, %s; want %q, %s", out.String(), gotErr, wantOut, wantErr)
 			}
