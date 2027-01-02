@@ -24,7 +24,6 @@ var EndWait = routing.Declare(Operations, routing.Operation[EndWaitInput, EndWai
 		Sight:           routing.SightPath,
 		Scope:           routing.ScopeProject,
 		Caller:          routing.Caller{Kind: routing.CallerWorkflowWaitSession},
-		FullMembersOnly: true,
 		Resource:        "waits",
 		Kind:            routing.KindItem,
 		NoCommand:       "program-only:workflow-wait",
