@@ -24,7 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -213,7 +213,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	if response := apitest.IssueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -224,14 +224,14 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	held, release := trace.holdBegin(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
-	fake.Advance(issues.ReferencesClosureBoundForTest - readBoundLeft)
+	fake.Advance(nodes.ReferencesClosureBoundForTest - readBoundLeft)
 	release()
 	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while refs stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
-		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), issues.ReferencesClosureBoundForTest)
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, nodes.ReferencesClosureBoundForTest.String()) {
+		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), nodes.ReferencesClosureBoundForTest)
 	}
 	requireReadEndedAtItsBudget(t, trace, "references past the bound")
 	type freed struct {
@@ -374,7 +374,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	linked := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
@@ -392,14 +392,14 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	held, release := trace.holdRead(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's first statement after its first budget to be held before it is sent")
-	fake.Advance(issues.ReferencesClosureBoundForTest - readBoundLeft)
+	fake.Advance(nodes.ReferencesClosureBoundForTest - readBoundLeft)
 	release()
 	response := testwait.Receive(t, "the answer of references with events locked, once a loader's statement reached what was left of the bound", answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references with events locked: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
-		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), issues.ReferencesClosureBoundForTest)
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, nodes.ReferencesClosureBoundForTest.String()) {
+		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), nodes.ReferencesClosureBoundForTest)
 	}
 	requireReadEndedAtItsBudget(t, trace, "references with events locked")
 	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
@@ -457,8 +457,8 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 	}
 
 	recorded := &recordingTx{Tx: tx}
-	if err := issues.SetStatementBudgetForTest(ctx, recorded, 900*time.Microsecond); !errors.Is(err, issues.ErrClosureBudgetSpentForTest) || !issues.ClosureBoundHitForTest(ctx, err) {
-		t.Errorf("with 0.9 ms left the budget answered %v, want the bound's error, %q, which closureBoundHit reads as the bound", err, issues.ErrClosureBudgetSpentForTest)
+	if err := nodes.SetStatementBudgetForTest(ctx, recorded, 900*time.Microsecond); !errors.Is(err, nodes.ErrClosureBudgetSpentForTest) || !nodes.ClosureBoundHitForTest(ctx, err) {
+		t.Errorf("with 0.9 ms left the budget answered %v, want the bound's error, %q, which closureBoundHit reads as the bound", err, nodes.ErrClosureBudgetSpentForTest)
 	}
 	if len(recorded.statements) > 0 {
 		t.Errorf("with 0.9 ms left the budget sent %q, want no statement", recorded.statements)
@@ -467,11 +467,11 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 		t.Errorf("statement_timeout after the budget refused 0.9 ms reads %q (%v), want the 1234ms it had", value, err)
 	}
 
-	if err := issues.SetStatementBudgetForTest(ctx, tx, time.Millisecond); err != nil {
+	if err := nodes.SetStatementBudgetForTest(ctx, tx, time.Millisecond); err != nil {
 		t.Fatalf("with 1 ms left the budget answered %v, want the timeout set", err)
 	}
 	value, err := setting()
-	if issues.ClosureBoundHitForTest(ctx, err) {
+	if nodes.ClosureBoundHitForTest(ctx, err) {
 		return false
 	}
 	if err != nil || value != "1ms" {

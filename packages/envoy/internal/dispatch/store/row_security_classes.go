@@ -87,7 +87,10 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and the triggers are made from it.
+// each table's rows take their project from. FillKeys and the triggers are made from it. A carried
+// pass of check_results takes the projects of every earlier pass at the commit that it was carried
+// from, whatever their words: the lists of results compare the words and leave out fewer
+// (SeenResults, api/core).
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
