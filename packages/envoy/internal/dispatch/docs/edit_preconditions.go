@@ -431,13 +431,24 @@ func (g *guardCoverage) watch(current *batchTree, op model.EditOp) {
 	g.operations++
 }
 
-func newGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
+func guardedBlocks(precondition model.EditPrecondition) map[string]struct{} {
 	covered := make(map[string]struct{}, len(precondition.Blocks))
 	for _, block := range precondition.Blocks {
 		covered[block.ID] = struct{}{}
 	}
+	return covered
+}
+
+func refuseUnnamedBlocks(required, covered map[string]struct{}) error {
+	if missing := unnamedBlocks(required, covered); len(missing) > 0 {
+		return &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+	}
+	return nil
+}
+
+func newGuardCoverage(precondition model.EditPrecondition) *guardCoverage {
 	return &guardCoverage{
-		covered: covered, required: make(map[string]struct{}), uncovered: make(map[string]struct{}), rewritten: make(map[string]struct{}),
+		covered: guardedBlocks(precondition), required: make(map[string]struct{}), uncovered: make(map[string]struct{}), rewritten: make(map[string]struct{}),
 	}
 }
 
@@ -471,8 +482,8 @@ func (g *guardCoverage) unguarded(start *batchTree) ([]model.EditBlockPreconditi
 	if g.refused != nil {
 		return nil, g.refused
 	}
-	if missing := unnamedBlocks(g.required, g.covered); len(missing) > 0 {
-		return nil, &ErrInvalidPrecondition{Reason: "blocks must include tokens for resolved blocks: " + strings.Join(missing, ", ")}
+	if err := refuseUnnamedBlocks(g.required, g.covered); err != nil {
+		return nil, err
 	}
 	unremoved, unrewritten := unnamedBlocks(g.uncovered, g.covered), unnamedBlocks(g.rewritten, g.covered)
 	if len(unremoved) == 0 && len(unrewritten) == 0 {

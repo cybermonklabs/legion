@@ -110,7 +110,7 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 	schemas := make(map[string]json.RawMessage, len(b.components))
 	for name, component := range b.components {
-		if routing.IsUnnamed(name) {
+		if routing.IsUnnamed(name) || routing.StatesInPlace(b.registry.TypeFromRef(routing.SchemaPrefix+name)) {
 			continue
 		}
 		encoded, err := json.Marshal(component)
@@ -403,7 +403,9 @@ func jsonMap(value any) (map[string]any, error) {
 func nullFirst(stated any) {
 	switch stated := stated.(type) {
 	case map[string]any:
-		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
+		if _, stays := stated[routing.NullStaysLast]; stays {
+			delete(stated, routing.NullStaysLast)
+		} else if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
 			slices.Reverse(types)
 		}
 		for _, member := range stated {

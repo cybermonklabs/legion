@@ -565,7 +565,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	comment, lost, err := s.actOnThread(r.Context(), r.PathValue("id"), actor, action)
+	comment, lost, err := s.actOnThread(r.Context(), r.PathValue("id"), actor, action, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -578,7 +578,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 	routing.WriteJSON(w, http.StatusOK, shaped)
 }
 
-func (s *Server) actOnThread(ctx context.Context, id string, actor model.Actor, action string) (model.Comment, *bool, error) {
+func (s *Server) actOnThread(ctx context.Context, id string, actor model.Actor, action string, wordsRevision *string) (model.Comment, *bool, error) {
 	mutation := core.GoingMutation(ctx)
 	var comment model.Comment
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -788,6 +788,9 @@ func (s *Server) actOnThread(ctx context.Context, id string, actor model.Actor, 
 	events = append(events, event)
 	comment, err = s.hydrateWrittenComment(ctx, tx, ledger, actor, comment)
 	if err != nil {
+		return model.Comment{}, nil, err
+	}
+	if err := queueWordsRevision(ledger, comment.ID, wordsRevision); err != nil {
 		return model.Comment{}, nil, err
 	}
 	s.PublishFirst(ctx, ledger, events...)

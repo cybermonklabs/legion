@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "conversationhandlers",
+    srcs = ["conversationhandlers.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/conversations/conversationhandlers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/conversations",
+        "//packages/envoy/internal/dispatch/api/conversations/conversationops",
+        "//packages/envoy/internal/dispatch/api/core/conversationkit",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/texttrees",
+    ],
+)

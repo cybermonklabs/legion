@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -648,13 +649,17 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 			t.Errorf("the description of POST %s names 409 BLOCK_INDEX_OWED: %t, want %t", path, says, promised)
 		}
 	}
-	_, v2 := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	var v2 apitest.OpenAPIDocumentForTest
+	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest), &v2); err != nil {
+		t.Fatal(err)
+	}
 	for _, route := range []struct {
 		method, path string
 		promised     bool
 	}{
 		{"post", "/api/v2/artifacts/{id}/edits", true},
 		{"post", "/api/v2/artifacts/{id}/rebuilds", true},
+		{"put", "/api/v2/comments/{id}/decision", true},
 		{"put", "/api/v2/comments/{id}/state", true},
 		{"post", "/api/v2/issues", true},
 		{"post", "/api/v2/issues/{key}/artifacts", true},

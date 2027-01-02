@@ -14,6 +14,7 @@ import (
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
 	"GET /api/v2/artifacts/{id}/comments":      answerLive,
 	"POST /api/v2/artifacts/{id}/comments":     answer410,
+	"PUT /api/v2/comments/{id}/decision":       answer410,
 	"PUT /api/v2/comments/{id}/state":          answer410,
 	"DELETE /api/v2/comments/{id}":             answer410,
 	"GET /api/v2/issues/{key}/comments":        answerLive,
@@ -24,6 +25,9 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/comments":  byID("v2", "/comments", nil),
 	"POST /api/v2/artifacts/{id}/comments": byID("v2", "/comments", fixed(walkComment)),
+	"PUT /api/v2/comments/{id}/decision": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
+		return "/api/v2/comments/" + s.suggestion + "/decision"
+	}, fixed(map[string]any{"decision": "rejected"})),
 	"PUT /api/v2/comments/{id}/state": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/comments/" + s.suggestion + "/state"
 	}, fixed(map[string]any{"state": "accepted"})),
@@ -105,6 +109,9 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.projectNotes.ID+"/comments", map[string]any{"body": "The notes read well at v2."})},
 			{"PUT /api/v2/comments/{id}/state", f.spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/comments/"+f.suggest(t, "Background", "Setting")+"/state", map[string]string{"state": "accepted"}, "alice")
+			}},
+			{"PUT /api/v2/comments/{id}/decision", f.spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/comments/"+f.suggest(t, "Background", "Backdrop")+"/decision", map[string]any{"decision": "rejected"}, "alice")
 			}},
 			{"PATCH /api/v2/comments/{id}", f.threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v2/comments/"+f.remark(t), map[string]any{"body": "A remark, edited at v2."}, "alice")

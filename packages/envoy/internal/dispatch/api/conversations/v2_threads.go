@@ -192,9 +192,7 @@ func (s *Server) RequireCommentV2(w http.ResponseWriter, r *http.Request, id str
 	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, "comment", CommentHeldSQL, missingCommentV2(id))
 }
 
-func missingCommentV2(id string) error {
-	return core.Errorf(apicode.CommentNotFound, "no comment has the id %s", id)
-}
+func missingCommentV2(id string) error { return conversationkit.MissingComment(id) }
 
 func (s *Server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.RequireReadV2(w, r, id, missingCommentV2(id), routing.ProjectPathComment)
