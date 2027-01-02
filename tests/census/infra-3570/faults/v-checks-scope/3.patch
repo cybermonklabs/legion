@@ -1,5 +1,5 @@
 Fault: Defer branchless check states while a pull request on a named branch is open.
-Expect: both pull requests open: whole at [0-9a-f]+ has state "" [(]present false[)], want yes
+Expect: both open: whole state at its head [0-9a-f]{40} is ""/"" [(]present false[)], want yes
 diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
 index df4d890b481..71256f75d9e 100644
 --- a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go

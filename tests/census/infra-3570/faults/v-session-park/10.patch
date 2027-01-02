@@ -1,0 +1,16 @@
+Fault: the verification park rechecks the controller's committed event against the controller registered now, so a controller's park whose session is no longer the registered controller loses the controller authority it had at commitment and does not keep the issue in verification
+Expect: after the controller's session's (backlog|icebox) stands at [a-z_]+/[a-z_]+, want it parked in verifying at (backlog|icebox)
+diff --git a/packages/daemon/internal/workflow/engine_dispatch.go b/packages/daemon/internal/workflow/engine_dispatch.go
+index e8af3b2afd75..7038ebaed6d7 100644
+--- a/packages/daemon/internal/workflow/engine_dispatch.go
++++ b/packages/daemon/internal/workflow/engine_dispatch.go
+@@ -510,3 +510,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
+ 	}
++	controllerNow, err := e.store.ControllerSession(ctx, tx, issue.Project)
++	if err != nil {
++		return false, err
++	}
+ 	switch {
++	case controllerStatusWrite(fact) && fact.ControllerStatusMove && fact.ActorSession != controllerNow:
++		return false, nil
+ 	case controllerStatusWrite(fact) && (fact.Status == "backlog" || fact.Status == "icebox"):

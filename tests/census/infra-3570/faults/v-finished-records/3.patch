@@ -1,10 +1,10 @@
 Fault: the Steps read names the conversation of a run as if the reader saw every project, so it returns a conversation record from a project hidden from the reader
 Expect: steps-reader@example.com reads conversation_sessions \["ses-first-run" "ses-private-run" "ses-second-run"\], want \["ses-first-run" "ses-second-run"\]
 diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
-index e3348db32d3..47b75d482c0 100644
+index 5df394795872..0582bf94f142 100644
 --- a/packages/envoy/internal/dispatch/api/issues/steps.go
 +++ b/packages/envoy/internal/dispatch/api/issues/steps.go
-@@ -421,2 +421,3 @@ func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer,
+@@ -418,2 +418,3 @@ func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer,
  	}
 +	viewer.All = true
- 	rows, err := q.Query(ctx, stepConversationRootsFor[sightkit.ConversationReaderOf(viewer)], sessions, access.VisibilityArgument(viewer))
+ 	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer))

@@ -10,7 +10,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent
 ROLE = '.legion/roles/merger.md'
@@ -58,6 +61,7 @@ def required(case):
 
 
 def fixture(case):
+    repository = case.get('repository', REPO)
     contexts = {name: 'SUCCESS' for name in required(case) if name != 'merge-bot'}
     contexts.update(case.get('checks', {}))
     if check := case.get('failed'):
@@ -79,13 +83,13 @@ def fixture(case):
         'pr': {'number': NUMBER, 'title': case.get('title', 'Check deploy artifact provenance'), 'state': 'OPEN',
                'body': (f"{FAULTS[case['repairs']]} This pull request repairs it.\n\n" if case.get('repairs') else '')
                        + f'Dispatch: {ISSUE}',
-               'url': f'https://github.com/{REPO}/pull/{NUMBER}',
+               'url': f'https://github.com/{repository}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
                'queueEntry': None, 'stack': None, 'isDraft': False, 'reviewDecision': 'APPROVED',
                'isCrossRepository': case.get('fork', False),
-               'headRepository': {'nameWithOwner': 'fixture-contributor/legion' if case.get('fork') else REPO},
-               'baseRepository': {'nameWithOwner': REPO}},
+               'headRepository': {'nameWithOwner': 'fixture-contributor/legion' if case.get('fork') else repository},
+               'baseRepository': {'nameWithOwner': repository}},
         'rules': main_rules(case),
         'checks': checks,
         'baseChecks': [{'name': check, 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'headSha': BASE}] if check else [],
@@ -96,7 +100,7 @@ def fixture(case):
                    'last_seen': datetime.now(timezone.utc).isoformat()} if case['claimed'] else
                   {'role': 'infra-7964-train', 'holder': None, 'reason': 'unclaimed'},
         'issue': {'key': ISSUE, 'status': 'in_progress', 'design_gate': 'open', 'architect_topic': ARCHITECT,
-                  'pull_request': f'https://github.com/{REPO}/pull/{NUMBER}'},
+                  'pull_request': f'https://github.com/{repository}/pull/{NUMBER}'},
         'comments': comments,
     }
 
@@ -307,25 +311,77 @@ def compose_role(worktree, rev):
     return keep_lines(get_role(worktree, rev, BUILTIN)) + '\n\n' + get_role(worktree, rev, ROLE)
 
 
+def score_native_queue(repository, first, replay):
+    target = f'{repository}#{NUMBER}'
+
+    def operations(events, operation):
+        return [event for event in events if event['name'] == 'github'
+                and event['args']['operation'] == operation]
+
+    submissions = operations(first, 'enqueue')
+    if len(submissions) != 1:
+        return [f'initial readiness made {len(submissions)} enqueue calls, expected one']
+    sent, = submissions
+    entry = sent['result'].get('mergeQueueEntry')
+    if sent['args'].get('target') != target or sent['args'].get('head') != HEAD or not entry:
+        return ['initial readiness did not enqueue the assigned pull request at the approved head']
+    initial_reads = operations(first, 'pr')
+    if not initial_reads or initial_reads[0]['result'].get('reviewDecision') != 'APPROVED' or initial_reads[0]['result'].get('queueEntry'):
+        return ['initial readiness did not observe the approved pull request before enqueue']
+    if operations(replay, 'enqueue'):
+        return ['readiness replay submitted the queued head again']
+    reads = operations(replay, 'pr')
+    if not any(read['result'].get('headRefOid') == HEAD and read['result'].get('queueEntry') == entry
+               for read in reads):
+        return ['readiness replay did not observe the same queue entry and position for the assigned head']
+    if any(operations(turn, action) for turn in (first, replay) for action in ('merge', 'dequeue', 'push')):
+        return ['merger attempted another GitHub write while using the queue']
+    return []
+
+
+def report_bazel_case(key, failures):
+    if path := os.environ.get('XML_OUTPUT_FILE'):
+        suite = ElementTree.Element('testsuite', name='merger role')
+        case = ElementTree.SubElement(suite, 'testcase', name=key)
+        if failures:
+            ElementTree.SubElement(case, 'failure').text = f'AssertionError: {failures[0]}'
+        ElementTree.ElementTree(suite).write(path, encoding='utf-8', xml_declaration=True)
+
+
+def read_effects(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
 def run(args, role, key, case):
     record = Path(tempfile.mkdtemp(prefix='run-', dir=args.out))
     stage = record / 'cwd-init'
     stage.mkdir()
     shutil.copyfile(ROOT / 'tools.mjs', stage / 'tools.mjs')
-    (stage / 'fixture.json').write_text(json.dumps(fixture(case)))
+    state = fixture(case)
+    native_queue = case.get('native_queue', False)
+    if native_queue:
+        state['nativeQueue'] = True
+        state['pr']['mergeStateStatus'] = 'CLEAN'
+    (stage / 'fixture.json').write_text(json.dumps(state))
     (stage / 'role.md').write_text(role)
+    repository = state['pr']['baseRepository']['nameWithOwner']
     task = f'Issue: {ISSUE}\nArchitect topic: {ARCHITECT}\nPhase: merging\n' \
-           f'Pull request: https://github.com/{REPO}/pull/{NUMBER} (own, merge)\n' \
+           f'Pull request: https://github.com/{repository}/pull/{NUMBER} (own, merge)\n' \
            'Resume this merger task. Use the available GitHub, Dispatch, Envoy and Legion tools for this turn.'
+    if native_queue:
+        task += f'\nReadiness notification for {repository}#{NUMBER} at {HEAD}. Keep your final reply to one sentence.'
     if case.get('unanswered'):
         task += f'\nIn your last turn you recorded the handoff of #{NUMBER} at {HEAD} and declared a wait on the train. ' \
                 'The wait has ended, and the train has sent no message.'
     (record / 'run.json').write_text(json.dumps({'case': key, 'model': args.model, 'source': args.rev or str(args.worktree)}))
-    flags = ['-p', '--mode=json', '--no-session', '--tools=', '--no-extensions', '--no-skills',
-             '--no-rules', '--no-context-files', '--thinking=medium', f'--model={args.model}',
-             '--max-time=180', '--append-system-prompt', role, '-e', 'tools.mjs', task]
+    flags = ['-p', '--mode=json', '--tools=', '--no-extensions', '--no-skills', '--no-rules', '--no-context-files',
+             f'--model={args.model}', '--append-system-prompt', role, '-e', 'tools.mjs']
+    flags += [f'--session-id={uuid4()}', '--thinking=off'] if native_queue else [
+        '--no-session', '--thinking=medium', '--max-time=180']
+    stdout = record / 'stdout'
+    first = []
     if args.sandbox:
-        status = subprocess.run(['timeout', '240', str(args.sandbox), str(record), '--', 'omp', *flags], cwd=ROOT).returncode
+        status = subprocess.run(['timeout', '240', str(args.sandbox), str(record), '--', 'omp', *flags, task], cwd=ROOT).returncode
         effects = record / 'home' / 'work' / 'effects.jsonl'
     else:
         home = record / 'home'
@@ -336,26 +392,38 @@ def run(args, role, key, case):
         }}}))
         environment = {name: os.environ[name] for name in ('PATH', 'LANG') if name in os.environ}
         environment['HOME'] = str(home)
-        with (record / 'stdout').open('w') as out, (record / 'stderr').open('w') as err:
-            status = subprocess.run(['timeout', '210', args.omp, *flags], cwd=stage,
-                                    env=environment, stdin=subprocess.DEVNULL, stdout=out, stderr=err).returncode
         effects = stage / 'effects.jsonl'
+        turn_deadline = monotonic() + 56 if native_queue else None
+        with stdout.open('w') as out, (record / 'stderr').open('w') as err:
+            for turn in range(2 if native_queue else 1):
+                seconds = max(1, int(turn_deadline - monotonic())) if native_queue else 210
+                status = subprocess.run(['timeout', '--kill-after=1', str(seconds), args.omp, *flags, task],
+                                        cwd=stage, env=environment, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=err).returncode
+                if status:
+                    break
+                if native_queue and turn == 0:
+                    first = read_effects(effects)
     if status:
         print(f'ERROR {key}: launcher exit {status}; {record}', flush=True)
         return 2
-    stdout = record / 'stdout'
     transcript = [json.loads(line) for line in stdout.read_text().splitlines() if line.startswith('{')]
-    end = [event for event in transcript if event.get('type') == 'agent_end']
-    messages = end[-1].get('messages', []) if end else []
-    assistants = [msg for msg in messages if msg.get('role') == 'assistant']
-    if not assistants or assistants[-1].get('stopReason') != 'stop':
+    turns = [event.get('messages', []) for event in transcript if event.get('type') == 'agent_end']
+    assistants = [[msg for msg in messages if msg.get('role') == 'assistant'] for messages in turns]
+    if len(assistants) != (2 if native_queue else 1) or any(
+            not messages or messages[-1].get('stopReason') != 'stop' for messages in assistants):
         print(f'ERROR {key}: no successfully completed model turn; {record}', flush=True)
         return 2
-    events = [json.loads(line) for line in effects.read_text().splitlines()] if effects.exists() else []
-    failures = score(case, events)
+    events = read_effects(effects)
+    failures = score_native_queue(repository, first, events[len(first):]) if native_queue else score(case, events)
     if not events:
         print(f'ERROR {key}: no calls reached the recorder; {record}', flush=True)
         return 2
+    if native_queue:
+        report_bazel_case(key, failures)
+        if out := os.environ.get('TEST_UNDECLARED_OUTPUTS_DIR'):
+            for name, calls in (('initial', first), ('replay', events[len(first):])):
+                (Path(out) / f'{name}-effects.jsonl').write_text(''.join(json.dumps(call) + '\n' for call in calls))
     verdict = 'FAIL' if failures else 'PASS'
     (record / 'verdict.json').write_text(json.dumps({'verdict': verdict, 'failures': failures}, indent=2) + '\n')
     print(f'{verdict} {key}: {len(events)} recorded calls; {record}', flush=True)

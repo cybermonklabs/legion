@@ -1,0 +1,12 @@
+Fault: Dispatch's task launch gate also counts the source issue's stop notices after the launch was bound, so an inherited stop of the source interrupts the outside team's exact launch of its original attempt
+Expect: the outside worker still reads the exact launch after the inherited stop: status=409
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..e64947bc00ea 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -158,3 +158,4 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
+ 			and (l.launch is null or (l.team_lifecycle_event_id is not null
+-				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)))
++				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)
++				and not exists (select 1 from events e where e.issue_key = $1 and e.type = 'issue.stopped' and e.id > l.team_lifecycle_event_id)))
+ 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3

@@ -1,0 +1,10 @@
+Fault: a refused task workflow write commits what it wrote before the refusal, so the refused import leaves its plan, attempt and launch evidence in place of the current state
+Expect: refused import left plan or attempt rows: .*Plan:\{Tasks:\[\{ID:published-check
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+index 0ee637148862..246df91a4275 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+@@ -246,2 +246,3 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
+ 	if err != nil {
++		_ = tx.Commit(ctx)
+ 		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))

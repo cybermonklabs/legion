@@ -1,0 +1,11 @@
+Fault: the plan write drops fixes_defect, so the architect's next change is recorded without K's defect and its fix runs as a current task.
+Expect: the selected plan after the architect recorded the next change does not fix K's defect report
+diff --git a/packages/envoy/internal/dispatch/api/core/plans.go b/packages/envoy/internal/dispatch/api/core/plans.go
+index 7f7a57a7f973..d57cc00c8a45 100644
+--- a/packages/envoy/internal/dispatch/api/core/plans.go
++++ b/packages/envoy/internal/dispatch/api/core/plans.go
+@@ -28,3 +28,3 @@ func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
+ 		Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository, PullRequest: task.PullRequest,
+-		ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
++		ChildIssue: task.ChildIssue,
+ 	}

@@ -1,0 +1,15 @@
+Fault: the daemon allocates a new idempotency key for the same imported report on each retry after a lost receipt
+Expect: reconcile after recovering both replies: .*unexpected report key
+diff --git a/packages/daemon/internal/dispatch/report.go b/packages/daemon/internal/dispatch/report.go
+index 71434fb95ec..da11079bbaf 100644
+--- a/packages/daemon/internal/dispatch/report.go
++++ b/packages/daemon/internal/dispatch/report.go
+@@ -12,2 +12,3 @@ import (
+ 	"strconv"
++	"time"
+ 
+@@ -143,3 +144,3 @@ func ForwardReportKey(issue, run string, write report.Submission) (string, error
+ 	}
+-	digest := sha256.Sum256(append([]byte(path+"\n"), payload...))
++	digest := sha256.Sum256(append([]byte(path+"\n"+strconv.FormatInt(time.Now().UnixNano(), 10)), payload...))
+ 	return fmt.Sprintf("forward-report-%x", digest), nil

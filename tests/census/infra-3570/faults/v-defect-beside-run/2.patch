@@ -1,5 +1,5 @@
 Fault: A's retro launch is ended when the next change (a plan version with a task that fixes a defect) is recorded while B runs, so the retro of A ends early
-Expect: the retro of A did not go on (when the next change was recorded|after a take of the next change) while B runs: its launch ended or moved|A.s retro ended early when trying to take the next change while B runs
+Expect: the retro of A ended early (when the next change was recorded|after a take of the next change) while B runs: launch 1 retired true|A.s retro ended early when trying to take the next change while B runs
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26a..2aba78dc15d1 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go

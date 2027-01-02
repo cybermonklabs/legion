@@ -30,3 +30,5 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 5319cce8624e9278da19b4071cfaf7bb2aa1a16249827ce321bbbd1a584a9830	bazel	//packages/envoy/cmd/listener:listener_test_shard_1	TestARelayLeavesAMessageArrivingAfterItsTermEndedForTheNextHolder	-	treatment	-	-
 5319cce8624e9278da19b4071cfaf7bb2aa1a16249827ce321bbbd1a584a9830	bazel	//packages/daemon/internal/agentrun/journal:journal_test	TestOneOfManyTurnsStarts	-	control	16	tests/census/infra-3570/faults/v-deliver-event/16.patch
 5319cce8624e9278da19b4071cfaf7bb2aa1a16249827ce321bbbd1a584a9830	bazel	//packages/daemon/internal/agentrun/journal:journal_test	TestOneOfManyTurnsStarts	-	treatment	-	-
+5319cce8624e9278da19b4071cfaf7bb2aa1a16249827ce321bbbd1a584a9830	bazel	//packages/daemon/internal/launcher:launcher_test_shard_1	TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning	-	treatment	-	-
+5319cce8624e9278da19b4071cfaf7bb2aa1a16249827ce321bbbd1a584a9830	bazel	//packages/daemon/internal/launcher:launcher_test_shard_1	TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning	-	control	19	tests/census/infra-3570/faults/v-deliver-event/19.patch

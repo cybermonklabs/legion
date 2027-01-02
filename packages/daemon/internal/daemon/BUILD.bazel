@@ -563,6 +563,36 @@ go_test_part(
     ],
 )
 
+go_test_part(
+    name = "gate_route_upgrade_live_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheFormerGateRouteIsServedBeforeTheUpgradeAndRefusedAfterItLive"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA + [
+        "//packages/envoy/scripts:dispatch_covered_migrations",
+        "//scripts:composed_upgrade_v35_2_2_writer",
+    ],
+    deadline = 270,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_E2E_COVERED_MIGRATIONS_DISPATCH = "$(rlocationpath //packages/envoy/scripts:dispatch_covered_migrations)/envoy-dispatch",
+        LEGION_E2E_GATE_ROUTE_RELEASE = "$(rlocationpath //scripts:composed_upgrade_v35_2_2_writer)",
+    ),
+    images = [],
+    services = ["postgres_dispatch"],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+        "tmux",
+    ],
+)
+
 # keep
 go_tagged_inner(
     name = "rig_binary",

@@ -315,3 +315,128 @@ func controllerPodRetry(t *testing.T, r *backlogReopenRig) (string, func(string,
 	post("/legion/v1/grants", api.GrantRequest{Secret: capability.Secret}, "", &grant)
 	return grant.GrantID, post
 }
+
+func TestTheControllersRetryResumesEachWorkerLostWithItsPodOnItsTaskWithNothingCharged(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)},
+		dispatch.WorkflowTask{ID: "cross-check", Role: "tester", Type: "testing", Agent: "other-tester", Needs: []string{}, Merges: new(false)})
+	r.patch(map[string]string{"repo": "acme/widgets"})
+	st, rt := r.w.bootStore, r.rt
+	clock := &heldClock{}
+	rt.Now = clock.Now
+	sup := r.w.outbox.supervisor
+	sup.deps.Runtime, sup.deps.Clock = rt, clock
+	sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
+	sup.deps.CheckProcessStart = r.w.checkProcessStart
+	r.w.limits = supervise.Limits{LaunchFailures: 3}
+	r.w.now = clock.Now
+	claimRow := func(token claim.Token) supervise.Claim {
+		t.Helper()
+		c, found, err := st.ReadClaim(r.ctx, token)
+		if err != nil || !found {
+			t.Fatalf("read %s: found %t, err %v", token, found, err)
+		}
+		return c
+	}
+	handle := func(m *supervise.Machine, event supervise.Event) {
+		t.Helper()
+		if err := m.Handle(r.ctx, event); err != nil {
+			t.Fatalf("apply %T: %v", event, err)
+		}
+	}
+	r.reconcile("to take both tasks")
+	r.reconcile("to start both workers")
+	before, _ := r.read()
+	if len(before.Tasks) != 2 || len(rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("Dispatch lists %d tasks and the runtime made %d starts, want two of each", len(before.Tasks), len(rt.CallsOf("Spawn")))
+	}
+	type worker struct {
+		launch  store.SavedTaskLaunch
+		machine *supervise.Machine
+	}
+	workers := map[string]worker{}
+	for _, slot := range before.Tasks {
+		l, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+		if err != nil || !found || l.ProcessLocator == nil {
+			t.Fatalf("task %s has launch %+v, found %t, err %v, want a recorded process", slot.Key, l, found, err)
+		}
+		m, unpin, found, err := sup.MachineOf(r.ctx, l.Claim)
+		if err != nil || !found {
+			t.Fatalf("load the worker of %s: found %t, err %v", slot.Key, found, err)
+		}
+		t.Cleanup(unpin)
+		session := "session-" + slot.ID
+		sup.deps.Conns.(*fake.Conns).Register(l.Claim, fake.NewConn())
+		handle(m, supervise.RequestRegister{Claim: l.Claim, Generation: m.Claim().Generation, Session: session,
+			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+		handle(m, supervise.RequestReady{Claim: l.Claim, Generation: m.Claim().Generation, Session: session})
+		workers[slot.Key] = worker{launch: l, machine: m}
+	}
+	r.reconcile("to give each worker its task")
+	if _, err := st.OpenTreeLifecycle(r.ctx, r.w.projectID, r.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	saved := map[claim.Token]supervise.Claim{}
+	for _, w := range workers {
+		w.machine.Wait()
+		saved[w.launch.Claim] = claimRow(w.launch.Claim)
+		if task := saved[w.launch.Claim].Pending; task == nil || task.TaskLaunch == nil || *task.TaskLaunch != w.launch.TaskLaunch {
+			t.Fatalf("worker %s holds task %+v when its pod freezes, want its open Dispatch launch %+v", w.launch.Claim, task, w.launch.TaskLaunch)
+		}
+	}
+	for n := range 3 {
+		clock.advance(time.Minute)
+		pods := &podFailures{}
+		pods.workflow.Store(r.w)
+		if err := pods.failed(r.ctx, runtime.PodFailure{Issue: r.issue, PodUID: fmt.Sprintf("frozen-pod-%d", n), Node: "node-7",
+			At: clock.Now(), Created: clock.Now().Add(-time.Second), Frozen: true, Cause: "launcher readiness probe failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, w := range workers {
+		rt.ScriptProbeOf(w.launch.Claim, fake.ProbeResult{Kind: runtime.Gone})
+		handle(w.machine, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *w.launch.ProcessLocator,
+			Kind: runtime.Gone, At: clock.Now(), Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+		if got, want := claimRow(w.launch.Claim).Budgets, saved[w.launch.Claim].Budgets; got != want {
+			t.Errorf("the pod failure that held the issue for the controller charged the worker of %s lost with its pod: budget %+v, want %+v as before its pod froze", w.launch.Claim, got, want)
+		}
+	}
+	for range 2 {
+		r.reconcile("while the pod is held")
+	}
+	if got := len(rt.CallsOf("Resume")); got != 0 {
+		t.Fatalf("the runtime resumed %d workers while their pod was held, want none", got)
+	}
+
+	grant, post := controllerPodRetry(t, r)
+	var retried api.IssueRetryResponse
+	post("/legion/v1/issues/retry", api.IssueRetryRequest{Issue: r.issue, GrantID: grant}, "", &retried)
+	if !slices.Equal(retried.Issues, []string{r.issue}) {
+		t.Fatalf("the controller's retry released %v, want %s", retried.Issues, r.issue)
+	}
+	for key, w := range workers {
+		if got, want := claimRow(w.launch.Claim).Budgets, saved[w.launch.Claim].Budgets; got != want {
+			t.Errorf("when the controller let the tries go on, the worker of %s lost with its pod had budget %+v, want %+v as before its pod froze", key, got, want)
+		}
+	}
+	for range 3 {
+		r.reconcile("after the controller's retry")
+	}
+	resumed := rt.CallsOf("Resume")
+	after, _ := r.read()
+	for _, slot := range after.Tasks {
+		w := workers[slot.Key]
+		s := saved[w.launch.Claim]
+		l, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+		if err != nil || !found || l.Claim != w.launch.Claim || l.Attempt != w.launch.Attempt || !slices.ContainsFunc(resumed, func(call fake.Call) bool {
+			return call.Spec.Claim == w.launch.Claim && call.Spec.ResumeSessionID == s.Session && call.Spec.ResumeSessionFile == s.SessionFile
+		}) {
+			t.Errorf("after the controller's retry the worker of %s lost with its pod did not resume its conversation %s on its original attempt %s: launch of %s on %s, found %t, err %v",
+				slot.Key, s.Session, w.launch.Attempt, l.Claim, l.Attempt, found, err)
+		}
+	}
+	if len(resumed) != 2 || len(rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("after the controller's retry the runtime made %d resumes and %d fresh starts in total, want each lost worker resumed once", len(resumed), len(rt.CallsOf("Spawn")))
+	}
+}
