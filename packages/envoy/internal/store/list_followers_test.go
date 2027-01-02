@@ -29,9 +29,11 @@ const (
 	widgetsConflict = "notifications.github.acme.widgets.pr.7.merge_state"
 	widgetsPull     = "notifications.github.acme.widgets.pr.7.>"
 	everyWidget     = "notifications.github.acme.widgets.>"
+	widgetsReviews  = "notifications.github.acme.widgets.pr.7.review"
 )
 
 type sessionLists struct {
+	server *testnats.Granted
 	client *bus.Client
 	js     jetstream.JetStream
 	clock  *clocktest.Fake
@@ -47,21 +49,45 @@ func newSessionLists(t *testing.T) *sessionLists {
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}})
-	operator := testnats.Connect(t, server.AdminURL)
+	lists := newSessionListsOn(t, server.AdminURL, server.URL(), bus.WithEnvironment(testnats.SeedOnly(seed)))
+	lists.server = server
+	return lists
+}
+
+func newSessionListsOn(t *testing.T, operatorURL, url string, options ...bus.ConnectOption) *sessionLists {
+	t.Helper()
+	lists := &sessionLists{clock: clocktest.New(time.Now())}
+	lists.operate(t, operatorURL)
+	if _, err := lists.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{everySessionList, widgetsReviews}}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := bus.Connect([]string{url}, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	lists.client = client
+	return lists
+}
+
+func (l *sessionLists) operate(t *testing.T, url string) {
+	t.Helper()
+	operator := testnats.Connect(t, url)
 	t.Cleanup(operator.Close)
 	js, err := jetstream.New(operator)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{everySessionList}}); err != nil {
-		t.Fatal(err)
+	l.js = js
+}
+
+func (l *sessionLists) reading() (reading *listReading, place uint64) {
+	l.known.mu.Lock()
+	defer l.known.mu.Unlock()
+	if l.known.reading == nil {
+		return nil, 0
 	}
-	client, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	return &sessionLists{client: client, js: js, clock: clocktest.New(time.Now())}
+	return l.known.reading, l.known.reading.reached
 }
 
 func (l *sessionLists) open(t *testing.T) {
@@ -69,7 +95,7 @@ func (l *sessionLists) open(t *testing.T) {
 	l.known = OpenListFollowers(t.Context(), l.client, l.clock, slog.New(slog.NewTextHandler(&l.said, nil)))
 }
 
-func (l *sessionLists) store(t *testing.T, session string, list listentry.List) {
+func (l *sessionLists) store(t *testing.T, session string, list listentry.List) []byte {
 	t.Helper()
 	scope, err := native.EncodeTokenAnswer(native.TokenAnswer{
 		Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, Owner: "fleet", BindingGeneration: 1,
@@ -87,6 +113,7 @@ func (l *sessionLists) store(t *testing.T, session string, list listentry.List) 
 		t.Fatalf("encode the list of %s: %v", session, err)
 	}
 	l.publish(t, session, header, body)
+	return body
 }
 
 func (l *sessionLists) publish(t *testing.T, session string, header natsgo.Header, body []byte) uint64 {
@@ -152,12 +179,13 @@ func TestTheNewestListOfASessionSaysWhatItFollows(t *testing.T) {
 	lists.store(t, "ses_ci", listentry.List{Ended: "session"})
 	lists.holds(t, "the end of a session", following("ses_pull", widgetsPull))
 	lists.follows(t, "the end of a session", false, widgetsJob)
-	lists.store(t, "ses_pull", listentry.List{Handover: &listentry.HandoverTo{To: "ses_heir", Since: 1, OfList: 1}})
+	lists.store(t, "ses_pull", listentry.List{Topics: []string{widgetsPull}, Handover: &listentry.HandoverTo{To: "ses_heir", Since: 1, OfList: 1}})
 	lists.holds(t, "a handover")
 	lists.store(t, "ses_heir", listentry.List{Topics: []string{widgetsPull}})
 	lists.holds(t, "the successor's own list", following("ses_heir", widgetsPull))
 	lists.store(t, "ses_heir", listentry.List{Topics: []string{widgetsPull}, Ended: "move", LeftBy: &change})
 	lists.holds(t, "the end of a move")
+	lists.follows(t, "the end of a move", true, widgetsConflict)
 }
 
 func TestAListThatCannotBeDecodedCountsAsFollowingEachTopicUntilTheLogDropsIt(t *testing.T) {
@@ -229,10 +257,61 @@ func TestNoAnswerLacksAListThatIsNotReadYet(t *testing.T) {
 			t.Fatalf("%s answered with %v beside a list that is not read, want ErrListsBehind", name, err)
 		}
 	}
-	if _, err := lists.js.ResumeConsumer(testwait.Context(t), bus.Stream, reader); err != nil {
+	before, _ := lists.reading()
+	testwait.Until(t, "a new reading in place of the one that stands still", func() (uint64, bool) {
+		lists.clock.Advance(10 * time.Second)
+		begun, place := lists.reading()
+		return place, begun != nil && begun != before
+	})
+	lists.holds(t, "the list is read", following("ses_late", widgetsCI, widgetsPull))
+}
+
+func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
+	t.Parallel()
+	lists := newSessionLists(t)
+	lists.store(t, "ses_read", listentry.List{Topics: []string{widgetsPull}})
+	damaged := lists.store(t, "ses_damaged", listentry.List{Topics: []string{everyWidget}})
+	if _, err := lists.js.Publish(testwait.Context(t), widgetsReviews, nil); err != nil {
 		t.Fatal(err)
 	}
-	lists.holds(t, "the list is read", following("ses_late", widgetsCI, widgetsPull))
+	lists.open(t)
+	lists.holds(t, "each list is read", following("ses_read", widgetsPull))
+	lists.follows(t, "each list is read", false, widgetsJob)
+
+	before, _ := lists.reading()
+	lists.server.FlipStored(t, bus.Stream, damaged)
+	lists.operate(t, lists.server.AdminURL)
+	lists.follows(t, "the newest list cannot be read", true, widgetsJob)
+	if got, err := lists.known.Following(t.Context(), widgetsConflict); !errors.Is(err, ErrListsBehind) {
+		t.Fatalf("beside a newest list that cannot be read the topic is followed by %+v, %v, want ErrListsBehind", got, err)
+	}
+
+	lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
+	lists.clock.Advance(time.Second)
+	testwait.Until(t, "the list before the damaged one to be read anew", func() (uint64, bool) {
+		begun, place := lists.reading()
+		return place, begun != nil && begun != before && place == 1
+	})
+	lists.store(t, "ses_later", listentry.List{})
+	lists.holds(t, "a readable list after the damaged one", following("ses_read", widgetsPull))
+	lists.follows(t, "a readable list after the damaged one", true, widgetsJob)
+	lists.clock.AwaitArmedAt(t, "the next comparison", lists.clock.Now().Add(time.Minute))
+	if got := strings.Count(lists.said.String(), "ses_damaged"); got != 1 {
+		t.Fatalf("the index named the session of the damaged list %d times, want once:\n%s", got, &lists.said)
+	}
+	lists.store(t, "ses_damaged", listentry.List{})
+	lists.holds(t, "a readable list of the same session", following("ses_read", widgetsPull))
+	lists.follows(t, "a readable list of the same session", false, widgetsJob)
+}
+
+func TestTheIndexAsksAgainForTheLeaderOfTheLog(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	lists := newSessionListsOn(t, url, testnats.StartLeaderlessMember(t, url, bus.Stream).URL())
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+	lists.open(t)
+	lists.holds(t, "a server that knows no leader answers first", following("ses_a", widgetsCI))
+	lists.follows(t, "a server that knows no leader answers first", false, widgetsConflict)
 }
 
 func TestAReplacedLogIsReadAnewBeforeAnAnswer(t *testing.T) {
@@ -258,7 +337,9 @@ func TestAReplacedLogIsReadAnewBeforeAnAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, list := range next.lists {
-			lists.store(t, list.SessionID, listentry.List{Topics: list.Topics})
+			for range 4 {
+				lists.store(t, list.SessionID, listentry.List{Topics: list.Topics})
+			}
 		}
 		if got, err := lists.known.List(t.Context()); !errors.Is(err, ErrListsBehind) {
 			t.Fatalf("the index of the log before answered %+v, %v for %s, want ErrListsBehind", got, err, next.name)
