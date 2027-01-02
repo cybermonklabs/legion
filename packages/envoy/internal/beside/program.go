@@ -35,14 +35,15 @@ const (
 	longestReply = 16 << 20
 )
 
-var abilities = []string{"aside", "steer"}
+var abilities = []string{"steer"}
 
 // Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
 // an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
 // AgentSocket is where the envoy command of the agent asks, and an empty one offers nothing. Role is the one that
 // Legion gave this agent; without it, the agent can take one itself. Resumed is the start after an end that gave
 // everything back, beside the same agent. Viewed serves the agent over package acprelay, where Dispatch can watch it,
-// write to it and stop it, and registers the ability acp, by which Dispatch knows that it can.
+// write to it and stop it, and registers the ability acp, by which Dispatch knows that it can. EveryEvent shows the
+// agent also the events of Dispatch that are quiet or its own.
 type Settings struct {
 	Socket      string
 	AgentSocket string
@@ -57,6 +58,7 @@ type Settings struct {
 	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
 	Resumed     bool
 	Viewed      bool
+	EveryEvent  bool
 	Log         *slog.Logger
 }
 
@@ -109,6 +111,9 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		return <-ended
 	}
+	if s.Title == "" {
+		s.Title = fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session)
+	}
 	transport, options, err := s.Login(session)
 	if err != nil {
 		return err
@@ -119,7 +124,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l.begin()
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {

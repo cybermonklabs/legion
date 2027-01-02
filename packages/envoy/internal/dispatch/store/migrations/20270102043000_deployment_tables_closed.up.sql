@@ -111,7 +111,6 @@ grant execute on function
   to dispatch_app;
 
 revoke select, insert, update, delete on
-  public.ci_merged_head_runs,
   public.merge_bot_build_journal,
   public.merge_bot_first_readiness,
   public.merge_bot_groups,
