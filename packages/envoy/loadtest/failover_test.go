@@ -208,6 +208,7 @@ func TestAFailoverRunRefusesWhatItCannotJudgeBeforeTheLoad(t *testing.T) {
 		"a schedule too short to end":   {beside, scheduled(func(*mixScheduleDocument) {}, "-duration", "19m59s"), "-duration 19m59s is under -lead, -wait and -tail together (20m0s)"},
 		"a schedule that just fits":     {beside, scheduled(func(*mixScheduleDocument) {}, "-duration", "20m"), "holds the journal of another run"},
 		"no schedule, and too short":    {beside, append(slices.Clone(load), "-duration", "10m"), "holds the journal of another run"},
+		"a schedule at the peak":        {beside, scheduled(func(*mixScheduleDocument) {}, "-mix-hour", "peak"), "holds the journal of another run"},
 		"another run's journal":         {beside, scheduled(func(*mixScheduleDocument) {}), "holds the journal of another run"},
 		"no instance":                   {with(own, "-instance", ""), load, "required: -instance"},
 		"an instance off prefix":        {with(own, "-instance", "main"), load, "scratch-"},
