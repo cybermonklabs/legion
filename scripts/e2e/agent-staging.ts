@@ -1194,18 +1194,19 @@ function pausedOf({ stopped, left }: Paused): number {
 
 function endPrograms(role: string, seconds: number, file: string) {
   const fs = require("node:fs") as typeof import("node:fs");
-  fs.writeFileSync(file, "");
+  fs.writeFileSync(file, "", { flag: "a" });
   const until = Date.now() + seconds * 1000;
   while (Date.now() < until && fs.existsSync(file)) {
     for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
       try {
-        if (!/^(claude|omp|codex)/.test(fs.readFileSync(`/proc/${pid}/comm`, "utf8"))) continue;
+        const name = fs.readFileSync(`/proc/${pid}/comm`, "utf8").match(/^(claude|omp|codex)/)?.[0];
+        if (!name) continue;
         const settings = fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-        if (!settings.includes(`LEGION_ROLE=${role}`)) continue;
-        const start = settings.find((each) => each.startsWith("LEGION_GENERATION=")) ?? "=0";
+        const start = settings.find((each) => each.startsWith("LEGION_GENERATION="))?.split("=")[1];
+        if (!start || !settings.includes(`LEGION_ROLE=${role}`)) continue;
         process.kill(Number(pid), "SIGKILL");
         const ended = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
-        fs.writeSync(ended, `${Date.now() / 1000} ${start.split("=")[1]}\n`);
+        fs.writeSync(ended, `${Date.now() / 1000} ${start} ${name}\n`);
         fs.closeSync(ended);
       } catch {}
     Bun.sleepSync(100);
@@ -1216,7 +1217,8 @@ const barFile = (role: string) => `/tmp/agent-staging-bar-${role}`;
 
 function barring(role: string, seconds: number, file: string): string[] {
   const code = `(${endPrograms})(${[role, seconds, file].map((each) => JSON.stringify(each)).join()})`;
-  const script = 'f=$1; shift; setsid "$@" >/dev/null 2>&1 & until [ -e "$f" ]; do sleep 0.1; done';
+  const script =
+    'f=$1; shift; setsid "$@" >/dev/null 2>&1 & n=300; until [ -e "$f" ] || [ "$n" = 0 ]; do n=$((n - 1)); sleep 0.1; done; [ -e "$f" ]';
   return ["sh", "-c", script, "sh", file, "bun", "-e", code];
 }
 
@@ -1231,6 +1233,7 @@ function runAsController(words: string[]) {
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
     if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
+    env.LEGION_BOOT_TOKEN_FILE = `/proc/${pid}/root${env.LEGION_BOOT_TOKEN_FILE}`;
     const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
     const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
     process.stdout.write(stdout);
@@ -1789,8 +1792,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     case "barred": {
       const said = await inPod(await needPod(issue), "cat", barFile(role));
       return said.split("\n").flatMap((line) => {
-        const [at, start] = line.split(" ").map(Number);
-        return line === "" ? [] : [{ at, start }];
+        const [at, start, program] = line.split(" ");
+        return line === "" ? [] : [{ at: Number(at), start: Number(start), program }];
       });
     }
     case "agents": {
@@ -2504,12 +2507,12 @@ async function selfTest() {
     ...settings,
     CLAUDE_CONFIG_DIR: `${stateDir}/task-1f/claude`,
   };
-  const asleep = async (env: Record<string, string>) => {
-    const process = Bun.spawn(["sleep", "900"], { env, detached: true });
+  const asleep = async (env: Record<string, string>, ...within: string[]) => {
+    const process = Bun.spawn([...within, "sleep", "900"], { env, detached: true });
     while (readFileSync(`/proc/${process.pid}/comm`, "utf8") !== "sleep\n") await Bun.sleep(10);
     return process;
   };
-  const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
+  const sleeping = await Promise.all([claude, home("architect"), {}].map((env) => asleep(env)));
   const listed = await run(["bun", "-e", listing])
     .then(processesIn)
     .finally(() => {
@@ -2550,16 +2553,28 @@ async function selfTest() {
     noController = String(error);
   });
   same("an order without a controller", /no controller runs in its pod/.test(noController), true);
-  const started = await asleep({
+  const asRole = join(daemonFiles, "role");
+  mkdirSync(asRole);
+  writeFileSync(
+    join(daemonFiles, "legion"),
+    '#!/bin/sh\nprintf "%s\\n" "$@"; cat "$LEGION_BOOT_TOKEN_FILE"\n'
+  );
+  const secret = join(asRole, "start");
+  const view = ["sh", "-c", 'mount -t tmpfs none "${1%/*}"; echo start >"$1"; shift; exec "$@"'];
+  const apart = ["unshare", "-Urm"];
+  const within = Bun.spawnSync([...apart, "true"]).exitCode === 0 ? [...apart, ...view] : view;
+  const settingsOfController = {
     LEGION_CONTROLLER: "1",
-    LEGION_BOOT_TOKEN_FILE: "/run/start",
+    LEGION_BOOT_TOKEN_FILE: secret,
     PATH: `${daemonFiles}:${process.env.PATH}`,
-  });
+  };
+  const started = await asleep(settingsOfController, ...within, "sh", secret);
   same("an order of the controller", (await run(ordered)).split("\n"), [
     "controller",
     "delete-pod",
     "--reason",
     "two words",
+    "start",
     "",
   ]);
   started.kill();
@@ -2571,6 +2586,7 @@ async function selfTest() {
   const agentOf = (role: string, start: string) =>
     Bun.spawn([program, "900"], { env: { LEGION_ROLE: role, LEGION_GENERATION: start } });
   const spared = agentOf(`${barred}x`, "1");
+  const unnumbered = agentOf(barred, "");
   const killed = agentOf(barred, "1");
   const bars = join(daemonFiles, "bar");
   await run(barring(barred, 60, bars));
@@ -2579,17 +2595,20 @@ async function selfTest() {
   await killedToo.exited;
   same(
     "who is barred",
-    [killed, killedToo, spared].map((each) => each.signalCode),
-    ["SIGKILL", "SIGKILL", null]
+    [killed, killedToo, spared, unnumbered].map((each) => each.signalCode),
+    ["SIGKILL", "SIGKILL", null, null]
   );
   while (readFileSync(bars, "utf8").split("\n").length < 3) await Bun.sleep(10);
-  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+$/gm), [" 1", " 2"]);
+  same("the starts that were ended", readFileSync(bars, "utf8").match(/ \d+ \w+$/gm), [
+    " 1 omp",
+    " 2 omp",
+  ]);
   rmSync(bars);
   await Bun.sleep(500);
   const later = agentOf(barred, "3");
   await Bun.sleep(500);
   same("who starts after the bar", later.signalCode, null);
-  for (const each of [spared, later]) {
+  for (const each of [spared, unnumbered, later]) {
     each.kill();
     await each.exited;
   }

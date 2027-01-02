@@ -17,7 +17,7 @@ reading() { cat -- "$dir/$1"; }
 save_reading() {
   jq -n --arg issues "$issue $second" --argjson long "${down_at:-null}" --slurpfile samples <(both reading met.jsonl) \
     --slurpfile published <(both reading published.json) --slurpfile before <(both reading before.json) \
-    --slurpfile after <(both reading claims.json) --slurpfile work <(both reading work.json) '
+    --slurpfile after <(both reading claims.json) --slurpfile work <(both reading work.json) "$notices"'
     ($issues | ascii_downcase | split(" ") - [""]) as $issues |
     def who: (.to | ascii_downcase) as $to | if $to | endswith("-controller") then "controller"
       elif any($issues[]; . as $one | $to | endswith("-\($one)-architect")) then "architect" else .to end;
@@ -26,13 +26,12 @@ save_reading() {
     def refused($fault): [$issues[] as $one | [$samples[] | select(.fault == $fault and (.issue | ascii_downcase) == $one)] | sort_by(.at) as $at |
       [range(1; $at | length) | select($at[.].requests > $at[. - 1].requests) | $at[. - 1].at] | {first: first, last: last}];
     [[$published[][] | select((.payload.kind? // null) != "architect-escalation" and (text | test("outside (its pod|their pods)") and (test("conversation of the architect of ") | not))) |
-        . + {who: who, text: text, took: (.status != null and .status >= 200 and .status < 300)}] |
-      group_by([.to, (.key // "" | select(. != "")) // .at])[]] as $notices |
+        . + {who: who, text: text}] | sendings] as $notices |
     {messages: ($published | add | length), long: $long, before: ($before | agents), after: ($after | agents),
       working: [$work[] | [.attempts[] | select(.definition.role == "implementer" and (.launches | length) > 0 and .report == null)] | length],
       brief: refused("brief"), refused: refused("long"),
-      unanswered: ([$notices[] | select(any(.[]; .took) | not) | .[] | select(.status == null) | "\(.who): \(.text)"] | first),
-      told: [$notices[] | select(any(.[]; .took)) | [.[] | select(.took or .status == null)] | first | {at, who, text}] | sort_by(.at)}'
+      unanswered: ([$notices[] | select(any(.[]; took) | not) | .[] | select(.status == null) | "\(.who): \(.text)"] | first),
+      told: [$notices[] | select(any(.[]; took)) | [.[] | select(took or .status == null)] | first | {at, who, text}] | sort_by(.at)}'
 }
 
 # shellcheck disable=SC2016
@@ -157,13 +156,13 @@ saves_fail() {
     sleep 5
   done
   sleep 60
-  # shellcheck disable=SC2016
-  [ "$program" = codex ] || both talks 600 "$at_work >= $agents" || unknown "not every agent is at work, so nothing waits to be saved"
+  all_work "$agents"
   both take claims
   both keep_before
   if [ "$what" = save-fails ]; then
     refuses 30 brief
     sleep 150
+    all_work "$agents"
   fi
   down_at=$(date +%s)
   refuses 180 long
@@ -171,6 +170,10 @@ saves_fail() {
   sleep 120
   both take claims published
   save_reading >"$dir/run.json" || unknown "the readings cannot be joined"
+}
+
+all_work() {
+  [ "$program" = codex ] || both talks 600 "$at_work >= $1" || unknown "not every agent is at work, so nothing waits to be saved"
 }
 
 # shellcheck disable=SC2016

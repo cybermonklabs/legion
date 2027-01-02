@@ -80,7 +80,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   The order prints the status of the answer, or null without one.
 
 - `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for an hour or until `do ISSUE unbar ROLE`.
-  It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role, and looks again every 100 milliseconds.
+  It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role and which has the number of its start in `LEGION_GENERATION`, and looks again every 100 milliseconds.
   The launcher goes on answering.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
@@ -139,7 +139,7 @@ Times are in Unix seconds.
 
 - `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
 
-- `barred`: each program that `bar` ended for the role, as the time `at` and the number `start` of its start.
+- `barred`: each program that `bar` ended for the role, as the time `at`, the number `start` of its start and its name `program` (`claude`, `omp` or `codex`).
 
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
