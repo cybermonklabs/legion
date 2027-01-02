@@ -184,6 +184,7 @@ SMALL_PARTS = {
         "TestASecondReceiptOfAMentionAttemptStatesNoSecondDelivery",
         "TestATakeBackOfAnAnswerNoEventGaveReachesOnlyTheAsksOwnNow",
         "TestATakeBackReachesEveryoneItsAnswerReachedAndNoSessionItDidNot",
+        "TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince",
         "TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFails",
         "TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName",
         "TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached",
