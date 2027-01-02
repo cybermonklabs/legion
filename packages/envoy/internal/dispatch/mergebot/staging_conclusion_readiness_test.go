@@ -431,9 +431,10 @@ func TestStagingSupersededConflictWaitStillStalls(t *testing.T) {
 func journalAs(t *testing.T, r *stagingRig, journal map[int]mergewindow.JournalDecision) {
 	t.Helper()
 	for number, d := range journal {
-		if _, err := r.p.Exec(t.Context(), `insert into merge_window_decisions (repo,number,head,verdict,mergeable) values ($1,$2,$3,$4,$5)
-			on conflict (repo,number) do update set head=excluded.head, verdict=excluded.verdict, mergeable=excluded.mergeable`,
-			stagingRepo, number, d.Head, d.Verdict, d.Mergeable); err != nil {
+		if _, err := r.p.Exec(t.Context(), `insert into merge_window_decisions (repo,number,head,verdict,mergeable,admission,conflict_read_pending) values ($1,$2,$3,$4,$5,$6,$7)
+			on conflict (repo,number) do update set head=excluded.head, verdict=excluded.verdict, mergeable=excluded.mergeable,
+				admission=excluded.admission, conflict_read_pending=excluded.conflict_read_pending`,
+			stagingRepo, number, d.Head, d.Verdict, d.Mergeable, d.Admission, d.ConflictReadPending); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -449,8 +450,8 @@ func journalAs(t *testing.T, r *stagingRig, journal map[int]mergewindow.JournalD
 // the journal records what the evaluation decided, the run passes, or ends not ready.
 func TestStagingFinishedRunWaitsWhereALaterPassDecidedAMemberOtherwise(t *testing.T) {
 	t.Parallel()
-	unread := &mergewindow.JournalDecision{Head: "head-1", Verdict: "unread"}
-	conflict := &mergewindow.JournalDecision{Head: "head-1", Verdict: "free", Mergeable: "CONFLICTING"}
+	unread := &mergewindow.JournalDecision{Head: "head-1", Verdict: "unread", Admission: "repository_unread"}
+	conflict := &mergewindow.JournalDecision{Head: "head-1", Verdict: "free", Mergeable: "CONFLICTING", Admission: "free"}
 	for _, row := range []struct {
 		name   string
 		failed bool
@@ -489,8 +490,9 @@ func TestStagingFinishedRunWaitsWhereALaterPassDecidedAMemberOtherwise(t *testin
 			r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
 			r.evaluate(t, r.b)
 			journal := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)
-			if len(journal) != len(st.Members) || journal[1].Head != "head-1" || journal[1].Verdict != "free" || journal[1].Mergeable == conflict.Mergeable {
-				t.Fatalf("setup: the evaluation journals %+v; want each member, and member #1 free at head-1 with no conflict", journal)
+			if len(journal) != len(st.Members) || journal[1].Head != "head-1" || journal[1].Verdict != "free" || journal[1].Mergeable == conflict.Mergeable ||
+				journal[1].Admission != conflict.Admission {
+				t.Fatalf("setup: the evaluation journals %+v; want each member, and member #1 free and admitted free at head-1 with no conflict", journal)
 			}
 			if row.later != nil {
 				journal[1] = *row.later
@@ -559,7 +561,7 @@ func TestStagingFinishedRunWaitsWhereALaterPassLetsAMemberWaitForItsConflictResu
 			later := r.readiness.Evaluation
 			later.Heads = notJudged(row.pending)
 			seen, then := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)[1], mergewindow.JournalDecisions(r.readiness.Snapshot, later)[1]
-			if seen.Head != then.Head || seen.Verdict != then.Verdict || seen.Mergeable != then.Mergeable || seen.Verdict != "unread" {
+			if seen.Head != then.Head || seen.Verdict != then.Verdict || seen.Mergeable != then.Mergeable || seen.Admission != then.Admission || seen.Verdict != "unread" {
 				t.Fatalf("setup: the journal tells the passes apart by more than the wait: %+v and %+v", seen, then)
 			}
 			journalAs(t, r, mergewindow.JournalDecisions(r.readiness.Snapshot, later))
