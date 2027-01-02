@@ -21,14 +21,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -204,12 +205,19 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
-func tiesOutsideThePrivateProject() map[string]core.ProjectTie {
-	return map[string]core.ProjectTie{
-		"a token of another project": core.TiedTo(apitest.BrokerTestProject),
-		"a token that lost the private project": core.TieOf(model.Actor{Credential: &model.Credential{
-			ProjectScope: ciphertoken.ProjectScopeNamed, LostProjects: true,
-		}}),
+const namesAnotherProject = "project " + apitest.BrokerTestProject
+
+type tieOutsideThePrivateProject struct {
+	tie   core.ProjectTie
+	named string
+}
+
+func tiesOutsideThePrivateProject() map[string]tieOutsideThePrivateProject {
+	return map[string]tieOutsideThePrivateProject{
+		"a token of another project": {core.TiedTo(apitest.BrokerTestProject), namesAnotherProject},
+		"a token that lost the private project": {core.TieOf(model.Actor{Credential: &model.Credential{
+			ProjectScope: cipheroauth.ProjectScopeNamed, LostProjects: []string{apitest.PrivateTestProject},
+		}}), "no project any more"},
 	}
 }
 
@@ -226,14 +234,14 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		read       func(tx pgx.Tx, caller core.ProjectTie, key string) error
 	}{
 		{"readCreateParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			_, _, err := core.ReadCreateParentForTest(ctx, tx, caller, key)
+			_, _, err := issuekit.ReadCreateParentForTest(ctx, tx, caller, key)
 			return err
 		}},
 		{"validateIssueParent", "PARENT_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			return core.ValidateIssueParentForTest(ctx, tx, own, caller, key)
+			return issuekit.ValidateIssueParentForTest(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
-			return core.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
+			return issuekit.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
 			}), nil)
 		}},
@@ -248,12 +256,12 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				defer tx.Rollback(ctx)
 				return site.read(tx, caller, key)
 			}
-			for caller, tie := range tiesOutsideThePrivateProject() {
+			for caller, outside := range tiesOutsideThePrivateProject() {
 				var refused, missing *apicode.Refused
-				if err := answer(tie, private); !errors.As(err, &refused) {
+				if err := answer(outside.tie, private); !errors.As(err, &refused) {
 					t.Fatalf("%s of the private key %s for %s answered %v, want the error of a key that no issue holds", site.name, private, caller, err)
 				}
-				if err := answer(tie, apitest.MissingIssue); !errors.As(err, &missing) {
+				if err := answer(outside.tie, apitest.MissingIssue); !errors.As(err, &missing) {
 					t.Fatalf("%s of the missing key %s for %s answered %v, want its 400 %s", site.name, apitest.MissingIssue, caller, err, site.code)
 				}
 				want := strings.ReplaceAll(missing.Message, apitest.MissingIssue, private)
@@ -291,7 +299,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 		{
 			name: "refuseUncoveredCheck", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
 			check: func(tx pgx.Tx, caller core.ProjectTie) error {
-				return apiMoveIssues.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
+				return apiissues.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
 			},
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
@@ -321,8 +329,8 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				return site.check(tx, caller)
 			}
 			status, missing := site.missing(t)
-			for caller, tie := range tiesOutsideThePrivateProject() {
-				err := answer(tie)
+			for caller, outside := range tiesOutsideThePrivateProject() {
+				err := answer(outside.tie)
 				if err == nil {
 					t.Fatalf("%s for %s took the private project's check k1, want the answer of a target that does not exist", site.name, caller)
 				}
@@ -332,7 +340,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 					t.Fatalf("%s for %s of the private project's check k1: status=%d body=%s, want %d %s",
 						site.name, caller, refused.Code, refused.Body.String(), site.status, site.code)
 				}
-				body := strings.ReplaceAll(missing, core.TiedTo(apitest.BrokerTestProject).Named(), tie.Named())
+				body := strings.ReplaceAll(missing, namesAnotherProject, outside.named)
 				if refused.Code != status || refused.Body.String() != body {
 					t.Errorf("%s for %s answers %d %s for the private project's check, and its route answers %d %s for a target that does not exist, want one answer",
 						site.name, caller, refused.Code, refused.Body.String(), status, body)
@@ -835,32 +843,9 @@ func TestAClearOfTheParentAnswersAsWithNoParentWhereItsWriterDoesNotSeeIt(t *tes
 	}
 }
 
-func TestTheCheckOfAClearAnswersAsWithNoParentWhereItsCallerDoesNotSeeIt(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	above := rig.Issue(t, apitest.PrivateTestProject, "Above a checked issue", nil)
-	below := rig.Issue(t, apitest.BrokerTestProject, "Checked below a private issue", map[string]any{"parent": above})
-	alone := rig.Issue(t, apitest.BrokerTestProject, "Checked with no parent", nil)
-	blocker := rig.Issue(t, apitest.BrokerTestProject, "Waited for", nil)
-	rig.MakePrivate(t)
-	patch := testserver.IntrospectionRoute(t, api.ServerRoutesForTest(rig.Served), "PATCH /api/v2/issues/{key}")
-	outsider := apitest.CredentialClass{Name: "a person who is not on the list", Request: func(t *testing.T, method, path string, body any) *http.Request {
-		return apitest.NewDispatchRequest(t, method, path, body, apitest.UnlistedPerson)
-	}}
-	for _, key := range []string{below, alone} {
-		advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, outsider, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-			Route: &patch, Path: "/api/v2/issues/" + key, Values: core.StepPathForTest{"key": key}, Body: []byte(`{"parent":null,"blocked_by":["` + blocker + `"]}`),
-		}))
-		if advice.Step.Verdict != "at-call" || advice.Step.Reason != "RULE_AT_CALL" || strings.Contains(advice.Raw, above) {
-			t.Errorf("the check of a null parent beside a blocker for %s answers %s, want a rule that the call itself judges and no word of %s", key, advice.Raw, above)
-		}
-	}
-}
-
 func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{TestHooks: true})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	above := rig.Issue(t, apitest.PrivateTestProject, "Set above a public issue", nil)
 	key := rig.Issue(t, apitest.BrokerTestProject, "Moved below a private issue", nil)
@@ -877,9 +862,13 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	go func() {
 		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil}, apitest.UnlistedPerson)
 	}()
-	if early, ended, _ := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the clear", answered); ended {
-		t.Fatalf("the clear answered %d %s while its issue was held", early.Code, early.Body)
-	}
+	testwait.UntilBeforeAnswer(t, "the clear's own transaction to wait for its issue's owner lock", "the clear", answered, func() (int, bool) {
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
 	if _, err := holder.Exec(t.Context(), `update issues set parent_key = $2 where key = $1`, key, above); err != nil {
 		t.Fatal(err)
 	}

@@ -28,3 +28,7 @@ var (
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal}, more...)
 }
+
+var (
+	AccessAccountRefusal = apicode.Refusal{Condition: apicode.AccessAccountMissing, Code: apicode.AccessAccountRequired}
+)

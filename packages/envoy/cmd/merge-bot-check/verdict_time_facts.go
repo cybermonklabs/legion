@@ -53,7 +53,7 @@ func manifestLabelPopulation(events []verdictManifestEvent) map[int]map[labelPop
 	return counts
 }
 
-func labelTimeline(p *dayPull, day, end time.Time, expected map[labelPopulationKey]int) ([]labelTimelineEvent, bool) {
+func labelTimeline(p *dayPull, day, end time.Time, expected map[labelPopulationKey]int, app int64) ([]labelTimelineEvent, bool) {
 	if p == nil || p.IssueEvents == nil {
 		return nil, false
 	}
@@ -86,7 +86,7 @@ func labelTimeline(p *dayPull, day, end time.Time, expected map[labelPopulationK
 		}
 		evidence = append(evidence, labelTimelineEvent{
 			moment: labelGitHubMoment(e.CreatedAt, labelGitHubProcessSkew, true), name: name,
-			add: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID,
+			add: e.Event == "labeled", app: e.App != nil && e.App.ID == app,
 			maybeHuman: e.App == nil || e.App.ID <= 0,
 		})
 	}
@@ -157,7 +157,7 @@ func labelKnownCloser(row journalRow, others []journalRow) (closer time.Time, co
 		}
 		differentState := next.inPeerGap() != gap || (row.Verdict == "held") != (next.Verdict == "held") ||
 			row.Head != "" && next.Head != "" && row.Head != next.Head
-		if differentState || gap && (next.Changed || next.Kind == "peer_read_decision") {
+		if differentState || gap && (next.Changed || next.Kind == peerReadDecisionKind) {
 			latestNext := next.DecidedAt.Add(labelProcessHandoffSkew)
 			if closer.IsZero() || latestNext.Before(closer) {
 				closer = latestNext
@@ -167,7 +167,7 @@ func labelKnownCloser(row journalRow, others []journalRow) (closer time.Time, co
 	return closer, false
 }
 
-func labelUnmatchedWrites(rows []labelWrite, pulls map[int]*dayPull, day, end time.Time) (attempts int, unmatched, unread []labelWrite) {
+func labelUnmatchedWrites(rows []labelWrite, pulls map[int]*dayPull, day, end time.Time, app int64) (attempts int, unmatched, unread []labelWrite) {
 	for _, row := range rows {
 		if !within(row.WrittenAt, day, end) {
 			continue
@@ -182,7 +182,7 @@ func labelUnmatchedWrites(rows []labelWrite, pulls map[int]*dayPull, day, end ti
 			continue
 		}
 		if !slices.ContainsFunc(p.IssueEvents, func(e issueEvent) bool {
-			if e.App != nil && e.App.ID > 0 && e.App.ID != labelWriterAppID || e.CreatedAt.IsZero() ||
+			if e.App != nil && e.App.ID > 0 && e.App.ID != app || e.CreatedAt.IsZero() ||
 				e.Label != nil && e.Label.Name != "" && e.Label.Name != heldLabel {
 				return false
 			}

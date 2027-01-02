@@ -24,6 +24,12 @@ func durableInfo(ctx context.Context, client *bus.Client, durable string) (*nats
 	return info, err
 }
 
+func durableInfoCounted(ctx context.Context, client *bus.Client, durable string) (info *nats.ConsumerInfo, counting bool, err error) {
+	ctx, cancel := boundedContext(ctx)
+	defer cancel()
+	return client.ConsumerInfoCounted(bus.Stream, durable, nats.Context(ctx))
+}
+
 func durableInfoWithTime(ctx context.Context, client *bus.Client, durable string) (*nats.ConsumerInfo, time.Time, error) {
 	ctx, cancel := boundedContext(ctx)
 	defer cancel()
@@ -48,18 +54,37 @@ func readDurableAgain(ctx context.Context, read func(context.Context) (*nats.Con
 		info, at, err := read(ctx)
 		answers <- durableAnswer{info: info, at: at, err: err}
 	}
+	wait := func(repeat <-chan time.Time) (durableAnswer, bool) {
+		beforeDurableReadWait(ctx, func() bool { return len(answers) > 0 })
+		select {
+		case answer := <-answers:
+			return answer, true
+		case <-repeat:
+			return durableAnswer{}, false
+		case <-ctx.Done():
+			return durableAnswerAtEnd(ctx, answers), true
+		}
+	}
 	began := time.Now()
 	go send()
 	for _, after := range durableReadRepeatsAfter {
 		repeat := time.NewTimer(time.Until(began.Add(after)))
-		select {
-		case answer := <-answers:
-			repeat.Stop()
+		answer, answered := wait(repeat.C)
+		repeat.Stop()
+		if answered {
 			return answer.info, answer.at, answer.err
-		case <-repeat.C:
-			go send()
 		}
+		go send()
 	}
-	answer := <-answers
+	answer, _ := wait(nil)
 	return answer.info, answer.at, answer.err
+}
+
+func durableAnswerAtEnd(ctx context.Context, answers <-chan durableAnswer) durableAnswer {
+	select {
+	case answer := <-answers:
+		return answer
+	default:
+		return durableAnswer{err: ctx.Err()}
+	}
 }

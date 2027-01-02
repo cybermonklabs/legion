@@ -13,19 +13,21 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processor"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func setDefaultLogger(w io.Writer) {
-	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+	slog.SetDefault(slog.New(serverlog.NewHandler(w)))
 }
 
 func prepareStartup(build buildOptions) *startupState {
@@ -33,6 +35,8 @@ func prepareStartup(build buildOptions) *startupState {
 	setDefaultLogger(log)
 	env := processSettings()
 	slog.Info("dispatch: starting", "processor", processor.Name())
+	memory, goLimit := memorybudget.SetGoLimit(env.get("GOMEMLIMIT"))
+	slog.Info("dispatch: memory limits", "memory_bytes", memory, "go_memory_limit_bytes", goLimit)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
@@ -73,7 +77,7 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: load app credentials", "error", err)
 		os.Exit(1)
 	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
+	if err := github.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}
@@ -97,27 +101,25 @@ func prepareStartup(build buildOptions) *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancelWork := context.WithCancelCause(context.Background())
 	state := &startupState{
-		env:                  env,
-		boot:                 boot,
-		envoyConfig:          envoyConfig,
-		serverURL:            serverURL,
-		dataDir:              dataDir,
-		appCfg:               appCfg,
-		signals:              signals,
-		stopSignals:          stopSignals,
-		grace:                build.grace,
-		holds:                build.holds,
-		ctx:                  ctx,
-		cancelWork:           cancelWork,
-		runner:               runner,
-		leaseCallers:         leaseCallers,
-		leases:               leases,
-		declaredCallers:      declaredCallers,
-		intakeLimits:         build.limits,
-		githubRateFirstAfter: build.githubRateFirstAfter,
-		met:                  metrics.New(),
-		log:                  log,
-		stopping:             stopProgress{clock: clock.Real()},
+		env:             env,
+		boot:            boot,
+		envoyConfig:     envoyConfig,
+		serverURL:       serverURL,
+		dataDir:         dataDir,
+		appCfg:          appCfg,
+		signals:         signals,
+		stopSignals:     stopSignals,
+		grace:           build.grace,
+		holds:           build.holds,
+		ctx:             ctx,
+		cancelWork:      cancelWork,
+		runner:          runner,
+		leaseCallers:    leaseCallers,
+		leases:          leases,
+		declaredCallers: declaredCallers,
+		met:             metrics.New(),
+		log:             log,
+		stopping:        stopProgress{clock: clock.Real()},
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {

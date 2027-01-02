@@ -521,41 +521,6 @@ func TestAWriteOutGoesOnPastAnIndexThatFails(t *testing.T) {
 	}
 }
 
-// TestAKeyFillWhoseRowsMoveWritesNoNote fills the keys of search items, and each change gives every index new entries. The fill
-// checks that a batch writes no other table, and a server of an earlier release checks the same. The trigger lets it pass: it
-// writes no note and moves search_items_moved on.
-//
-// Negative control: a trigger that notes these rows stops the fill.
-func TestAKeyFillWhoseRowsMoveWritesNoNote(t *testing.T) {
-	t.Parallel()
-	const items = 300
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
-		select 'ALPHA-' || n, 'ALPHA', n, 'Lantern ' || n, lpad(n::text, 20, '0'), '{"kind":"user","id":"carol"}' from generate_series(1, $1::int) n`, items)
-	contentExec(t, database, `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
-		select 'issue', key, project_key, key, now(), 'issue', key, title, to_tsvector('english', title) from issues where project_key = 'ALPHA'`)
-	_, keys := rowSecurityStoredProtection(t, database, "search_items")
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(t.Context(), tx, `update search_items set `+strings.Join(keys, ` = null, `)+` = null`)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, database, `create index planted on search_items (subject_project); delete from search_items_unwritten`)
-	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != "search_items" })
-	err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills)
-	var stopped string
-	var keyed, notes int
-	var moved bool
-	if err := database.Pool.QueryRow(t.Context(), `select coalesce(stopped_because, ''), (select count(*) from search_items where subject_project = 'ALPHA'),
-		(select count(*) from search_items_unwritten), (select is_called from search_items_moved) from key_fill_control`).Scan(&stopped, &keyed, &notes, &moved); err != nil {
-		t.Fatal(err)
-	}
-	if err != nil || stopped != "" || keyed != items || notes != 0 || !moved {
-		t.Errorf("the fill ends with %v, stopped by %q, with %d of %d items keyed, %d notes and the sequence moved on: %t; want no stop, every item, no note and true", err, stopped, keyed, items, notes, moved)
-	}
-}
-
 // TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a login that has its rights on every
 // table from before it and none on the notes, as the login of a server of an earlier release can have. The statements with
 // which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A
@@ -616,8 +581,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	requireStep("the deletion of a row", err, "SEEDA")
 
 	seedSearchItemsExec(t, s, "the rights of its caller", `alter function note_search_items_unwritten() security invoker`)
-	var refused *pgconn.PgError
-	if err := save(worker, saved, "lantern"); !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+	if err := save(worker, saved, "lantern"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("control: with the rights of its caller the save ends with %v, want SQLSTATE %s", err, pgerrcode.InsufficientPrivilege)
 	}
 }
@@ -636,101 +600,88 @@ func notesMigration(t *testing.T, direction string) string {
 	return string(text)
 }
 
-// The migration of the notes behind a transaction that can last long: an open save of a search row,
-// or an open change of an index's option. It gives up by a limit of its own, so that a later save
-// waits behind it no longer than that, and applies nothing.
+// The migration of the notes behind an open write of search_items, which can last long. It gives up by a
+// limit of its own, so that a later write waits behind it no longer than that, and applies nothing.
 func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
-	t.Parallel()
-	for _, open := range []struct {
-		name, statement string
-		args            []any
-	}{
-		{"a save", savedMessage, []any{"open"}},
-		{"a change of an index's option", `alter index ` + compactedIndex + ` set (compaction = 'manual')`, nil},
-	} {
-		t.Run(open.name, func(t *testing.T) {
-			t.Parallel()
-			s := openTestStore(t)
-			runNotesMigration(t, s, "down")
-			begin := func(on interface {
-				Begin(ctx context.Context) (pgx.Tx, error)
-			}) pgx.Tx {
-				t.Helper()
-				tx, err := on.Begin(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { tx.Rollback(context.Background()) })
-				return tx
-			}
-			other, migrating := begin(s.Pool), begin(connectForTest(t, t.Context(), s))
-			if _, err := other.Exec(t.Context(), open.statement, open.args...); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
-				t.Fatal(err)
-			}
-			_, err := migrating.Exec(t.Context(), notesMigration(t, "up"))
-			var refused *pgconn.PgError
-			if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
-				t.Errorf("behind %s that is open the migration ends with %v, want it given up at a limit of its own (%s)", open.name, err, pgerrcode.LockNotAvailable)
-			}
-		})
-	}
-}
-
-// The migration of the notes, on an index that owes a join: a write-out ends with that join unless
-// the index's option compaction forbids it, and saves would wait for the join until the migration
-// commits. So the migration writes the index out, joins nothing and leaves the option as it was.
-//
-// Negative control: without the change of the option the migration joins in the first two rows.
-func TestTheMigrationOfTheNotesJoinsNoSegments(t *testing.T) {
-	t.Parallel()
-	for _, option := range []string{"", "compaction=inline", "compaction=manual"} {
-		t.Run("option "+option, func(t *testing.T) {
-			t.Parallel()
-			s := openTestStore(t)
-			runNotesMigration(t, s, "down")
-			oweAJoin(t, s, 0)
-			if option != "" {
-				seedSearchItemsExec(t, s, option, `alter index `+compactedIndex+` set (`+option+`)`)
-			}
-			seedSearchItemsExec(t, s, "a message in the index's memory", savedMessage, "first")
-			options := func() (options []string) {
-				t.Helper()
-				if err := s.Pool.QueryRow(testwait.Context(t), `select reloptions from pg_class where oid = $1::text::regclass`, compactedIndex).Scan(&options); err != nil {
-					t.Fatal(err)
-				}
-				return options
-			}
-			before, want := options(), compactionLevels(t, s).Levels
-			want[0]++
-			runNotesMigration(t, s, "up")
-			if after := compactionLevels(t, s).Levels; !slices.Equal(after, want) {
-				t.Errorf("the migration leaves %s with the segments %v, want %v: one more and none joined", compactedIndex, after, want)
-			}
-			if after := options(); !slices.Equal(after, before) {
-				t.Errorf("the migration leaves %s with the options %q, want %q", compactedIndex, after, before)
-			}
-		})
-	}
-}
-
-// The migration of the notes, on a database whose indexes hold a row in their memory: it writes the
-// indexes out, so the row needs no note, and each later save gets one. Its down file takes the notes
-// away and leaves saves working.
-func TestTheMigrationOfTheNotesWritesOutWhatTheIndexesHold(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
 	runNotesMigration(t, s, "down")
+	begin := func(on interface {
+		Begin(ctx context.Context) (pgx.Tx, error)
+	}) pgx.Tx {
+		t.Helper()
+		tx, err := on.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tx.Rollback(context.Background()) })
+		return tx
+	}
+	saving, migrating := begin(s.Pool), begin(connectForTest(t, t.Context(), s))
+	if _, err := saving.Exec(t.Context(), savedMessage, "open"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := migrating.Exec(t.Context(), notesMigration(t, "up"))
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Errorf("behind an open save the migration ends with %v, want it given up at a limit of its own (%s)", err, pgerrcode.LockNotAvailable)
+	}
+}
+
+// The migration of the notes, on an index that holds a row in its memory and owes a join. It writes no
+// index out, since the writes of search_items would wait with it for the searches that read the index,
+// and joins nothing. It moves the sequence on instead, which makes the worker's first pass write the
+// indexes out. Each later save gets a note.
+//
+// Negative control: a migration that writes the index out leaves it one segment more.
+func TestTheMigrationOfTheNotesLeavesTheIndexesToTheWorker(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	runNotesMigration(t, s, "down")
+	oweAJoin(t, s, 0)
 	seedSearchItemsExec(t, s, "a message without a note", savedMessage, "first")
-	before := compactionLevels(t, s)
+	before := compactionLevels(t, s).Levels
 	runNotesMigration(t, s, "up")
-	if after := compactionLevels(t, s); after.Levels[0] != before.Levels[0]+1 {
-		t.Errorf("the migration moved the segments of %s from %v to %v, want one more", compactedIndex, before.Levels, after.Levels)
+	if after := compactionLevels(t, s).Levels; !slices.Equal(after, before) {
+		t.Errorf("the migration leaves %s with the segments %v, want %v as before it", compactedIndex, after, before)
 	}
 	requireNotes(t, s, "after the migration")
+	if unwritten, err := s.SearchItemsUnwritten(testwait.Context(t)); err != nil || unwritten.Moved == 0 {
+		t.Errorf("after the migration search_items_moved stands at %d (%v), want it moved on", unwritten.Moved, err)
+	}
 	seedSearchItemsExec(t, s, "a later message", savedMessage, "second")
 	seedSearchItemsExec(t, s, "a changed message", `update search_items set text = 'changed' where id = 'first'`)
 	requireNotes(t, s, "after a save and a change", "first", "second")
+}
+
+// A database that ran the first text of the migration of the notes, which wrote the indexes out itself,
+// boots with this text and runs none of it. A new database records the first text too, so a build that
+// has only that one boots on it.
+//
+// Negative control: without the line that names the first text the boot is refused.
+func TestADatabaseWithTheFirstTextOfTheNotesMigrationBoots(t *testing.T) {
+	t.Parallel()
+	const first = "1af389aec8c233972fba23dc157218eba0856b0cb5f36d4164937b49ddf2d45a"
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	recorded := func() (texts [2]string) {
+		t.Helper()
+		if err := s.Pool.QueryRow(ctx, `select checksum, applied_checksum from schema_migrations where version = 20261230080000`).Scan(&texts[0], &texts[1]); err != nil {
+			t.Fatal(err)
+		}
+		return texts
+	}
+	if texts := recorded(); texts != [2]string{first, first} {
+		t.Errorf("a new database records the texts %q, want the first one, %s, twice", texts, first)
+	}
+	seedSearchItemsExec(t, s, "the first text, which did not move the sequence", `update schema_migrations set checksum = $1, applied_checksum = $1 where version = 20261230080000`, first)
+	seedSearchItemsExec(t, s, "its sequence", `alter sequence search_items_moved restart`)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("boot this build on the database: %v", err)
+	}
+	if unwritten, err := s.SearchItemsUnwritten(ctx); err != nil || unwritten.Moved != 0 {
+		t.Errorf("after the boot search_items_moved stands at %d (%v), want it where the first text left it", unwritten.Moved, err)
+	}
 }

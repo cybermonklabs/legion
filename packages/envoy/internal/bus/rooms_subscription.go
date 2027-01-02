@@ -79,7 +79,7 @@ func (s *RoomSubscription) close() error {
 		if s.requestSubject == "" {
 			err = s.active.Unsubscribe()
 		} else {
-			endReplies(s.active, false)
+			endReplies(s.active)
 		}
 		s.active, s.conn = nil, nil
 		if errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrBadSubscription) {
@@ -150,7 +150,7 @@ func (s *RoomSubscription) verify(msg *nats.Msg, now time.Time) (roomDelivery, b
 	var sent time.Time
 	if !noResponders {
 		var ok bool
-		data, sent, ok = s.rooms.seal.open(msg.Subject, msg.Data, now)
+		data, sent, ok = s.rooms.seal.Open(msg.Subject, msg.Data, now)
 		if !ok {
 			return roomDelivery{}, false
 		}

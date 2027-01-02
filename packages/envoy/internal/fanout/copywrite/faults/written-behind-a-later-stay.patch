@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -372,7 +372,7 @@
+@@ -542,7 +542,7 @@
  			}
  			continue
  		}
 -		if later {
 +		if later && false {
- 			r.Err = errors.Join(w.owned(req.copy.Session), errLaterStay)
+ 			r.Cause, r.Err = RecoveryRequired, errors.Join(w.owned(req.copy.Session), errLaterStay)
  			return r, pos
  		}

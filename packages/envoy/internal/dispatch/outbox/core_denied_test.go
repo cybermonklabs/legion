@@ -40,13 +40,13 @@ func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.C
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 
-	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment)
+	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the subscriber: %v", err)
 	}
@@ -74,7 +74,7 @@ func flushSubscriber(t *testing.T, conn *natsgo.Conn) {
 func publishedDestinations(t *testing.T, database *store.Store, eventID int64) (destinations []string, attempts int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_destinations, attempt_count from events where id = $1`, eventID,
+		`select published_destinations, attempt_count from event_delivery where id = $1`, eventID,
 	).Scan(&destinations, &attempts); err != nil {
 		t.Fatalf("read published destinations: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	if strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
 		t.Fatalf("published_destinations = %v records the denied role route", destinations)
 	}
-	issueTopic := "notifications.dispatch.issue.T-1.message.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.message.created"
 	if !slices.Contains(destinations, issueTopic) {
 		t.Fatalf("published_destinations = %v, want the granted issue topic %s", destinations, issueTopic)
 	}
@@ -207,8 +207,8 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	})
 
 	destinations, _ := publishedDestinations(t, database, event.ID)
-	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
-	want := []string{issueTopic, contracts.DispatchIssueSubject("TT", "T-1", event.Type), authorTopic, roleTopic}
+	issueTopic := "notifications.dispatch.issue.TT.T-1.comment.created"
+	want := []string{issueTopic, authorTopic, roleTopic}
 	if !slices.Equal(destinations, want) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
@@ -266,7 +266,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
-	issueTopic := "notifications.dispatch.issue.T-1.message.created"
+	issueTopic := "notifications.dispatch.issue.TT.T-1.message.created"
 	received := subscribe(t, subscriber, issueTopic)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -352,7 +352,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 		t.Fatalf("the appended event does not notify, so it has no session route and proves nothing: %#v", event)
 	}
 	registry := metrics.New()
-	hold := &holdPassingDuringAcknowledgement{Client: client, sends: 2}
+	hold := &holdPassingDuringAcknowledgement{Client: client, sends: 2, allIn: make(chan struct{}), gaveUp: testwait.Context(t).Done()}
 	deps := Deps{Store: database, Publisher: hold, Broker: broker,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}
@@ -397,9 +397,12 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 type holdPassingDuringAcknowledgement struct {
 	unfenced
 	*envoybustest.Client
-	sends   int64
-	written atomic.Int64
-	passed  atomic.Bool
+	sends    int64
+	written  atomic.Int64
+	answered atomic.Int64
+	allIn    chan struct{}
+	gaveUp   <-chan struct{}
+	passed   atomic.Bool
 }
 
 func (h *holdPassingDuringAcknowledgement) Deadline() time.Time {
@@ -420,10 +423,21 @@ type passingWindow struct {
 
 func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
-	if w.hold.written.Add(1) >= w.hold.sends {
-		w.hold.passed.Store(true)
-	}
-	return answer
+	w.hold.written.Add(1)
+	relayed := make(chan error, 1)
+	go func() {
+		err := <-answer
+		if w.hold.answered.Add(1) == w.hold.sends {
+			w.hold.passed.Store(true)
+			close(w.hold.allIn)
+		}
+		select {
+		case <-w.hold.allIn:
+		case <-w.hold.gaveUp:
+		}
+		relayed <- err
+	}()
+	return relayed
 }
 
 func (w passingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
@@ -505,7 +519,6 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 func TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent(t *testing.T) {
 	t.Parallel()
 	client, subscriber, _ := grantedNATS(t,
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 		"_INBOX.>", "$JS.API.>")
 	envoybustest.SetStreamAllowsBatches(t, subscriber, true)
@@ -533,8 +546,8 @@ func TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent(t *testing.T) {
 			"Destinations of an outbox publish attempt that did not reach NATS"),
 	})).scan(t.Context(), unfenced{})
 
-	if calls, _ := publisher.snapshot(); len(calls) != 1 || len(calls[0].items) != 8 || !calls[0].answered || calls[0].outcome.Sent == 0 {
-		t.Fatalf("batches %+v, want the lane's 8 topic sends handed to one fast batch that sent to NATS", calls)
+	if calls, _ := publisher.snapshot(); len(calls) != 1 || len(calls[0].items) != 4 || !calls[0].answered || calls[0].outcome.Sent == 0 {
+		t.Fatalf("batches %+v, want the lane's 4 topic sends handed to one fast batch that sent to NATS", calls)
 	}
 	for _, event := range written[:3] {
 		if row := readRefusedRow(t, database, event.ID); row.publishedAt == nil || row.attempts != 0 {

@@ -7,18 +7,24 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
 // counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
 // can have 25, and in that hour a path that has lapsed would count again.
+//
+// PoolReadsByKey says that no connection of Pool reads a table in full where it has an index, as in a pool
+// of logindb's OpenPool.
 type Store struct {
-	Pool   *pgxpool.Pool
-	Schema string
+	Pool           *pgxpool.Pool
+	Schema         string
+	PoolReadsByKey bool
 }
 
 // ErrUnknownPath is a stored word that this release does not know for a path.
@@ -43,6 +49,50 @@ type storedPath struct {
 type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
+
+type keyQueryer interface {
+	queryer
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func (s Store) byKey() keyQueryer {
+	if s.PoolReadsByKey {
+		return s.Pool
+	}
+	return readsByKey{s.Pool}
+}
+
+// readsByKey turns full reads off for one statement at a time: a plan that was kept while the table was small would read all of it.
+type readsByKey struct{ pool *pgxpool.Pool }
+
+func (r readsByKey) send(ctx context.Context, sql string, args []any, answer func(*pgx.QueuedQuery)) error {
+	var both pgx.Batch
+	both.Queue(`select set_config('enable_seqscan', 'off', true)`)
+	answer(both.Queue(sql, args...))
+	return r.pool.SendBatch(ctx, &both).Close()
+}
+
+func (r readsByKey) Exec(ctx context.Context, sql string, args ...any) (tag pgconn.CommandTag, err error) {
+	err = r.send(ctx, sql, args, func(q *pgx.QueuedQuery) {
+		q.Exec(func(done pgconn.CommandTag) error {
+			tag = done
+			return nil
+		})
+	})
+	return tag, err
+}
+
+func (r readsByKey) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return scanFunc(func(into ...any) error {
+		return r.send(ctx, sql, args, func(q *pgx.QueuedQuery) {
+			q.QueryRow(func(row pgx.Row) error { return row.Scan(into...) })
+		})
+	})
+}
+
+type scanFunc func(into ...any) error
+
+func (f scanFunc) Scan(into ...any) error { return f(into...) }
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
@@ -150,7 +200,7 @@ func (s Store) selectRowAndNewestChange() string {
 func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, replaces []string) (rowAndNewestChange, error) {
 	var now rowAndNewestChange
 	var newest RecordedChange
-	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
+	if err := s.byKey().QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
 		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
 			&newest.Place, &newest.Link, &newest.To, &now.replaced); err != nil {
 		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path, the newest change and the path of a replaced session: %w", err)
@@ -316,7 +366,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	if !news {
 		return true, nil
 	}
-	tag, err := s.Pool.Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
+	tag, err := s.byKey().Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
 	if err != nil {
 		return false, fmt.Errorf("sessionpath: store what a program can run: %w", err)
 	}
@@ -325,7 +375,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 
 func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
 	switch {
-	case r.AwayFromHub && !r.Actor, !slices.Contains(canRun(r.Actor, programs), Native):
+	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
 		return Legacy, nil
 	case replaced != nil && !replaced.Known():
 		return "", ErrUnknownPath

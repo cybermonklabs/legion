@@ -6,23 +6,23 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -159,9 +159,8 @@
+@@ -220,9 +220,8 @@
  	if info.handledBy != "" {
- 		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+ 		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
  	}
--	if info.unswapped == "" {
+-	if info.takesValue() {
 -		call.handled.carrying++
 -	}
 +	// MUTANT: every call counts as one that carries the grant's values.
 +	call.handled.carrying++
+ 	call.lost = s.clock.AfterFunc(call.lastGood().Add(s.lostContact).Sub(now), func() { s.loseContact(call) })
  	w.open++
  	w.settleLocked()
- 	return call
-@@ -219,9 +218,7 @@
- 	w.mu.Lock()
+@@ -272,9 +271,7 @@
  	defer w.mu.Unlock()
  	call.left = true
--	if call.info.unswapped == "" {
+ 	call.lost.Stop()
+-	if call.info.takesValue() {
 -		call.handled.carrying--
 -	}
 +	call.handled.carrying--

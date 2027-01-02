@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -805,7 +805,6 @@
+ 				if f.denial != nil {
+ 					return none, f.denial
+ 				}
+-			default:
+ 			}
+ 			switch {
+ 			case got == nil || publishRefused:

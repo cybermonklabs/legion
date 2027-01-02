@@ -32,7 +32,6 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 		_, _ = io.WriteString(w, `{"message":"Service Unavailable"}`)
 	}})
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)

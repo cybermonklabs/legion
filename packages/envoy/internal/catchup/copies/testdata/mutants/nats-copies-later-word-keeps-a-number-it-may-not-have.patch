@@ -1,0 +1,14 @@
+# nats-copies-later-word-keeps-a-number-it-may-not-have: an entry with a word of a later release cannot be read where it names one message.
+# package: ./internal/catchup/copies/
+# must fail: TestAReasonThatIsNotKnownIsAGapAllTheSame/a_later_word_that_names_one_message
+--- a/packages/envoy/internal/catchup/copies/entry.go
++++ b/packages/envoy/internal/catchup/copies/entry.go
+@@ -109,7 +109,7 @@
+ 	if json.Unmarshal(data, &later) != nil {
+ 		return native.FanoutGap{}, fault
+ 	}
+-	if string(later.Reason) != `"`+native.FanoutGapCopyMissing+`"` {
++	if len(later.Reason) == 0 {
+ 		later.LogSeq, later.LogTime = nil, nil
+ 	}
+ 	known, err := json.Marshal(later)

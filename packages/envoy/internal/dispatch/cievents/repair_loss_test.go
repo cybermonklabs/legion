@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,10 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -36,7 +40,6 @@ func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, 
 func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	// The raw sequence exceeds the receipt sequence; neither is an ordering bound for the other.
 	raw := splitReceipt(t, 91, "split-receipt", 700, 33, 1, 900)
 	results := applyCommitted(t, pool, NewRegistry(), raw)
 	if r := results[0]; r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
@@ -66,15 +69,20 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, false)
+	recoverDedicatedLoss(t, false, false)
 }
 
 func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
 	t.Parallel()
-	recoverDedicatedLoss(t, true)
+	recoverDedicatedLoss(t, true, false)
 }
 
-func recoverDedicatedLoss(t *testing.T, discard bool) {
+func TestALostRangesReadAlsoClaimsItsObjectsReceiptPastTheRange(t *testing.T) {
+	t.Parallel()
+	recoverDedicatedLoss(t, false, true)
+}
+
+func recoverDedicatedLoss(t *testing.T, discard, pastTheRange bool) {
 	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
@@ -111,15 +119,22 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Fatalf("store copy %d: %v, %v", seq, ack, err)
 		}
 	}
-	var raws []Raw
-	for _, row := range []struct {
+	type receipt struct {
 		id    int64
 		guid  string
 		epoch int64
 		seq   uint64
-	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
+	}
+	receipts := []receipt{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
 		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
-		{94, "applied-in-the-range", copyInfo.Epoch, 7}} {
+		{94, "applied-in-the-range", copyInfo.Epoch, 7}}
+	covered := 2
+	if pastTheRange {
+		receipts = append(receipts, receipt{91, "past-the-range", copyInfo.Epoch, 8})
+		covered = 3
+	}
+	var raws []Raw
+	for _, row := range receipts {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
@@ -135,6 +150,9 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case "GET /rate_limit":
+			reset := time.Now().Add(time.Hour).Unix()
+			fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},"graphql":{"limit":12500,"used":1,"remaining":12499,"reset":%d}}}`, reset, reset)
 		case "GET /repos/octo-org/octo-repo/check-runs/91":
 			reads.Add(1)
 			fmt.Fprintf(w, `{"id":91,"head_sha":%q,"status":"completed"}`, readerSHA)
@@ -143,11 +161,12 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Errorf("unexpected recovery request: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	})
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()}, nil)
+	}, githubapp.WithRateCounter(githubrate.NewCounter()))
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()},
+		DefaultWaits, nil, metrics.New())
 	pass := func(want int32) {
 		t.Helper()
-		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
+		if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if got := reads.Load(); got != want {
@@ -171,7 +190,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Fatalf("discarded %d settled receipts, %v; want 1", discarded, err)
 		}
 	}
-	pass(0) // Receipt debt alone does not prove a raw loss.
+	pass(0)
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +204,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pass(0) // Raw loss is known, but the receipt durable and checkpoint are behind.
+	pass(0)
 	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
 	if err != nil {
 		t.Fatal(err)
@@ -200,7 +219,7 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 			t.Fatal(err)
 		}
 	}
-	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
+	pass(0)
 	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil || consumer.AckFloorStreamSeq != uint64(len(raws)) {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
@@ -209,20 +228,17 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		values ($1,0,$2,$4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created, len(raws)); err != nil {
 		t.Fatal(err)
 	}
-	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
+	pass(0)
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	if err := step.recoverLoss(githubreads.WithBudget(ctx, 0)); err != nil {
-		t.Fatal(err)
-	}
+	pass(1)
+	pass(1)
 	var claims int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through > 0`).Scan(&claims); err != nil || claims != 0 || reads.Load() != 0 {
-		t.Fatalf("a read with no budget left %d claims and sent %d reads (%v), want its claim released and nothing sent", claims, reads.Load(), err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through = 9`).Scan(&claims); err != nil || claims != covered {
+		t.Fatalf("the one read at boundary 9 claimed %d receipt debts (err=%v), want %d of its object", claims, err, covered)
 	}
-	pass(1)
-	pass(1)
 	var data []byte
 	answer, err := js.GetMsg(testnatsstream.NotificationsStream, 1)
 	if err == nil {
@@ -248,8 +264,8 @@ func recoverDedicatedLoss(t *testing.T, discard bool) {
 		t.Fatal(err)
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != covered {
+		t.Fatalf("settled %d receipt debts (err=%v), want %d copies of the one read object", answered, err, covered)
 	}
 	var phase, reason string
 	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
@@ -278,7 +294,7 @@ func TestRecordedPurgeRequiresLostCopyPrefix(t *testing.T) {
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	requireRanges(0) // A committed operator gap does not prove the purge succeeded.
+	requireRanges(0)
 	stream.FirstSeq = 8
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
@@ -383,5 +399,54 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 	}
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil || ready {
 		t.Fatalf("a caught-up durable on a different receipt incarnation cannot extend the proof: ready=%t, %v", ready, err)
+	}
+}
+
+// The receipts of the heads that the caller names come one head after the other, in the order in which
+// it names them, and by receipt within a head. A page goes on where the last one ended. A receipt of
+// another head, one outside the range and one that is answered or set aside stay out.
+func TestTheReceiptsOfAskedHeadsComeOneHeadAfterTheOther(t *testing.T) {
+	t.Parallel()
+	rig := newAwaitedRig(t)
+	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{}}
+	const repo, status = "octo-org/octo-repo", int64(6)
+	sha := func(head string) string { return strings.Repeat(head, 40) }
+	for i, head := range []string{"b", "a", "c", "a", "b", "a", "a", "b", "b"} {
+		seq, kind, id, name := int64(i+1), "check_run", int64(i+1), ""
+		if seq == status {
+			kind, id, name = "status", 0, "ci/test"
+		}
+		rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at,
+			answered_through, recovery_checked) values ($1, 1, $2, $3, $4, $5, 0, $6, $7, $8, $9, now(), $10, $11)`, repo, sha(head), kind, id, name,
+			fmt.Sprintf("guid-%d", seq), awaitedStream, seq, cievidence.CopiesStream, map[int64]int64{7: 7}[seq], seq == 8)
+	}
+	for _, c := range []struct {
+		name  string
+		after askedPosition
+		limit int
+		full  gitHubLimits
+		want  []int64
+	}{
+		{"all", askedPosition{}, 10, gitHubLimits{}, []int64{2, 4, 6, 1, 5}},
+		{"the first page", askedPosition{}, 2, gitHubLimits{}, []int64{2, 4}},
+		{"the page after it", askedPosition{0, lossPosition{raw: 4, guid: "guid-4"}}, 2, gitHubLimits{}, []int64{6, 1}},
+		{"the last page", askedPosition{1, lossPosition{raw: 1, guid: "guid-1"}}, 2, gitHubLimits{}, []int64{5}},
+		{"a full GraphQL limit", askedPosition{}, 10, gitHubLimits{graphQL: true}, []int64{2, 4, 1, 5}},
+		{"a full REST limit", askedPosition{}, 10, gitHubLimits{rest: true}, []int64{6}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			page, err := step.askedReceiptPage(t.Context(), []lossHead{{repo, sha("a")}, {repo, sha("b")}},
+				[]lossCursor{{epoch: awaitedStream, first: 1, last: 8}}, c.after, c.limit, c.full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int64
+			for _, r := range page {
+				got = append(got, r.rawSeq)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("the page holds the receipts %v, want %v", got, c.want)
+			}
+		})
 	}
 }

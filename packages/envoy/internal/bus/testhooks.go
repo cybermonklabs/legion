@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -118,10 +119,65 @@ func afterDefiniteFlush(conn *nats.Conn) {
 	}
 }
 
+var definiteRepliesDrop atomic.Pointer[func(subject string)]
+
+func beforeDefiniteRepliesDropForTest(subject string) {
+	if drop := definiteRepliesDrop.Load(); drop != nil {
+		(*drop)(subject)
+	}
+}
+
+var definiteInboxRead atomic.Pointer[func(subject string, replies *nats.Subscription)]
+
+func beforeDefiniteInboxReadForTest(subject string, replies *nats.Subscription) {
+	if read := definiteInboxRead.Load(); read != nil {
+		(*read)(subject, replies)
+	}
+}
+
+var ownReplyRead atomic.Pointer[func(subject string)]
+
+func beforeOwnReplyReadForTest(subject string) {
+	if read := ownReplyRead.Load(); read != nil {
+		(*read)(subject)
+	}
+}
+
+var notificationReplyRead atomic.Pointer[func(consumer, inbox string, replies *notificationReplies)]
+
+func beforeNotificationReplyReadForTest(consumer, inbox string, replies *notificationReplies) {
+	if read := notificationReplyRead.Load(); read != nil {
+		(*read)(consumer, inbox, replies)
+	}
+}
+
+var notificationRepliesEmpty atomic.Pointer[func(ctx context.Context, replies *notificationReplies)]
+
+func afterNotificationRepliesEmptyForTest(ctx context.Context, replies *notificationReplies) {
+	if empty := notificationRepliesEmpty.Load(); empty != nil {
+		(*empty)(ctx, replies)
+	}
+}
+
+type namingHoldKey struct{}
+
+func beforeNamingForTest(ctx context.Context, err error) {
+	if hold, ok := ctx.Value(namingHoldKey{}).(func(error)); ok {
+		hold(err)
+	}
+}
+
+type answerInHandHoldKey struct{}
+
+func answerInHandForTest(ctx context.Context) {
+	if hold, ok := ctx.Value(answerInHandHoldKey{}).(func(context.Context)); ok {
+		hold(ctx)
+	}
+}
+
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
-	beforeFailedRelease   func()
 	reconnectWaitTick     func()
 	jetStreamWatchTaken   func()
 	watchRead             func(read func() connWatch) connWatch
@@ -146,9 +202,24 @@ type clientTestHooks struct {
 	beforeSubjectsKept     func()
 	replyWaitBegins        atomic.Pointer[func()]
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
+	beforeArm              atomic.Pointer[func(subject string)]
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
 	beforeDefiniteDial     atomic.Pointer[func()]
+	definiteDialIn         atomic.Pointer[func(context.Context)]
+	definiteOpened         atomic.Pointer[func(*nats.Conn)]
+	definiteClose          atomic.Pointer[func(*nats.Conn)]
+	definiteFlush          atomic.Pointer[func(*nats.Conn)]
+	definiteStatus         atomic.Pointer[func(*nats.Conn)]
+	definiteEnd            atomic.Pointer[func(context.Context)]
+	definiteSelect         atomic.Pointer[func(context.Context, func() bool)]
+	definiteSettle         atomic.Pointer[func(context.Context)]
+	definiteRefusedSelect  atomic.Pointer[func(context.Context, func() bool)]
+	definiteRefusedWake    atomic.Pointer[func(refusedWake)]
+	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
+	forwardRepeatTake      atomic.Pointer[func(queued func() bool)]
+	storedReadSelect       atomic.Pointer[func(ctx context.Context, answered func() bool)]
+	confirmFlushAnswered   atomic.Pointer[func(subject string)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -237,7 +308,7 @@ func (f clockedFuture) Ok() <-chan *nats.PubAck { return f.ok }
 
 func (f clockedFuture) Err() <-chan error { return f.failed }
 
-func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	if c.acknowledgesOnTheWall() {
 		return acknowledged(future)
 	}
@@ -284,15 +355,91 @@ func (h *clientTestHooks) beforeCoreSendFlushForTest() { calledForTest(h.beforeC
 
 func (h *clientTestHooks) afterCoreSendFlushForTest() { calledForTest(h.afterCoreSendFlush) }
 
-func (h *clientTestHooks) beforeDefiniteDialForTest() {
+func (h *clientTestHooks) beforeDefiniteDialForTest(ctx context.Context) {
 	if hook := h.beforeDefiniteDial.Load(); hook != nil {
 		(*hook)()
 	}
+	if hook := h.definiteDialIn.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) definiteEndForTest(ctx context.Context) {
+	if hook := h.definiteEnd.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteSelectForTest(ctx context.Context, answered func() bool) {
+	if hook := h.definiteSelect.Load(); hook != nil {
+		(*hook)(ctx, answered)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteSettleForTest(ctx context.Context) {
+	if hook := h.definiteSettle.Load(); hook != nil {
+		(*hook)(ctx)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteRefusedSelectForTest(ctx context.Context, queued func() bool) {
+	if hook := h.definiteRefusedSelect.Load(); hook != nil {
+		(*hook)(ctx, queued)
+	}
+}
+
+func (h *clientTestHooks) definiteRefusedWakeForTest(woken refusedWake) {
+	if hook := h.definiteRefusedWake.Load(); hook != nil {
+		(*hook)(woken)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteFlushForTest(nc *nats.Conn) {
+	if hook := h.definiteFlush.Load(); hook != nil {
+		(*hook)(nc)
+	}
+}
+
+func (h *clientTestHooks) beforeDefiniteStatusForTest(nc *nats.Conn) {
+	if hook := h.definiteStatus.Load(); hook != nil {
+		(*hook)(nc)
+	}
+}
+
+func (h *clientTestHooks) openedDefiniteForTest(nc *nats.Conn) {
+	if hook := h.definiteOpened.Load(); hook != nil {
+		(*hook)(nc)
+	}
+}
+
+func (h *clientTestHooks) closeDefiniteForTest(nc *nats.Conn) {
+	if hook := h.definiteClose.Load(); hook != nil {
+		(*hook)(nc)
+	}
+	nc.Close()
 }
 
 func (h *clientTestHooks) closedHookForTest() { calledForTest(h.closedHook) }
 
 func (h *clientTestHooks) beforeSubjectsKeptForTest() { calledForTest(h.beforeSubjectsKept) }
+
+func (h *clientTestHooks) forwardWaitBoundForTest(bounded context.Context) {
+	if bound := h.forwardWaitBound.Load(); bound != nil {
+		(*bound)(bounded)
+	}
+}
+
+func (h *clientTestHooks) beforeForwardRepeatTakenForTest(queued func() bool) {
+	if hook := h.forwardRepeatTake.Load(); hook != nil {
+		(*hook)(queued)
+	}
+}
+
+func (h *clientTestHooks) beforeStoredReadSelectForTest(ctx context.Context, answered func() bool) {
+	if hook := h.storedReadSelect.Load(); hook != nil {
+		(*hook)(ctx, answered)
+	}
+}
 
 func (c *Client) afterPublishTransportForTest(topic string, jetStream bool) {
 	if c != nil && c.afterPublishTransport != nil {
@@ -315,6 +462,24 @@ func (c *Client) beforeConfirmedPublishForTest(requestCtx context.Context) {
 	}
 	if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 		(*begins)(requestCtx)
+	}
+}
+
+func (c *Client) beforeArmForTest(subject string) {
+	if c == nil {
+		return
+	}
+	if before := c.beforeArm.Load(); before != nil {
+		(*before)(subject)
+	}
+}
+
+func (c *Client) afterConfirmFlushForTest(subject string) {
+	if c == nil {
+		return
+	}
+	if answered := c.confirmFlushAnswered.Load(); answered != nil {
+		(*answered)(subject)
 	}
 }
 
@@ -360,12 +525,6 @@ func (c *Client) afterInstallForTest(nc *nats.Conn) {
 	}
 }
 
-func (c *Client) beforeFailedReleaseForTest() {
-	if c.beforeFailedRelease != nil {
-		c.beforeFailedRelease()
-	}
-}
-
 func (c *Client) lifeEndGateForTest() {
 	if c != nil && c.lifeEndGate != nil {
 		c.lifeEndGate()
@@ -394,6 +553,8 @@ type windowTestHooks struct {
 	sizeCheckAnswered     atomic.Pointer[func()]
 	beforeRefusal         atomic.Pointer[func()]
 	beforeRefusalEnqueue  atomic.Pointer[func()]
+	acknowledgementWait   atomic.Pointer[func(future nats.PubAckFuture) nats.PubAckFuture]
+	definiteAnswerSelect  atomic.Pointer[func(queued func() bool)]
 }
 
 func loadedForTest(hook *atomic.Pointer[func()]) {
@@ -427,6 +588,19 @@ func (h *windowTestHooks) afterSizeCheckForTest() { loadedForTest(&h.sizeCheckAn
 func (h *windowTestHooks) beforeRefusalForTest() { loadedForTest(&h.beforeRefusal) }
 
 func (h *windowTestHooks) beforeRefusalEnqueueForTest() { loadedForTest(&h.beforeRefusalEnqueue) }
+
+func (h *windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
+	if wait := h.acknowledgementWait.Load(); wait != nil {
+		return (*wait)(future)
+	}
+	return future
+}
+
+func (h *windowTestHooks) beforeDefiniteAnswerSelectForTest(queued func() bool) {
+	if selecting := h.definiteAnswerSelect.Load(); selecting != nil {
+		(*selecting)(queued)
+	}
+}
 
 type lifeTestHooks struct {
 	checkRead   atomic.Pointer[func()]
@@ -593,9 +767,17 @@ func (s *SessionConsumers) HoldEarlierRefusalForTest(ctx context.Context, subjec
 
 // BeforePublishForTest runs before as each send of the consumers' client begins, before its publish
 // goes out: as a confirmed publish on the client's connection begins, once its send is open, and
-// before the dial of a connection for a definite answer.
+// before the dial of a connection for a definite answer. After before, a confirmed publish waits up to
+// a second for its send's context to end, so a send that the client ends for what before did ends
+// before its publish goes out.
 func (s *SessionConsumers) BeforePublishForTest(before func()) (restore func()) {
-	hook := func(context.Context) { before() }
+	hook := func(requestCtx context.Context) {
+		before()
+		select {
+		case <-requestCtx.Done():
+		case <-time.After(time.Second):
+		}
+	}
 	s.client.beforeConfirmedPublish.Store(&hook)
 	s.client.beforeDefiniteDial.Store(&before)
 	return func() {
@@ -696,15 +878,31 @@ type requeueHooks struct {
 	hold  func(ctx context.Context) error
 }
 
+func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
+	setForTest(s, &s.recordFault, fault)
+}
+
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }
 
-func (h requeueHooks) faulted() bool { return h.fault != nil && h.fault() }
-
-func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
-	if h.hold == nil {
-		return false, nil
+func (h requeueHooks) afterShortAckWait(short, own time.Duration) time.Duration {
+	if h.fault != nil && h.fault() {
+		return own
 	}
-	return true, h.hold(ctx)
+	return short
+}
+
+func (h requeueHooks) afterShortUpdate(ctx context.Context, err error) error {
+	if h.hold == nil || !errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+		return err
+	}
+	return cmp.Or(h.hold(ctx), err)
+}
+
+func (h requeueHooks) aroundWait(ctx context.Context, wait func() error) func() error {
+	if h.hold == nil {
+		return wait
+	}
+	return func() error { return h.hold(ctx) }
 }
 
 // BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
@@ -790,4 +988,19 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 	if _, marked := fixtureConns.LoadOrStore(key, struct{}{}); !marked {
 		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { fixtureConns.Delete(key) }, key)
 	}
+}
+
+// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
+// an error of read for a connection that reports no version.
+func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) {
+		o.connectedVersion = read
+		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
+			version, err := read(ctx, conn)
+			if err != nil {
+				return ""
+			}
+			return version
+		}
+	})
 }

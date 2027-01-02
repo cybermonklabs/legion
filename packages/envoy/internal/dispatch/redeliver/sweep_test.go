@@ -1383,7 +1383,7 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 	}
 	due := h.clock.Now().Add(duty.LeasePeriod(2 * time.Minute))
 	want := []string{
-		"cursor", "index",
+		"cursor", "index", "finished",
 		"guid.guid-expiring", "guid.guid-backlog", "guid.guid-refused",
 		redeliver.PendingKey(due, "guid-backlog"), redeliver.PendingKey(due, "guid-refused"),
 	}

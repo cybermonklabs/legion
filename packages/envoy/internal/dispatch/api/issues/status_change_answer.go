@@ -13,11 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer core.StatusChangeAnswer) {
 	answer.Changed = s.projectStatusChange(r.Context(), answer.Issue.Key, &answer.Issue, answer.Changed)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) projectStatusChange(ctx context.Context, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
@@ -38,6 +39,7 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 	var projection core.IssueKeyProjection
 	if issue != nil {
 		projection.Issue(issue)
+		core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
 	}
 	keys := make([]string, 0, len(changed))
 	for i := range changed {
@@ -46,6 +48,7 @@ func (s *Server) projectStatusChange(ctx context.Context, named string, issue *m
 		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
 			projection.Issue(entry.Issue)
+			core.WithholdPriorities(ctx, &entry.Issue.Advances, &entry.Issue.AdvancesRevision)
 		}
 	}
 	withheld := core.WithheldIssueKeys(ctx, s.Deps.Store.Pool, append(keys, projection.Keys()...))
@@ -65,6 +68,9 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	changed = s.projectStatusChange(r.Context(), r.PathValue("key"), nil, changed)
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}
+	}
+	if refused := core.FenceRefusal(r.Context()); refused != nil {
+		err = refused
 	}
 	var conflict *core.ParentStatusConflict
 	if errors.As(err, &conflict) {

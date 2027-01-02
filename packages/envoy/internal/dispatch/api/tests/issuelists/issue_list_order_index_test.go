@@ -11,8 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -108,7 +111,7 @@ func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{
 		`create temporary table i (like issues)`,
-		`create index list_order_status_case on i ((` + core.IssueStatusCaseForTest + `))`,
+		`create index list_order_status_case on i ((` + issuekit.IssueStatusCaseForTest + `))`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -119,4 +122,42 @@ func deparsedIssueStatusCase(t *testing.T, database *store.Store) string {
 		t.Fatalf("deparse the expression issueStatusCase holds: %v", err)
 	}
 	return deparsed
+}
+
+func TestTheListOrdersByCloseAndPutsAnOpenIssueLast(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	keys := apitest.CreateListedIssues(t, handler, "LEG", 5)
+	tiedLow, last, first, tiedHigh, open := keys[0], keys[1], keys[2], keys[3], keys[4]
+	for _, closed := range []struct {
+		key    string
+		minute int
+	}{{last, 30}, {tiedHigh, 20}, {first, 10}, {tiedLow, 20}} {
+		apitest.CloseIssueAt(t, handler, database, closed.key, apitest.At(closed.minute))
+	}
+	for _, order := range []struct {
+		sort string
+		want []string
+	}{
+		{"-closed_at", []string{last, tiedHigh, tiedLow, first, open}},
+		{"closed_at", []string{first, tiedLow, tiedHigh, last, open}},
+	} {
+		for _, list := range []string{"/api/v2/issues?project=LEG", "/api/v2/projects/LEG/issues"} {
+			target := apitest.WithQuery(list, "limit=2&sort="+order.sort)
+			if walk := walkContinuedList(t, signedInAs(handler, "alice"), target+"&continuation=true", nil); !slices.Equal(walk.keys(), order.want) {
+				t.Errorf("%s&continuation=true walks %v, want %v", target, walk.keys(), order.want)
+			}
+			var paged []string
+			for _, offset := range []string{"0", "2", "4"} {
+				page := apitest.DecodeV2IssueListPage(t, signedInAs(handler, "alice")(t, target+"&offset="+offset))
+				paged = append(paged, pageKeys(page)...)
+				if page.Total == nil || *page.Total != len(order.want) {
+					t.Errorf("%s&offset=%s answers the total %v, want %d", target, offset, page.Total, len(order.want))
+				}
+			}
+			if !slices.Equal(paged, order.want) {
+				t.Errorf("%s pages %v, want %v", target, paged, order.want)
+			}
+		}
+	}
 }

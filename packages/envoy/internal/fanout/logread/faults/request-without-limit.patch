@@ -1,8 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
-index afbcf429d0b..5776bc7e459 100644
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -390,14 +390,7 @@ func oneOf(err error, of []error) bool {
+@@ -441,14 +441,7 @@
  }
  
  func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {

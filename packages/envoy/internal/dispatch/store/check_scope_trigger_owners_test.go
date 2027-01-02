@@ -125,6 +125,15 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			owedIn:    "check_states_owed",
 		},
 		{
+			function: "check_states_owe_merge_basis",
+			seed: mergeWindowOfOne + `; ` + hidePullRequests + `;
+				set local session_replication_role = replica;
+				insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ('HIDDEN-1', gen_random_uuid(), gen_random_uuid(), true)`,
+			statement: `update merge_window_repositories set base_sha = repeat('e', 40) where repo = 'example/one'`,
+			want:      "HIDDEN-1",
+			owedIn:    "check_states_owed",
+		},
+		{
 			function:       "check_states_owe_reparented_approval",
 			seed:           `revoke all on check_state_serials from dispatch_reader`,
 			statement:      `update issues set parent_key = 'SEEN-2' where key = 'SEEN-1'`,
@@ -867,6 +876,32 @@ func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNoRoleBindsTheFencesTriggerFunctions(t *testing.T) {
+	t.Parallel()
+	const version, down = 20261231163500, "20261231163500_fence_trigger_functions_closed.down.sql"
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, version))
+	execScript(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	requireBindable := func(when string, want bool) {
+		t.Helper()
+		bindable := functionsTheReaderCanBind(t, database)
+		for _, function := range []string{"issue_role_holders_revise()", "legion_fence_activation()"} {
+			if slices.Contains(bindable, function) != want {
+				t.Errorf("%s, the reader can bind %s: %t, want %t", when, function, !want, want)
+			}
+		}
+	}
+	requireBindable("before the migration", true)
+	if err := database.MigrateThrough(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	requireBindable("after the migration", false)
+	if err := runDownFile(ctx, connectForTest(t, ctx, database), down, readMigrationText(t, down)); err != nil {
+		t.Fatal(err)
+	}
+	requireBindable("after its down file", true)
 }
 
 func TestTheReaderBindsNoTriggerFunctionOfSearchUpkeep(t *testing.T) {

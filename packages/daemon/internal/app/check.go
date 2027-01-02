@@ -56,7 +56,7 @@ func pluginsLine(cfg config.Config) string {
 }
 
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForConfigCheck(configPath, nil)
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
@@ -144,12 +144,7 @@ func designGateSteps(steps []record.DesignStep) string {
 }
 
 func productionCheckLine(key string, project config.Project) string {
-	effect := "no production check"
-	if role := project.ProductionCheck; role != "" {
-		effect = fmt.Sprintf("a production check the %s works", role)
-	}
-	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
-		key, project.ProductionCheckWord(), effect)
+	return fmt.Sprintf("projects.%s.production_check: %s — accepted for compatibility, ignored", key, project.ProductionCheckWord())
 }
 
 func modelsLine(cfg config.Config) string {
@@ -175,7 +170,7 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 }
 
 func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead",
+	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request",
 		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
 }
 

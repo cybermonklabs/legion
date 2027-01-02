@@ -4,7 +4,7 @@ import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
-import { ANSWERING } from "./TreeAnswer";
+import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
@@ -48,7 +48,7 @@ function onOwnControl(): boolean {
 }
 
 function inAnswer(): boolean {
-  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+  return document.activeElement?.closest(IN_ANSWER) != null;
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -339,11 +339,11 @@ export function useTreeKeys(keys: TreeKeys): void {
       leaveScope?.();
       leaveScope = null;
     };
-    list.addEventListener("focusin", enter);
+    list.addEventListener("focusin", enter, true);
     list.addEventListener("focusout", leave);
     if (list.contains(document.activeElement)) enter();
     return () => {
-      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusin", enter, true);
       list.removeEventListener("focusout", leave);
       leaveScope?.();
     };

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -21,11 +22,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredGoingReversal,
 		Resumes:                true,
 		IDs:                    &core.IdRoute{Reason: "reversal names only a run the current signed-in person owns"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRunMissingRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
-			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}, core.GraphMovedRefusal,
+			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired}, issues.GraphMovedRefusal,
 			core.DocumentServiceDownRefusal},
 	}
 })

@@ -55,6 +55,8 @@ type subcommand struct {
 	prepare      func(any, options, *flag.FlagSet) error
 	check        func(any, options) result
 	failFirst    bool
+	// noRepo marks a command that reads no GitHub repository, so it takes no --repo.
+	noRepo bool
 }
 
 func failingFirst(command subcommand) subcommand {
@@ -74,7 +76,16 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
+var usage = "usage: merge-bot-check <" + strings.Join(subcommandNames(), "|") + "|failed-targets|executed-inputs> [flags]"
+
+func subcommandNames() []string {
+	names := make([]string, 0, len(subcommands))
+	for _, command := range subcommands {
+		names = append(names, command.name)
+	}
+	return names
+}
+
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (for example, unreadable or empty evidence)."
 
 func main() {
@@ -118,11 +129,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fs.PrintDefaults()
 	}
 	var o options
-	defaultRepo := productionRepo
-	if command.name == "required-set" {
-		defaultRepo = ""
+	if !command.noRepo {
+		fs.StringVar(&o.repo, "repo", "", "GitHub owner/repository; required for a live run")
 	}
-	fs.StringVar(&o.repo, "repo", defaultRepo, "GitHub owner/repository")
 	fs.StringVar(&o.fromFile, "from-file", "", "read recorded JSON instead of live APIs")
 	fs.StringVar(&o.record, "record", "", "write the input JSON, including inputs that fail")
 	fs.StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub REST API base URL")
@@ -139,7 +148,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if (o.fromFile == "" || o.repo != "" || defaultRepo != "") && !repoName.MatchString(o.repo) {
+	if !command.noRepo && (o.fromFile == "" || o.repo != "") && !repoName.MatchString(o.repo) {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
@@ -164,7 +173,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 		}
-		if fs.Lookup("main-ref") != nil && (o.mainRef == "" || strings.HasPrefix(o.mainRef, "-")) {
+		if ref := fs.Lookup("main-ref"); ref != nil && (ref.Value.String() == "" || strings.HasPrefix(ref.Value.String(), "-")) {
 			_, _ = fmt.Fprintln(stderr, "--main-ref must name a git ref")
 			return 2
 		}
@@ -191,9 +200,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 3
 		}
 	} else {
-		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN")}
-		if err := command.collect(ctx, client, o, data); err != nil {
+		live, stop := context.WithCancelCause(ctx)
+		defer stop(nil)
+		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN"), rateLimits: &rateLimits{stop: stop}}
+		if err := command.collect(live, client, o, data); err != nil {
 			collection.ReadError = err.Error()
+		}
+		var refusal *rateLimitError
+		if errors.As(context.Cause(live), &refusal) {
+			collection.ReadError = refusal.Error()
 		}
 	}
 	if command.prepare != nil && collection.ReadError == "" {

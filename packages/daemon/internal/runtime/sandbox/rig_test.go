@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -648,6 +649,7 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	eventWrites     func(ctx context.Context) error
 	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
@@ -671,17 +673,23 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	taskWorktrees         bool
+	agentPrograms         []string
+	refuseTaskCheckout    bool
 	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
+	startClock            clock.Clock
 }
 
 type rigOption func(*rig, *Options)
 
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
+
+func withStartClock(c clock.Clock) rigOption { return func(g *rig, _ *Options) { g.startClock = c } }
 
 func withTestBootTimeout() rigOption {
 	return func(g *rig, o *Options) {
@@ -991,6 +999,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
 	}
+	if g.eventWrites != nil {
+		kube = heldEventsKube{kube, g.eventWrites}
+	}
 	if g.podLogs != nil {
 		kube = probeLogKube{kube, g.podLogs}
 	}
@@ -1012,10 +1023,16 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		if g.cacheDial != nil {
 			r.cacheDial = g.cacheDial
 		}
+		if g.startClock != nil {
+			r.clock = g.startClock
+		}
 		if err := r.start(ctx, g.clients); err != nil {
 			t.Fatal(err)
 		}
 		g.r = r
+	}
+	if g.startClock == nil {
+		g.r.keptSettledAfter = time.Time{}
 	}
 	g.awaitWatches(opened)
 	if !g.noController {
@@ -1557,7 +1574,7 @@ func runningStatusOf(spec corev1.PodSpec) corev1.PodStatus {
 	}
 	for _, c := range spec.Containers {
 		status.ContainerStatuses = append(status.ContainerStatuses, corev1.ContainerStatus{
-			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			Name: c.Name, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(rigNow)}},
 		})
 	}
 	return status
@@ -1784,6 +1801,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
+		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
@@ -1832,6 +1850,11 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
 					g.launcherStops(token, stop)
+				}
+				if start, ok := frame.(shimwire.LauncherStart); ok && g.refuseTaskCheckout &&
+					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable", CheckoutUnavailable: true})
+					continue
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

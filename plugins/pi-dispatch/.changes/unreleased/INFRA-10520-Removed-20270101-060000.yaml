@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  `dispatch` no longer has `lens`, `lenses`, `finding`, `risk`, `constraint`, `constraints`,
+  `pointer`, `state`, `settle`, `proposed` and `premortem-convert`. Each of these names now exits 2
+  before any request, and its one line shows the whole `dispatch api` call that does the job. The
+  call of a write names the session that runs the command as its `actor`, where there is one.
+  The lines of `state` and `settle` also say that only a person or the node's author can move a node
+  into or out of proposed or settled.
+  Dispatch's routes stay as they are. The refusals of `dispatch proxy` name none of these commands.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10520

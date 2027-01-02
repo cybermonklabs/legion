@@ -1,7 +1,8 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -187,11 +187,6 @@
- 			}
+@@ -252,11 +252,6 @@
+ 		if r.pending.Seq != 0 {
  			if copyrules.OnEnvoyLane(r.pending.Subject) {
  				raw, err := r.raw(ctx, r.pending.Seq)
 -				if errors.Is(err, nats.ErrMsgNotFound) {

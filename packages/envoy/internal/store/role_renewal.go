@@ -195,6 +195,12 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: epoch})
 			continue
 		}
+		if refusal := r.refusal(role); refusal != nil {
+			if !errors.Is(refusal, ErrServedElsewhere) {
+				r.recordRenewalFailure(role, sessionID, stated.of(role), fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, refusal))
+			}
+			continue
+		}
 		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, stated.of(role))
 		if renewed.sent != nil && stated.Epoch(role) != 0 {
 			if renewal.sent == nil {
@@ -287,7 +293,7 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 	var weighed, released []string
 	var failures []error
 	for _, role := range set {
-		if !holds.refuses(role) {
+		if !holds.refuses(role) || !r.Serves(role) {
 			continue
 		}
 		weighed = append(weighed, role)
@@ -321,7 +327,7 @@ func (r *Registry) scanRefusedRoleClaims(ctx context.Context, sessionID string, 
 		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims of roles it may not hold: %w", sessionID, err)
 	}
 	return slices.DeleteFunc(claims, func(scanned scannedRoleClaim) bool {
-		return scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || !holds.refuses(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil
+		return scanned.Err != nil || scanned.Claim.HolderSessionID != sessionID || !holds.refuses(scanned.Role) || !r.Serves(scanned.Role) || r.roles().RefusesRead(scanned.Role) != nil
 	}), nil
 }
 
@@ -378,7 +384,7 @@ func (r *Registry) RefusedRoleClaims(ctx context.Context, sessionID string, hold
 	roles, viewErr := r.weighedRoles(sessionID, row.Topics)
 	claims := map[string]RoleClaim{}
 	for _, role := range roles {
-		if !rule.refuses(role) {
+		if !rule.refuses(role) || !r.Serves(role) {
 			continue
 		}
 		claim, err := r.RoleClaimFromLeader(ctx, role)

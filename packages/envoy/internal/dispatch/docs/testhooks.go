@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -258,7 +259,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err != nil {
 		return model.Version{}, err
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs, nil)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -362,6 +363,29 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
+// AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
+func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
+	s.afterCommitFailed = hook
+}
+
+// BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
+// LimitRoomItemsForTest makes limit the items a document may hold, so that a settlement that has
+// something to write into a room finds the document full. Set it while no settlement runs.
+func (s *Service) LimitRoomItemsForTest(limit int) { s.roomItemLimit = limit }
+
+// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
+// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
+// settlement there until the room's own append has landed, which that settlement's lock would
+// otherwise hold back. It is set before the service settles anything, since a settlement reads it
+// unlocked.
+func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
+	s.beforeSettleStart = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
@@ -382,10 +406,10 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
-// package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
+// package api's AwaitQuietDatabase does. An armed timer counts only while it is due before ctx's
 // deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
 // -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
-// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
+// settlement must stay out of the wait arms it a day out (package api's PastTheRun), past every
 // -timeout this repository gives.
 // It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {
@@ -533,6 +557,36 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
+}
+
+// AppendTaskWithNoRoleForTest appends a plan_task that needs an issue and names no role to
+// artifactID's stored history: a block whose pointer breaks a rule (pmdoc.ErrBlockPointer).
+func AppendTaskWithNoRoleForTest(ctx context.Context, database *store.Store, artifactID string) error {
+	return appendStoredBlock(ctx, database, artifactID, "plan_task", map[string]any{"needs": []any{"dispatch://TEST-1"}})
+}
+
+// AppendUnknownElementForTest appends an element this build does not know (UnknownElementForTest)
+// to artifactID's stored history, as a newer build stores it.
+func AppendUnknownElementForTest(ctx context.Context, database *store.Store, artifactID string) error {
+	return appendStoredBlock(ctx, database, artifactID, UnknownElementForTest, nil)
+}
+
+func appendStoredBlock(ctx context.Context, database *store.Store, artifactID, name string, attributes map[string]any) error {
+	return AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		element := crdt.NewYXmlElement(name)
+		fragment.InsertElement(transaction, len(fragment.Children()), element)
+		element.SetAttribute(transaction, pmdoc.BlockIDAttr, "stored-block")
+		for attribute, value := range attributes {
+			element.SetAttributeValue(transaction, attribute, value)
+		}
+		paragraph := crdt.NewYXmlElement("paragraph")
+		element.InsertElement(transaction, 0, paragraph)
+		paragraph.SetAttribute(transaction, pmdoc.BlockIDAttr, "stored-block-words")
+		text := crdt.NewYXmlText()
+		paragraph.InsertText(transaction, 0, text)
+		text.Insert(transaction, 0, "A stored block.", nil)
+		return nil
+	})
 }
 
 // FillItemsForTest writes items map entries into a document, one CRDT item each, so that it nears
@@ -996,31 +1050,6 @@ type roomSettleDue struct{ time.Time }
 
 func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.Time = c.Now().Add(delay) }
 
-type settleSeams struct {
-	afterSettleLock         func(room string)
-	beforeSettleStart       func(room string)
-	afterSettleVersionWrite func(room string) error
-}
-
-func (seams *settleSeams) afterLock(room string) {
-	if seams.afterSettleLock != nil {
-		seams.afterSettleLock(room)
-	}
-}
-
-func (seams *settleSeams) beforeStart(room string) {
-	if seams.beforeSettleStart != nil {
-		seams.beforeSettleStart(room)
-	}
-}
-
-func (seams *settleSeams) afterVersionWrite(room string) error {
-	if seams.afterSettleVersionWrite != nil {
-		return seams.afterSettleVersionWrite(room)
-	}
-	return nil
-}
-
 type issueSeams struct {
 	beforeWakeRecords       func(room string)
 	afterWakeFoundNoRecord  func(room string)
@@ -1133,12 +1162,37 @@ func (seams *catchUpSeams) noteDecided(room string) {
 
 type closeGateSeams struct {
 	awaitingCloseGate func(room string)
+	service           *Service
 }
 
 func (seams *closeGateSeams) onGateWait(room string) {
 	if seams.awaitingCloseGate != nil {
 		seams.awaitingCloseGate(room)
 	}
+}
+
+func (seams *closeGateSeams) countClosesOf(service *Service) { seams.service = service }
+
+func (seams *closeGateSeams) afterClose(room string, err error) error {
+	if err == nil && seams.service != nil {
+		seams.service.hooks.countRoomClose(room)
+	}
+	return err
+}
+
+type deleteCloseSeams struct {
+	earlierPage4410 bool
+}
+
+func (seams *deleteCloseSeams) beforeDeleteClose(switches *safedeletehooks.Switches) {
+	seams.earlierPage4410 = switches.EarlierPageClosedWith4410()
+}
+
+func (seams *deleteCloseSeams) afterDeleteCode(chosen deleteClose) deleteClose {
+	if seams.earlierPage4410 {
+		return earlierPageClose(false, chosen.why)
+	}
+	return chosen
 }
 
 type roundTripSeams struct {
@@ -1221,12 +1275,15 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
-	if h == nil {
-		return nil
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
+	if err != nil || h == nil {
+		return tx, err
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
-	return err
+	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName)); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("name the settlement transaction: %w", err)
+	}
+	return tx, nil
 }
 
 var (

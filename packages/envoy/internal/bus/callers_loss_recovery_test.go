@@ -609,19 +609,20 @@ func TestAStartsBucketLookupAndCreateSentAgainIntoAnOutageWaitForTheReconnect(t 
 var errSentAfterTheReply = errors.New("the step sent its read again after the server's reply")
 
 // A send again that the server answered is the step's answer, even where the connection drops
-// between the reply and the client's read of its state, so that namedOn names the reply
-// ErrReconnecting as it names nats.go's refusal of a send: only a send that nats.go refused before
-// it left is sent again once the connection is back (sentAgain). Each row's step is sentAgain over
-// a read whose first send draws no answer and whose second send begins after the hold cut the
-// connection. In "the server's reply", the second send answers the server's own reply to a read of
-// a stream it does not hold, which namedOn names while the client reconnects: the step must answer
-// that reply after two sends, with the connection still down. In "nats.go's refusal", the second
-// send is the read itself, which nats.go refuses before it leaves: the step must wait for the
-// reconnect, and answer the server's reply to its third send.
+// between the reply and the step's read of it: only a send that nats.go refused before it left is
+// sent again once the connection is back (sentAgain). Each row's step is sentAgain over a read
+// whose first send draws no answer and whose second send begins after the hold cut the connection.
+// In "the server's reply", the second send answers the server's own reply to a read of a stream it
+// does not hold, which namedOn keeps as the server's answer while the client reconnects: the step
+// must answer that reply after two sends, with the connection still down. In "nats.go's refusal",
+// the second send is the read itself, which nats.go refuses before it leaves and namedOn names
+// ErrReconnecting on the client's connection: the step must wait for the reconnect, and answer the
+// server's reply to its third send.
 //
-// The control: each row's second send must answer ErrReconnecting named on the client's
-// connection, as namedOn names both, so a row whose answer was not so named fails rather than
-// passes on the step's answer alone.
+// The control: each row's second send must answer as namedOn names it while the client
+// reconnects, the server's reply as its own and nats.go's refusal as ErrReconnecting on the
+// client's connection, so a row whose send was not so named fails rather than passes on the
+// step's answer alone.
 func TestOnlyASendNatsRefusedIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	const absent = "KV_envoy_absent_bucket"
@@ -672,9 +673,13 @@ func TestOnlyASendNatsRefusedIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 				})
 				return err
 			})
+			second := testwait.Receive(t, "the step's second send", seconds)
 			var named reconnectingSend
-			if second := testwait.Receive(t, "the step's second send", seconds); !errors.As(second, &named) || named.conn != conn {
-				t.Fatalf("control: the step's second send answered %v, want ErrReconnecting named on the client's connection, as namedOn names both a reply and a refusal while the client reconnects", second)
+			if row.refused && (!errors.As(second, &named) || named.conn != conn) {
+				t.Fatalf("control: the step's second send answered %v, want ErrReconnecting named on the client's connection, as namedOn names nats.go's refusal while the client reconnects", second)
+			}
+			if status := conn.Status(); !row.refused && (!errors.Is(second, nats.ErrStreamNotFound) || errors.Is(second, ErrReconnecting) || status == nats.CONNECTED) {
+				t.Fatalf("control: the step's second send answered %v with the connection %s, want the server's nats.ErrStreamNotFound as its own while the client reconnects, as namedOn keeps a server's answer", second, status)
 			}
 			if !row.refused {
 				err := testwait.Receive(t, "the step's answer", answers)

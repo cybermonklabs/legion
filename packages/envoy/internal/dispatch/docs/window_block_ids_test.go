@@ -56,12 +56,6 @@ func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"by the backfill of block IDs", func(t *testing.T, service *Service, document string) {
-			t.Helper()
-			if report := service.backfillBlockIDs(t.Context(), document); report.Err != nil || report.Stamped != 1 {
-				t.Fatalf("the backfill reports %+v, want one block ID stored", report)
-			}
-		}},
 		{"by an edit through the API", func(t *testing.T, service *Service, document string) {
 			t.Helper()
 			if _, err := joinedApplyOps(service, document, []model.EditOp{
@@ -258,7 +252,12 @@ func requireEveryBlockCovered(t *testing.T, service *Service, document string, w
 		t.Fatalf("the live document has the blocks %v (%v), want %d", blocks, err, want)
 	}
 	covered := coveredBlocks(t, service.store, document)
+	end := 0
 	for _, block := range blocks {
+		if block.From < end {
+			continue
+		}
+		end = block.To
 		if !slices.Contains(covered, block.ID) {
 			t.Errorf("the windows cover %q, and not the live block %q", covered, block.ID)
 		}

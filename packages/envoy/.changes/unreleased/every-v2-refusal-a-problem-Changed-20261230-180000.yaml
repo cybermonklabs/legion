@@ -11,7 +11,23 @@ body: |-
 
   These keep `{code, error}` under `application/json`: the refusals of their own that the Legion
   board, daemon and observations routes of a project and `/api/v2/settings/delivery` answer, the
-  test hooks under `/api/v2/_test/`, and every refusal outside `/api/v2`.
+  test hooks under `/api/v2/_test/`, and every refusal outside `/api/v2` and `/api/internal`, except
+  that `GET /assets/{chunk}.js.map`, a source map of the web page, answers its own as problems.
+
+  A multipart upload that its client cuts short answers `REQUEST_BODY_UNREADABLE` on `/api/v2`, and
+  a malformed one answers `INVALID_BODY` in fixed words. A live-socket refusal written with a code
+  that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it.
+
+  Thirteen operations name a code that they answered before: `PUT /api/v2/issues/{key}/plans/{id}`,
+  `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE` for a Verification document that cannot be
+  read; `POST` of a comment on an
+  issue and on a document, `INVALID_ATTRIBUTE_VALUE` for a `visibility` other than `project` and `author`;
+  `DELETE /api/v2/comments/{id}`, `ARTIFACT_DELETED` for a pending insert suggestion in a deleted
+  document; and `POST /api/v2/issues/{key}/role-failures`, `EDIT_QUEUE_FULL` for an issue that
+  other writes hold too long. The writes of an issue's constraints, risks, findings, pointers and node
+  states, and the write and the removal of a spec source, name `EDIT_QUEUE_FULL` too, for an issue or
+  a project that other writes hold too long. So does `PUT /api/v2/going-runs/{id}/reversal`, when it
+  undoes a row that a later writer changed.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

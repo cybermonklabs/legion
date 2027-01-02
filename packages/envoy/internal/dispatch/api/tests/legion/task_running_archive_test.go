@@ -14,18 +14,20 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // R16 and v-work-disposition: the owner cancels a running implementation
@@ -327,7 +329,7 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 	var timed atomic.Pointer[core.AuthTimeForTest]
 	api.ServerDepsForTest(rig.Served).BrokerTokens = apitest.StubBrokerTokens(t, rig.BrokerTokens, func(options *ciphertoken.Options) {
 		options.Now = fake.Now
-		options.HTTP = &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		options.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if checking.Load() {
 				current := timed.Load()
 				core.AuthTimeMuForTest(current).Lock()
@@ -342,7 +344,7 @@ func planWriteAfterGitHubWait(t *testing.T, rig testserver.TaskWorkflowRig, path
 		})}
 	})(rig.Database)
 	registry := metrics.New()
-	(*api.ServerAuthSecondsForTest(rig.Served)) = api.RegisterAuthSecondsForTest(registry)
+	(*api.ServerAuthSecondsForTest(rig.Served)) = requestkit.RegisterAuthSecondsForTest(registry)
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		timed.Store(core.AuthTimeOfForTest(r.Context()))
 		rig.Handler.ServeHTTP(w, r)

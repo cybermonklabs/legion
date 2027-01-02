@@ -19,7 +19,8 @@ It defines `note` and `fail`, and the runtime seam, the only reads that depend o
 
 `new_issue TITLE [PARENT] [SPEC]` creates each issue a proof drives.
 A root carries the Dispatch label `legion`, which hands it to the Go daemon (the daemon admits no root without it), and `SPEC` as its primary document, `smoke_spec` when `SPEC` is omitted.
-A child carries neither, since it runs under its root's tree.
+A child carries neither.
+The daemon admits a child only with its own `legion` label, so a proof whose child must start adds the label to it first.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
 
@@ -57,7 +58,7 @@ A role of an issue's plan, which acts as the App of its type, is a name it does 
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:
 planning, whose planner runs its gap analyst and its plan-review rounds, which have no limit, before its handoff.
-`wait_for_architect ISSUE` and so `architect_registers_gate` require that architect to be live.
+`wait_for_architect ISSUE` and so `architect_takes_catch_up ISSUE LABEL`, which then waits for that architect's `catch-up` notice, require that architect to be live.
 
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
 A role's completion of a file-backed phase (planning, implementing, testing, reviewing) carries its handoff report, which the daemon writes as the Dispatch handoff record as itself (`legion-daemon:<project>`, on its broker token), naming the session the role's claim registered as the record's `step_session` (`handoffRecord`:

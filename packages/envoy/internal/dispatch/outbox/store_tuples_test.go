@@ -97,12 +97,12 @@ func TestAnEventPublishedOnDispatchsFormIsStoredAsDeliveredToItsSessionsNode(t *
 	sessions := []string{"019a1c0a-1111-7000-8000-000000000004", "019a1c0a-1111-7000-8000-000000000005", "019a1c0a-1111-7000-8000-000000000006"}
 	reached := []string{dispatchForm(t, "TT", sessions[0]), dispatchForm(t, contracts.NoProject, sessions[1]), contracts.LegacyAgentSubject(sessions[2])}
 	settled := outcome{id: created.ID, state: published, reached: reached}
-	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: created}, outcome: settled}}, nil, time.Now())
+	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: created}, outcome: settled}}, &graphReads{}, time.Now())
 	if holds, _, err := recordBatch(context.Background(), deps, []outcome{settled}, holding(t, deps).instance, graph); err != nil || !holds {
 		t.Fatalf("record the published event: holds %t, %v", holds, err)
 	}
 	var recorded []string
-	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from events where id = $1`, created.ID).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_destinations from event_delivery where id = $1`, created.ID).Scan(&recorded); err != nil {
 		t.Fatalf("read the event's published destinations: %v", err)
 	}
 	slices.Sort(recorded)

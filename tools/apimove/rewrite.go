@@ -974,18 +974,66 @@ func (f *fragmentRewrite) typeName(t types.Type) string {
 	}, f.qualifier)
 }
 
+// renderTypeName writes a type with the name that named gives each declared type in it, however deep,
+// since a name can change and types.TypeString knows only the package's alias.
 func renderTypeName(t types.Type, named func(*types.TypeName) string, qualifier types.Qualifier) string {
-	switch t := t.(type) {
-	case *types.Pointer:
-		return "*" + renderTypeName(t.Elem(), named, qualifier)
-	case *types.Slice:
-		return "[]" + renderTypeName(t.Elem(), named, qualifier)
-	case *types.Map:
-		return "map[" + renderTypeName(t.Key(), named, qualifier) + "]" + renderTypeName(t.Elem(), named, qualifier)
-	case *types.Named:
-		if name := named(t.Obj()); name != "" {
+	render := func(t types.Type) string { return renderTypeName(t, named, qualifier) }
+	declared := func(obj *types.TypeName, args *types.TypeList) string {
+		name := named(obj)
+		if name == "" {
+			name = obj.Name()
+			if obj.Pkg() != nil && qualifier != nil {
+				name = qualified(qualifier(obj.Pkg()), name)
+			}
+		}
+		if args.Len() == 0 {
 			return name
 		}
+		var texts []string
+		for arg := range args.Types() {
+			texts = append(texts, render(arg))
+		}
+		return name + "[" + strings.Join(texts, ", ") + "]"
+	}
+	switch t := t.(type) {
+	case *types.Pointer:
+		return "*" + render(t.Elem())
+	case *types.Slice:
+		return "[]" + render(t.Elem())
+	case *types.Array:
+		return "[" + strconv.FormatInt(t.Len(), 10) + "]" + render(t.Elem())
+	case *types.Map:
+		return "map[" + render(t.Key()) + "]" + render(t.Elem())
+	case *types.Chan:
+		switch t.Dir() {
+		case types.SendOnly:
+			return "chan<- " + render(t.Elem())
+		case types.RecvOnly:
+			return "<-chan " + render(t.Elem())
+		default:
+			return "chan (" + render(t.Elem()) + ")"
+		}
+	case *types.Signature:
+		var args, results []string
+		for i := range t.Params().Len() {
+			text := render(t.Params().At(i).Type())
+			if t.Variadic() && i == t.Params().Len()-1 {
+				text = "..." + strings.TrimPrefix(text, "[]")
+			}
+			args = append(args, text)
+		}
+		for result := range t.Results().Variables() {
+			results = append(results, render(result.Type()))
+		}
+		text := "func(" + strings.Join(args, ", ") + ")"
+		if len(results) != 0 {
+			text += " (" + strings.Join(results, ", ") + ")"
+		}
+		return text
+	case *types.Named:
+		return declared(t.Obj(), t.TypeArgs())
+	case *types.Alias:
+		return declared(t.Obj(), t.TypeArgs())
 	}
 	return types.TypeString(t, qualifier)
 }

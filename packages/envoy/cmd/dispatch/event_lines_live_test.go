@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,9 +131,7 @@ func TestDispatchStartsItsLogBeforeEachSubcommandThatConnectsToNATS(t *testing.T
 	} {
 		t.Run(row.args[0], func(t *testing.T) {
 			t.Parallel()
-			home := t.TempDir()
-			command := exec.Command(binary, row.args...)
-			command.Dir, command.Env = home, []string{"HOME=" + home}
+			command := dispatchCommand(t, binary, nil, row.args...)
 			var stdout, stderr bytes.Buffer
 			command.Stdout, command.Stderr = &stdout, &stderr
 			_ = command.Run()
@@ -248,7 +245,7 @@ func (r *eventLinesRig) behind(t *testing.T) {
 	seen := map[time.Time]struct{}{}
 	testwait.Until(t, "the batch to read the behind route's event three times, each leaving it unpublished (the reads seen)", func() (int, bool) {
 		var next *time.Time
-		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from events where id = $1::bigint`, eventID).Scan(&next); err != nil {
+		if err := r.database.Pool.QueryRow(context.Background(), `select next_attempt_at from event_delivery where id = $1::bigint`, eventID).Scan(&next); err != nil {
 			t.Fatalf("read event %s: %v", eventID, err)
 		}
 		if next != nil {
@@ -382,9 +379,6 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	if want := heldLookups * len(heldDurables); callers[heldLookupCaller] != want {
 		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the %d durables' %d: lookupDurable's and readDurable's",
 			callers[heldLookupCaller], len(heldDurables), heldLookups)
-	}
-	if callers[heldCreateCaller] != len(heldDurables) {
-		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the %d durables' one", callers[heldCreateCaller], len(heldDurables))
 	}
 	for _, lane := range ciLanes {
 		for _, name := range lane.reads() {

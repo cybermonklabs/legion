@@ -30,6 +30,20 @@ func afterDefiniteAskPublish(*nats.Conn) {}
 
 func beforeDefiniteRefusalHeard(*nats.Conn, error) {}
 
+func beforeDefiniteRepliesDropForTest(string) {}
+
+func beforeDefiniteInboxReadForTest(string, *nats.Subscription) {}
+
+func beforeOwnReplyReadForTest(string) {}
+
+func beforeNotificationReplyReadForTest(string, string, *notificationReplies) {}
+
+func afterNotificationRepliesEmptyForTest(context.Context, *notificationReplies) {}
+
+func beforeNamingForTest(context.Context, error) {}
+
+func answerInHandForTest(context.Context) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }
@@ -58,7 +72,7 @@ func (*Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration {
 
 func (*Client) orbitAckTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
 
-func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	return acknowledged(future)
 }
 
@@ -74,11 +88,35 @@ func (*clientTestHooks) beforeCoreSendFlushForTest() {}
 
 func (*clientTestHooks) afterCoreSendFlushForTest() {}
 
-func (*clientTestHooks) beforeDefiniteDialForTest() {}
+func (*clientTestHooks) beforeDefiniteDialForTest(context.Context) {}
+
+func (*clientTestHooks) definiteEndForTest(context.Context) {}
+
+func (*clientTestHooks) beforeDefiniteSelectForTest(context.Context, func() bool) {}
+
+func (*clientTestHooks) beforeDefiniteSettleForTest(context.Context) {}
+
+func (*clientTestHooks) beforeDefiniteRefusedSelectForTest(context.Context, func() bool) {}
+
+func (*clientTestHooks) definiteRefusedWakeForTest(refusedWake) {}
+
+func (*clientTestHooks) beforeDefiniteFlushForTest(*nats.Conn) {}
+
+func (*clientTestHooks) beforeDefiniteStatusForTest(*nats.Conn) {}
+
+func (*clientTestHooks) openedDefiniteForTest(*nats.Conn) {}
+
+func (*clientTestHooks) closeDefiniteForTest(nc *nats.Conn) { nc.Close() }
 
 func (*clientTestHooks) closedHookForTest() {}
 
 func (*clientTestHooks) beforeSubjectsKeptForTest() {}
+
+func (*clientTestHooks) forwardWaitBoundForTest(context.Context) {}
+
+func (*clientTestHooks) beforeForwardRepeatTakenForTest(func() bool) {}
+
+func (*clientTestHooks) beforeStoredReadSelectForTest(context.Context, func() bool) {}
 
 func (*Client) afterPublishTransportForTest(string, bool) {}
 
@@ -86,9 +124,11 @@ func (*Client) replyWaitBeginsForTest() {}
 
 func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
-func (*Client) afterInstallForTest(*nats.Conn) {}
+func (*Client) beforeArmForTest(string) {}
 
-func (*Client) beforeFailedReleaseForTest() {}
+func (*Client) afterConfirmFlushForTest(string) {}
+
+func (*Client) afterInstallForTest(*nats.Conn) {}
 
 func (*Client) lifeEndGateForTest() {}
 
@@ -115,6 +155,12 @@ func (*windowTestHooks) afterSizeCheckForTest() {}
 func (*windowTestHooks) beforeRefusalForTest() {}
 
 func (*windowTestHooks) beforeRefusalEnqueueForTest() {}
+
+func (*windowTestHooks) acknowledgementWaitForTest(future nats.PubAckFuture) nats.PubAckFuture {
+	return future
+}
+
+func (*windowTestHooks) beforeDefiniteAnswerSelectForTest(func() bool) {}
 
 type lifeTestHooks struct{}
 
@@ -166,9 +212,11 @@ type requeueHooks struct{}
 
 func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} }
 
-func (requeueHooks) faulted() bool { return false }
+func (requeueHooks) afterShortAckWait(short, _ time.Duration) time.Duration { return short }
 
-func (requeueHooks) held(context.Context) (held bool, err error) { return false, nil }
+func (requeueHooks) afterShortUpdate(_ context.Context, err error) error { return err }
+
+func (requeueHooks) aroundWait(_ context.Context, wait func() error) func() error { return wait }
 
 type pullTestHooks struct{}
 

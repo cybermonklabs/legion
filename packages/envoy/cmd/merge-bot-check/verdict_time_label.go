@@ -32,7 +32,7 @@ func (r *verdictTimeRecord) labelDecisions(day, end time.Time, pulls map[int]*da
 	population := manifestLabelPopulation(r.SourceManifest)
 	covered := labelMoment{day.Add(labelGitHubProcessSkew), end.Add(-labelGitHubProcessSkew)}
 	for number, rows := range labelDecisionGroups(r.Decisions, day, end) {
-		timeline, matches := labelTimeline(pulls[number], day, end, population[number])
+		timeline, matches := labelTimeline(pulls[number], day, end, population[number], r.MergeBotAppID)
 		for _, row := range rows {
 			if !within(row.EventAt, day, end) {
 				continue
@@ -174,7 +174,10 @@ func (e labelTimelineEvent) mayBeBetween(after, before time.Time) bool {
 	return (e.moment.last.IsZero() || !e.moment.last.Before(after)) && (before.IsZero() || e.moment.first.IsZero() || e.moment.first.Before(before))
 }
 
-func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, _ map[int][]repoActivity, out *result) {
+// checkLabelWrites judges the day's label decisions. writesRead says whether the label-write
+// journal was read: where it was not, the day's decisions are still judged from the pull
+// requests' own GitHub events, and only the journal's write rows are left unjudged.
+func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, _ map[int][]repoActivity, out *result, writesRead bool) {
 	if !r.CollectionStartedAt.IsZero() {
 		ready := end.AddDate(0, 0, 1).Add(labelCollectionMargin)
 		if r.CollectionStartedAt.Before(ready) {
@@ -184,7 +187,11 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	}
 	bounded, unordered := r.labelDecisions(day, end, pulls, true), r.labelDecisions(day, end, pulls, false)
 	if len(bounded) == 0 {
-		out.unread("the label writer is active, but the journal holds no pull request decisions on %s", day.Format(time.DateOnly))
+		if writesRead {
+			out.unread("the label writer is active, but the journal holds no pull request decisions on %s", day.Format(time.DateOnly))
+		} else {
+			out.unread("the journal holds no pull request decisions on %s, so the day's held label is not judged", day.Format(time.DateOnly))
+		}
 	}
 	keys := make([]labelDecisionKey, 0, len(bounded))
 	for key := range bounded {
@@ -221,13 +228,21 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 				change = "changed to"
 			}
 			out.fail("#%d %s %s at %s while %s did not match it, and no repair by App %d follows%s",
-				key.number, change, answer.row.Verdict, at, heldLabel, labelWriterAppID, close)
+				key.number, change, answer.row.Verdict, at, heldLabel, r.MergeBotAppID, close)
 		case labelUnresolved:
 			unknown++
 			out.unread("#%d's %s decision at %s: %s", key.number, answer.row.Verdict, at, answer.reason)
 		}
 	}
-	attempts, unmatched, unread := labelUnmatchedWrites(r.LabelWrites, pulls, day, end)
+	if !writesRead {
+		out.summary = append(out.summary,
+			fmt.Sprintf("label decisions on %s: %d met, %d missed, %d unknown, %d unknown due to a possible hidden closer; the label-write journal was not read, so its write rows are not judged",
+				day.Format(time.DateOnly), met, missed, unknown, hidden),
+			fmt.Sprintf("label clock assumptions: Dispatch/PostgreSQL %s, GitHub/Dispatch %s, GitHub/PostgreSQL %s; %d decisions depend on these bounds",
+				labelProcessDatabaseSkew, labelGitHubProcessSkew, labelGitHubDatabaseSkew, skew))
+		return
+	}
+	attempts, unmatched, unread := labelUnmatchedWrites(r.LabelWrites, pulls, day, end, r.MergeBotAppID)
 	out.summary = append(out.summary,
 		fmt.Sprintf("label decisions on %s: %d met, %d missed, %d unknown, %d unknown due to a possible hidden closer; %d attempts, %d successful rows with no plausible observed App event, %d with unread issue events",
 			day.Format(time.DateOnly), met, missed, unknown, hidden, attempts, len(unmatched), len(unread)),

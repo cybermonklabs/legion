@@ -115,6 +115,10 @@ configuration reloader reloads `auth.conf`, which the apply that made it cannot 
 right after that apply can be refused for a while; a refused request changes nothing. The run
 says so once, on standard error, at the first refusal of each request, and its connection logs
 no line for each refused send.
+The run takes a refusal as its own only from a connection that carries that one request: a refused
+read is sent again on a connection of its own, and a refused create is followed there by a create
+with no body, which the hub answers with a name mismatch and which creates nothing. A refusal that
+such a connection does not confirm fails the run at once with exit 1.
 
 An interrupt or SIGTERM stops `create` where it is, its wait included: it exits 1 with
 `envoy-infra buckets create: stopped: <the signal>; it starts no create after this, but one it had
@@ -200,9 +204,9 @@ A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them:
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
-`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
+More than one replica requires clustered NATS.
+Use `aws:NatsService` with three members or `gcp:ClusteredNatsHub`.
+On a single server, the listener stays unready and logs `start refused by the NATS cluster's state; retrying` with the requested replica count.
 
 The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
 Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
@@ -236,11 +240,13 @@ Missing required buckets affect startup, writes, and health checks.
 
 ## First deployment, replacement and restore
 
-- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` without `privateProjects`:** configure the
+- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` that allows the static
+  bucket operator:** configure the
   [bucket operator for the Pulumi update](../README.md#start-the-message-server-listener-and-dispatch-in-one-update).
   The update runs `envoy-infra buckets create` and waits for it to succeed before starting the listener.
-- **A first deployment with `privateProjects`:** once NATS is ready, run `envoy-infra buckets create`
-  with an operator credential that the hub admits. Follow the [cutover procedure](#until-the-cutover-create---break-glass)
+- **A private-project or held hub:** omit the static bucket job. Once NATS is ready, run
+  `envoy-infra buckets create` with an operator credential that the hub admits. Follow the
+  [cutover procedure](#until-the-cutover-create---break-glass)
   if the hub does not yet admit an operator identity. Start the listener after the buckets exist.
 - **Other first deployments:** run `envoy-infra buckets create` once the NATS server is up, with
   `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.

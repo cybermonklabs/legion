@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
@@ -196,7 +196,7 @@ func projectsTourSteps() []TourStep {
 				starting := apitest.SeedLegionIssue(t, tour.Database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
 				return TourRequest{
 					Path: map[string]string{"key": project},
-					Body: issues.DeliveryRankRequestForTest{
+					Body: issueswire.DeliveryRankRequest{
 						Returned: []string{returned},
 						Starting: []string{starting},
 						Holding:  []string{returned},
@@ -354,7 +354,7 @@ func (tour *RouteTour) SpecSource(t *testing.T) (project, repo string) {
 func (tour *RouteTour) Priority(t *testing.T) string {
 	t.Helper()
 	id := fmt.Sprintf("tour-priority-%d", tour.Keys.Add(1))
-	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	if created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"id": id, "title": "A toured priority " + id,
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("write priority %s: %d %s", id, created.Code, created.Body.String())

@@ -103,14 +103,7 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	if len(where) == 0 {
 		where = append(where, rowWithoutKey(name, sideMade(columns, shape)))
 	}
-	switch row.Op {
-	case "INSERT":
-		list := strings.Join(membersIn(written, columns.names, nil), ", ")
-		_, err := tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
-			" from jsonb_populate_record(null::"+name+", $1::jsonb)", written)
-		return true, err
-	case "UPDATE":
-		changed := membersIn(written, columns.names, before)
+	overwrite := func(prior map[string]json.RawMessage, changed []string) (bool, error) {
 		if len(changed) == 0 {
 			return true, nil
 		}
@@ -120,14 +113,52 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 		}
 		updated, err := tx.Exec(ctx, "update "+name+" set "+strings.Join(set, ", ")+
 			" from jsonb_populate_record(null::"+name+", $1::jsonb) replayed, jsonb_populate_record(null::"+name+", $2::jsonb) prior where "+
-			strings.Join(where, " and "), written, before)
+			strings.Join(where, " and "), written, prior)
 		return updated.RowsAffected() > 0, err
+	}
+	changed := membersIn(written, columns.names, before)
+	switch row.Op {
+	case "INSERT":
+		made, err := madeByATrigger(ctx, tx, row.Table, shape.Key, written)
+		if err != nil {
+			return false, err
+		}
+		if made {
+			return overwrite(written, changed)
+		}
+		list := strings.Join(changed, ", ")
+		_, err = tx.Exec(ctx, "insert into "+name+" ("+list+") overriding system value select "+list+
+			" from jsonb_populate_record(null::"+name+", $1::jsonb)", written)
+		return true, err
+	case "UPDATE":
+		return overwrite(before, changed)
 	case "DELETE":
 		deleted, err := tx.Exec(ctx, "delete from "+name+" using jsonb_populate_record(null::"+name+", $1::jsonb) prior where "+
 			strings.Join(where, " and "), before)
 		return deleted.RowsAffected() > 0, err
 	}
 	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
+}
+
+// madeByATrigger reports whether a trigger of a row replayed earlier in this transaction inserted the
+// row: where one recorded statement wrote a row and the row its trigger writes, the trigger comes first here.
+func madeByATrigger(ctx context.Context, tx pgx.Tx, table string, key []string, row map[string]json.RawMessage) (bool, error) {
+	if len(key) == 0 {
+		return false, nil
+	}
+	same := make([]string, len(key))
+	for index, name := range key {
+		column := pgx.Identifier{name}.Sanitize()
+		same[index] = "made." + column + " = replayed." + column
+	}
+	record := "jsonb_populate_record(null::" + qualified(table) + ", "
+	var made bool
+	if err := tx.QueryRow(ctx, "select exists (select from side_by_side.changes logged, "+record+"logged.new) made, "+record+"$2::jsonb) replayed"+
+		" where logged.xact = pg_current_xact_id() and logged.tbl = $1 and logged.op = 'INSERT' and logged.depth > 1 and "+
+		strings.Join(same, " and ")+")", table, row).Scan(&made); err != nil {
+		return false, fmt.Errorf("read whether a trigger made the row: %w", err)
+	}
+	return made, nil
 }
 
 func sideMade(columns tableColumns, shape comparison.Table) []string {

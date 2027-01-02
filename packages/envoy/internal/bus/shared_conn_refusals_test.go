@@ -487,7 +487,7 @@ func askPastItsReplyRefusal(ctx context.Context, nc *nats.Conn, subject string, 
 			}
 		}
 		return nil, then()
-	})
+	}, func() {})
 }
 
 // TestADefiniteCallEndedByItsContextGivesTheRefusalOfItsAsksReplySubject asks on a connection whose user may
@@ -678,5 +678,27 @@ func TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription(t *te
 	})
 	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
 		t.Fatalf("the definite ask through a plain dial answered %v, %v, want the refusal of its reply subscription", got.reply, got.err)
+	}
+}
+
+// TestAnAskThatNatsGoRefusesBeforeItsSendGivesNoDefiniteAnswer asks through AskDefinitely with an empty
+// subject, which nats.go refuses before it sends anything, with nats.ErrBadSubject. That error says
+// nothing of an answer, and endedUnanswered does not list it, so only the ask's own rule that an error
+// of nats.go's is no answer makes the outcome match ErrNoDefiniteAnswer. It catches an ask that gives
+// such an error as its answer.
+func TestAnAskThatNatsGoRefusesBeforeItsSendGivesNoDefiniteAnswer(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	var sent atomic.Uint64
+	_, err := DefiniteOn(testnats.Context(t), DialWith(uri), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		reply, err := AskDefinitely(ctx, nc, &nats.Msg{Subject: ""})
+		sent.Store(nc.Stats().OutMsgs)
+		return reply, err
+	})
+	if !errors.Is(err, nats.ErrBadSubject) || sent.Load() != 0 {
+		t.Fatalf("the ask with an empty subject = %v after %d messages, want nats.ErrBadSubject from nats.go and no message sent, so the row tested no error of nats.go's", err, sent.Load())
+	}
+	if !errors.Is(err, ErrNoDefiniteAnswer) {
+		t.Fatalf("the ask that nats.go refused before its send = %v, want no definite answer, as nats.go's error says nothing of an answer", err)
 	}
 }

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -713,7 +713,7 @@
+ 	definiteReplies.Store(nc, refusals)
+ 	defer definiteReplies.Delete(nc)
+ 	value, err := definiteVerdict(ctx, owner, nc, refused, refusals, call)
+-	go closeDefinite(owner, nc)
++	closeDefinite(owner, nc)
+ 	return value, err
+ }
+ 

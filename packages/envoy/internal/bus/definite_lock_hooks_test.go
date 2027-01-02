@@ -63,17 +63,6 @@ func askWithTheLockHeldAfterItsFlush(t *testing.T, subject string, served bool) 
 	return askOnWithTheLockHeldAfterItsFlush(t, url, subject, held)
 }
 
-func serveAnswered(t *testing.T, url, subject string) {
-	t.Helper()
-	responder := testnats.Connect(t, url)
-	if _, err := responder.Subscribe(subject, func(m *nats.Msg) { _ = m.Respond([]byte("answered")) }); err != nil {
-		t.Fatal(err)
-	}
-	if err := responder.Flush(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func askOnWithTheLockHeldAfterItsFlush(t *testing.T, url, subject string, held chan<- struct{}, options ...nats.Option) definiteOutcome {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, url)
@@ -81,7 +70,7 @@ func askOnWithTheLockHeldAfterItsFlush(t *testing.T, url, subject string, held c
 	taken := make(chan error, 1)
 	var release func()
 	answered := func(conn *nats.Conn) {
-		if !ownConn(dialed, conn) {
+		if !dialedByDefiniteOn(dialed, conn) {
 			return
 		}
 		var err error
@@ -127,7 +116,7 @@ func TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsPublishRefusa
 	}
 }
 
-func ownConn(dialed chan *nats.Conn, conn *nats.Conn) bool {
+func dialedByDefiniteOn(dialed chan *nats.Conn, conn *nats.Conn) bool {
 	select {
 	case own := <-dialed:
 		if own != conn {
@@ -167,7 +156,7 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 			lost := make(chan bool, 1)
 			answered, ended := make(chan struct{}), make(chan struct{})
 			flushed := func(conn *nats.Conn) {
-				if !ownConn(dialed, conn) {
+				if !dialedByDefiniteOn(dialed, conn) {
 					return
 				}
 				close(answered)

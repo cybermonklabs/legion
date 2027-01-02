@@ -253,11 +253,11 @@ func TestOnlyACreateTheGrantDeniesFallsBackAndOneWhoseRefusalAnotherSendCouldHav
 			var creates atomic.Int32
 			tuning := tuningFor(t)
 			own := tuning.createDurable
-			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+			tuning.createDurable = func(ctx context.Context, client *envoybustest.Client, config *natsgo.ConsumerConfig) (*natsgo.ConsumerInfo, error) {
 				if creates.Add(1) == 1 {
 					return nil, row.refusal
 				}
-				return own(js, config, opts...)
+				return own(ctx, client, config)
 			}
 			publisher := intakeTestClient(t)
 			startIntakeProcess(t, pool, testnats.URL(t), nil)

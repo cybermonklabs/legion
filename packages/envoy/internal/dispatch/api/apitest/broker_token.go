@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +32,7 @@ const (
 	BrokerTestAddress = "203.0.113.9:40001"
 )
 
-func longestValidFor() *int64 { return new(int64(oauthwire.MaxValidFor / time.Second)) }
+func longestValidFor() *int64 { return new(int64(cipheroauth.MaxValidFor / time.Second)) }
 
 func LiveNamedToken(jkt string) ciphertoken.Introspection {
 	return LiveNamedTokenAt(jkt, time.Now())
@@ -43,19 +43,19 @@ func LiveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 		Active:       true,
 		Session:      BrokerTestSession,
 		Person:       BrokerTestPerson,
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{BrokerTestProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    now.Add(time.Hour).Unix(),
 		ValidFor:     longestValidFor(),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
 
 func PersonScopedTokenAnswer(jkt string) ciphertoken.Introspection {
 	answer := LiveNamedToken(jkt)
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	return answer
 }
 
@@ -63,7 +63,7 @@ const consentedSignIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
 
 func ConsentedToken(jkt, scope string) ciphertoken.Introspection {
 	answer := PersonScopedTokenAnswer(jkt)
-	answer.ProjectScope, answer.Scope, answer.SignIn = ciphertoken.ProjectScopeConsented, scope, consentedSignIn
+	answer.ProjectScope, answer.Scope, answer.SignIn = cipheroauth.ProjectScopeConsented, scope, consentedSignIn
 	return answer
 }
 
@@ -72,11 +72,11 @@ func ServiceOnlyToken(jkt string) ciphertoken.Introspection {
 		Active:       true,
 		Session:      BrokerTestSession,
 		Service:      BrokerTestService,
-		ProjectScope: ciphertoken.ProjectScopePerson,
+		ProjectScope: cipheroauth.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     longestValidFor(),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
@@ -86,18 +86,18 @@ func LiveJobNamedToken(jkt string) ciphertoken.Introspection {
 		Active:       true,
 		Session:      BrokerTestSession,
 		Service:      BrokerTestJob,
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{BrokerTestProject},
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     longestValidFor(),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
 
 func LiveJobPublicToken(jkt string, projects ...string) ciphertoken.Introspection {
 	answer := LiveJobNamedToken(jkt)
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePublic, projects
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePublic, projects
 	return answer
 }
 
@@ -114,18 +114,18 @@ func ReadOnlyToken(jkt string) ciphertoken.Introspection {
 		Active:       true,
 		Session:      BrokerTestSession,
 		Service:      BrokerTestReader,
-		ProjectScope: ciphertoken.ProjectScopeNone,
-		Scope:        ciphertoken.ScopeRead,
+		ProjectScope: cipheroauth.ProjectScopeNone,
+		Scope:        cipheroauth.ScopeRead,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     longestValidFor(),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
 }
 
 func LiveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
 	token := LiveNamedToken(jkt)
-	token.Session, token.Projects, token.Scope = session, []string{project}, ciphertoken.ScopeIssueCreate
+	token.Session, token.Projects, token.Scope = session, []string{project}, cipheroauth.ScopeIssueCreate
 	return token
 }
 
@@ -225,6 +225,7 @@ type WhoamiAnswer struct {
 	Project        *string  `json:"project"`
 	Scopes         []string `json:"scopes"`
 	ProjectScope   *string  `json:"project_scope"`
+	ProjectLost    *bool    `json:"project_lost"`
 	SignInRequired *bool    `json:"sign_in_required"`
 }
 

@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -42,7 +42,7 @@ func seedEqualRowsInPieces(t *testing.T, database *store.Store, pieces int, inde
 	}
 }
 
-func readLists(t *testing.T, database *store.Store, searches []keywordListSearch, lists core.SearchKeywordListsForTest) [][]string {
+func readLists(t *testing.T, database *store.Store, searches []keywordListSearch, lists searchkit.SearchKeywordListsForTest) [][]string {
 	t.Helper()
 	read := make([][]string, len(searches))
 	for at, search := range searches {
@@ -61,10 +61,10 @@ func TestAJoinOfAnIndexsPiecesLeavesTheKeywordListAsItWas(t *testing.T) {
 	t.Parallel()
 	const pieces = 3
 	database := newKeywordListWorld(t, nil, "HOME")
-	indexes := []string{core.SearchBM25IndexForTest, core.SearchBM25KindIndexForTest("comment")}
+	indexes := []string{searchkit.SearchBM25IndexForTest, searchkit.SearchBM25KindIndexForTest("comment")}
 	seedEqualRowsInPieces(t, database, pieces, indexes...)
-	everyProject := core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}
-	home := core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
+	everyProject := searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}
+	home := searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME"}
 	searches := []keywordListSearch{
 		{name: "wide", fields: everyProject, path: pathOneWide},
 		{name: "narrow", fields: home, path: pathOneNarrow},
@@ -73,7 +73,7 @@ func TestAJoinOfAnIndexsPiecesLeavesTheKeywordListAsItWas(t *testing.T) {
 	}
 	before, controlsBefore := readLists(t, database, searches, oneList), readLists(t, database, searches, kindLists)
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, keywordListQuery)
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, keywordListQuery)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,8 +123,8 @@ func TestAHiddenRowOfEqualScoreChangesNothingInTheReadersList(t *testing.T) {
 		apitest.CreateInteractionIssue(t, handler, project, "Host thread", "")
 	}
 	seedEqualRowsInPieces(t, database, 3)
-	fields := func(viewer model.Viewer, project string, wideRows int) core.SearchParametersFieldsForTest {
-		return core.SearchParametersFieldsForTest{Viewer: viewer, Project: project, WideRows: wideRows, Text: keywordListQuery}
+	fields := func(viewer model.Viewer, project string, wideRows int) searchkit.SearchParametersFieldsForTest {
+		return searchkit.SearchParametersFieldsForTest{Viewer: viewer, Project: project, WideRows: wideRows, Text: keywordListQuery}
 	}
 	searches := []keywordListSearch{
 		{name: "narrow", fields: fields(readerOf("HOME"), "HOME", 0)},
@@ -142,13 +142,13 @@ func TestAHiddenRowOfEqualScoreChangesNothingInTheReadersList(t *testing.T) {
 		t.Helper()
 		answers := make([]answer, len(searches))
 		for at, search := range searches {
-			response := totalSearch{name: search.name, served: served, fields: search.fields, kinds: search.kinds}.answer(t, oneList, func(*core.SearchParametersFieldsForTest) {})
+			response := totalSearch{name: search.name, served: served, fields: search.fields, kinds: search.kinds}.answer(t, oneList, func(*searchkit.SearchParametersFieldsForTest) {})
 			answers[at] = answer{resultNames(response), response.Total, response.TotalCapped}
 		}
 		return answers
 	}
 	lists, first := readLists(t, database, searches, oneList), answers()
-	for _, hidden := range []int{1, core.SearchKeywordListRows + 1} {
+	for _, hidden := range []int{1, searchkit.SearchKeywordListRows + 1} {
 		apitest.SeedExec(t, database, "rows that the reader may not read", `
 			insert into comments (issue_key, author, body, created_at)
 			select 'PRIV-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $1::timestamptz + n * interval '1 hour' from generate_series(1, $2::int) n`,
@@ -176,11 +176,17 @@ func TestAHiddenRowOfEqualScoreChangesNothingInTheReadersList(t *testing.T) {
 // one score than four scans of a kind read, each four times as deep as the one before, and adds as
 // many rows of that score that they may not read, at times between theirs. Their list holds the rows
 // written last before the hidden rows come, after them, and after the pieces of each index are joined.
+// The lists are read at small depths, so that a few hundred rows make a tie as deep as thousands make
+// at production's depths.
 func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testing.T) {
 	t.Parallel()
-	const equal = 6700
+	const equal = 350
+	depths := searchkit.SearchKeywordListDepthsForTest{Rows: 15, Scan: 51, KindRows: 5, KindScan: 5}
+	if fourth := depths.Depths().Deeper().Deeper().Deeper(); equal <= fourth.KindScan {
+		t.Fatalf("the fourth scan of a kind reads %d rows, so a tie of %d rows ends in it", fourth.KindScan, equal)
+	}
 	database := newKeywordListWorld(t, nil, "HOME", "PRIV")
-	indexes := []string{core.SearchBM25IndexForTest, core.SearchBM25KindIndexForTest("comment")}
+	indexes := []string{searchkit.SearchBM25IndexForTest, searchkit.SearchBM25KindIndexForTest("comment")}
 	for _, index := range indexes {
 		apitest.SeedExec(t, database, index+" without joins of its own", `alter index `+index+` set (compaction = 'manual')`)
 	}
@@ -195,8 +201,8 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 			spillSearchIndexes(t, database)
 		}
 	}
-	home := func(wideRows int) core.SearchParametersFieldsForTest {
-		return core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", WideRows: wideRows, Text: "aurora"}
+	home := func(wideRows int) searchkit.SearchParametersFieldsForTest {
+		return searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", WideRows: wideRows, Text: "aurora", ListDepths: &depths}
 	}
 	searches := []keywordListSearch{
 		{name: "wide", fields: home(1)},
@@ -213,7 +219,7 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		}
 		return names
 	}
-	want := [][]string{newest(core.SearchKeywordListRows), newest(contracts.SearchKindDepth), newest(contracts.SearchKindDepth), newest(contracts.SearchKindDepth)}
+	want := [][]string{newest(depths.Rows), newest(depths.KindRows), newest(depths.KindRows), newest(depths.KindRows)}
 	requireNewest := func(moment string) {
 		t.Helper()
 		for at, list := range readLists(t, database, searches, oneList) {
@@ -227,7 +233,7 @@ func TestHiddenRowsInATieOfThousandsOfRowsChangeNothingInTheReadersList(t *testi
 		apitest.SeedExec(t, database, "the join of "+index, `select bm25_force_merge($1::text)`, index)
 	}
 	requireNewest("after the join")
-	if all := readLists(t, database, []keywordListSearch{{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: 1}}}, oneList)[0]; slices.Equal(all, want[0]) {
+	if all := readLists(t, database, []keywordListSearch{{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: 1, ListDepths: &depths}}}, oneList)[0]; slices.Equal(all, want[0]) {
 		t.Error("control: the list of a reader of every project holds no hidden row, so the hidden rows are not in the tie")
 	}
 }
@@ -252,13 +258,13 @@ func TestAKindsScanEndsWhereItsHundredBestAreSettled(t *testing.T) {
 	database := newKeywordListWorld(t, rows, "HOME")
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
-	search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora"}, path: pathOneNarrow}
-	index := core.SearchBM25KindIndexForTest("comment")
+	search := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora"}, path: pathOneNarrow}
+	index := searchkit.SearchBM25KindIndexForTest("comment")
 	scanned := func(moment string) (rows float64) {
 		t.Helper()
 		parameters := search.parameters(t, oneList)
-		sent, _ := core.SearchParametersBm25ReadForTest(parameters, core.SearchBM25NarrowForTest)
-		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, core.SearchBM25NarrowForTest, parameters)
+		sent, _ := searchkit.SearchParametersBm25ReadForTest(parameters, searchkit.SearchBM25NarrowForTest)
+		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, searchkit.SearchBM25NarrowForTest, parameters)
 		scans, looks := 0, 0
 		for _, node := range explaintest.Nodes(t, plan) {
 			switch {
@@ -298,7 +304,7 @@ func TestAKindsScanEndsWhereItsHundredBestAreSettled(t *testing.T) {
 		t.Errorf("the scan reads %.0f rows after 60,000 notes are cleared, want them to change nothing", read)
 	}
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,13 +313,13 @@ func TestAKindsScanEndsWhereItsHundredBestAreSettled(t *testing.T) {
 }
 
 // TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan searches for a phrase, and for the words
-// of one author, that hold around a hundred and twenty comments. Up to that
-// number the read takes every match by itself and lists the best hundred of them. Past it, the scan
-// lists them. Either way the list is the exhaustive one, and the read of a phrase gives its total to a reader of
+// of one author, that hold around a hundred and twenty comments. Up to that number, which is the limit
+// of an author's rows and here also that of a phrase's, the read takes every match by itself and lists
+// the best hundred of them. Past it, the scan lists them. Either way the list is the exhaustive one, and the read of a phrase gives its total to a reader of
 // every project.
 func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 	t.Parallel()
-	const depth = core.SearchKeywordListMatches
+	const depth = searchkit.SearchKeywordListMatches
 	counts := []int{contracts.SearchKindDepth - 1, contracts.SearchKindDepth, contracts.SearchKindDepth + 1, depth - 1, depth, depth + 1}
 	draw := rand.New(rand.NewPCG(19, 19))
 	pair := func(at int) (string, string) {
@@ -334,14 +340,14 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 	apitest.SeedExec(t, database, "bob writes the comments that hold the phrase", `update comments set author = '{"kind":"user","id":"bob"}' where body ~ '^vandorq'`)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
-	scansTheComments := func(parameters core.SearchParametersForTest) (scanned bool) {
+	scansTheComments := func(parameters searchkit.SearchParametersForTest) (scanned bool) {
 		t.Helper()
 		parameters = onLists(t, database, parameters, oneList)
-		sent, _ := core.SearchParametersBm25ReadForTest(parameters, core.SearchBM25NarrowForTest)
-		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, core.SearchBM25NarrowForTest, parameters)
+		sent, _ := searchkit.SearchParametersBm25ReadForTest(parameters, searchkit.SearchBM25NarrowForTest)
+		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, searchkit.SearchBM25NarrowForTest, parameters)
 		scans := 0
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Index == core.SearchBM25KindIndexForTest("comment") && node.OrderBy != "" {
+			if node.Index == searchkit.SearchBM25KindIndexForTest("comment") && node.OrderBy != "" {
 				scans, scanned = scans+1, scanned || node.Rows > 0
 			}
 		}
@@ -350,9 +356,14 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 		}
 		return scanned
 	}
+	limited := func(search keywordListSearch) searchkit.SearchParametersForTest {
+		parameters := search.parameters(t, oneList)
+		*searchkit.SearchParametersLookedRowsForTest(&parameters) = depth
+		return parameters
+	}
 	for at, count := range counts {
 		first, second := pair(at)
-		home := core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: fmt.Sprintf(`"%s %s"`, first, second)}
+		home := searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: fmt.Sprintf(`"%s %s"`, first, second)}
 		author := home
 		author.Text, author.Author = first+" "+second, "bob"
 		phrase := map[string]bool{}
@@ -363,7 +374,7 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 		} {
 			name := fmt.Sprintf("%s, %d matches", search.name, count)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-				engine, err := core.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -377,18 +388,18 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 				for _, item := range all {
 					phrase[item.id] = true
 				}
-				read := readKeywordList(t, ctx, tx, search.parameters(t, oneList))
-				if path := core.SearchBM25ReadPathForTest(&read); path != search.path {
+				read := readKeywordList(t, ctx, tx, limited(search))
+				if path := searchkit.SearchBM25ReadPathForTest(&read); path != search.path {
 					t.Errorf("%s: read on the path %q, want %q", name, path, search.path)
 				}
 				requireSameList(t, name, bm25BodyList(read), itemNames(bestItems(all, search.kinds, true)))
 				if search.path == pathOneAuthor {
 					return
 				}
-				if scanned := scansTheComments(search.parameters(t, oneList)); scanned != (count > depth) {
+				if scanned := scansTheComments(limited(search)); scanned != (count > depth) {
 					t.Errorf("%s: the scan of the comments' index is run: %t, want it only past %d matches", name, scanned, depth)
 				}
-				if total := *core.SearchBM25ReadMatchedForTest(&read); total == nil || *total != int64(count) {
+				if total := *searchkit.SearchBM25ReadMatchedForTest(&read); total == nil || *total != int64(count) {
 					t.Errorf("%s: the read gives the total %v, want %d of its own", name, total, count)
 				}
 			})
@@ -438,8 +449,8 @@ func shortTextBesideALongOne(t *testing.T, kind string, wordsShort int) (databas
 	var underText, overText, underOwn, overOwn, margin float64
 	score := func(bytes string, id *string, text, own *float64) {
 		t.Helper()
-		if err := database.Pool.QueryRow(t.Context(), `with `+core.SearchBM25ProbeForTest()+`, `+core.SearchKeywordListLengthStepsForTest()+`
-			select c.id, `+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+`, `+core.SearchKeywordListScoreForTest()+`, `+core.SearchKeywordListUnseenForTest+`
+		if err := database.Pool.QueryRow(t.Context(), `with `+searchkit.SearchBM25ProbeForTest()+`, `+searchkit.SearchKeywordListLengthStepsForTest()+`
+			select c.id, `+searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest)+`, `+searchkit.SearchKeywordListScoreForTest()+`, `+searchkit.SearchKeywordListUnseenForTest+`
 			  from (select s.kind, s.id, s.ctid as item from search_items s where s.search @@ 'aurora'::tsquery and octet_length(s.text) between `+bytes+`) c`,
 			"aurora").Scan(id, text, own, &margin); err != nil {
 			t.Fatalf("score the text of %s bytes: %v", bytes, err)
@@ -461,24 +472,24 @@ func shortTextBesideALongOne(t *testing.T, kind string, wordsShort int) (databas
 
 // TestALongTextStandsByTheScoreOfItsStoredWords puts two texts beside each other: one just under
 // 4,096 bytes, and one just over them, which has stored words. By the index the shorter text is the
-// better one. The index's score of a text may differ from the exact one by searchKeywordListUnseen, so
+// better one. The index's score of a text may differ from the exact one by SearchKeywordListUnseen, so
 // either text can be the better one by its exact score: the longer one where its stored length is two
 // words short, the shorter one where it is right. The keyword list goes by the exact score at its last
 // place and before it, and so does the list of titles among names that score alike.
 func TestALongTextStandsByTheScoreOfItsStoredWords(t *testing.T) {
 	t.Parallel()
-	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora"}}.parameters(t, oneList)
-	read := func(t *testing.T, database *store.Store, rows int) core.SearchBM25ReadForTest {
+	parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora"}}.parameters(t, oneList)
+	read := func(t *testing.T, database *store.Store, rows int) searchkit.SearchBM25ReadForTest {
 		t.Helper()
-		statement, _ := core.SearchKeywordListReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, 0, 0, core.SearchBM25WideForTest,
-			core.SearchKeywordListDepthsForTest{Rows: rows, Scan: core.SearchKeywordListScanForTest, KindRows: rows, KindScan: core.SearchKeywordListScanForTest})
-		return bm25ReadAnswerOf(t, t.Context(), database, statement, core.SearchBM25WideForTest, parameters)
+		statement, _ := searchkit.SearchKeywordListReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, 0, 0, searchkit.SearchBM25WideForTest,
+			searchkit.SearchKeywordListDepthsForTest{Rows: rows, Scan: searchkit.SearchKeywordListScanForTest, KindRows: rows, KindScan: searchkit.SearchKeywordListScanForTest})
+		return bm25ReadAnswerOf(t, t.Context(), database, statement, searchkit.SearchBM25WideForTest, parameters)
 	}
 	for _, wordsShort := range []int{2, 0} {
 		t.Run(fmt.Sprintf("in the keyword list, %d words short", wordsShort), func(t *testing.T) {
 			t.Parallel()
 			database, better, worse := shortTextBesideALongOne(t, "comment", wordsShort)
-			for _, rows := range []int{3, core.SearchKeywordListRows} {
+			for _, rows := range []int{3, searchkit.SearchKeywordListRows} {
 				want := []string{"comment " + better, "comment " + worse}[:min(2, rows-2)]
 				if list := bm25BodyList(read(t, database, rows)); len(list) != 2+len(want) || !slices.Equal(list[2:], want) {
 					t.Errorf("the list of at most %d rows is %v, want two rows and then %v", rows, list, want)
@@ -488,7 +499,7 @@ func TestALongTextStandsByTheScoreOfItsStoredWords(t *testing.T) {
 		t.Run(fmt.Sprintf("in the list of titles, %d words short", wordsShort), func(t *testing.T) {
 			t.Parallel()
 			database, better, worse := shortTextBesideALongOne(t, "document", wordsShort)
-			if titles, want := bm25List(read(t, database, core.SearchKeywordListRows), core.SearchListTitleForTest), []string{"document " + better, "document " + worse}; !slices.Equal(titles, want) {
+			if titles, want := bm25List(read(t, database, searchkit.SearchKeywordListRows), searchkit.SearchListTitleForTest), []string{"document " + better, "document " + worse}; !slices.Equal(titles, want) {
 				t.Errorf("the list of titles is %v, want %v", titles, want)
 			}
 		})
@@ -511,9 +522,9 @@ func TestAnEndlessTextStandsByItsExactScoreInASearchForOneWord(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select max(length) from search_items_bm25_terms`).Scan(&longest); err != nil || longest <= math.MaxUint16 {
 		t.Fatalf("the longest text counts %d words (%v), want more than 16 bits hold", longest, err)
 	}
-	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora"}}.parameters(t, oneList)
+	parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora"}}.parameters(t, oneList)
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, "aurora")
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "aurora")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -553,7 +564,7 @@ func TestTextsOfOneLengthClassStandAsEqualsInTheKeywordList(t *testing.T) {
 				if err := tx.QueryRow(ctx, `select count(*) from search_items_unwritten`).Scan(&noted); err != nil || noted != len(longer) {
 					t.Fatalf("%d rows are noted in the index's memory (%v), want %d", noted, err, len(longer))
 				}
-				engine, err := core.ReadSearchEngineForTest(ctx, tx, "aurora")
+				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "aurora")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -565,7 +576,7 @@ func TestTextsOfOneLengthClassStandAsEqualsInTheKeywordList(t *testing.T) {
 				if want := []int{43, 42, 45, 44}; !slices.Equal(order, want) || best[0].exact != best[1].exact || best[2].exact != best[3].exact || best[1].exact == best[2].exact {
 					t.Fatalf("by their exact scores the texts stand %v with %v, want %v in two classes of equal score", order, best, want)
 				}
-				read := readKeywordList(t, ctx, tx, keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: wideRows}}.parameters(t, oneList))
+				read := readKeywordList(t, ctx, tx, keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora", WideRows: wideRows}}.parameters(t, oneList))
 				requireSameList(t, fmt.Sprintf("longer texts in memory %t, wide from %d rows on", longerInMemory, wideRows), bm25BodyList(read), itemNames(best))
 			})
 		}
@@ -590,7 +601,7 @@ func TestEqualScoresOfAKindsIndexAreNoTieWhereTheSharedIndexTellsThemApart(t *te
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, keywordListQuery)
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, keywordListQuery)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -598,8 +609,8 @@ func TestEqualScoresOfAKindsIndexAreNoTieWhereTheSharedIndexTellsThemApart(t *te
 		if len(best) != 14 || best[0].ownExact != best[1].ownExact || best[0].exact == best[1].exact || !best[0].written.Before(best[1].written) {
 			t.Fatalf("the two comments stand %v, want equal scores of their own index, and the older one first by the shared index", best[:2])
 		}
-		read := readKeywordList(t, ctx, tx, keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", WideRows: 1 << 20}}.parameters(t, oneList))
-		if path := core.SearchBM25ReadPathForTest(&read); path != pathOneNarrow {
+		read := readKeywordList(t, ctx, tx, keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", WideRows: 1 << 20}}.parameters(t, oneList))
+		if path := searchkit.SearchBM25ReadPathForTest(&read); path != pathOneNarrow {
 			t.Errorf("read on the path %q, want %q", path, pathOneNarrow)
 		}
 		requireSameList(t, "two comments of equal score in their own index", bm25BodyList(read), itemNames(best))
@@ -647,25 +658,25 @@ func TestTextsWithAndWithoutStoredWordsStandAsEquals(t *testing.T) {
 			}
 			for _, words := range []string{"aurora", keywordListQuery} {
 				for _, kinds := range [][]string{nil, comments} {
-					fields := core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: words}
+					fields := searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: words}
 					for _, wideRows := range []int{1, 1 << 20} {
 						fields.WideRows = wideRows
 						inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 							read := readKeywordList(t, ctx, tx, keywordListSearch{fields: fields, kinds: kinds}.parameters(t, oneList))
 							if list := bm25BodyList(read); len(list) < 3 || !slices.Equal(list[:3], want) {
-								t.Errorf("%q in %v on the path %q begins with %v, want %v", words, kinds, core.SearchBM25ReadPathForTest(&read), list[:min(3, len(list))], want)
+								t.Errorf("%q in %v on the path %q begins with %v, want %v", words, kinds, searchkit.SearchBM25ReadPathForTest(&read), list[:min(3, len(list))], want)
 							}
 						})
 					}
 				}
-				cut := core.SearchKeywordListDepthsForTest{Rows: 2, Scan: core.SearchKeywordListScanForTest, KindRows: 2, KindScan: core.SearchKeywordListScanForTest}
+				cut := searchkit.SearchKeywordListDepthsForTest{Rows: 2, Scan: searchkit.SearchKeywordListScanForTest, KindRows: 2, KindScan: searchkit.SearchKeywordListScanForTest}
 				for _, last := range []struct {
 					kinds []string
-					mask  core.SearchKindsForTest
-					path  core.SearchBM25PathForTest
-				}{{nil, 0, core.SearchBM25WideForTest}, {comments, onlyComments, core.SearchBM25WideForTest}, {comments, onlyComments, core.SearchBM25NarrowForTest}} {
-					statement, _ := core.SearchKeywordListReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, last.mask, 0, last.path, cut)
-					parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: words}, kinds: last.kinds}.parameters(t, oneList)
+					mask  searchkit.SearchKindsForTest
+					path  searchkit.SearchBM25PathForTest
+				}{{nil, 0, searchkit.SearchBM25WideForTest}, {comments, onlyComments, searchkit.SearchBM25WideForTest}, {comments, onlyComments, searchkit.SearchBM25NarrowForTest}} {
+					statement, _ := searchkit.SearchKeywordListReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, last.mask, 0, last.path, cut)
+					parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: words}, kinds: last.kinds}.parameters(t, oneList)
 					if list := bm25BodyList(bm25ReadAnswerOf(t, t.Context(), database, statement, last.path, parameters)); !slices.Equal(list, want[:2]) {
 						t.Errorf("the best two rows for %q in %v, path %v, are %v, want %v", words, last.kinds, last.path, list, want[:2])
 					}
@@ -681,9 +692,9 @@ func TestTheLengthClassesOfTheKeywordListAreTheIndexs(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
 	var lengths, wrong int
-	if err := database.Pool.QueryRow(t.Context(), `with `+core.SearchKeywordListLengthStepsForTest()+`
-		select count(*), count(*) filter (where `+core.SearchKeywordListLengthOfForTest("n.words")+` is distinct from search_items_bm25_fieldnorm(n.words))
-		  from (select step + beside as words from `+core.SearchKeywordListLengthsForTest+` cross join lateral unnest(steps) step cross join generate_series(-1, 1) beside) n
+	if err := database.Pool.QueryRow(t.Context(), `with `+searchkit.SearchKeywordListLengthStepsForTest()+`
+		select count(*), count(*) filter (where `+searchkit.SearchKeywordListLengthOfForTest("n.words")+` is distinct from search_items_bm25_fieldnorm(n.words))
+		  from (select step + beside as words from `+searchkit.SearchKeywordListLengthsForTest+` cross join lateral unnest(steps) step cross join generate_series(-1, 1) beside) n
 		 where n.words >= 0`).Scan(&lengths, &wrong); err != nil || lengths != 3*256-1 || wrong != 0 {
 		t.Errorf("%d of %d lengths stand in another class than the index's (%v), want none of %d", wrong, lengths, err, 3*256-1)
 	}
@@ -709,22 +720,22 @@ func TestTheExactScoreLiesWithinItsMarginOfTheIndexs(t *testing.T) {
 				rows = append(rows, keywordRow{kind: own[at%2], project: "HOME", text: differentWords(others), at: keywordRowsEpoch})
 			}
 			database := newKeywordListWorld(t, rows, "HOME")
-			exact, unseen := core.SearchKeywordListExactForTest(nil)
-			ownExact, ownUnseen := core.SearchKeywordListExactForTest(own)
+			exact, unseen := searchkit.SearchKeywordListExactForTest(nil)
+			ownExact, ownUnseen := searchkit.SearchKeywordListExactForTest(own)
 			type scoring struct{ index, exact, byIndex, unseen, words string }
 			var scorings []scoring
 			for _, words := range []string{"aurora", keywordListQuery, "aurora aurora harbor", "tidewater aurora harbor padaa padbc padde w00001"} {
-				scorings = append(scorings, scoring{"the shared index", exact, core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest), unseen, words},
-					scoring{"each kind's own index", ownExact, core.SearchKeywordListOwnTextScoreForTest(), ownUnseen, words})
+				scorings = append(scorings, scoring{"the shared index", exact, searchkit.SearchBM25TextScoreForTest(searchkit.SearchBM25IndexForTest), unseen, words},
+					scoring{"each kind's own index", ownExact, searchkit.SearchKeywordListOwnTextScoreForTest(), ownUnseen, words})
 			}
 			for _, by := range scorings {
 				var matches, stored, differ int
 				var apart, margin float64
-				if err := database.Pool.QueryRow(t.Context(), `with `+core.SearchBM25ProbeForTest()+`, `+core.SearchKeywordListLengthStepsForTest()+`, `+core.SearchKeywordListOwnProbesForTest(own)+`
+				if err := database.Pool.QueryRow(t.Context(), `with `+searchkit.SearchBM25ProbeForTest()+`, `+searchkit.SearchKeywordListLengthStepsForTest()+`, `+searchkit.SearchKeywordListOwnProbesForTest(own)+`
 					select count(*), count(*) filter (where scored.stored), count(*) filter (where scored.exact <> scored.index), max(abs(scored.exact - scored.index) / abs(scored.index)), max(scored.margin)
 					  from (select `+by.exact+` as exact, `+by.byIndex+` as index,
 					               exists (select from search_items_bm25_terms w where w.kind = c.kind and w.id = c.id) as stored, `+by.unseen+` as margin
-					          from (select s.kind, s.id, s.ctid as item from search_items s where s.search @@ `+core.SearchBM25AnyWordForTest("$1")+`) c) scored`,
+					          from (select s.kind, s.id, s.ctid as item from search_items s where s.search @@ `+searchkit.SearchBM25AnyWordForTest("$1")+`) c) scored`,
 					by.words).Scan(&matches, &stored, &differ, &apart, &margin); err != nil {
 					t.Fatal(err)
 				}
@@ -761,10 +772,10 @@ func TestATitleBesideACutRowOfAnotherKindStandsByItsExactScore(t *testing.T) {
 	var scores []float64
 	var margin float64
 	var titleScores int
-	if err := database.Pool.QueryRow(t.Context(), `with `+core.SearchBM25ProbeForTest()+`, `+core.SearchKeywordListLengthStepsForTest()+`
+	if err := database.Pool.QueryRow(t.Context(), `with `+searchkit.SearchBM25ProbeForTest()+`, `+searchkit.SearchKeywordListLengthStepsForTest()+`
 		select array_agg(scored.kind || ' ' || scored.id order by scored.kind desc), array_agg(scored.score order by scored.kind desc), max(scored.margin), count(distinct scored.title)
-		  from (select c.kind, c.id, `+core.SearchKeywordListScoreForTest()+` as score, `+core.SearchKeywordListUnseenForTest+` as margin,
-		               bm25_text_bm25query_score(c.name, to_bm25query($1, '`+core.SearchBM25NameIndexForTest+`')) as title
+		  from (select c.kind, c.id, `+searchkit.SearchKeywordListScoreForTest()+` as score, `+searchkit.SearchKeywordListUnseenForTest+` as margin,
+		               bm25_text_bm25query_score(c.name, to_bm25query($1, '`+searchkit.SearchBM25NameIndexForTest+`')) as title
 		          from (select s.kind, s.id, s.ctid as item, s.name from search_items s where s.name like '%' || $2 || '%') c) scored`, "aurora", title).Scan(&want, &scores, &margin, &titleScores); err != nil {
 		t.Fatal(err)
 	}
@@ -773,14 +784,14 @@ func TestATitleBesideACutRowOfAnotherKindStandsByItsExactScore(t *testing.T) {
 	}
 	kinds := []string{"issue", "document"}
 	named, _ := search.ParseSearchKindsForTest(kinds)
-	statement, _ := core.SearchKeywordListReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, named, 0, core.SearchBM25WideForTest,
-		core.SearchKeywordListDepthsForTest{Rows: core.SearchKeywordListRows, Scan: core.SearchKeywordListScanForTest, KindRows: 1, KindScan: core.SearchKeywordListScanForTest})
-	read := bm25ReadAnswerOf(t, t.Context(), database, statement, core.SearchBM25WideForTest,
-		keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora"}, kinds: kinds}.parameters(t, oneList))
+	statement, _ := searchkit.SearchKeywordListReadSQLForTest(searchkit.SearchOneProjectForTest, searchkit.SearchSinceForTest, named, 0, searchkit.SearchBM25WideForTest,
+		searchkit.SearchKeywordListDepthsForTest{Rows: searchkit.SearchKeywordListRows, Scan: searchkit.SearchKeywordListScanForTest, KindRows: 1, KindScan: searchkit.SearchKeywordListScanForTest})
+	read := bm25ReadAnswerOf(t, t.Context(), database, statement, searchkit.SearchBM25WideForTest,
+		keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: "aurora"}, kinds: kinds}.parameters(t, oneList))
 	if body := bm25BodyList(read); len(body) != 2 || slices.Contains(body, want[0]) {
 		t.Fatalf("the keyword list holds %v, want one row of each kind and not %s", body, want[0])
 	}
-	titles := slices.DeleteFunc(bm25List(read, core.SearchListTitleForTest), func(row string) bool { return !slices.Contains(want, row) })
+	titles := slices.DeleteFunc(bm25List(read, searchkit.SearchListTitleForTest), func(row string) bool { return !slices.Contains(want, row) })
 	if !slices.Equal(titles, want) {
 		t.Errorf("the titles stand %v, want %v", titles, want)
 	}
@@ -820,29 +831,29 @@ func TestTheListOfAKindTakesTheStoredWordsOfItsNotedRows(t *testing.T) {
 		from search_items_unwritten u left join search_items_bm25_terms w using (kind, id)`).Scan(&stored, &older, &without); err != nil || stored < 20 || older != 8 || without < 20 {
 		t.Fatalf("of the noted rows %d have stored words, %d words of older settings and %d none (%v), want 20, 8 and 20 at least", stored, older, without, err)
 	}
-	byText := core.SearchKeywordListOwnTextScoreForTest()
+	byText := searchkit.SearchKeywordListOwnTextScoreForTest()
 	for _, text := range []string{"aurora", keywordListQuery, `"aurora tidewater" aurora`, "tidewater -aurora"} {
-		parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text}}.parameters(t, oneList)
+		parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text}}.parameters(t, oneList)
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			engine, err := core.ReadSearchEngineForTest(ctx, tx, text)
+			engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, text)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := itemNames(bestItems(scoredItems(t, ctx, tx, engine, []string{"HOME"}), nil, true))
 			read := readKeywordList(t, ctx, tx, parameters)
-			if path := core.SearchBM25ReadPathForTest(&read); path != pathOneNarrow || len(want) == 0 {
+			if path := searchkit.SearchBM25ReadPathForTest(&read); path != pathOneNarrow || len(want) == 0 {
 				t.Fatalf("%q: read on the path %q with %d matching rows, want some on %q", text, path, len(want), pathOneNarrow)
 			}
 			requireSameList(t, text, bm25BodyList(read), want)
 			if text != "aurora" && text != keywordListQuery {
 				return
 			}
-			sent := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
+			sent := testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest)
 			without := strings.ReplaceAll(sent, byText, "null::float8")
 			if without == sent {
 				t.Fatal("the read holds no score of a whole text by a kind's index, so taking it out shows nothing")
 			}
-			requireSameList(t, text+", without the extension's score of a whole text", bm25BodyList(bm25ReadAnswerOf(t, ctx, database, without, core.SearchBM25NarrowForTest, parameters)), want)
+			requireSameList(t, text+", without the extension's score of a whole text", bm25BodyList(bm25ReadAnswerOf(t, ctx, database, without, searchkit.SearchBM25NarrowForTest, parameters)), want)
 		})
 	}
 }
@@ -863,14 +874,14 @@ func TestAKindsScanDoesNotCountEndlessTexts(t *testing.T) {
 		rows = append(rows, keywordRow{kind: "comment", project: "HOME", text: endless + " " + strconv.Itoa(at), at: keywordRowsEpoch})
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
-	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora"}}.parameters(t, oneList)
+	parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora"}}.parameters(t, oneList)
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-		engine, err := core.ReadSearchEngineForTest(ctx, tx, "aurora")
+		engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "aurora")
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := itemNames(bestItems(scoredItems(t, ctx, tx, engine, []string{"HOME"}), nil, true))
-		if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+		if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanSettingsForTest); err != nil {
 			t.Fatal(err)
 		}
 		var first []string
@@ -884,14 +895,14 @@ func TestAKindsScanDoesNotCountEndlessTexts(t *testing.T) {
 
 // requireOneRead sends the narrow read of a list once, under the plan settings that the transaction
 // already has, and wants it to hold the rows want and to need no second one.
-func requireOneRead(t *testing.T, ctx context.Context, tx pgx.Tx, moment string, parameters core.SearchParametersForTest, engine core.SearchEngineForTest, want []string) {
+func requireOneRead(t *testing.T, ctx context.Context, tx pgx.Tx, moment string, parameters searchkit.SearchParametersForTest, engine searchkit.SearchEngineForTest, want []string) {
 	t.Helper()
-	sent, names := core.SearchParametersBm25ReadForTest(parameters, core.SearchBM25NarrowForTest)
-	found, err := tx.Query(ctx, sent, core.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
+	sent, names := searchkit.SearchParametersBm25ReadForTest(parameters, searchkit.SearchBM25NarrowForTest)
+	found, err := tx.Query(ctx, sent, searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, again, err := core.ScanKeywordListForTest(found, engine)
+	read, again, err := searchkit.ScanKeywordListForTest(found, engine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -932,9 +943,9 @@ func TestAKindsScanThatPassesOverNotedRowsLosesNone(t *testing.T) {
 			spillSearchIndexes(t, database)
 			apitest.SeedExec(t, database, "the best comments again", `update comments set body = body || ' again' where body ~ '^(aurora ){9}'`)
 			apitest.DrainSearchItems(t, t.Context(), database)
-			parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora"}}.parameters(t, oneList)
+			parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "aurora"}}.parameters(t, oneList)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-				engine, err := core.ReadSearchEngineForTest(ctx, tx, "aurora")
+				engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, "aurora")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -945,7 +956,7 @@ func TestAKindsScanThatPassesOverNotedRowsLosesNone(t *testing.T) {
 					len(want) != depth || noted != changed.rows || listed < changed.least || listed > changed.most || changed.rows == 1 && !first {
 					t.Fatalf("%d of %d noted rows stand among the best %d, the first of them noted: %v (%v), want %d noted and %d to %d in the list", listed, noted, len(want), first, err, changed.rows, changed.least, changed.most)
 				}
-				if _, err := tx.Exec(ctx, core.SearchBM25ReadPlanSettingsForTest); err != nil {
+				if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanSettingsForTest); err != nil {
 					t.Fatal(err)
 				}
 				requireOneRead(t, ctx, tx, changed.name, parameters, engine, want)

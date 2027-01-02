@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 
 	"github.com/nats-io/nats.go"
 
@@ -20,10 +21,6 @@ func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { 
 
 func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
 
-// askOnOwnReply sends request on client's connection with a reply subject under prefix and returns the
-// first reply. A refusal of request's subject while it waits makes it uncertain (refusedByContext); a
-// request that is safe to send twice (sendsSafelyTwice) then goes out again on a connection of its own
-// for the definite answer.
 func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
 	if client == nil {
 		return nil, ErrReconnecting
@@ -56,7 +53,7 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 	if err != nil {
 		return nil, Reconnecting(err)
 	}
-	defer func() { _ = replies.Unsubscribe() }()
+	defer endReplies(replies)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -64,8 +61,17 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 	if err := conn.PublishMsg(request); err != nil {
 		return nil, Reconnecting(err)
 	}
+	definiteInboxBegins(ctx)
+	beforeOwnReplyReadForTest(request.Subject)
 	for {
 		message, err := replies.NextMsgWithContext(ctx)
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
+			queued, refused := readyReply(replies)
+			if queued == nil && refused == nil {
+				return nil, err
+			}
+			message, err = queued, refused
+		}
 		if err != nil {
 			return nil, err
 		}

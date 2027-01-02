@@ -3,6 +3,8 @@
 package bus
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -137,5 +139,86 @@ func TestAReadThatWasSentHoldsTheOthersWhereItEndsInAReconnect(t *testing.T) {
 				t.Errorf("a read after it ended with %v, want %v: the server may still work on the first", err, ErrStoredReadsHeld)
 			}
 		})
+	}
+}
+
+func TestAReadByNumberThatHeardARefusalIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	relayed, requests := readsInHandAt(t)
+	hold := testnats.StartReplyHold(t, relayed)
+	client := serverClient(t, hold.URL())
+	flush := hold.HoldFlush(storedMessageAPI)
+	dials := make(chan struct{}, 8)
+	dialIn := func(context.Context) { dials <- struct{}{} }
+	client.definiteDialIn.Store(&dialIn)
+	ended := beginReads(testwait.Context(t), client, 1, 1)
+	request := testwait.Receive(t, "the read by number", requests)
+	if number := askedNumber(t, request); number != 1 {
+		t.Fatalf("the read asked for %d, want 1", number)
+	}
+	testwait.Receive(t, "the flush after the read's publish to be withheld", flush.Withheld())
+	hearPublishRefusal(client.Connection(), permissionsViolationOf(storedMessageAPI))
+	testwait.Quiet(t, "a second copy of the read by number", requests, 3*time.Second,
+		"a read by number is sent once, since the server can still work on the first copy that the refusal may not be about")
+	err := testwait.Receive(t, "the read's end", ended)
+	if !errors.Is(err, ErrStoredReadUnanswered) || !errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("a read by number that heard a refusal of its subject ended with %v, want ErrStoredReadUnanswered and ErrPublishUncertain", err)
+	}
+	if len(dials) != 0 {
+		t.Fatalf("a read by number that heard a refusal of its subject dialed %d connections for a definite answer, want none", len(dials))
+	}
+}
+
+func TestAReadByNumberKeepsTheAnswerQueuedBeforeItsCallerEnded(t *testing.T) {
+	t.Parallel()
+	const reads = 40
+	owner, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect owning the stream: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	stored, err := owner.JS().Publish("notifications.agent.ses_queued_read", []byte(`{"n":1}`))
+	if err != nil {
+		t.Fatalf("store the message to read: %v", err)
+	}
+	client := serverClient(t, testnats.URL(t), WithStreamSubjectsRefresh(time.Hour))
+	monitor := testnats.Connect(t, testnats.URL(t))
+	requests := make(chan *nats.Msg, 4*reads)
+	if _, err := monitor.ChanSubscribe(storedMessageAPI, requests); err != nil {
+		t.Fatalf("watch the reads by number: %v", err)
+	}
+	if err := monitor.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads by number: %v", err)
+	}
+	for read := range reads {
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		queued := func(_ context.Context, answered func() bool) {
+			testwait.Eventually(t, "the read's answer to be queued before its caller ends", answered)
+			cancel()
+		}
+		client.storedReadSelect.Store(&queued)
+		_, err := client.StoredMessageExists(ctx, stored.Sequence)
+		cancel()
+		if err != nil {
+			t.Fatalf("read %d of %d: a read by number whose answer was queued before its caller ended answered %v, want the queued answer", read+1, reads, err)
+		}
+	}
+	if err := client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the reader's connection: %v", err)
+	}
+	if err := monitor.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads by number: %v", err)
+	}
+	sends := 0
+	for len(requests) > 0 {
+		var asked struct {
+			Sequence uint64 `json:"seq"`
+		}
+		if json.Unmarshal((<-requests).Data, &asked) == nil && asked.Sequence == stored.Sequence {
+			sends++
+		}
+	}
+	if sends != reads {
+		t.Fatalf("%d reads by number of %d, each with its answer queued before its caller ended, sent %d requests for it, want exactly one each", reads, stored.Sequence, sends)
 	}
 }

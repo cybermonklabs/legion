@@ -48,6 +48,7 @@ var sightShownAt = map[string]string{
 	"planted125person":                              "GET /api/v2/agents/{session_id}/messages",
 	"planted125personsigned":                        "GET /api/v2/agents/{session_id}/messages",
 	"planted125title":                               "GET /api/v2/agents",
+	"planted126title":                               "GET /api/v1/comments/{id}",
 	"planted122agentnolistrow":                      "GET /api/v2/going-runs/{id}/plan",
 	"planted122memberrow":                           "GET /api/v2/going-runs/{id}/plan",
 	"planted12blocker":                              "GET /api/v2/issues/{key}",
@@ -187,10 +188,11 @@ var sightShownAt = map[string]string{
 	"planted92plan":                                 "GET /api/v2/going-runs/{id}/plan",
 	"planted92planrow":                              "GET /api/v2/going-runs/{id}/plan",
 	"planted92run":                                  "GET /api/v2/going-runs/{id}",
+	sightCheckInWord:                                sightCheckInList,
 	"the address of HIDDEN's Legion daemon":         "GET /api/v1/projects/{key}/legion/daemon",
 	"the head commit of its pull request in a visible repository": "GET /api/v2/issues/{key}/checks",
 	"the head commit of that pull request":                        "GET /api/v2/issues/{key}/checks",
-	"the head that an attestation of a hidden issue read":         "GET /api/v1/issues/{key}/attestations",
+	"the head that an attestation of a hidden issue read":         "GET /api/v2/issues/{key}/attestations",
 	"the repository of HIDDEN's architecture and specs":           "GET /api/v1/events/log",
 }
 

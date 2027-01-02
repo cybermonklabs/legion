@@ -147,7 +147,10 @@ type causeRigConfig struct {
 	grantNow        func() time.Time
 }
 
-const causePullExpires = time.Hour
+const (
+	causePullExpires = time.Hour
+	causePullWait    = 15 * time.Second
+)
 
 func shortenCausePull(payload []byte) ([]byte, error) {
 	var request map[string]json.RawMessage
@@ -268,7 +271,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		relay.relays.clock = cfg.relayClock
 	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }
@@ -357,7 +360,7 @@ func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
 	t.Helper()
 	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
 }
@@ -444,6 +447,13 @@ func (c *causeCase) keep(t *testing.T, s *causeSession) {
 func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
+	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
+}
+
+func (c *causeCase) fullThenUnchangedAfterThePullSince(t *testing.T, s *causeSession, cause string, from int) {
+	t.Helper()
+	c.register(t, s, "the registration after "+cause, wantFullPath)
+	c.wire.awaitPullWithin(t, s.consumer, from, causePullWait)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 

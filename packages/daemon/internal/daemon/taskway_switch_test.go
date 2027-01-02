@@ -1,14 +1,9 @@
 package daemon
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *testing.T) {
+func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -96,8 +91,7 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
-	if err != nil {
+	if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker); err != nil {
 		t.Fatal(err)
 	}
 	client := &commandTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
@@ -113,30 +107,6 @@ func TestALivingAgentRunKeepsItsTaskReportAndTurnAfterTheSettingIsRemoved(t *tes
 	rows, err := st.TaskProcessLaunches(ctx, worker, c.Generation)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("bound launches=%+v err=%v", rows, err)
-	}
-	authority := &startTaskAuthority{eligible: true, current: rows}
-	runs.decide(st, func(claim.Token) (supervise.Claim, bool) { return m.Claim(), true }, givesWork, authority)
-	answer := runs.StartTask(ctx, worker, c.Locator.Sandbox.PodUID, shimwire.LauncherStartTask{ID: "after-switch", Generation: c.Generation, Session: c.Session})
-	if answer.State != shimwire.StartTaskMayStart {
-		t.Errorf("next task after restart=%+v", answer)
-	}
-	var received bool
-	server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		received = body["session"] == c.Session && body["binding_id"] == launch.BindingID && body["launch"] == 1.0
-		out.Header().Set("Idempotency-Key", req.Header.Get("Idempotency-Key"))
-		_, _ = out.Write([]byte(`{"id":"switch-report","status":"accepted"}`))
-	}))
-	defer server.Close()
-	if err := wireAgentReports(runs, dispatch.New(server.URL, 1, server.Client().Transport), st, quietLogger()); err != nil {
-		t.Fatal(err)
-	}
-	file := savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Launch = 1 })
-	if status, _, err := runs.SendReport(ctx, worker, file); err != nil || status != http.StatusOK || !received {
-		t.Errorf("report after setting off: status=%d received=%t err=%v", status, received, err)
 	}
 }
 
@@ -156,12 +126,12 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 	st := taskCustodyTestStore(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim = st.HasTaskClaim
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

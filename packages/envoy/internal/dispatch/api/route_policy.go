@@ -6,7 +6,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -15,7 +17,7 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
+	if !core.CallerKindFactsOf(p.Caller.Kind).NoCredential || len(requestkit.CallerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0 {
 		codes = append(codes, CallerCodes()...)
 	}
 	if facts.BodyNamesWriter || facts.ActsAsPerson {
@@ -35,29 +37,44 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
 	}
-	if facts.Method != http.MethodGet && !callerRuleRaisesFence(p.Caller) {
+	if fenceRefuses(p, facts) {
 		codes = append(codes, apicode.StaleEpoch)
 	}
-	if namesControllerRule(p) {
+	if requestkit.NamesControllerRule(p) {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
 	return codes
 }
 
+func fenceRefuses(p core.Policy, facts RouteFacts) bool {
+	return facts.Method != http.MethodGet && !requestkit.CallerRuleRaisesFence(p.Caller)
+}
+
+func heldToRefusals(route core.ApiRoute) bool {
+	return route.Version == core.ApiV2 && route.Columns
+}
+
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
-	if route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if !heldToRefusals(route) {
 		return nil
 	}
-	p, facts := mountedPolicy(route), routeFactsOf(route)
-	handlerCodes := append(routeOwnRefusalCodes(p, facts), handlerOnlyRefusalCodes(p, facts)...)
+	handlerCodes := append(codesOf(route, routeOwnRefusalCodes), codesOf(route, handlerOnlyRefusalCodes)...)
+	layerCodes := slices.Concat(codesOf(route, operationCodes), []apicode.Code{
+		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
+		apicode.ShuttingDown,
+	}, platform.SlowWriteLayerCodes())
+	if !route.Decoded() {
+		layerCodes = append(layerCodes, apicode.AsOfNotServed)
+	}
+	if route.Ref.Entry {
+		layerCodes = append(layerCodes, apicode.InvalidBody)
+	}
 	return &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable)...),
-		LayerCodes: apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
-			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
-		}, slowWriteLayerCodes())...),
-		CheckLayer: true,
-		Hooks:      routePolicyHooks(),
+		HandlerCodes: apicode.NewSet(append(handlerCodes, apicode.DatabaseUnavailable, apicode.ShuttingDown)...),
+		LayerCodes:   apicode.NewSet(layerCodes...),
+		CheckLayer:   true,
+		Hooks:        routePolicyHooks(),
 	}
 }
 

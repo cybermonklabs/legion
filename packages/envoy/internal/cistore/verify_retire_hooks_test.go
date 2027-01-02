@@ -19,7 +19,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		h.fake.Advance(verifyTimeout)
 		attempts := 0
 		var refreshed State
-		h.writer.store.casHook = func(string) {
+		h.writer.store.testHooks.casHook = func(string) {
 			attempts++
 			if attempts == 1 {
 				h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
@@ -27,7 +27,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			}
 		}
 		stopped, _ := h.retire(t)
-		h.writer.store.casHook = nil
+		h.writer.store.testHooks.casHook = nil
 		if attempts < 2 || refreshed.Claim == nil || refreshed.Claim.ID != h.claimed.Claim.ID ||
 			refreshed.Claim.ClaimedAt != h.fake.Now().UnixMilli() || refreshed.Claim.ClaimedAt == h.claimed.Claim.ClaimedAt {
 			t.Fatalf("in %d attempts the claim was refreshed to %+v; the row needs the claim %+v refreshed between the stop's read and its write",
@@ -53,14 +53,14 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		lapse := time.UnixMilli(h.claimed.Claim.ClaimedAt).Add(verifyClaimWindow + claimMargin + time.Minute)
 		h.fake.Set(lapse)
 		attempts := 0
-		h.writer.store.casHook = func(string) {
+		h.writer.store.testHooks.casHook = func(string) {
 			attempts++
 			if attempts == 1 {
 				zb.pass(t.Context(), pubB, loggerB, lapse.UnixMilli())
 			}
 		}
 		stopped, _ := h.retire(t)
-		h.writer.store.casHook = nil
+		h.writer.store.testHooks.casHook = nil
 		if wait, held := waiting(zb); attempts < 2 || !held || wait.claimID != h.claimed.Claim.ID || wait.claimedAt != lapse.UnixMilli() || wait.requested != h.request.Revision {
 			t.Fatalf("in %d attempts the second listener holds wait %+v (held %v); the row needs it to take claim %+v over at %d on request %d between the stop's read and its write",
 				attempts, wait, held, h.claimed.Claim, lapse.UnixMilli(), h.request.Revision)
@@ -82,7 +82,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		var zb *summarizer
 		pubB := &recPub{}
 		attempts := 0
-		h.writer.store.casHook = func(string) {
+		h.writer.store.testHooks.casHook = func(string) {
 			attempts++
 			if attempts == 1 {
 				deleteRecord(t, h.s)
@@ -94,7 +94,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			}
 		}
 		outcome, revision, err := h.writer.RetireVerify(t.Context(), h.request)
-		h.writer.store.casHook = nil
+		h.writer.store.testHooks.casHook = nil
 		if b == nil {
 			t.Fatalf("the retirement answered %v (%v) before it read the record", outcome, err)
 		}

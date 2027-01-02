@@ -88,7 +88,7 @@ func aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apites
 	linked := "dispatch://" + rig.Issue
 	verdict := "Keep **one** region, as [the spec](" + linked + "/spec) says."
 	findings := []string{"A second region *doubles* the cost.", "Failover takes minutes, as " + linked + " found."}
-	lensRoute := "/api/v1/issues/" + rig.Issue + "/lenses"
+	lensRoute := "/api/v2/issues/" + rig.Issue + "/lenses"
 
 	invoked := apitest.PostTrees(t, rig.Handler, lensRoute, map[string]any{
 		"on": rig.Spec, "kind": "trade-off", "verdict": verdict, "findings": findings,
@@ -140,10 +140,10 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 	if err != nil {
 		t.Fatalf("parse the captured pre-mortem: %v", err)
 	}
-	verdict := []apitest.WrittenText{{Field: "verdict", Markdown: core.PremortemLensVerdictForTest(parsed)}}
-	risks := make([][]apitest.WrittenText, len(core.PremortemRisksForTest(&parsed)))
-	for index, risk := range core.PremortemRisksForTest(&parsed) {
-		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: core.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: core.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: core.PremortemRiskPreventionForTest(&risk)}}
+	verdict := []apitest.WrittenText{{Field: "verdict", Markdown: documents.PremortemLensVerdictForTest(parsed)}}
+	risks := make([][]apitest.WrittenText, len(documents.PremortemRisksForTest(&parsed)))
+	for index, risk := range documents.PremortemRisksForTest(&parsed) {
+		risks[index] = []apitest.WrittenText{{Field: "heading", Markdown: documents.PremortemRiskHeadingForTest(&risk)}, {Field: "early_warning", Markdown: documents.PremortemRiskEarlyWarningForTest(&risk)}, {Field: "prevention", Markdown: documents.PremortemRiskPreventionForTest(&risk)}}
 	}
 	written := slices.Concat(verdict, slices.Concat(risks...))
 	unasked := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "graph-premortem-unasked.md", rig.Capture.Document.Markdown)

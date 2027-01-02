@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -60,15 +62,15 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 			comments, documents, shape, degraded := w.meaningMarked(t, target)
 			if row.arms {
 				if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
-					shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest || degraded != "" {
+					shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest || degraded != "" {
 					t.Fatalf("control: with the arms on the search answered the comments %v and documents %v with shape %q marked %q; want both by meaning, %q, unmarked",
-						comments, documents, shape, degraded, core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest)
+						comments, documents, shape, degraded, searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest)
 				}
 				return
 			}
-			if len(comments) != 0 || len(documents) != 0 || shape != core.SearchShapeMeaningScopedForTest || degraded != "" {
+			if len(comments) != 0 || len(documents) != 0 || shape != searchkit.SearchShapeMeaningScopedForTest || degraded != "" {
 				t.Errorf("with the arms off the search answered the comments %v and documents %v with shape %q marked %q; want main's statement: none, %q, unmarked",
-					comments, documents, shape, degraded, core.SearchShapeMeaningScopedForTest)
+					comments, documents, shape, degraded, searchkit.SearchShapeMeaningScopedForTest)
 			}
 			armsOffWritesCarryOn(t, w)
 		})
@@ -112,7 +114,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, method, target, body, reader)
 		if header != "" {
-			request.Header.Set(core.MeaningVectorArmsHeader, header)
+			request.Header.Set(searchkit.MeaningVectorArmsHeader, header)
 		}
 		w.takeRead()
 		response := httptest.NewRecorder()
@@ -124,7 +126,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		response, read := send(t, http.MethodGet, target, nil, reader, header)
 		var results []displaymodel.SearchResult
 		if strings.HasPrefix(target, "/api/v2/") {
-			results = apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response).Items
+			results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 		} else {
 			results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
 		}
@@ -134,7 +136,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		api.ServerDetachedForTest(w.served).Wait()
 		return named, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, target, response)).Shape, read
 	}
-	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apiMoveSearch.SearchMaxLimitForTest)
+	query := fmt.Sprintf("?q=%s&limit=%d", hiddenRowsMeaningQuery, apisearch.SearchMaxLimitForTest)
 	present := "/api/v1/search/results" + query
 	document := "document " + w.base.document
 	for _, row := range []struct {
@@ -147,11 +149,11 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		{"the header on the older route", "/api/v1/search" + query, "on", true, true},
 		{"the header on the v2 route", "/api/v2/search-results" + query, "on", true, true},
 		{"no header at a past time", testserver.WithAsOf(t, present, cut), "", false, false},
-		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", true, false},
+		{"the header at a past time", testserver.WithAsOf(t, present, cut), "on", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			named, shape, read := search(t, row.target, hiddenRowsReader, row.header)
-			if got := strings.HasSuffix(shape, core.SearchShapeVectorsForTest); got != row.vectors || (len(read) > 0) != row.vectors || slices.Contains(named, document) != row.document {
+			if got := strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest); got != row.vectors || (len(read) > 0) != row.vectors || slices.Contains(named, document) != row.document {
 				t.Errorf("the search ran the shape %q, read the slices %v and answered %s; want the vector arms run: %t, and the document found: %t",
 					shape, read, w.labelled(named), row.vectors, row.document)
 			}
@@ -172,8 +174,8 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	}
 	t.Run("control: the header from a reader of PRIV", func(t *testing.T) {
 		named, shape, _ := search(t, present, hiddenRowsScopedReader, "on")
-		if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) || len(named) == 0 || !w.hidden[hiddenRowsReader][named[0]] {
-			t.Errorf("the search ran the shape %q and answered %s; want one ending in %s and a row of PRIV first", shape, w.labelled(named), core.SearchShapeVectorsForTest)
+		if !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) || len(named) == 0 || !w.hidden[hiddenRowsReader][named[0]] {
+			t.Errorf("the search ran the shape %q and answered %s; want one ending in %s and a row of PRIV first", shape, w.labelled(named), searchkit.SearchShapeVectorsForTest)
 		}
 	})
 	t.Run("the related-item check and its leg to other projects", func(t *testing.T) {
@@ -182,7 +184,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		if len(read) != 0 {
 			t.Errorf("the check read the slices %v of meaning_vectors, want none", read)
 		}
-		if offered.Search != core.RelatedMeaningAndKeywords || len(offered.Related) == 0 || len(offered.OtherProjects) == 0 {
+		if offered.Search != searchkit.RelatedMeaningAndKeywords || len(offered.Related) == 0 || len(offered.OtherProjects) == 0 {
 			t.Errorf("the check searched by %s and offers %d related items and %d questions of other projects, want both by meaning and keywords",
 				offered.Search, len(offered.Related), len(offered.OtherProjects))
 		}
@@ -191,7 +193,7 @@ func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 		apitest.SeedExec(t, w.database, "the meaning vector fill not done", `update meaning_vectors_fill set done = false`)
 		core.FillRecordReadLastForTest(&w.served.MeaningVectorsFill).Store(int32(core.FillNotDoneForTest))
 		core.FillRecordReadRereadAtForTest(&w.served.MeaningVectorsFill).Store(0)
-		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, core.SearchShapeVectorsForTest) || len(read) != 0 {
+		if _, shape, read := search(t, present, hiddenRowsReader, "on"); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) || len(read) != 0 {
 			t.Errorf("the search ran the shape %q and read the slices %v, want main's statement", shape, read)
 		}
 	})
@@ -226,7 +228,7 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if n := copiesOf(stale); n != 1 {
 		t.Fatalf("the planted stale copy stands %d times, want once", n)
 	}
-	api.MaintenancePassForTest(ctx, w.database.Pool)
+	usecases.MaintenancePassForTest(ctx, w.database.Pool)
 	if n := copiesOf(stale); n != 0 {
 		t.Errorf("with the arms off the maintenance pass left the stale copy (%d), want it deleted", n)
 	}

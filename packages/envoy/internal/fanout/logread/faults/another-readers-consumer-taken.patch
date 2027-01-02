@@ -1,6 +1,7 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -481,7 +481,7 @@
+@@ -595,7 +595,7 @@
  }
  
  func (r *Reader) madeAs(made *jetstream.ConsumerInfo, name string) error {

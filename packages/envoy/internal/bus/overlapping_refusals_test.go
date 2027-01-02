@@ -80,10 +80,6 @@ func (r overlapRig) forward(ctx context.Context, subject string) (*nats.Msg, err
 
 type overlapRequest func(ctx context.Context, subject string) (*nats.Msg, error)
 
-// hearsItsRefusal asks subject, which the grant refuses, and wants want, naming the refusal of subject:
-// ErrPublishUncertain for a request with no message id, which the bus does not send again, and
-// ErrPublishDenied for a forward, which the bus sends again as the one publish of a connection of its
-// own.
 func hearsItsRefusal(request overlapRequest, subject string, want error) func(context.Context) error {
 	return func(ctx context.Context) error {
 		_, err := request(ctx, subject)

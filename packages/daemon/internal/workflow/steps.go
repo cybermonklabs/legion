@@ -654,6 +654,10 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}) {
 		return nil
 	}
+	owned, err := record.HasTaskWorkflowImport(ctx, tx, e.store, issue.Project, issue.Key)
+	if err != nil || owned {
+		return err
+	}
 	launches, err := e.store.AgentLaunches(ctx, tx, token, 0)
 	if err != nil {
 		return err

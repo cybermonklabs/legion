@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 import { QueryError } from "../../components/QueryError";
 import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { formatArtifactBytes } from "../artifacts/file-words";
@@ -49,7 +50,7 @@ function ShownImage({
       return;
     }
     readAt.current = replays;
-    void refetch();
+    void readingAs(backgroundRead(), () => refetch());
   }, [refetch, refused, replays]);
   const src = bytes.data;
   const format = type.slice("image/".length).toUpperCase();
@@ -65,6 +66,7 @@ function ShownImage({
           ) : (
             <QueryError
               alert={false}
+              error={bytes.error}
               message="Could not load the image."
               onRetry={() => bytes.refetch()}
               retryLabel="Try again"
