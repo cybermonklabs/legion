@@ -16,11 +16,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_document_block_texts_insert after insert on document_block_texts
-  referencing new table as next_texts
-  for each statement execute function verification_owe_on_document_block_texts();
-create trigger verification_owe_document_block_texts_update after update on document_block_texts
-  for each row when ((old.artifact_id, old.block_id, old.version, old.text)
-    is distinct from (new.artifact_id, new.block_id, new.version, new.text))
-  execute function verification_owe_on_document_block_texts();
