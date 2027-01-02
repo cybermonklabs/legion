@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  On AWS, Dispatch can send to a role through the role service, and a listener can answer Dispatch.
+  `aws:Dispatch` takes `roleDelivery`, `listener` or `service`, and refuses `service` without
+  `ownReplyInbox` and `natsAudience`. `aws:WebhookListener` takes `dispatchEndpoints`, which needs
+  `natsAudience`. A stack that sets neither keeps its tasks as they are.
+time: 2027-01-02T04:15:00Z
+custom:
+    Issue: INFRA-10180

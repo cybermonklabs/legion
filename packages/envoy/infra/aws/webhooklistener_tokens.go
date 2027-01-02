@@ -28,9 +28,6 @@ func (args *WebhookListenerArgs) roleTokens() []listenerRoleToken {
 	return tokens
 }
 
-// sidecar renders the container that keeps this token's file current. It is essential: the
-// listener reads the file again for each NATS login and each broker check, and after the writer
-// stops the file only ages, so ECS stops the task and the service starts another.
 func (t listenerRoleToken) sidecar(image, region, logGroup string) core.Object {
 	return awsRoleTokenWriter(image, region, logGroup, t.name, t.dir, t.audience, true)
 }
@@ -43,6 +40,9 @@ func listenerTokenFile(audience, directory string) string {
 }
 
 func (args *WebhookListenerArgs) checkRoleTokens() error {
+	if args.DispatchEndpoints && args.NatsAudience == "" {
+		return core.InputErrorf("dispatchEndpoints", "dispatchEndpoints needs natsAudience: the listener answers Dispatch only where the auth service tells it which projects are private")
+	}
 	if args.NatsAudience != "" {
 		if args.SeedSecretArn != nil {
 			return core.InputErrorf("seedSecretArn", "seedSecretArn and natsAudience both configure the listener's identity at NATS")

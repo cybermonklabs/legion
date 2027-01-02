@@ -43,6 +43,7 @@ type ListenerConfig struct {
 	HostListener                 bool
 	ConsumerNames                string
 	SourceCheck                  bool
+	DispatchEndpoints            bool
 }
 
 func TailnetHostName(hostname, tailnetDNSName string) string {
@@ -378,6 +379,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.SourceCheck {
 		env = append(env, "ENVOY_LISTENER_SOURCE_CHECK=true")
+	}
+	if c.DispatchEndpoints {
+		env = append(env, "ENVOY_DISPATCH_ENDPOINTS=on")
 	}
 	return env, nil
 }

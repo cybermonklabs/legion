@@ -218,6 +218,23 @@ func TestWebhookListenerConstructUsesSeparateRotatingTokens(t *testing.T) {
 	}, conditions, "the policy admits RS256 tokens lasting up to one hour for the task's own identity and the configured audiences")
 }
 
+func TestAListenerBesideDispatchAnswersIt(t *testing.T) {
+	in := listenerInputs(t, fromUpstream)
+	for _, owned := range []string{"seedSecretArn", "githubWebhookSecretArn", "slackSigningSecretArn", "reviewerAppId", "verdictAppId", "mentionTrigger", "targetGroupArn"} {
+		delete(in, owned)
+	}
+	in["webhooks"] = property.New([]property.Value{})
+	in["natsAudience"] = property.New("fixture-nats-login")
+	endpoints := func() string {
+		m, _, err := construct(t, webhookListenerType, "example-listener", in, false)
+		require.NoError(t, err)
+		return listenerTaskContainers(t, m)["envoy-listener"].env(t)["ENVOY_DISPATCH_ENDPOINTS"]
+	}
+	require.Empty(t, endpoints())
+	in["dispatchEndpoints"] = property.New(true)
+	require.Equal(t, "on", endpoints())
+}
+
 func TestWebhookListenerConstructRefusesImpossibleSettingsBeforeResources(t *testing.T) {
 	for _, row := range []struct {
 		name, field string
@@ -245,6 +262,7 @@ func TestWebhookListenerConstructRefusesImpossibleSettingsBeforeResources(t *tes
 		{"allowed hosts with a credentialed listener", "allowedHosts", func(in map[string]property.Value) {
 			in["allowedHosts"] = property.New([]property.Value{property.New("listener.example.com")})
 		}},
+		{"endpoints for Dispatch as a static user", "dispatchEndpoints", func(in map[string]property.Value) { in["dispatchEndpoints"] = property.New(true) }},
 		{"invalid body budget", "webhookBodyBudget", func(in map[string]property.Value) { in["webhookBodyBudget"] = property.New(float64(-4)) }},
 		{"malformed App ID", "mergeWindowAppId", func(in map[string]property.Value) { in["mergeWindowAppId"] = property.New("02") }},
 		{"CI copies without GitHub", "githubCICopies", func(in map[string]property.Value) {

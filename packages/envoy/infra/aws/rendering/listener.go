@@ -134,11 +134,14 @@ type ListenerContainer struct {
 // ListenerStartPeriod allows the listener to connect and read its first copies.
 const ListenerStartPeriod = 300
 
-const listenerWaitForRoleTokens = `attempts=60
+// WaitForRoleTokens runs as /bin/sh -ec <script> <program> <token file>... and starts the program
+// once each file holds a token, since a program reads its NATS credential when it starts and ends
+// without it.
+const WaitForRoleTokens = `attempts=60
 for token_file do
     until [ -f "$token_file" ] && [ -r "$token_file" ] && [ -s "$token_file" ]; do
         if [ "$attempts" -eq 0 ]; then
-            printf 'listener role-token file did not become readable: %s\n' "$token_file" >&2
+            printf 'role-token file did not become readable: %s\n' "$token_file" >&2
             exit 1
         fi
         attempts=$((attempts - 1))
@@ -181,7 +184,7 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 	tokenFiles := slices.DeleteFunc([]string{c.Env.Settings.NATSServiceTokenFile, c.Env.Settings.AgentSecretsAccountTokenFile},
 		func(file string) bool { return file == "" })
 	if len(tokenFiles) != 0 {
-		command = append([]string{listenerWaitForRoleTokens, command[0]}, tokenFiles...)
+		command = append([]string{WaitForRoleTokens, command[0]}, tokenFiles...)
 	}
 
 	listener := core.Object{

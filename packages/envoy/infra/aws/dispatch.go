@@ -29,9 +29,11 @@ type DispatchArgs struct {
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	NativeNatsUrls         []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
+	NatsAudience           string             `pulumi:"natsAudience,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery           string             `pulumi:"roleDelivery,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
@@ -189,6 +191,7 @@ type Dispatch struct {
 	TaskSecurityGroupId          pulumi.StringOutput      `pulumi:"taskSecurityGroupId"`
 	Region                       pulumi.StringOutput      `pulumi:"region"`
 	ExecutionRoleArn             pulumi.StringOutput      `pulumi:"executionRoleArn"`
+	TaskRoleArn                  pulumi.StringOutput      `pulumi:"taskRoleArn"`
 	DatabaseName                 pulumi.StringOutput      `pulumi:"databaseName"`
 	DatabaseCredentialsSecretArn pulumi.StringOutput      `pulumi:"databaseCredentialsSecretArn"`
 	AlarmTopicArn                pulumi.StringOutput      `pulumi:"alarmTopicArn"`
@@ -279,6 +282,23 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.NatsAudience != "" {
+		if args.NatsSeedSecretArn != nil {
+			return dispatchSettings{}, core.InputErrorf("natsSeedSecretArn", "natsSeedSecretArn and natsAudience both configure Dispatch's identity at NATS")
+		}
+		if err := checkListenerAudience("natsAudience", args.NatsAudience); err != nil {
+			return dispatchSettings{}, err
+		}
+	}
+	switch args.RoleDelivery {
+	case "", "listener":
+	case "service":
+		if !args.OwnReplyInbox || args.NatsAudience == "" {
+			return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery service needs ownReplyInbox and natsAudience: the role service answers only a caller that the auth service let in under a machine id of its own")
+		}
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
 	}
 	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
@@ -565,10 +585,10 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Url = pulumi.String(s.publicURL).ToStringOutput()
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
 	held := pulumi.String("").ToStringOutput()
-	comp.ServiceName = held
+	comp.ServiceName, comp.TaskRoleArn = held, held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
-		comp.ServiceName = b.service.Name
+		comp.ServiceName, comp.TaskRoleArn = b.service.Name, b.roles.task.Arn
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name
