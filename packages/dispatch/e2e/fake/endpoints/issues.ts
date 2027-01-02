@@ -76,6 +76,13 @@ function specOf(world: World, issue: Issue) {
   } satisfies ArtifactWithTrees;
 }
 
+function listedSpec(spec: ReturnType<typeof specOf>, latest: boolean) {
+  if (spec === undefined) return [];
+  if (latest) return [spec];
+  const { version_count: _count, ...withAllVersions } = spec;
+  return [withAllVersions];
+}
+
 function tasksOf(text: string | undefined): { done: number; total: number } | null {
   if (text === undefined || !/\[[ xX\t]\]/u.test(text)) return null;
   type Node = { type: string; checked?: boolean | null; children?: readonly Node[] };
@@ -196,24 +203,23 @@ const issueReadOptions = [
 
 const issueRead: Endpoint = {
   answer: (world, ask) => {
-    let missing = false;
     for (const [name, expected] of issueReadOptions) {
       const values = ask.query.getAll(name);
-      if (values.length === 0) {
-        missing = true;
-      } else if (values.length !== 1 || values[0] !== expected) {
+      if (values.length > 1 || (values.length === 1 && values[0] !== expected)) {
         return refusal("INVALID_QUERY", `${name} must be given once, as ${expected}`, 400);
       }
     }
-    if (missing) {
+    const documentsOnly = ask.query.has("artifacts");
+    const latest = ask.query.has("versions");
+    if (!ask.query.has("referenced_by_count") || documentsOnly !== latest) {
       throw new UnmodelledQuery(
-        "expected artifacts=documents, versions=latest and referenced_by_count=none"
+        "expected referenced_by_count=none alone or with artifacts=documents and versions=latest"
       );
     }
     const issue = heldIssue(world, named(issueRead, ask).key);
     const state = stateOf(world, issue);
     const spec = specOf(world, issue);
-    const artifacts = spec === undefined ? [] : [spec];
+    const artifacts = listedSpec(spec, latest);
     const comments = world.threads
       .filter((thread) => thread.issue.key === issue.key)
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
@@ -223,7 +229,7 @@ const issueRead: Endpoint = {
         spec === undefined
           ? [{ approval: null, artifact_id: null }]
           : [{ approval: spec.approval, artifact_id: spec.id }],
-      artifact_count: artifacts.length,
+      ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
       artifacts,
       blocks: [],
       children: [],
@@ -260,12 +266,11 @@ const issueArtifacts: Endpoint = {
     if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
       return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
     }
-    const spec = specOf(world, heldIssue(world, named(issueArtifacts, ask).key));
-    if (spec === undefined) return answers([]);
-    const { version_count: _count, ...allVersions } = spec;
-    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = [
-      versions.length === 0 ? allVersions : spec,
-    ];
+    const issue = heldIssue(world, named(issueArtifacts, ask).key);
+    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = listedSpec(
+      specOf(world, issue),
+      versions.length === 1
+    );
     return answers(artifacts);
   },
   method: "GET",
