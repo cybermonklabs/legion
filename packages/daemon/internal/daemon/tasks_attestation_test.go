@@ -38,9 +38,29 @@ const (
 	attestationRepositoryID = 3570
 )
 
+// A check of a join starts at the joined input, not at the last input that Dispatch lists. Dispatch lists
+// a check's inputs by attempt id, so each case fixes the ids of A, C and D and puts the joined input D
+// before a part. The rule that took the last listed input starts such a check at a part's head.
 func TestIndependentReviewsAndJoinedChecksAttestTheirNamedInputs(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		order []string
+	}{
+		{name: "joined input first", order: []string{"d", "a", "c"}},
+		{name: "joined input between its parts", order: []string{"c", "d", "a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			joinedChecksAttestTheirNamedInputs(t, tc.order)
+		})
+	}
+}
+
+// joinedChecksAttestTheirNamedInputs runs the case. The attempts of the tasks in order get ascending ids.
+func joinedChecksAttestTheirNamedInputs(t *testing.T, order []string) {
 	r, client := newAttestationRig(t)
+	orderAttemptIDs(r, order...)
 	base := r.repo.Head(t, "main")
 	headA := r.repo.Commit(t, "input-a", map[string]string{"shared.txt": "A\n"}, "Implement A")
 	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="One missing input fails the check."}
@@ -171,9 +191,18 @@ Test the joined A and C at D's head.
 	resultD := d.submit(t, client, report.Facts{Summary: "Joined A and C.", Commit: joined, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
 	d.worker.endTurn()
+	ids := map[string]string{"a": resultA.Run, "c": resultC.Run, "d": resultD.Run}
+	for i := 1; i < len(order); i++ {
+		if earlier, later := ids[order[i-1]], ids[order[i]]; earlier >= later {
+			t.Fatalf("the attempt of %s is %s and the attempt of %s is %s, want them in the order %v", order[i-1], earlier, order[i], later, order)
+		}
+	}
 
 	reviewD := takeAttestationTask(r, client, "review-d", claim.RoleReviewer, joined, pull)
 	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, 0)
+	if inputs := attestationAttempt(t, readTypedPlan(t, client, r.key), testD.start.Run).Inputs; len(inputs) == 0 || inputs[len(inputs)-1].Attempt == resultD.Run {
+		t.Fatalf("Dispatch lists the inputs of test-d as %+v, want the joined input %s before the last", inputs, resultD.Run)
+	}
 	want := []dispatch.WorkflowInput{{Attempt: resultA.Run, Attests: true}, {Attempt: resultC.Run, Attests: true}, {Attempt: resultD.Run, Attests: true}}
 	wantIndependent := []string{
 		attestationAttempt(t, view, resultA.Run).TaskKey,
@@ -701,7 +730,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
-						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
+						head != "" && launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
 						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: launch %+v, placement %+v",
 							id, liveRepo, pull, head, launch, launch.Placement)
 					}
@@ -928,6 +957,199 @@ Implement the dependent change.
 	}
 }
 
+func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, onA, onM string }{
+		{name: "x needs the report", onA: "x", onM: "y"},
+		{name: "y needs the report", onA: "y", onM: "x"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+			base := r.repo.Head(t, "main")
+			link := "dispatch://" + r.key + "/artifact/plan-md#b-"
+			needs := map[string]string{row.onA: "a", row.onM: "m"}
+			var plan strings.Builder
+			addWork := func(id, need string, merges bool) {
+				t.Helper()
+				dependency := ""
+				if need != "" {
+					dependency = fmt.Sprintf(" needs=%q", link+need)
+				}
+				fmt.Fprintf(&plan, ":::plan_task{#%s role=\"implementer\" workspace=\"worktree\" merges=\"%t\"%s}\nImplement the change.\n:::\n\n",
+					id, merges, dependency)
+				fmt.Fprintf(&plan, ":::plan_task{#review-%s role=\"reviewer\" attests=%q}\nCheck the change independently.\n:::\n\n", id, link+id)
+			}
+			addWork("a", "", false)
+			addWork("m", "", true)
+			addWork("x", needs["x"], false)
+			addWork("y", needs["y"], false)
+			artifact := r.document("plan.md", plan.String())
+			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+				t.Fatalf("select the dependency plan = %d %s, want 200", status, body)
+			}
+			view := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, r.key) }
+			selected := view().Plan
+			if selected == nil || selected.ArtifactID == nil || *selected.ArtifactID != artifact {
+				t.Fatalf("the dependency plan did not take effect: %+v", selected)
+			}
+			for _, id := range []string{"a", "m", "x", "y"} {
+				index := slices.IndexFunc(selected.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "review-"+id })
+				if index < 0 || !slices.Equal(selected.Tasks[index].Attests, []string{id}) {
+					t.Fatalf("review-%s does not attest %s in the selected plan: %+v", id, id, selected.Tasks)
+				}
+			}
+			approveTypedPlan(r)
+			a := takeAttestationTask(r, client, "a", claim.RoleImplementer, base, 0)
+			m := takeAttestationTask(r, client, "m", claim.RoleImplementer, base, 0)
+			for _, id := range []string{"x", "y", "review-a", "review-x", "review-y"} {
+				requireTaskNotStarted(r, view(), id)
+			}
+
+			reportWork := func(work attestationTask, head string, pull int) report.Receipt {
+				t.Helper()
+				facts := report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}"}
+				if pull != 0 {
+					facts.PullRequest = &report.ResultPullRequest{Repository: liveRepo, Number: pull}
+				}
+				result := work.submit(t, client, facts)
+				work.worker.endTurn()
+				return result
+			}
+			review := func(id string, result report.Receipt, pull int) {
+				t.Helper()
+				check := takeAttestationTask(r, client, "review-"+id, claim.RoleReviewer, result.Commit, pull)
+				passed := check.submit(t, client, report.Facts{Summary: "The change passes review.", Verdict: "pass", Commit: result.Commit, Body: "{}"})
+				check.worker.endTurn()
+				checked := view()
+				requireAttestationResult(t, checked, "review-"+id, passed)
+				requireAttestationInputs(t, checked, passed.Run, []dispatch.WorkflowInput{{Attempt: result.Run, Attests: true}})
+				want := []string{attestationAttempt(t, checked, result.Run).TaskKey}
+				if got := attestationAttempt(t, checked, passed.Run).Independent; !slices.Equal(got, want) {
+					t.Fatalf("review-%s independently passed %v, want %v", id, got, want)
+				}
+			}
+			firstAssignment := func(id, revision string, input report.Receipt) attestationTask {
+				t.Helper()
+				task := takeAttestationTask(r, client, id, claim.RoleImplementer, revision, 0)
+				requireAttestationInputs(t, view(), task.start.Run, []dispatch.WorkflowInput{{Attempt: input.Run}})
+				if task.start.Launch != 1 || !strings.Contains(task.message, input.Commit) {
+					t.Fatalf("%s did not get a first assignment with the report at %s: %q", id, input.Commit, task.message)
+				}
+				t.Logf("%s first assignment %s at %s used report %s at %s", id, task.start.Run, task.placement.Revision, input.ID, input.Commit)
+				return task
+			}
+			finishTwin := func(id, parent string, work attestationTask) {
+				t.Helper()
+				branch := "work-" + id
+				r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, parent)
+				head := r.repo.Commit(t, branch, map[string]string{id + ".txt": "dependent change\n"}, "Implement the dependent change")
+				review(id, reportWork(work, head, 0), 0)
+			}
+
+			aHead := r.repo.Commit(t, "work-a", map[string]string{"a.txt": "reported change\n"}, "Implement A")
+			reported := reportWork(a, aHead, 0)
+			review("a", reported, 0)
+			mHead := r.repo.Commit(t, "work-m", map[string]string{"m.txt": "change to deliver\n"}, "Implement M")
+			provider, pull := attestationPull(r, "work-m", mHead, base)
+			merging := reportWork(m, mHead, pull)
+			review("m", merging, pull)
+			finishTwin(row.onA, aHead, firstAssignment(row.onA, "", reported))
+			requireTaskNotStarted(r, view(), row.onM)
+
+			r.repo.Commit(t, "intermediate", map[string]string{"intermediate.txt": "unprotected branch\n"}, "Advance the intermediate branch")
+			intermediate := mergeAttestationInput(r, "intermediate", "work-m")
+			recordMerge := func(branch, revision string) {
+				t.Helper()
+				if _, err := provider.Exec(t.Context(), `update pull_request_heads
+					set state = 'merged', base_ref = $4, merge_commit_sha = $5,
+					    merged_at = now(), event_at = now(), checked_at = now(), verified_repository_event_at = now()
+					where repo = $1 and number = $2 and head_sha = $3`, liveRepo, pull, mHead, branch, revision); err != nil {
+					t.Fatalf("record the merge into %s: %v", branch, err)
+				}
+			}
+			recordMerge("intermediate", intermediate)
+			requireTaskNotStarted(r, view(), row.onM)
+			stale := typedPlanSlot(t, view(), row.onM).ReadinessRevision
+			protected := mergeAttestationInput(r, "main", "work-m")
+			if _, err := provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now()) on conflict (repo) do update set base_sha = excluded.base_sha`, liveRepo, protected); err != nil {
+				t.Fatalf("record the protected tip: %v", err)
+			}
+			recordMerge("main", protected)
+			// The fixture writes GitHub observations directly, so it supplies the matching Dispatch event.
+			var eventID int64
+			const finalized = "pull_request.finalized"
+			if err := provider.QueryRow(t.Context(), `with next as (
+					update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
+				)
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}',
+					jsonb_build_object('repository', $3::text, 'number', $4::int, 'head', $5::text, 'merge', $6::text,
+						'base', 'main', 'state', 'merged', 'protected', true), false from next
+				returning id`, r.key, finalized, liveRepo, pull, mHead, protected).Scan(&eventID); err != nil {
+				t.Fatalf("record protected delivery: %v", err)
+			}
+			raw, found, err := client.IssueEvent(t.Context(), r.key, eventID)
+			if err != nil || !found {
+				t.Fatalf("read the protected finalization %d: found %t, error %v", eventID, found, err)
+			}
+			subject := "notifications.dispatch.issue." + r.cfg.Project + "." + r.key + "." + finalized
+			event, err := json.Marshal(dispatchEnvelope(subject, eventID, raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deliver := func() {
+				t.Helper()
+				published, err := r.js.Publish(t.Context(), subject, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dispatchHandled(t, r.js, r.cfg.Project, published.Sequence)
+			}
+			deliver()
+			late := firstAssignment(row.onM, protected, merging)
+			if !attestationAttempt(t, view(), merging.Run).Delivered {
+				t.Fatal("the dependent started before Dispatch confirmed protected delivery")
+			}
+			current := typedPlanSlot(t, view(), row.onM).ReadinessRevision
+			if stale <= 0 || stale == current {
+				t.Fatalf("the protected merge must change readiness for %s: before %d, after %d", row.onM, stale, current)
+			}
+			lateAttempt := attestationAttempt(t, view(), late.start.Run)
+			binding := report.Binding{
+				TeamRun: late.saved.TeamRun, BindingID: late.start.BindingID, Session: late.saved.Session,
+				AgentKey: lateAttempt.Launches[0].Agent, RoleType: lateAttempt.Launches[0].RoleType,
+				Repository: liveRepo, Revision: protected, ReadinessRevision: stale,
+			}
+			_, err = client.ConfirmTaskLaunch(t.Context(), r.key, late.start.Run, 1, binding)
+			var refused *dispatch.Error
+			if !errors.As(err, &refused) || refused.Status != http.StatusConflict || refused.Code != "RUN_REPORT_CONFLICT" {
+				t.Fatalf("confirm %s using readiness before protected delivery = %v, want stale confirmation refused", row.onM, err)
+			}
+			binding.ReadinessRevision = current
+			if confirmed, err := client.ConfirmTaskLaunch(t.Context(), r.key, late.start.Run, 1, binding); err != nil ||
+				confirmed.Placement == nil || confirmed.Placement.Revision != protected {
+				t.Fatalf("confirm %s with current readiness: %+v, %v", row.onM, confirmed, err)
+			}
+			deliver()
+			finishTwin(row.onM, protected, late)
+			attempts := taskAttempts(view(), row.onM)
+			if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {
+				t.Fatalf("replayed delivery replaced or relaunched %s: %+v", row.onM, attempts)
+			}
+			var starts int
+			for _, call := range r.rt.Calls() {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == late.worker.token {
+					starts++
+				}
+			}
+			if starts != 1 {
+				t.Fatalf("the replay left %d process starts for %s, want one", starts, row.onM)
+			}
+		})
+	}
+}
+
 func mergeAttestationInput(r *tasksRig, target, input string) string {
 	r.t.Helper()
 	var merge struct {
@@ -1040,6 +1262,41 @@ func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
 	db := attestationProvider(r)
 	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base, pull.UpdatedAt)
 	return db, pull.Number
+}
+
+// orderAttemptIDs makes the scratch Dispatch give the attempts of the named tasks ids that ascend in
+// the given order. Dispatch lists a check's inputs by attempt id, so their order is then fixed. The
+// attempts of other tasks keep random ids.
+func orderAttemptIDs(r *tasksRig, order ...string) {
+	t := r.t
+	t.Helper()
+	args := make([]string, len(order))
+	for i, task := range order {
+		if i >= 15 || task == "" || strings.Trim(task, "abcdefghijklmnopqrstuvwxyz-") != "" {
+			t.Fatalf("cannot order the attempts of task %q", task)
+		}
+		args[i] = "'" + task + "'"
+	}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to the scratch Dispatch database: %v", err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	if _, err := db.Exec(t.Context(), `create function ordered_attempt_id() returns trigger language plpgsql as $$
+		begin
+			for i in 0 .. tg_nargs - 1 loop
+				if tg_argv[i] = new.task_id then
+					new.id := overlay(gen_random_uuid()::text placing to_hex(i + 1) || '0000000' from 1 for 8)::uuid;
+				end if;
+			end loop;
+			return new;
+		end $$`); err != nil {
+		t.Fatalf("define the ordered attempt ids: %v", err)
+	}
+	if _, err := db.Exec(t.Context(), `create trigger ordered_attempt_ids before insert on workflow_task_attempts
+		for each row execute function ordered_attempt_id(`+strings.Join(args, ", ")+`)`); err != nil {
+		t.Fatalf("order the attempt ids of %v: %v", order, err)
+	}
 }
 
 // attestationProvider opens the scratch provider mirror. The scratch Dispatch has no installed GitHub

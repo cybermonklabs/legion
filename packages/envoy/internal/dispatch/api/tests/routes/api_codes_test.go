@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -269,7 +270,7 @@ func writeUnder(t *testing.T, version core.ApiVersionForTest, write http.Handler
 	}
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodPost, "/api/scratch", nil))
-	var body core.ErrorBodyForTest
+	var body apitest.RefusalAnswer
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}

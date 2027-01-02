@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -125,7 +125,7 @@
+@@ -151,7 +151,7 @@
  
  func (p *position) overtaken(req request) bool {
  	return slices.ContainsFunc(p.read, func(e Result) bool {

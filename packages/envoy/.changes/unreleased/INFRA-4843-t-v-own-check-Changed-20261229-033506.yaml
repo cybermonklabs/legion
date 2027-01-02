@@ -18,13 +18,11 @@ body: |-
   of those names, and reads `none` for a head with no other run. The merge window counts a commit
   status of one of those names in none of its check lists; only the check's run counts, also in a
   view of a head's checks that an older build stored. The queue cap applies under either name of
-  the window's check, `merge-window` or `Legion merge order`. The new setting `DISPATCH_VERIFICATION_REPOS` (gcp input
-  `verificationRepos`) names the repositories, as `owner/name=PROJECT` entries in
-  `DISPATCH_MERGE_WINDOW_REPOS`, where Dispatch is to write `Dispatch verification`. Dispatch
-  reads and checks it at startup, and no part of Dispatch writes that check. `merge-bot-check
-  required-set` now names a ruleset that requires no approving review and not `Dispatch
-  verification` from Dispatch's own App as one where a pull request would merge on no approval at
-  all.
+  the window's check, `merge-window` or `Legion merge order`. The new setting
+  `DISPATCH_VERIFICATION_REPOS` (gcp input `verificationRepos`) names the repositories, as
+  `owner/name=PROJECT` entries in `DISPATCH_MERGE_WINDOW_REPOS`, where Dispatch is to write
+  `Dispatch verification`. Dispatch reads and checks it at startup, and no part of Dispatch writes
+  that check.
 time: 2026-12-29T03:35:06Z
 custom:
     Issue: INFRA-4843

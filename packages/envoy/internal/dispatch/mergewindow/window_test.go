@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -428,6 +429,46 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
 			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
 		})
+		for _, row := range []struct {
+			name     string
+			stacks   int
+			answered bool
+		}{
+			{"one stack, its conflict answer still out", 1, false},
+			{"four stacks, every conflict answered", 4, true},
+			{"five stacks, every conflict answered", 5, true},
+		} {
+			t.Run("the merge bot leaves out the layer below holders whose issue results are unread: "+row.name, func(t *testing.T) {
+				const subject = 99
+				prs := []mergewindow.PullRequest{pull(subject, issueAt("ACME", 50))}
+				takes := map[int]mergewindow.BotTake{subject: {Take: true}}
+				var edges []edge
+				var waiting []mergewindow.HeadRef
+				for k := range row.stacks {
+					lower, upper := 10*k+1, 10*k+2
+					prs = append(prs, pull(lower, issueAt("ACME", 2*k+1), layerOf(100+k, "main")),
+						pull(upper, issueAt("ACME", 2*k+2), layerOf(100+k, fmt.Sprintf("b%d", lower))))
+					takes[lower] = mergewindow.BotTake{Take: true}
+					takes[upper] = mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", upper), ResultsUnread: true}
+					edges = append(edges, conflictEdges(headOf(subject), headOf(upper))...)
+					waiting = append(waiting, mergewindow.HeadRef{Number: lower, Head: headOf(lower)})
+				}
+				s := window(prs...)
+				s.Bot = &mergewindow.BotFacts{Takes: takes}
+				judge := func() []mergewindow.HeadVerdict {
+					a := answer(s, edges...)
+					if !row.answered {
+						maps.DeleteFunc(a, func(k mergewindow.ConflictKey, _ conflicts.Answer) bool {
+							return k.Head == headOf(subject) && k.Protected == headOf(2) || k.Head == headOf(2) && k.Protected == headOf(subject)
+						})
+					}
+					return mergewindow.Evaluate(s, a).Heads
+				}
+				requireKind(t, judge(), subject, mergewindow.NotJudged, "")
+				s.Bot.Excluded = waiting
+				requireKind(t, judge(), subject, mergewindow.Free, freeTitle(subject))
+			})
+		}
 		t.Run("the merge bot did not read an offer for the unread layer", func(t *testing.T) {
 			s := window(
 				pull(21, issueAt("ACME", 40), layerOf(9, "main")),
@@ -2253,9 +2294,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Run("a single pull request whose rank cannot be read gets no new success while the rest is read", func(t *testing.T) {
 		requireKind(t, evaluate(snapshotOf(fresh, now, linked(1, "", nil), q)), 1, mergewindow.NotJudged, "Not judged: #1 waits for its Dispatch issue")
 	})
-	t.Run("a head a conflicting queue entry of lower rank holds gives way in the gap", func(t *testing.T) {
+	t.Run("a conflicting queue entry of lower rank holds nobody, and in the gap the head gives way", func(t *testing.T) {
 		above, entry := linked(1, "ACME-1", &read), linked(2, "ACME-2", &read, queued)
-		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Held, "Held by #2", 2)
+		requireKind(t, evaluate(snapshotOf(fresh, now, above, entry)), 1, mergewindow.Free, freeTitle(1))
 		verdicts := evaluate(snapshotOf(stale, now, above, entry))
 		requireGiveWayVerdict(t, verdicts, 1, why)
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
@@ -2385,6 +2426,47 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		h.Pass()
 		requireReadGapWrites(t, w, "the pass at the moment the last one answered", http.MethodPost, read, held, changed)
 	})
+}
+
+// A repository that the window read but whose GitHub readiness facts no read has completed is
+// unread as a whole (BuildSnapshot). It gives way 15 minutes after the first pass that found it
+// so, not 15 minutes after merge_window_passes.watched_at, which the first pass of the window ever
+// stored. Here the window has watched the repository for 25 days and judged its two pull requests
+// once; then its completion is missing, as it was for every repository at the first pass of a
+// release that made that completion a condition. That pass and the pass 14 minutes later write
+// nothing, the second answers its next pass no later than the bound, and the pass past the bound
+// gives way on both heads, naming the time of the first pass that found the completion missing.
+// On 2027-01-01, a count from a watched_at of 2026-12-07 gave way at the first pass of Dispatch
+// 93.1.0 on every open head of cybermonklabs/legion and theorem-labs/agent-infra, and legion's
+// readiness read completed 10 minutes later. Negative control: counting from watched_at writes
+// both give-way runs at the first pass that finds the completion missing, and the test fails
+// there.
+func TestARepositoryWatchedLongAgoGivesWay15MinutesAfterItsReadinessCompletionIsFirstFoundMissing(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	x.h.Approve(2, x.q)
+	start := time.Now().UTC().Truncate(time.Second)
+	x.h.Clock = clocktest.New(start)
+	x.h.Evaluator.Clock = x.h.Clock
+	x.h.Pass()
+	x.w.require(t, "the pass of the read repository", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+	x.h.Exec(`update merge_window_passes set watched_at = $2 where repo = $1`, mergewindowtest.Repo, start.Add(-25*24*time.Hour))
+	x.h.Exec(`update merge_window_repositories set github_readiness_complete_at = null where repo = $1`, mergewindowtest.Repo)
+	gate := start.Add(time.Minute)
+	x.h.Clock.Set(gate)
+	x.h.Pass()
+	x.w.require(t, "the first pass that finds the readiness completion missing")
+	x.h.Clock.Set(gate.Add(14 * time.Minute))
+	next := x.h.Pass()
+	x.w.require(t, "14 minutes after that pass")
+	if bound := gate.Add(mergewindow.GitHubReadBound + time.Nanosecond); next.After(bound) {
+		t.Fatalf("the pass 14 minutes after the completion was found missing answers its next pass at %s, after the bound %s",
+			next.Format(time.RFC3339Nano), bound.Format(time.RFC3339Nano))
+	}
+	x.h.Clock.Set(gate.Add(mergewindow.GitHubReadBound + time.Second))
+	x.h.Pass()
+	requireReadGapWrites(t, x.w, "15 minutes after the completion was first found missing", http.MethodPost, gate, x.p, x.q)
 }
 
 func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
@@ -2607,7 +2689,7 @@ func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 				unreadReview(p)
 				p.UnreadCauses = map[string]string{mergewindow.UnreadReviews: long}
 			}),
-			pull(3, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
+			pull(3, issueAt("ACME", 25), func(p *mergewindow.PullRequest) {
 				reviewRequired(p)
 				p.Unread = []string{mergewindow.UnreadQueue}
 				p.UnreadCauses = map[string]string{mergewindow.UnreadQueue: queue}

@@ -13,17 +13,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const internalBody = `{"code":"INTERNAL","error":"internal server error"}` + "\n"
 
 type transportWrite struct {
 	size int
@@ -89,6 +93,67 @@ func startTransport(t *testing.T, handler http.Handler, options Options) (*http.
 	return server, listener
 }
 
+type pipeListener struct {
+	conns chan net.Conn
+	ended chan struct{}
+}
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.ended:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l pipeListener) Close() error   { close(l.ended); return nil }
+func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func listenPiped() (client net.Conn, listener net.Listener) {
+	client, served := net.Pipe()
+	piped := pipeListener{conns: make(chan net.Conn, 1), ended: make(chan struct{})}
+	piped.conns <- served
+	return client, piped
+}
+
+func servePiped(t testing.TB, handler http.Handler, options Options, head string) (client net.Conn, closed <-chan struct{}) {
+	t.Helper()
+	client, listener := listenPiped()
+	ended := make(chan struct{})
+	server := &http.Server{Handler: Wrap(handler, options), ConnState: func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed || state == http.StateHijacked {
+			close(ended)
+		}
+	}}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+		if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("Serve: %v", err)
+		}
+		<-ended
+	})
+	if err := client.SetDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(client, head); err != nil {
+		t.Fatal(err)
+	}
+	return client, ended
+}
+
+func readPiped(t testing.TB, client net.Conn) *http.Response {
+	t.Helper()
+	response, err := http.ReadResponse(bufio.NewReader(client), nil)
+	if err != nil {
+		t.Fatalf("read the answer's header: %v", err)
+	}
+	return response
+}
+
 func dialTransport(t *testing.T, listener *transportListener) (*net.TCPConn, *transportConn) {
 	t.Helper()
 	client, err := net.DialTCP("tcp", nil, listener.Addr().(*net.TCPAddr))
@@ -131,7 +196,7 @@ func TestCopiedAnswerCutsBlockedReader(t *testing.T) {
 
 func checkBlockedAnswer(t *testing.T, mode string) {
 	t.Helper()
-	const bound = 150 * time.Millisecond
+	const bound = time.Second
 	logged := &logtest.Buffer{}
 	body := bytes.Repeat([]byte("x"), 8<<20)
 	file, err := os.CreateTemp(t.TempDir(), "answer")
@@ -190,102 +255,86 @@ func checkBlockedAnswer(t *testing.T, mode string) {
 	}
 }
 
+// TestDownloadsAndEventStreamsOutliveWholeAnswers serves each long-lived kind for more than three
+// bounds of a whole answer and of its own writes, and then to a client that stops reading. The
+// bubble's clock stands while the server works, so only the handler's pauses spend a bound.
 func TestDownloadsAndEventStreamsOutliveWholeAnswers(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{Download, EventStream} {
 		t.Run(fmt.Sprint(kind), func(t *testing.T) {
 			t.Parallel()
-			const whole = 40 * time.Millisecond
-			const perWrite = 150 * time.Millisecond
-			stopReading := make(chan struct{})
-			returned := make(chan struct{})
-			body := bytes.Repeat([]byte("x"), 8<<20)
-			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				defer close(returned)
-				Declare(w, kind)
-				if kind == EventStream {
-					w.Header().Set("Content-Type", "text/event-stream")
-				}
-				for {
+			testwait.Bubble(t, func(t testing.TB) {
+				const (
+					whole    = time.Second
+					perWrite = 4 * time.Second
+					pause    = perWrite - time.Second
+					frames   = 5
+					frame    = "data: healthy\n\n"
+				)
+				client, closed := servePiped(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					Declare(w, kind)
 					if kind == EventStream {
-						BeginFrame(w)
+						w.Header().Set("Content-Type", "text/event-stream")
 					}
-					if _, err := w.Write([]byte("data: healthy\n\n")); err != nil {
-						return
-					}
-					if http.NewResponseController(w).Flush() != nil {
-						return
-					}
-					select {
-					case <-stopReading:
+					write := func(body string) error {
 						if kind == EventStream {
 							BeginFrame(w)
 						}
-						_, _ = w.Write(body)
-						_ = http.NewResponseController(w).Flush()
-						return
-					default:
+						_, err := io.WriteString(w, body)
+						return errors.Join(err, http.NewResponseController(w).Flush())
 					}
+					for range frames {
+						if err := write(frame); err != nil {
+							t.Errorf("write a frame that the client reads: %v", err)
+							return
+						}
+						time.Sleep(pause)
+					}
+					if err := write(strings.Repeat("x", 8<<20)); err == nil {
+						t.Error("the write that the client does not read ended without an error")
+					}
+				}), Options{Bounds: Bounds{Whole: whole, Download: perWrite, EventFrame: perWrite}}, "GET /answer HTTP/1.1\r\nHost: localhost\r\n\r\n")
+				began := time.Now()
+				response := readPiped(t, client)
+				if _, err := io.ReadFull(response.Body, make([]byte, frames*len(frame))); err != nil {
+					t.Fatalf("a healthy answer was cut %s after its request: %v", time.Since(began), err)
+				}
+				_, _ = testwait.Within(closed, time.Minute)
+				if open, want := time.Since(began), frames*pause+perWrite; open != want {
+					t.Fatalf("an answer whose client stopped reading stayed open for %s, want %s, its pauses and one per-write budget", open, want)
 				}
 			})
-			_, listener := startTransport(t, handler, Options{Bounds: Bounds{Whole: whole, Download: perWrite, EventFrame: perWrite}})
-			_, _, response, served := openTransport(t, listener, "/answer")
-			readUntil := time.Now().Add(3 * whole)
-			var line [15]byte
-			for time.Now().Before(readUntil) {
-				if _, err := io.ReadFull(response.Body, line[:]); err != nil {
-					t.Fatalf("healthy answer cut before three whole bounds: %v", err)
-				}
-			}
-			close(stopReading)
-			expired := time.NewTimer(perWrite + time.Second)
-			defer expired.Stop()
-			select {
-			case <-served.closed:
-			case <-expired.C:
-				t.Fatal("stalled long-lived answer was not cut by its per-write budget")
-			}
-			<-returned
 		})
 	}
 }
 
+// TestWholeAnswerStartsAtTransportCommitment answers after the handler has worked for three bounds,
+// before and behind its WriteHeader. The bubble's clock stands while the server works, so only the
+// handler's own pause could spend the bound.
 func TestWholeAnswerStartsAtTransportCommitment(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{0, http.StatusCreated} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			t.Parallel()
-			const bound = 60 * time.Millisecond
-			entered := make(chan struct{})
-			release := make(chan struct{})
-			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if status != 0 {
-					w.WriteHeader(status)
-				}
-				close(entered)
-				<-release
-				_, _ = io.WriteString(w, "late but within the writing bound")
-			})
-			_, listener := startTransport(t, handler, Options{Bounds: Bounds{Whole: bound}})
-			response := make(chan error, 1)
-			go func() {
-				client := &http.Client{Timeout: time.Second}
-				defer client.CloseIdleConnections()
-				answer, err := client.Get("http://" + listener.Addr().String())
+			testwait.Bubble(t, func(t testing.TB) {
+				const bound = time.Second
+				const answer = "late but within the writing bound"
+				client, _ := servePiped(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if status != 0 {
+						w.WriteHeader(status)
+					}
+					time.Sleep(3 * bound)
+					_, _ = io.WriteString(w, answer)
+				}), Options{Bounds: Bounds{Whole: bound}}, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+				response, err := http.ReadResponse(bufio.NewReader(client), nil)
+				var body []byte
 				if err == nil {
-					_, err = io.Copy(io.Discard, answer.Body)
-					_ = answer.Body.Close()
+					body, err = io.ReadAll(response.Body)
 				}
-				response <- err
-			}()
-			<-entered
-			timer := time.NewTimer(3 * bound)
-			defer timer.Stop()
-			<-timer.C
-			close(release)
-			if err := <-response; err != nil {
-				t.Fatalf("handler computation after WriteHeader(%d) spent the answer's writing budget: %v", status, err)
-			}
+				if err != nil || string(body) != answer {
+					t.Fatalf("handler computation after WriteHeader(%d) spent the answer's writing budget: read %q: %v", status, body, err)
+				}
+			})
 		})
 	}
 }
@@ -722,6 +771,58 @@ func awaitClosed(t *testing.T, served *transportConn, within time.Duration, what
 	}
 }
 
+func TestTheFixedRefusalsTakeTheFormOfTheirPath(t *testing.T) {
+	t.Parallel()
+	const (
+		internal        = `"code":"INTERNAL","error":"internal server error"}` + "\n"
+		timeout         = `"code":"REQUEST_TIMEOUT","error":"the read ran past its 20s bound; send it again"}` + "\n"
+		internalProblem = `{"type":"` + dispatchwire.ProblemTypeBase + `#internal","title":"Internal Server Error","status":500,"detail":"internal server error",` + internal
+		timeoutProblem  = `{"type":"` + dispatchwire.ProblemTypeBase + `#request_timeout","title":"Service Unavailable","status":503,"detail":"the read ran past its 20s bound; send it again",` + timeout
+	)
+	for path, problem := range map[string]bool{
+		"/api/v2/answer":       true,
+		"/api/v2":              true,
+		"/api/internal/answer": true,
+		"/api/v2/_test/answer": true,
+		"/api/v1/answer":       false,
+		"/api/v20/answer":      false,
+		"/healthz":             false,
+	} {
+		contentType, wantInternal, wantTimeout := "application/json", "{"+internal, "{"+timeout
+		if problem {
+			contentType, wantInternal, wantTimeout = "application/problem+json", internalProblem, timeoutProblem
+		}
+		fake := clocktest.New(time.Now())
+		for code, row := range map[string]struct {
+			want  string
+			fault func(*http.Request)
+		}{
+			"INTERNAL": {wantInternal, func(*http.Request) { panic("the handler broke") }},
+			"REQUEST_TIMEOUT": {wantTimeout, func(r *http.Request) {
+				fake.Advance(readBound)
+				<-r.Context().Done()
+			}},
+		} {
+			want := row.want
+			recorder, logged := httptest.NewRecorder(), &logtest.Buffer{}
+			handler := accesslog.HandlerOn(path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				accesslog.NoteRefusal(w, "EARLIER_REFUSAL")
+				row.fault(r)
+			}), fake, slog.New(slog.NewTextHandler(logged, nil)), nil)
+			Wrap(handler, Options{Clock: fake, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			if got := recorder.Header().Get("Content-Type"); got != contentType || recorder.Body.String() != want {
+				t.Errorf("GET %s answered %q as %q, want %q as %q", path, recorder.Body, got, want, contentType)
+			}
+			if line := logged.String(); !strings.Contains(line, " code="+code) || strings.Contains(line, "EARLIER_REFUSAL") {
+				t.Errorf("GET %s logged %q, want code=%s alone", path, line, code)
+			}
+			if got := recorder.Header().Get("Content-Length"); got != strconv.Itoa(len(want)) {
+				t.Errorf("GET %s answered Content-Length %q, want %d", path, got, len(want))
+			}
+		}
+	}
+}
+
 func TestAPanicBehindAHeldHeaderAnswersTheFixed500(t *testing.T) {
 	t.Parallel()
 	logged := &logtest.Buffer{}
@@ -832,8 +933,8 @@ func (s *pacedSource) Read(p []byte) (int, error) {
 // under that deadline as the header goes out, and the client reads the whole download.
 func TestADownloadsWriteBudgetStartsAfterItsSourceRead(t *testing.T) {
 	t.Parallel()
-	const bound = 150 * time.Millisecond
-	const chunks = 4
+	const bound = time.Second
+	const chunks = 16
 	for _, row := range []struct {
 		name string
 		body string
@@ -843,36 +944,29 @@ func TestADownloadsWriteBudgetStartsAfterItsSourceRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			entered := make(chan struct{})
-			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				close(entered)
-				Declare(w, Download)
-				w.Header().Set("Content-Length", fmt.Sprint(chunks<<10))
-				_, _ = io.Copy(w, &pacedSource{ctx: r.Context(), chunks: chunks, pause: 2 * bound, end: io.EOF})
+			testwait.Bubble(t, func(t testing.TB) {
+				head := "GET /download HTTP/1.1\r\nHost: localhost\r\n\r\n"
+				if row.body != "" {
+					head = fmt.Sprintf("POST /download HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n", len(row.body))
+				}
+				entered := make(chan struct{})
+				client, _ := servePiped(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					close(entered)
+					Declare(w, Download)
+					w.Header().Set("Content-Length", fmt.Sprint(chunks<<10))
+					_, _ = io.Copy(w, &pacedSource{ctx: r.Context(), chunks: chunks, pause: 2 * bound, end: io.EOF})
+				}), Options{Bounds: Bounds{Download: bound}}, head)
+				<-entered
+				if row.body != "" {
+					if _, err := io.WriteString(client, row.body); err != nil {
+						t.Fatal(err)
+					}
+				}
+				body, err := io.ReadAll(readPiped(t, client).Body)
+				if err != nil || len(body) != chunks<<10 {
+					t.Fatalf("a download whose source takes %s per chunk, behind a %s write bound, gave %d of %d bytes: %v", 2*bound, bound, len(body), chunks<<10, err)
+				}
 			})
-			_, listener := startTransport(t, handler, Options{Bounds: Bounds{Download: bound}})
-			client, _ := dialTransport(t, listener)
-			head := "GET /download HTTP/1.1\r\nHost: localhost\r\n\r\n"
-			if row.body != "" {
-				head = fmt.Sprintf("POST /download HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n", len(row.body))
-			}
-			if _, err := io.WriteString(client, head); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := testwait.Within(entered, 3*time.Second); !ok {
-				t.Fatal("the handler did not start")
-			}
-			if _, err := io.WriteString(client, row.body); err != nil {
-				t.Fatal(err)
-			}
-			response, err := http.ReadResponse(bufio.NewReader(client), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, err := io.ReadAll(response.Body)
-			if err != nil || len(body) != chunks<<10 {
-				t.Fatalf("a download whose source takes %s per chunk, behind a %s write bound, gave %d of %d bytes: %v", 2*bound, bound, len(body), chunks<<10, err)
-			}
 		})
 	}
 }
@@ -936,43 +1030,30 @@ func TestAnUnreadRequestBodyHoldsTheDrainNoLongerThanTheAnswer(t *testing.T) {
 
 func TestAGetStreamWithNoBodyOutlivesTheReadBound(t *testing.T) {
 	t.Parallel()
-	const bound = 100 * time.Millisecond
-	const frames = 12
-	ended := make(chan error, 1)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Declare(w, EventStream)
-		w.Header().Set("Content-Type", "text/event-stream")
-		pause := time.NewTicker(bound / 3)
-		defer pause.Stop()
-		for frame := range frames {
-			BeginFrame(w)
-			_, _ = fmt.Fprintf(w, "data: %d\n\n", frame)
-			_ = http.NewResponseController(w).Flush()
-			select {
-			case <-pause.C:
-			case <-r.Context().Done():
+	testwait.Bubble(t, func(t testing.TB) {
+		const bound = 3 * time.Second
+		const frames = 12
+		ended := make(chan error, 1)
+		client, _ := servePiped(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Declare(w, EventStream)
+			w.Header().Set("Content-Type", "text/event-stream")
+			for frame := range frames {
+				BeginFrame(w)
+				_, _ = fmt.Fprintf(w, "data: %d\n\n", frame)
+				_ = http.NewResponseController(w).Flush()
+				_, _ = testwait.Within(r.Context().Done(), bound/3)
 			}
+			ended <- r.Context().Err()
+			BeginFrame(w)
+			_, _ = io.WriteString(w, "data: end\n\n")
+		}), Options{Bounds: Bounds{Whole: bound, EventFrame: bound}}, "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+		response := readPiped(t, client)
+		stream, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK || !strings.HasSuffix(string(stream), "data: end\n\n") {
+			t.Fatalf("the stream answered %d and ended before its last frame, after %q: %v", response.StatusCode, stream, err)
 		}
-		ended <- r.Context().Err()
-		BeginFrame(w)
-		_, _ = io.WriteString(w, "data: end\n\n")
+		if err := <-ended; err != nil {
+			t.Fatalf("the request's context ended during a %s GET stream with no body: %v", frames*bound/3, err)
+		}
 	})
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Whole: bound, EventFrame: bound}})
-	_, _, response, _ := openTransport(t, listener, "/events")
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d", response.StatusCode)
-	}
-	stream := bufio.NewReader(response.Body)
-	for {
-		line, err := stream.ReadString('\n')
-		if err != nil {
-			t.Fatalf("the stream ended before its last frame: %v", err)
-		}
-		if strings.Contains(line, "data: end") {
-			break
-		}
-	}
-	if err := <-ended; err != nil {
-		t.Fatalf("the request's context ended during a %s GET stream with no body: %v", frames*bound/3, err)
-	}
 }

@@ -37,6 +37,12 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
+	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot, nil)
+}
+
+func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary,
+	reads map[string]dispatch.Issue, boot bool, owe func(string),
+) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -52,6 +58,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
 	var retained, standing, unseen []intake.DispatchIssue
+	var standingReads []standingStatusRead
 	keys := make(map[string]struct{})
 	for key, issue := range records {
 		_, slotted := holders[key]
@@ -106,6 +113,21 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					}
 				}
 				standing = append(standing, fact)
+				if owe != nil && w.taskIssues != nil && w.canTakeStandingStatus(recorded, fact) {
+					read, covered, err := w.readStandingStatus(ctx, *recorded, fact, reads[fact.Key])
+					if err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						w.log.Warn("workflow: could not read an issue's history before recording its status; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+						owe(fact.Key)
+						continue
+					}
+					if covered {
+						standingReads = append(standingReads, standingStatusRead{before: *recorded, read: read})
+						continue
+					}
+				}
 				if !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 					unseen = append(unseen, fact)
 				}
@@ -141,8 +163,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				if recorded.StoppedBy != "" {
 					w.taskIssues.deferAdmissionRead(fact.Key)
 				} else {
-					w.taskIssues.deferRead(hint)
-					w.taskIssues.deferAdmissionRead(fact.Key)
+					w.taskIssues.deferReads(hint, err)
 				}
 				continue
 			}
@@ -163,6 +184,15 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
+			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) && w.taskIssues != nil {
+				snapshot, err := w.taskIssues.workflowSnapshot(ctx, fact.Key)
+				if err == nil && snapshot.Issue == fact.Key && snapshot.Project == recorded.Project &&
+					snapshot.Revision == fact.Seq {
+					snapshot = workflowReadmissionForIssue(snapshot, recorded)
+					close := snapshotVerifiedRootClose(snapshot)
+					recoverClose = close != nil && close.Seq > recorded.LastDispatchSeq
+				}
+			}
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
 				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
@@ -200,10 +230,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				w.log.Warn("a listing re-admits no issue whose Dispatch event log proves no move back to todo; it reads the issue again",
 					"issue", fact.Key, "listed", fact.Seq, "recorded", recorded.LastDispatchSeq, "error", err)
 				if w.taskIssues != nil {
-					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
-					if err != nil {
-						w.taskIssues.deferAdmissionRead(fact.Key)
-					}
+					w.taskIssues.deferReads(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, err)
 				}
 				continue
 			}
@@ -220,10 +247,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 					w.log.Warn("could not read the event log of a todo child whose move back to todo nothing proves", "issue", fact.Key, "error", err)
 				}
 				if w.taskIssues != nil {
-					w.taskIssues.deferRead(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true})
-					if err != nil {
-						w.taskIssues.deferAdmissionRead(fact.Key)
-					}
+					w.taskIssues.deferReads(intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, err)
 				}
 				continue
 			}
@@ -238,8 +262,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			passed, err := w.listingPassesOwnStop(ctx, *recorded, fact.Seq)
 			if err != nil {
 				w.log.Warn("could not read whether the listing passes a stop notice of the issue that the issue worker has not taken", "issue", fact.Key, "error", err)
-				w.taskIssues.deferRead(hint)
-				w.taskIssues.deferAdmissionRead(fact.Key)
+				w.taskIssues.deferReads(hint, err)
 				continue
 			}
 			if len(passed) > 0 {
@@ -323,8 +346,95 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
+		for _, standing := range standingReads {
+			if err := w.takeStandingStatus(ctx, tx, standing, owe); err != nil {
+				return fmt.Errorf("record the status shown by the read of %s: %w", standing.read.Key, err)
+			}
+		}
 		return nil
 	})
+}
+
+type standingStatusRead struct {
+	before record.Issue
+	read   intake.DispatchIssue
+}
+
+func (w *workflowRuntime) canTakeStandingStatus(issue *record.Issue, read intake.DispatchIssue) bool {
+	return issue != nil && issue.Project == w.dispatchProject && issue.Key == read.Key &&
+		issue.LastDispatchSeq > 0 && issue.Behind(read.Seq) && issue.StoppedBy == "" &&
+		issue.HandedOver && read.HandedOver && intake.ParentKey(issue.Parent) == read.Parent &&
+		!record.OutOfWorkflow(issue.Status) && !record.OutOfWorkflow(issue.DispatchStatus) &&
+		read.Status != "" && read.Status != "todo" && !record.OutOfWorkflow(read.Status) &&
+		issue.DispatchStatus != read.Status
+}
+
+func (w *workflowRuntime) readStandingStatus(ctx context.Context, before record.Issue, listed intake.DispatchIssue, row dispatch.Issue) (intake.DispatchIssue, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	if row.Key == "" {
+		var err error
+		row, err = w.dispatch.IssueRow(ctx, listed.Key)
+		if err != nil {
+			return intake.DispatchIssue{}, false, err
+		}
+	}
+	if row.Project != w.dispatchProject {
+		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch read %s in project %s, expected %s", row.Key, row.Project, w.dispatchProject)
+	}
+	read := intake.ObservedIssue(row)
+	if read.Seq != listed.Seq || read.Status != listed.Status || !w.canTakeStandingStatus(&before, read) {
+		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch did not show the standing issue %s at listed revision %d", listed.Key, listed.Seq)
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, read.Key)
+	if err != nil {
+		return intake.DispatchIssue{}, false, err
+	}
+	sameIssue := snapshot.Issue == read.Key && snapshot.Project == w.dispatchProject
+	if sameIssue && snapshot.Revision > read.Seq {
+		return read, false, nil
+	}
+	if !sameIssue || !snapshot.Open || !snapshot.Labeled ||
+		snapshot.Revision != read.Seq || snapshot.Status != read.Status ||
+		(snapshot.Parent != nil && snapshot.Parent.Issue != read.Parent) {
+		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch did not confirm the open issue %s at revision %d", read.Key, read.Seq)
+	}
+	covered, err := intake.StandingStatusReadCoversHistory(ctx, w.dispatch.EventsPage, read.Key, before.LastDispatchSeq, read.Seq)
+	return read, covered, err
+}
+
+func (w *workflowRuntime) takeStandingStatus(ctx context.Context, tx pgx.Tx, standing standingStatusRead, owe func(string)) error {
+	before, read := standing.before, standing.read
+	issue, err := w.records.Issue(ctx, tx, read.Key)
+	if err != nil || !w.canTakeStandingStatus(issue, read) {
+		return err
+	}
+	if issue.LastDispatchSeq != before.LastDispatchSeq || issue.Tree != before.Tree || issue.Generation != before.Generation {
+		owe(read.Key)
+		return nil
+	}
+	locked, err := w.records.LockCurrentIssue(ctx, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		owe(read.Key)
+		return nil
+	}
+	by, _, err := w.records.IssueStop(ctx, tx, read.Key)
+	if err != nil || by != "" {
+		return err
+	}
+	pending, err := intake.PendingOwnWriteThrough(ctx, tx, w.pool.InFlight(), read.Key, read.Seq)
+	if err != nil {
+		return err
+	}
+	if pending != nil {
+		owe(read.Key)
+		return nil
+	}
+	issue.Title, issue.DispatchStatus, issue.LastDispatchSeq = read.Title, read.Status, read.Seq
+	return w.engine.WriteIssue(ctx, tx, *issue)
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no
@@ -350,6 +460,17 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 	if snapshot.Open && snapshot.Parent != nil {
 		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
 		return err
+	}
+	if snapshot.Open && intake.TaskReadmissionFact(snapshot) != nil {
+		local, err := w.recordOf(ctx, fact.Key)
+		if err != nil {
+			return err
+		}
+		snapshot = workflowReadmissionForIssue(snapshot, local)
+		if intake.TaskReadmissionFact(snapshot) != nil && local != nil && claim.IsTreeRoot(local.Key, local.Tree) &&
+			(snapshotPersonTodo(snapshot) != nil || snapshotVerifiedRootClose(snapshot) != nil) {
+			return w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
+		}
 	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
 		return nil
@@ -476,7 +597,11 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 		return true, err
 	}
 	if snapshot.Parent == nil {
-		return snapshot.Revision > fact.Seq, nil
+		if snapshot.Revision > fact.Seq {
+			w.taskIssues.deferAdmissionRead(fact.Key)
+			return true, nil
+		}
+		return false, nil
 	}
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot, w.dispatch.IssueEvent)
 }
@@ -501,6 +626,25 @@ func stoppedRootListedBehind(recorded *record.Issue, fact intake.DispatchIssue, 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
 	if recorded.StoppedBy == "" {
 		return nil, nil
+	}
+	if w.taskIssues != nil && recorded.Parent == nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		snapshot, err := w.taskIssues.workflowSnapshot(ctx, recorded.Key)
+		snapshot = workflowReadmissionForIssue(snapshot, &recorded)
+		readmission := intake.TaskReadmissionFact(snapshot)
+		if err == nil && snapshot.Issue == recorded.Key && snapshot.Project == recorded.Project && snapshot.Revision == upTo &&
+			readmission != nil && snapshotRecoversTaskLifecycle(snapshot, recorded) {
+			verifiedClose := recorded.VerifiedClosedRoot()
+			if verifiedClose && snapshot.Open && snapshot.Status == "todo" && snapshot.Labeled &&
+				snapshotVerifiedRootClose(snapshot) != nil && readmission.Todo != nil && readmission.Todo.Seq > recorded.LastDispatchSeq {
+				return nil, nil
+			}
+			todo := snapshotPersonTodo(snapshot)
+			if !verifiedClose && todo != nil && todo.Seq > recorded.LastDispatchSeq && recorded.TodoClearsHold(todo.Seq) {
+				return w.untakenEvents(ctx, []intake.IssueHint{
+					{Issue: recorded.Key, Kind: "issue.updated", Event: todo.ID, Revision: todo.Seq, Lifecycle: true},
+				})
+			}
+		}
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {

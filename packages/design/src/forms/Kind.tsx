@@ -3,6 +3,7 @@ import { Sign } from "./Sign";
 import type { KindValue } from "./types";
 
 const COLOURS = {
+  agent: "text-page-quiet",
   approval: "text-page-question",
   callout: "text-page-issue",
   check: "text-page-check",

@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "held_messages": {
+      "$ref": "#/components/schemas/HeldMessages"
+    },
+    "outcome": {
+      "enum": [
+        "set"
+      ],
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "outcome"
+  ],
+  "type": "object"
+}

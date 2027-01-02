@@ -277,7 +277,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 /**
  * The longest priority id, in characters: an id is ASCII, so in bytes too. Two readers take it,
- * so they hold one number. `POST /api/v1/priorities` refuses an `id` the caller names that is
+ * so they hold one number. `POST /api/v2/priorities` refuses an `id` the caller names that is
  * longer, as `400 PRIORITY_INPUT` naming this bound. The same route cuts the id it derives from
  * the title, when the body names none, to fit it. The cut keeps a slug of at most this many
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
@@ -369,13 +369,15 @@ export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 /** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
  *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
  *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
- *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
- *  type but `agent` is a Reply row's. */
+ *  comment thread with a check-in that is not removed (`MyReplyRow.check_in`) is `check-in`, any
+ *  other comment thread and an issue message thread are their kinds, and an Agent row is `agent`.
+ *  Every type but `agent` is a Reply row's. */
 export const INBOX_THREAD_TYPES = [
   "question",
   "decision",
   "approval",
   "comment",
+  "check-in",
   "message",
   "agent",
 ] as const;
@@ -442,7 +444,7 @@ export const SETTLED_DELIVERY_STATES = [
 export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
 
 /**
- * The most sessions one broadcast sends to (`POST /api/v1/broadcasts`'s `session_ids`, after the
+ * The most sessions one broadcast sends to (`POST /api/v2/broadcasts`'s `session_ids`, after the
  * duplicates are dropped). A runaway guard, not a product limit: selection is a human ticking
  * boxes, but select-all makes a large send one click. Generated into Go as
  * `contracts.MaxBroadcastRecipients`, which the server enforces, so the dashboard's refusal and
@@ -499,7 +501,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * failed sync of a project's architecture sources imports what the first attempt did not, and is
  * never `409 IDEMPOTENCY_KEY_COMMITTED`. Some routes answer a repeat from the record they made
  * rather than the stored body: `POST /api/v1/agents/{session_id}/messages`,
- * `POST /api/v1/broadcasts`, `POST /api/v1/issues/{key}/messages`,
+ * `POST /api/v2/broadcasts`, `POST /api/v1/issues/{key}/messages`,
  * `POST /api/v1/issues/{key}/comments` and `POST /api/v1/artifacts/{id}/comments` answer `201` with
  * `IDEMPOTENCY_REPLAYED_HEADER` and the resource read afresh in the first answer's shape (a
  * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
@@ -522,7 +524,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code.
+ * Dispatch stores an `/api/v2` refusal as its plain `{code, error}` form, which a build that
+ * answers no problems can repeat, and repeats it as the problem (RFC 9457) that it first was. A
  * replay leaves out each issue that the caller may not read now, and the stored
  * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
  * or none for another credential. Without the header there

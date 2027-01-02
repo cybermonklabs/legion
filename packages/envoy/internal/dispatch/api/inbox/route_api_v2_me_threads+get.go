@@ -48,7 +48,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal " +
 			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
-			"request, otherwise question.",
+			"request, otherwise question. A thread with a check-in that is not removed carries it as check_in.",
 		Handler:  (&Server{Server: s}).listMyThreadsV2,
 		Resource: "threads", Kind: routing.KindLog, Position: dismissedPosition,
 		Query: myThreadsV2Query{},

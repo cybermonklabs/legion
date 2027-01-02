@@ -20,8 +20,11 @@ import {
 
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { KeptPanel } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
@@ -56,8 +59,8 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
+import { standsFailed } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { KeptPanel } from "../shell/KeptPanel";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -90,8 +93,10 @@ const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 
-function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError">): boolean {
-  return read.isError && (read.data === undefined || isReadRefusal(read.error));
+function hasNothingToShow(
+  read: Pick<UseQueryResult, "data" | "error" | "errorUpdateCount" | "isError">
+): boolean {
+  return standsFailed(read) || (read.isError && isReadRefusal(read.error));
 }
 
 export function IssuePage(): ReactNode {
@@ -521,8 +526,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
+  const issueRead = issueQuery(route.key);
+  const failedIssue = useFailedRead(issueRead.queryKey);
   const documentAddresses = useQuery({
-    ...issueQuery(route.key),
+    ...issueRead,
     select: documentAddressesOf,
   }).data;
   const issueArtifacts = useMemo(
@@ -538,7 +545,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={issue.error}
+        error={failedIssue?.error ?? issue.error ?? state.error}
         issueKey={route.key}
         onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}
@@ -546,7 +553,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return <p className={textMutedOnCanvas}>Loading issue…</p>;
+    return <LoadingLine>Loading issue…</LoadingLine>;
   }
   if (issue.data === undefined) {
     return (

@@ -288,8 +288,12 @@ func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return treeEntries(tree, out)
+}
+
+func treeEntries(tree string, listing []byte) ([]Entry, error) {
 	var entries []Entry
-	for record := range strings.SplitSeq(string(out), "\x00") {
+	for record := range strings.SplitSeq(string(listing), "\x00") {
 		if record == "" {
 			continue
 		}
@@ -388,47 +392,10 @@ func (r *Repo) HashBlobs(ctx context.Context, contents [][]byte) ([]string, erro
 	return ids, nil
 }
 
-type Edit struct {
-	Path   string
-	Mode   string
-	OID    string
-	Delete bool
-}
-
-func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string, error) {
-	treeOID, err := r.Tree(ctx, tree)
-	if err != nil {
-		return "", err
-	}
-	if len(edits) == 0 {
-		return treeOID, nil
-	}
-	scratch, err := os.MkdirTemp("", "legion-carry-index-")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
-	if _, err := r.exec(ctx, env, nil, "read-tree", treeOID); err != nil {
-		return "", err
-	}
-	null := strings.Repeat("0", len(treeOID))
-	var info bytes.Buffer
-	for _, e := range edits {
-		if e.Delete {
-			fmt.Fprintf(&info, "0 %s\t%s\x00", null, e.Path)
-		}
-	}
-	for _, e := range edits {
-		if !e.Delete {
-			fmt.Fprintf(&info, "%s %s\t%s\x00", e.Mode, e.OID, e.Path)
-		}
-	}
-	if _, err := r.exec(ctx, env, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
-		return "", err
-	}
-	out, err := r.exec(ctx, env, nil, "write-tree")
-	return strings.TrimSpace(string(out)), err
+func scratchIndex(file string) []string {
+	return []string{"GIT_INDEX_FILE=" + file, "GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=index.skipHash", "GIT_CONFIG_VALUE_0=true",
+		"GIT_CONFIG_KEY_1=core.splitIndex", "GIT_CONFIG_VALUE_1=false"}
 }
 
 func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
@@ -437,7 +404,7 @@ func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index"), "GIT_WORK_TREE=" + dir}
+	env := append(scratchIndex(filepath.Join(scratch, "index")), "GIT_WORK_TREE="+dir)
 	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
 		return err
 	}
@@ -481,7 +448,7 @@ func (r *Repo) SelectPaths(ctx context.Context, pathspecs, paths []string) (map[
 		if len(layer) == 0 {
 			continue
 		}
-		env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, strconv.Itoa(i))}
+		env := scratchIndex(filepath.Join(scratch, strconv.Itoa(i)))
 		var info bytes.Buffer
 		for _, p := range layer {
 			fmt.Fprintf(&info, "100644 %s\t%s\x00", empty, p)

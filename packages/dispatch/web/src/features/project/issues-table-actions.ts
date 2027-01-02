@@ -14,8 +14,9 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
-import { refusedByDispatch, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { plainWrite, useWrites } from "../writes/write-store";
+import { endedWithoutVerdict, refusedByDispatch, stoppedNote } from "../writes/keyed-write";
+import { useWrites } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-store";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
 import { buildItems, type Item, queuedInOrder, startNextWrites } from "./issues-table-model";
@@ -91,9 +92,8 @@ export function useIssueTableActions({
     } catch (error) {
       release(key);
       const unsaved =
-        error instanceof SendStoppedError
-          ? stoppedWriteNote(`the change to ${key}`, "saved", { method: "PATCH", stopped: error })
-          : `Changes not saved: ${key}. ${messageOf(error)}`;
+        stoppedNote({ error, method: "PATCH" }, `the change to ${key}`, "saved") ??
+        `Changes not saved: ${key}. ${messageOf(error)}`;
       throw new Error(`${unsaved} Retry it in Pending changes.`, { cause: error });
     }
   };
@@ -189,7 +189,7 @@ export function useIssueTableActions({
       queued,
       async () => {
         const ran = await runStartNext(record, items, (remaining, error) => {
-          const stopped = error instanceof Error && error.cause instanceof SendStoppedError;
+          const stopped = error instanceof Error && endedWithoutVerdict(error.cause);
           const unmoved = stopped ? remaining.slice(1) : remaining;
           const why = messageOf(error);
           return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;

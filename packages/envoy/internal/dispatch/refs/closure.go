@@ -183,8 +183,8 @@ func linksOut(created, kinds string) string {
 			from `+own+` o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       `+itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+` as counts, `+created+` as created_at
-				from `+tables.refs+` r left join `+tables.blocks+` b on b.`+tables.item+` = r.`+tables.item+` and b.block_id = r.block_id
+				       `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+` as counts, `+created+` as created_at
+				from `+tables.refs+` r
 				where r.`+tables.item+` = o.id`+kinds+`
 				offset 0
 			) r
@@ -219,10 +219,8 @@ func linksOut(created, kinds string) string {
 				where r.from_kind = s.kind and r.from_id = s.id` + kinds + `
 				offset 0
 			) r
-			where not exists (
-				select 1 from block_links h
-				where r.kind = 'mentions' and h.from_kind = s.kind and h.from_id = s.id
-				  and h.to_kind = r.to_kind and h.to_id = r.to_id
+			where r.kind <> 'mentions' or (s.kind, s.id, r.to_kind, r.to_id) not in (
+				select h.from_kind, h.from_id, h.to_kind, h.to_id from block_links h
 			)
 			union all
 			select b.kind, b.to_kind, b.to_id, b.from_kind, b.from_id, b.created_at from block_links b where b.counts
@@ -290,8 +288,8 @@ func linksIn(viewer func() string, created, kinds string) string {
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
-					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
-		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
+					` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
+		from := tables.refs + ` r`
 		blockLinks = append(blockLinks, byKeys(tables.refs, columns, from, blockNames))
 		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
 	}
@@ -392,7 +390,12 @@ func ownBlock(kindExpr, idExpr string) string {
 }
 
 func nodeIDRange(prefix string) string {
-	return prefix + ` || '#', ` + prefix + ` || '$'`
+	low, high := nodeIDBounds(prefix)
+	return low + `, ` + high
+}
+
+func nodeIDBounds(prefix string) (low, high string) {
+	return prefix + ` || '#'`, prefix + ` || '$'`
 }
 
 const ClosureTag = "/* refs.Closure */\n"

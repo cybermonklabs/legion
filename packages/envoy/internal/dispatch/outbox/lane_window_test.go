@@ -165,15 +165,15 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 			acknowledgements := clocktest.New(time.Now())
 			scene := newLaneSceneKeyed(t, keyed, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 			written := scene.append(t, 20, 0, 0, 0)
-			held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+			held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 			defer held.Release()
 			run := scene.scan(t)
-			testwait.Receive(t, "the commit's answer withheld after the stream stored all 40", held.Held())
+			testwait.Receive(t, "the commit's answer withheld after the stream stored all 20", held.Held())
 			expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 			written = append(written, scene.append(t, 5, 20, 0, 0)...)
 			first := scene.firstBatch(t, run)
-			if !errors.Is(first.outcome.Err, envoybustest.ErrNotAcknowledged) || first.outcome.Sent != 40 {
-				t.Fatalf("the batch whose commit answer was lost = %+v, want 40 sent and not acknowledged", first.outcome)
+			if !errors.Is(first.outcome.Err, envoybustest.ErrNotAcknowledged) || first.outcome.Sent != 20 {
+				t.Fatalf("the batch whose commit answer was lost = %+v, want 20 sent and not acknowledged", first.outcome)
 			}
 			run.await(t)
 			if row := readRefusedRow(t, scene.database, written[0].ID); row.attempts != 1 || row.publishedAt != nil || row.nextAttempt == nil {
@@ -186,18 +186,18 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 			scene.assertStored(t, written, "")
 			scene.requireStorageIDs(t, keyed)
 			calls, singles := scene.publisher.snapshot()
-			if len(calls) != 2 || len(calls[1].items) != 10 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 10 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
+			if len(calls) != 2 || len(calls[1].items) != 5 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 5 || len(singles) != 20 || scene.publisher.plainPeak != 1 {
 				t.Fatalf("batches %+v and %d one-at-a-time sends, %d outstanding at once; want the 20 events the first attempt sent one at a time and the 5 new ones as one covered batch",
 					calls, len(singles), scene.publisher.plainPeak)
 			}
 			for index, single := range singles {
-				if single.SourceEventID != fmt.Sprint(written[index/2].ID) {
-					t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index/2].ID)
+				if single.SourceEventID != fmt.Sprint(written[index].ID) {
+					t.Fatalf("one-at-a-time send %d is of event %s, want event %d", index, single.SourceEventID, written[index].ID)
 				}
 			}
 			for index, item := range calls[1].items {
-				if item.SourceEventID != fmt.Sprint(written[20+index/2].ID) {
-					t.Fatalf("batch item %d is of event %s, want event %d", index, item.SourceEventID, written[20+index/2].ID)
+				if item.SourceEventID != fmt.Sprint(written[20+index].ID) {
+					t.Fatalf("batch item %d is of event %s, want event %d", index, item.SourceEventID, written[20+index].ID)
 				}
 			}
 		})
@@ -217,8 +217,8 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 			}
 		}
 		scene.scan(t).await(t)
-		scene.requireCovered(t, 40)
-		scene.requireCounted(t, 40, 20)
+		scene.requireCovered(t, 20)
+		scene.requireCounted(t, 20, 20)
 		scene.assertStored(t, written, "")
 		scene.assertPublishedWithoutAttempts(t, written)
 	})
@@ -227,7 +227,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene := newLaneScene(t, envoybustest.WithMaxPayloadCap(4096))
 		written := scene.append(t, 20, 0, 5, 0)
 		scene.scan(t).await(t)
-		scene.requireCovered(t, 40)
+		scene.requireCovered(t, 20)
 		scene.assertStored(t, written, "")
 		scene.assertPublishedWithoutAttempts(t, written)
 		refusedOn := map[string]bool{}
@@ -260,8 +260,8 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 			}
 			standIns++
 		}
-		if standIns != 2 {
-			t.Fatalf("stand-ins stored = %d, want one on each of the issue's subjects", standIns)
+		if standIns != 1 {
+			t.Fatalf("stand-ins stored = %d, want one", standIns)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -269,8 +269,8 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene := newLaneScene(t)
 		written := scene.append(t, 20, 0, 5, 0)
 		envoybustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
-		run := scene.scanHandingOff(t, 40)
-		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Sent < 16 {
+		run := scene.scanHandingOff(t, 20)
+		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Sent < 8 {
 			t.Fatalf("the batch the stream refused part-way = %+v, want stopped with the 8th event handed off", call.outcome)
 		}
 		run.await(t)
@@ -301,7 +301,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		}
 		written := scene.append(t, 20, 0, 0, 10)
 		scene.scan(t).await(t)
-		scene.requireCovered(t, 40)
+		scene.requireCovered(t, 20)
 		scene.assertStored(t, written, holder)
 		scene.publisher.mu.Lock()
 		requests := slices.Clone(scene.publisher.requests)
@@ -331,7 +331,7 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 		window, ofRuns int
 	}{
 		{"the lane in one run", 200, 1},
-		{"the lane in two runs", 20, 2},
+		{"the lane in two runs", 10, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -341,11 +341,11 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			written := scene.append(t, 20, 0, 0, 0)
 			held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 			defer held.Drop()
-			run := scene.scanHandingOff(t, min(row.window, 40), held)
+			run := scene.scanHandingOff(t, min(row.window, 20), held)
 			call := scene.firstBatch(t, run)
 			scene.assertStored(t, written[:4], "")
-			if !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Stored > 8 || call.outcome.Sent < 16 {
-				t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 8 covered", call.outcome)
+			if !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Stored > 4 || call.outcome.Sent < 8 {
+				t.Fatalf("the batch that lost the 5th = %+v, want stopped, the 8th event handed off and at most 4 covered", call.outcome)
 			}
 			held.Drop()
 			scene.publisher.releaseFirst()
@@ -353,7 +353,7 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
 			scene.assertStored(t, written, "")
 			scene.assertPublishedWithoutAttempts(t, written)
 			scene.requireWindowCount(t, "stopped", 1)
-			scene.requireCounted(t, 40, 20)
+			scene.requireCounted(t, 20, 20)
 			calls, singles := scene.publisher.snapshot()
 			if len(calls) != row.ofRuns || len(singles) != len(call.items)-call.outcome.Stored {
 				t.Fatalf("the pass made %d batches and %d one-at-a-time sends, want %d and %d: %+v",
@@ -382,8 +382,8 @@ func TestALaneWindowOfOneKeepsTheSerialControl(t *testing.T) {
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 	calls, singles := scene.publisher.snapshot()
-	if len(calls) != 0 || len(singles) != 40 || scene.publisher.plainPeak != 1 {
-		t.Fatalf("a window of 1 made %d batches and %d sends, %d outstanding at once; want 0, 40 and 1",
+	if len(calls) != 0 || len(singles) != 20 || scene.publisher.plainPeak != 1 {
+		t.Fatalf("a window of 1 made %d batches and %d sends, %d outstanding at once; want 0, 20 and 1",
 			len(calls), len(singles), scene.publisher.plainPeak)
 	}
 }
@@ -399,8 +399,8 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 	calls, singles := scene.publisher.snapshot()
-	if len(calls) != 1 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, envoybustest.ErrBatchStopped) || len(singles) != 40 {
-		t.Fatalf("on a stream that refuses batches: batches %+v and %d one-at-a-time sends, want one stop with nothing sent and 40", calls, len(singles))
+	if len(calls) != 1 || calls[0].outcome.Sent != 0 || !errors.Is(calls[0].outcome.Err, envoybustest.ErrBatchStopped) || len(singles) != 20 {
+		t.Fatalf("on a stream that refuses batches: batches %+v and %d one-at-a-time sends, want one stop with nothing sent and 20", calls, len(singles))
 	}
 	scene.requireWindowCount(t, "one_at_a_time", 1)
 	envoybustest.SetStreamAllowsBatches(t, scene.conn, true)
@@ -409,7 +409,7 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 	calls, singles = scene.publisher.snapshot()
-	if len(calls) != 2 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 40 || len(singles) != 40 {
+	if len(calls) != 2 || calls[1].outcome.Err != nil || calls[1].outcome.Stored != 20 || len(singles) != 20 {
 		t.Fatalf("once the stream takes batches: batches %+v and %d one-at-a-time sends, want the next 20 events one covered batch", calls, len(singles))
 	}
 	scene.requireWindowCount(t, "batch", 1)
@@ -433,32 +433,6 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 	}
 }
 
-func TestAnOldServerGetsNoFastBatch(t *testing.T) {
-	t.Parallel()
-	scene, acknowledgements := newOldServerScene(t)
-	laneOldServer(t, scene, acknowledgements)
-}
-
-func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
-	t.Parallel()
-	scene, acknowledgements := newOldServerScene(t)
-	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
-	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+testnatsstream.NotificationsStream, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var info struct {
-		Config map[string]json.RawMessage `json:"config"`
-	}
-	if err := json.Unmarshal(message.Data, &info); err != nil || info.Config == nil {
-		t.Fatalf("read the stream's served configuration: %s (%v)", message.Data, err)
-	}
-	if _, present := info.Config["allow_batched"]; present {
-		t.Fatalf("the row is not arranged: the stream reports allow_batched: %s", message.Data)
-	}
-	laneOldServer(t, scene, acknowledgements)
-}
-
 func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
@@ -470,18 +444,15 @@ func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T)
 	`); err != nil {
 		t.Fatalf("create the other owner's issue: %v", err)
 	}
-	written := scene.append(t, 2, 0, 0, 0)
+	written := scene.append(t, 3, 0, 0, 0)
 	other := appendEvent(t, scene.database, scene.broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"}},
 	})
-	otherSubjects := []string{
-		contracts.LegacyDispatchIssueSubject("T-2", "message.created"),
-		contracts.DispatchIssueSubject("TT", "T-2", "message.created"),
-	}
-	commit := scene.proxy.Withhold(laneSubjects()[1], "lane-event-002-only")
+	otherSubject := contracts.DispatchIssueSubject("TT", "T-2", "message.created")
+	commit := scene.proxy.Withhold(laneSubjects()[0], "lane-event-003-only")
 	defer commit.Drop()
-	single := scene.proxy.Withhold(otherSubjects[0], "lane-single-only")
+	single := scene.proxy.Withhold(otherSubject, "lane-single-only")
 	defer single.Drop()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -505,14 +476,12 @@ func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T)
 	scene.scan(t).await(t)
 	bySubject, _ := streamOrder(t, scene.conn)
 	for _, subject := range laneSubjects() {
-		if got := bySubject[subject]; !slices.Equal(got, []int64{written[0].ID, written[1].ID}) {
-			t.Fatalf("%s holds events %v, want each of %d and %d once, in order", subject, got, written[0].ID, written[1].ID)
+		if got, want := bySubject[subject], eventNumbers(written); !slices.Equal(got, want) {
+			t.Fatalf("%s holds events %v, want each of %v once, in order", subject, got, want)
 		}
 	}
-	for _, subject := range otherSubjects {
-		if got := bySubject[subject]; !slices.Equal(got, []int64{other.ID}) {
-			t.Fatalf("%s holds events %v, want event %d once", subject, got, other.ID)
-		}
+	if got := bySubject[otherSubject]; !slices.Equal(got, []int64{other.ID}) {
+		t.Fatalf("%s holds events %v, want event %d once", otherSubject, got, other.ID)
 	}
 	scene.assertPublishedWithoutAttempts(t, append(slices.Clone(written), other))
 }
@@ -521,11 +490,8 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	longType := "message." + strings.Repeat("x", 3983)
-	long := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", longType),
-		contracts.DispatchIssueSubject("TT", "T-1", longType),
-	}
-	written := make([]model.Event, 5)
+	long := contracts.DispatchIssueSubject("TT", "T-1", longType)
+	written := make([]model.Event, 7)
 	for index := range written {
 		number := index + 1
 		written[index] = model.Event{
@@ -534,14 +500,14 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 		}
 	}
 	written = appendEvents(t, scene.database, scene.broker, written...)
-	if _, err := scene.database.Pool.Exec(t.Context(), `update events set type = $2 where id = $1`, written[2].ID, longType); err != nil {
+	if _, err := scene.database.Pool.Exec(t.Context(), `update events set type = $2 where id = $1`, written[3].ID, longType); err != nil {
 		t.Fatal(err)
 	}
 	scene.scan(t).await(t)
 	asked := false
 	for _, preflight := range scene.publisher.preflights {
 		for index, item := range preflight.items {
-			if !slices.Contains(long, item.Topic) {
+			if item.Topic != long {
 				continue
 			}
 			asked = true
@@ -551,45 +517,40 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 		}
 	}
 	if !asked {
-		t.Fatal("no run asked the window about the long subjects")
+		t.Fatal("no run asked the window about the long subject")
 	}
-	scene.requireCovered(t, 4, 4)
+	scene.requireCovered(t, 3, 3)
 	calls, singles := scene.publisher.snapshot()
 	for index, call := range calls {
-		first := []int{0, 3}[index]
+		first := []int{0, 4}[index]
 		for item, sent := range call.items {
-			if want := fmt.Sprint(written[first+item/2].ID); sent.SourceEventID != want {
-				t.Fatalf("batch %d's item %d is of event %s, want %s: the run cuts before the third event", index, item, sent.SourceEventID, want)
+			if want := fmt.Sprint(written[first+item].ID); sent.SourceEventID != want {
+				t.Fatalf("batch %d's item %d is of event %s, want %s: the run cuts before the fourth event", index, item, sent.SourceEventID, want)
 			}
 		}
 	}
-	if len(singles) != 2 || singles[0].Topic != long[0] || singles[1].Topic != long[1] ||
-		singles[0].SourceEventID != fmt.Sprint(written[2].ID) || singles[1].SourceEventID != fmt.Sprint(written[2].ID) {
-		t.Fatalf("the single publishes are %d, want the third event's two sends alone, in order", len(singles))
+	if len(singles) != 1 || singles[0].Topic != long || singles[0].SourceEventID != fmt.Sprint(written[3].ID) {
+		t.Fatalf("the single publishes are %d, want the fourth event's alone", len(singles))
 	}
-	for _, single := range singles {
-		if strings.Contains(single.Payload, `"payload_omitted":true`) {
-			t.Fatalf("the third event went alone as a stand-in on %d bytes of subject, want its own envelope", len(single.Topic))
-		}
+	if strings.Contains(singles[0].Payload, `"payload_omitted":true`) {
+		t.Fatalf("the fourth event went alone as a stand-in on %d bytes of subject, want its own envelope", len(long))
 	}
 	bySubject, all := streamOrder(t, scene.conn)
 	for _, subject := range laneSubjects() {
-		if got, want := bySubject[subject], []int64{written[0].ID, written[1].ID, written[3].ID, written[4].ID}; !slices.Equal(got, want) {
+		if got, want := bySubject[subject], eventNumbers(slices.Concat(written[:3], written[4:])); !slices.Equal(got, want) {
 			t.Fatalf("%s holds events %v, want each once in order %v", subject, got, want)
 		}
 	}
-	for _, subject := range long {
-		if got := bySubject[subject]; !slices.Equal(got, []int64{written[2].ID}) {
-			t.Fatalf("the long subject of %d bytes holds events %v, want the third event %d once", len(subject), got, written[2].ID)
-		}
+	if got := bySubject[long]; !slices.Equal(got, []int64{written[3].ID}) {
+		t.Fatalf("the long subject of %d bytes holds events %v, want the fourth event %d once", len(long), got, written[3].ID)
 	}
-	if at := firstDescent(all); at >= 0 || len(all) != 2*len(written) {
-		t.Fatalf("the stream holds the lane's events %v, want each event's two sends once, in id order", all)
+	if at := firstDescent(all); at >= 0 || len(all) != len(written) {
+		t.Fatalf("the stream holds the lane's events %v, want each event's send once, in id order", all)
 	}
 	scene.assertPublishedWithoutAttempts(t, written)
 }
 
-// An unsubscribe request that may have been sent before goes alone on its topics and to the session it
+// An unsubscribe request that may have been sent before goes alone on its topic and to the session it
 // names, although the outbox reads its type anew: in a batch the stream could count the resend as
 // stored. The lane's other requests go in batches on both, the session's behind the topic's.
 func TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches(t *testing.T) {
@@ -605,10 +566,7 @@ func TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches(t
 	scene.outbox.deps.prior.startTurn(written[4].ID)
 	scene.scan(t).await(t)
 
-	topics := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
-		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
-	}
+	topic := contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed")
 	session := contracts.LegacyAgentSubject("planner")
 	alone, batched := map[string][]string{}, map[string][]string{}
 	calls, singles := scene.publisher.snapshot()
@@ -628,16 +586,14 @@ func TestAnUnsubscribeRequestThatMayHaveBeenSentGoesAloneBesideTheLanesBatches(t
 		slices.ContainsFunc(ids[:5], func(id string) bool { return slices.Contains(batched[session], id) }) {
 		t.Errorf("the session's requests went alone as %q and in a batch as %q, want %q alone and most of the rest in a batch", alone[session], batched[session], ids[:5])
 	}
-	for _, topic := range topics {
-		if !slices.Equal(alone[topic], ids[:5]) || !slices.Equal(batched[topic], ids[5:]) {
-			t.Errorf("%s got %q alone and %q in a batch, want the five that may have been sent before alone and the rest in a batch", topic, alone[topic], batched[topic])
-		}
+	if !slices.Equal(alone[topic], ids[:5]) || !slices.Equal(batched[topic], ids[5:]) {
+		t.Errorf("%s got %q alone and %q in a batch, want the five that may have been sent before alone and the rest in a batch", topic, alone[topic], batched[topic])
 	}
 	stored := map[string][]string{}
 	for _, message := range streamMessages(t, scene.conn) {
 		stored[message.Subject] = append(stored[message.Subject], fmt.Sprint(envelopeEventID(t, message.Data)))
 	}
-	for _, subject := range append(topics, session) {
+	for _, subject := range []string{topic, session} {
 		if !slices.Equal(stored[subject], ids) {
 			t.Errorf("the stream holds %q on %s, want each request once in order: %q", stored[subject], subject, ids)
 		}

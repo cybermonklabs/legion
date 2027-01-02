@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -139,7 +139,7 @@ func seedTheAgentOfTwoProjects(t *testing.T, rig *testserver.PrivateProjectRig) 
 	apitest.SeedExec(t, rig.Database, "the projects the agent worked in", `insert into session_projects (session_id, project_key) select $1, unnest($2::text[])`,
 		agentOfBoth, []string{apitest.BrokerTestProject, apitest.PrivateTestProject})
 	token := apitest.LiveNamedToken(rig.Caller.Jkt)
-	token.Session, token.Person, token.ProjectScope, token.Projects = agentOfBoth, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, []string{apitest.BrokerTestProject}
+	token.Session, token.Person, token.ProjectScope, token.Projects = agentOfBoth, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, []string{apitest.BrokerTestProject}
 	rig.Broker.Says(agentOfBoth, token)
 	agent := map[string]any{"kind": "session", "id": agentOfBoth,
 		"origin": map[string]any{"session_title": originTitles[agentOfBoth], "cwd": readersPlace, "machine": "foundry-machine"}}

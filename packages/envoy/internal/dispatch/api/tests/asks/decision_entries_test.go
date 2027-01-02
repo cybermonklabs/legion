@@ -776,7 +776,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 	keptHistory := func() (int, int) {
 		t.Helper()
-		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, refs.TupleKeptBy)
+		by, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, d1, graphstore.TupleKeptBy)
 		if err != nil {
 			t.Fatalf("read d1's kept_by history: %v", err)
 		}

@@ -101,8 +101,8 @@ func (r *StoreWriterRig) BroadcastCopy() apitest.StoreWriter {
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			actor := model.Actor{Kind: "user", ID: "alice"}
 			return apitest.StoreWriterRun{Write: func() error {
-				_, _, err := api.ServerWriteBroadcastForTest(r.Direct, ctx, actor, "A broadcast the lock steps hold.", "btw",
-					[]conversations.BroadcastTargetForTest{*conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []core.BroadcastExclusionForTest{})
+				_, _, _, err := api.ServerWriteBroadcastForTest(r.Direct, ctx, actor, "A broadcast the lock steps hold.", "btw",
+					[]conversations.BroadcastTargetForTest{*conversations.NewBroadcastTargetForTest(conversations.BroadcastTargetFieldsForTest{SessionID: "s1", Title: "planner"})}, []core.BroadcastExclusionForTest{}, core.RecoveryHandle[core.BroadcastRecoveryForTest]{})
 				return err
 			}}
 		},
@@ -185,7 +185,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps lensed removal")+".md")
 			invoked := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.Created(t, "invoke a lens with a finding on "+document.RefKey,
-				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/lenses", map[string]any{
+				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues/"+r.Issue+"/lenses", map[string]any{
 					"on": "dispatch://" + r.Issue + "/artifact/" + document.Slug, "kind": "trade-off",
 					"findings": []string{"A finding the removal takes gone with its lens."},
 				}, "alice")))

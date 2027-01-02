@@ -3,16 +3,15 @@
 # must fail: TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas
 --- a/packages/envoy/internal/cipher/closer/closer.go
 +++ b/packages/envoy/internal/cipher/closer/closer.go
-@@ -153,11 +153,10 @@
+@@ -162,8 +162,10 @@
  		c.held[name] = conn
  	}
  	c.mu.Unlock()
-+	c.o.SignedIn(name)
- 	if !wanted {
- 		conn.Close()
--		return
+-	if kept {
++	if named {
+ 		c.o.SignedIn(name)
++	}
++	if kept {
+ 		return nil
  	}
--	c.o.SignedIn(name)
- }
- 
- func (c *Closer) drop(conn *nats.Conn) {
+ 	conn.Close()

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -33,17 +34,17 @@ import (
 
 func TestABoardReopenGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		endRetro   bool
-		viaBacklog bool
-	}{
-		{name: "retro-running"},
-		{name: "all-ended", endRetro: true},
-		{name: "via-backlog", endRetro: true, viaBacklog: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) { exerciseBoardReopen(t, tc.endRetro, tc.viaBacklog, "") })
-	}
+	t.Run("all-ended", func(t *testing.T) { exerciseBoardReopen(t, true, false, "") })
+}
+
+func TestABoardReopenWithARunningRetroGivesTheRootArchitectItsTurn(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, false, false, "")
+}
+
+func TestABoardReopenViaBacklogGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, true, "")
 }
 
 func TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
@@ -61,7 +62,7 @@ func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 	t.Helper()
 	var listener *idleRigListener
-	var workflowReads atomic.Uint64
+	var workflowReads, closeReads, closeRechecks atomic.Uint64
 	checkQuiet := endRetro && !viaBacklog && exit == ""
 	nextChange := func(prompt shimwire.Prompt) bool {
 		return strings.Contains(prompt.Message, "is open again. Record the next change")
@@ -75,10 +76,34 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 			r.cfg.LaunchFailureLimit = 2
 		}
 		if checkQuiet {
+			issueKey := r.key
 			r.tune = func(o *overrides) {
-				o.beforeTaskSnapshot = func(_ context.Context, issue string) {
-					if issue == r.key {
+				var queue *taskIssueQueue
+				o.taskQueue = func(q *taskIssueQueue) { queue = q }
+				supervising := o.supervising
+				o.supervising = func(s *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+					if supervising != nil {
+						supervising(s, apply)
+					}
+					outbox := queue.work.outbox
+					checkClose := outbox.checkAutomaticClose
+					outbox.checkAutomaticClose = func(ctx context.Context, issue dispatch.Issue) (bool, bool, error) {
+						return checkClose(context.WithValue(ctx, reopenCloseReadKey{}, struct{}{}), issue)
+					}
+					wakeIssue := outbox.wakeFoldTasks
+					outbox.wakeFoldTasks = func(issue string) {
+						if issue == issueKey {
+							closeRechecks.Add(1)
+						}
+						wakeIssue(issue)
+					}
+				}
+				o.beforeTaskSnapshot = func(ctx context.Context, issue string) {
+					if issue == issueKey {
 						workflowReads.Add(1)
+						if ctx.Value(reopenCloseReadKey{}) != nil {
+							closeReads.Add(1)
+						}
 					}
 				}
 			}
@@ -248,7 +273,7 @@ Review the change.
 	})
 	assertNoClose()
 	if checkQuiet {
-		wantCloseReadStaysQuiet(r, &workflowReads)
+		wantCloseReadStaysQuiet(r, &closeReads, &closeRechecks)
 		assertNoClose()
 	}
 	if exit == "architect-died" {
@@ -305,17 +330,13 @@ Make the requested next change.
 	t.Logf("the reopened architect selected the next work; attempt %s started at the delivered merge %s", next.start.Run, merged)
 }
 
-func wantCloseReadStaysQuiet(r *tasksRig, reads *atomic.Uint64) {
+type reopenCloseReadKey struct{}
+
+func wantCloseReadStaysQuiet(r *tasksRig, reads, rechecks *atomic.Uint64) {
 	t := r.t
 	t.Helper()
-	lastRead, quietSince := reads.Load(), time.Now()
-	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the active architect's existing issue work to settle", func() bool {
-		if count := reads.Load(); count != lastRead {
-			lastRead, quietSince = count, time.Now()
-		}
-		return time.Since(quietSince) >= time.Second
-	})
 	pool, issue := r.st.Pool(), r.key
+	lastRead, lastRecheck := reads.Load(), rechecks.Load()
 	local := recordOf(t, pool, r.records, issue)
 	row := mustOutboxRow(t, issue, record.CloseRequest(local.DispatchStatus, "", local.Generation), time.Now())
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -326,10 +347,13 @@ func wantCloseReadStaysQuiet(r *tasksRig, reads *atomic.Uint64) {
 	testwait.WithinPolling(t, 6*time.Second, testwait.Poll, "the queued close to read the active architect and finish", func() bool {
 		return reads.Load() > lastRead && statusRowsOf(t, pool, issue) == 0
 	})
-	quietSince = time.Now()
+	quietSince := time.Now()
 	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the close to leave the issue worker quiet through another outbox sweep", func() bool {
 		if got := reads.Load(); got != lastRead+1 {
 			t.Fatalf("the held close made %d workflow reads, want one and no recheck", got-lastRead)
+		}
+		if got := rechecks.Load() - lastRecheck; got != 0 {
+			t.Fatalf("the held close requested %d workflow rechecks, want none", got)
 		}
 		return time.Since(quietSince) >= 1200*time.Millisecond
 	})

@@ -63,28 +63,21 @@ func newWaitingTextWorld(t *testing.T, project string) waitingTextWorld {
 // TestASearchFindsNoTextByAVectorItsEditOutdated edits an item of each kind on a database that has
 // switched to search upkeep, so the new text waits in embedding_queue alone and embeddings still
 // holds the old text's vector with embedded_hash = content_hash. A search near that vector must
-// find none of the items: by a walk, by an exact read, by the reads of a filtered search, which
-// start from the items that pass its filter, and at a time after the edits by a walk and by an
-// exact read, for the kinds that such a search finds by meaning. Its controls are the same searches
-// with an empty queue, and with a waiting text of the vector's own hash, as an embedder of an
-// earlier release leaves it behind: both find every item.
+// find none of the items: by a walk, by an exact read, and by the reads of a filtered search, which
+// start from the items that pass its filter. Its controls are the same searches with an empty queue,
+// and with a waiting text of the vector's own hash, as an embedder of an earlier release leaves it
+// behind: both find every item.
 func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 	t.Parallel()
 	const project = "VWAI"
 	w := newWaitingTextWorld(t, project)
-	cut := w.Cut(t)
-	w.Fill(t, cut)
 	query := url.Values{"q": {searchAtCutQuery}, "project": {project}}
 	present := "/api/v1/search/results?" + query.Encode()
-	past := testserver.WithAsOf(t, present, cut)
 	query.Set("author", "alice")
 	filtered := "/api/v1/search/results?" + query.Encode()
-	pastItems := maps.Clone(w.items)
-	delete(pastItems, "comment")
-	delete(pastItems, "document")
 	var mu sync.Mutex
 	started := map[core.MeaningFilteredPathForTest]bool{}
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
 		mu.Lock()
 		defer mu.Unlock()
 		if core.MeaningFilteredEventStartedForTest(&event) {
@@ -106,23 +99,20 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 		for _, search := range []struct {
 			name, target string
 			walked       bool
-			items        map[string][]string
 			paths        []core.MeaningFilteredPathForTest
 		}{
-			{name: "walked", target: present, walked: true, items: w.items},
-			{name: "read exactly", target: present, items: w.items},
-			{name: "filtered by an author", target: filtered, walked: true, items: w.items,
+			{name: "walked", target: present, walked: true},
+			{name: "read exactly", target: present},
+			{name: "filtered by an author", target: filtered, walked: true,
 				paths: []core.MeaningFilteredPathForTest{searchkit.MeaningFilteredPassForTest, searchkit.MeaningFilteredCodeForTest, searchkit.MeaningFilteredKeptForTest}},
-			{name: "walked at a past time", target: past, walked: true, items: pastItems},
-			{name: "read exactly at a past time", target: past, items: pastItems},
 		} {
-			w.served.ForceMeaningVectorWalk = search.walked
+			w.served.Hooks.ForceMeaningVectorWalk = search.walked
 			mu.Lock()
 			clear(started)
 			mu.Unlock()
 			want := map[string][]string{}
 			if queue.found {
-				want = search.items
+				want = w.items
 			}
 			answer := searchUnindexedKinds(t, w.handler, search.target)
 			if shape := w.recordedShape(t, answer); !maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) || answer.degraded != "" || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
@@ -139,11 +129,10 @@ func TestASearchFindsNoTextByAVectorItsEditOutdated(t *testing.T) {
 }
 
 // TestAWaitingTextOfAHiddenProjectChangesNoAnswer puts another text in the queue for each vector of
-// VAULT. bob may not read VAULT, and his search, of the present and at a past time, must be answered
-// byte for byte as before, but for the search's id and the time it took. Its controls are that his
-// search finds items of OPEN, which he may read, and that the same search finds VAULT's items for
-// alice, who owns VAULT, before, and none of them after. No text holds the word searched for, so
-// each hit comes from the vectors alone.
+// VAULT. bob may not read VAULT, and his search must be answered byte for byte as before, but for the
+// search's id and the time it took. Its controls are that his search finds items of OPEN, which he may
+// read, and that the same search finds VAULT's items for alice, who owns VAULT, before, and none of
+// them after. No text holds the word searched for, so each hit comes from the vectors alone.
 func TestAWaitingTextOfAHiddenProjectChangesNoAnswer(t *testing.T) {
 	t.Parallel()
 	const word = "zebraquill"
@@ -156,9 +145,8 @@ func TestAWaitingTextOfAHiddenProjectChangesNoAnswer(t *testing.T) {
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
 	graphs(t, f.Database)
-	const present = "/api/v1/search/results?limit=50&q=" + word
-	targets := []string{present, testserver.WithAsOf(t, present, f.Cut)}
-	read := func(target, login string) (body string, open, vault []string) {
+	const target = "/api/v1/search/results?limit=50&q=" + word
+	read := func(login string) (body string, open, vault []string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login)
 		id := apitest.SearchIDOf(t, target+" as "+login, response)
@@ -174,25 +162,19 @@ func TestAWaitingTextOfAHiddenProjectChangesNoAnswer(t *testing.T) {
 		}
 		return body, open, vault
 	}
-	before := map[string]string{}
-	for _, target := range targets {
-		body, open, hidden := read(target, "bob")
-		before[target] = body
-		if _, _, owned := read(target, "alice"); len(open) == 0 || len(hidden) != 0 || len(owned) == 0 {
-			t.Fatalf("control: %s finds %q of OPEN and %q of VAULT for bob, and %q of VAULT for alice, want some, none and some", target, open, hidden, owned)
-		}
+	before, open, hidden := read("bob")
+	if _, _, owned := read("alice"); len(open) == 0 || len(hidden) != 0 || len(owned) == 0 {
+		t.Fatalf("control: the search finds %q of OPEN and %q of VAULT for bob, and %q of VAULT for alice, want some, none and some", open, hidden, owned)
 	}
 	apitest.SeedExec(t, f.Database, "another text waiting for each vector of VAULT", `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
 		select e.kind, e.id, 'A waiting text', md5('another text'), e.covers, e.project_key
 		  from embeddings e where (e.kind, e.id) in (select v.kind, v.id from meaning_vectors v where v.project_key = 'VAULT')
 		on conflict (kind, id) do update set content_hash = excluded.content_hash`)
-	for _, target := range targets {
-		if body, _, _ := read(target, "bob"); body != before[target] {
-			t.Errorf("%s as bob, who may not read VAULT, is answered\n%s\nwhere before VAULT's texts waited it was\n%s", target, body, before[target])
-		}
-		if _, _, owned := read(target, "alice"); len(owned) != 0 {
-			t.Errorf("%s as alice still finds %q of VAULT, whose texts all wait changed", target, owned)
-		}
+	if body, _, _ := read("bob"); body != before {
+		t.Errorf("the search of bob, who may not read VAULT, is answered\n%s\nwhere before VAULT's texts waited it was\n%s", body, before)
+	}
+	if _, _, owned := read("alice"); len(owned) != 0 {
+		t.Errorf("the search of alice still finds %q of VAULT, whose texts all wait changed", owned)
 	}
 }
 
@@ -213,11 +195,11 @@ func requireWaitingTextLookedUpByKey(tb testing.TB, what string, plan json.RawMe
 	}
 }
 
-// TestAMeaningItemLooksAWaitingTextUpByItsKey reads the plans of the items of each arm, and of an
-// arm at a past time, over an embedding_queue of 100 waiting texts, before anything has analyzed it
-// and after. Each copy an item reads takes one lookup there. A queue of so few pages looks cheapest to
-// the planner read whole, and without statistics by the index of the owners, and then each copy
-// would read all of it, or all of its kind.
+// TestAMeaningItemLooksAWaitingTextUpByItsKey reads the plans of the items of each arm over an
+// embedding_queue of 100 waiting texts, before anything has analyzed it and after. Each copy an item
+// reads takes one lookup there. A queue of so few pages looks cheapest to the planner read whole, and
+// without statistics by the index of the owners, and then each copy would read all of it, or all of
+// its kind.
 func TestAMeaningItemLooksAWaitingTextUpByItsKey(t *testing.T) {
 	t.Parallel()
 	const project = "VQUE"
@@ -228,7 +210,6 @@ func TestAMeaningItemLooksAWaitingTextUpByItsKey(t *testing.T) {
 		select (array['issue', 'document_block', 'comment_block', 'ask_part', 'message_block'])[1 + n % 5], 'waiting/' || n || '#w1', repeat('waiting ', 40), md5(n::text)
 		from generate_series(1, 100) n`)
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-	settings := searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI)
 	kinds := map[string]core.MeaningItemKindForTest{"walk": searchkit.MeaningWalkItemForTest, "exact": searchkit.MeaningExactItemForTest}
 	require := func(statistics string) {
 		t.Helper()
@@ -238,14 +219,6 @@ func TestAMeaningItemLooksAWaitingTextUpByItsKey(t *testing.T) {
 				requireWaitingTextLookedUpByKey(t, "the "+searchkit.MeaningVectorArmKindGraphForTest(arm).Key+" arm's "+name+" item "+statistics,
 					explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
 			}
-		}
-		past := map[string]explaintest.Statement{
-			"walk":  vectorPartsItem(t, vectorPartsProbeArm("probe"), searchkit.MeaningWalkItemForTest, vectorPartsCut, w.embedder.Identity(), vectorPartsWalk(project, 10)...),
-			"exact": vectorPartsItem(t, vectorPartsProbeArm("probe"), searchkit.MeaningExactItemForTest, vectorPartsCut, w.embedder.Identity(), []string{project}),
-		}
-		for name, item := range past {
-			requireWaitingTextLookedUpByKey(t, "the "+name+" item at a past time "+statistics,
-				explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
 		}
 	}
 	require("without statistics")

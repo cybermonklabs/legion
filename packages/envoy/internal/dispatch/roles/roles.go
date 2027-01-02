@@ -25,14 +25,6 @@ const (
 	allName    = "all"
 )
 
-func Of(roles ...Role) Set {
-	var set Set
-	for _, role := range roles {
-		set |= Set(role)
-	}
-	return set
-}
-
 func Parse(value string) (Set, error) {
 	if value == "" || value == allName {
 		return All, nil

@@ -530,6 +530,21 @@ change_base(
     ],
 )
 
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
+# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+change_base(
+    name = "dispatch_ratchets_base",
+    archive = True,
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        "lint/biome-limits/",
+        "packages/dispatch/",
+        "packages/proof-editor/",
+        "tools/moves/registry/",
+    ],
+)
+
 change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
@@ -656,10 +671,6 @@ dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
-    name = "dispatch_base_release_source",
-    pin = "BASE_COMMIT",
-)
-dispatch_release_sources.release(
     name = "dispatch_earlier_page_release_source",
     pin = "EARLIER_PAGE_COMMIT",
 )
@@ -669,19 +680,19 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_recipient_order_previous_source",
-    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
 )
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_issue_create_source",
-    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
-)
-dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+)
+dispatch_release_sources.release(
+    name = "dispatch_covered_migrations_source",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
@@ -696,16 +707,11 @@ dispatch_release_sources.release(
     name = "dispatch_upgrade_newer_writer_source",
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
-dispatch_release_sources.release(
-    name = "dispatch_upkeep_expanded_source",
-    commit = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf",
-)
 use_repo(
     dispatch_release_sources,
-    "dispatch_base_release_source",
     "dispatch_composed_source",
+    "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
-    "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_recipient_order_previous_source",
@@ -713,7 +719,6 @@ use_repo(
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
-    "dispatch_upkeep_expanded_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

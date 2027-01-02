@@ -311,7 +311,7 @@ func lockWaitersOf(t *testing.T, hold *lockstep.Hold, process *turnProcess) int 
 
 const (
 	turnPlaces     = 8
-	turnBusyIssues = 20
+	turnBusyIssues = turnPlaces + 2
 )
 
 // If this test fails because it is brittle, delete it.

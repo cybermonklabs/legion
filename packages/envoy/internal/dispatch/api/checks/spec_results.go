@@ -65,6 +65,9 @@ func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if s.RefuseResultRole(w, r, body, nil, "project") {
+		return
+	}
 	if undeclared := core.UndeclaredMembers(&input, body); len(undeclared) > 0 {
 		core.WriteError(w, r, apicode.ResultInput, fmt.Sprintf(
 			"the body takes commit, check, verdict and observed alone, and names %s: Dispatch reads who wrote a result from its token, never from its body",
@@ -77,6 +80,9 @@ func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 func (s *Server) recordSpecCheckResultV2(w http.ResponseWriter, r *http.Request) {
 	credential, ok := s.admittedResultsToken(w, r)
 	if !ok {
+		return
+	}
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), nil, "project") {
 		return
 	}
 	s.recordSpecCheckResultAs(w, r, credential, core.V2Body[specCheckResultInput](r))

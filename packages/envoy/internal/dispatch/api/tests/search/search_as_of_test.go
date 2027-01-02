@@ -386,11 +386,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut)
-}
-
-func aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T, options testserver.TestServerOptions) {
-	w := newSearchAtCutWorldWith(t, options, "ASME", "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.Vectors["rope"] = apitest.QueryVector()
 	unchanged := w.Message(t, "The keel needs fresh varnish.")
 	changed := w.Message(t, "The mast needs new rope.")
@@ -620,11 +616,7 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, aPastTimeSearchFindsNoPostDeletedAfterTheCut)
-}
-
-func aPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T, options testserver.TestServerOptions) {
-	w := newSearchAtCutWorldWith(t, options, "ASDL", "Count the shorebirds", "The count's notes.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.Comment(t, "A note on the zebrafinch survey.")
 	message := w.Message(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
@@ -785,6 +777,11 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 	}
 }
 
+// TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch also holds what the message arm of a search
+// at a cut rests on: editMessageAs in api/conversations writes a message's text and its edited_at in one
+// statement, and the version of a new text starts at that same time. An edit to the text that stands already
+// has no version, and can have begun before the edit that wrote the text, so the arm asks for the time of the
+// newest version too. cutReadsChangeEvery marks its changes as this edit does.
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
@@ -800,13 +797,18 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 		t.Fatalf("the meaning search at a cut after the edit misses the message by its window: %+v", after.Results)
 	}
 
-	var sameVector, embeddedBefore bool
+	var sameVector, embeddedBefore, startsAtTheEdit bool
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select (select m.search from messages m where m.id = $1::text::uuid)
 		         = (select v.search from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq limit 1),
-		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text)`,
-		message, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {
-		t.Fatalf("read the message's vector and windows: %v", err)
+		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text),
+		       coalesce((select m.edited_at from messages m where m.id = $1::text::uuid)
+		         = (select v.started_at from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq desc limit 1), false)`,
+		message, cut.Time()).Scan(&sameVector, &embeddedBefore, &startsAtTheEdit); err != nil {
+		t.Fatalf("read the message's vector, windows and edit: %v", err)
+	}
+	if !startsAtTheEdit {
+		t.Error("the message's edited_at is not the start of its newest version, so a search at a time between them takes one text for the other")
 	}
 	if !sameVector || !embeddedBefore {
 		t.Fatalf("the edit changed the message's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
@@ -868,17 +870,20 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // shape of ask: an ask whose issue is of project A and did not exist at the cut, with its typed
 // block in a document of project B. No route writes that shape; cmd/dispatch-seed does (its
 // planAsks and planDocuments). At the cut the ask is of B, its document's project, since its issue
-// did not exist then (searchAsOfAskProject), but its copy in meaning_vectors lies in A's partition,
-// its present issue's (meaning_vectors_owner), so a search of B at the cut, which reads B's
-// partition alone, does not find it, as main's statement of one project, whose walk read the
-// windows of B alone, did not (searchAsOfAskWindowProject). A search of every project reads A's
-// partition and finds it. A search of A reads A's partition and drops it, since it is not of A at
-// the cut. The server has its vector arms on, and each search's record names them.
+// did not exist then (searchAsOfAskProject), but its windows are of A, its present issue's project,
+// so a search of B at the cut, which reads the windows of B alone, does not find it, as main's
+// statement of one project does not (searchAsOfAskWindowProject). A search of every project reads
+// them and finds it. A search of A reads them and drops it, since it is not of A at the cut. The
+// server has its vector arms on, but no search at a past time runs them, on one connection or on two:
+// none of its statements reads meaning_vectors by itself, as one of a search of the present does, and its
+// record says so. Such a search compares the copies in search_texts_copied alone, each text under its own
+// project.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const home, other = "SEEA", "SEEB"
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, home, "Rig the schooner", "The rigging plan.")
+	sent := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true, Tracer: sent, CutStatementBound: apitest.PastTheRun}, home, "Rig the schooner", "The rigging plan.")
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
@@ -910,15 +915,25 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		if search.project != "" {
 			query.Set("project", search.project)
 		}
+		mark := sent.Mark()
 		at := w.searchAt(t, query, cut)
 		if at.Degraded != "" {
 			t.Fatalf("%s at the cut is degraded (%s): its meaning arms did not run", search.name, at.Degraded)
 		}
-		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
-			t.Errorf("%s at the cut ran as %q, so no arm over meaning_vectors answered it", search.name, shape)
+		target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+		requireSameAnswerOnTwoConnections(t, w.served, w.handler, sent, target, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"))
+		arms := func() int {
+			return sent.Containing(mark, "from meaning_vectors ") + sent.Containing(mark, "from public.meaning_vectors ")
 		}
-		if asked := testserver.SearchRecordsWhere(t, w.database, "id = $1 and steps @> $2::jsonb", at.SearchID, `[{"name":"second_connection"}]`); len(asked) != 0 {
-			t.Errorf("%s at the cut asked for a second connection beside those of its vector queue", search.name)
+		if read := arms(); read != 0 {
+			t.Errorf("%s at the cut sent %d statements that read meaning_vectors by themselves, want none", search.name, read)
+		}
+		mark = sent.Mark()
+		if w.searchNow(t, query); arms() == 0 {
+			t.Errorf("%s of the present sent no statement that reads meaning_vectors, so the count above shows nothing", search.name)
+		}
+		if shape := searchShapeOf(t, w.served, w.database, at.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+			t.Errorf("%s at the cut ran as %q, want no arm over meaning_vectors", search.name, shape)
 		}
 		if found := at.hit("ask", ask) != nil; found != search.found {
 			t.Errorf("%s at the cut finds the seeded ask: %t, want %t", search.name, found, search.found)

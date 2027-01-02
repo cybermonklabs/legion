@@ -3,7 +3,7 @@
 // limit and a window: delivery's commit-pulls reads of one GitHub App installation are the share
 // commit-pulls:<installation>, with 2,000 in 63 minutes (delivery.CommitPullShare).
 //
-// A use is a quantity of one share's requests. Take adds the uses of a set of shares, all or none:
+// A use is one request of one share. Take adds the uses of a set of shares, all or none:
 // where a share has no room for its use, Take answers that share and adds nothing to any share of
 // the set. A refusal is an answer, not an SQL error, so the caller's transaction stays usable.
 // Count adds uses without a limit, and GiveBack takes uses back.
@@ -50,31 +50,23 @@ func (s Share) since(minute time.Time) time.Time {
 	return minute.Add(-(s.Window - time.Minute))
 }
 
-// Use is N requests of Share. N zero is one request, the default.
+// Use is one request of Share.
 type Use struct {
 	Share Share
-	N     int64
 }
 
-func (u Use) quantity() int64 {
-	if u.N == 0 {
-		return 1
-	}
-	return u.N
-}
+var errUses = errors.New("a set of uses names each share once")
 
-var errUses = errors.New("a set of uses names each share once, with a quantity of at least one")
-
-// check refuses a set whose shares are not whole, or that names a share twice, or that asks a
-// quantity below one, before the set reaches the database.
+// check refuses a set whose shares are not whole, or that names a share twice, before the set
+// reaches the database.
 func check(uses []Use) error {
 	keys := make(map[string]bool, len(uses))
 	for _, use := range uses {
 		if err := use.Share.check(); err != nil {
 			return err
 		}
-		if use.N < 0 || keys[use.Share.Key] {
-			return fmt.Errorf("%w: %s, %d", errUses, use.Share.Key, use.N)
+		if keys[use.Share.Key] {
+			return fmt.Errorf("%w: %s", errUses, use.Share.Key)
 		}
 		keys[use.Share.Key] = true
 	}
@@ -101,14 +93,10 @@ func lock(ctx context.Context, tx pgx.Tx, uses []Use) error {
 	return Lock(ctx, tx, keys...)
 }
 
-// Minute answers the minute of the database's clock, or the minute of at where at is not zero.
-func Minute(ctx context.Context, tx pgx.Tx, at time.Time) (time.Time, error) {
-	var literal any
-	if !at.IsZero() {
-		literal = at
-	}
+// Minute answers the minute of the database's clock.
+func Minute(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	var minute time.Time
-	if err := tx.QueryRow(ctx, `select date_trunc('minute', coalesce($1::timestamptz, clock_timestamp()))`, literal).Scan(&minute); err != nil {
+	if err := tx.QueryRow(ctx, `select date_trunc('minute', clock_timestamp())`).Scan(&minute); err != nil {
 		return time.Time{}, fmt.Errorf("read the database's minute: %w", err)
 	}
 	return minute, nil
@@ -116,10 +104,10 @@ func Minute(ctx context.Context, tx pgx.Tx, at time.Time) (time.Time, error) {
 
 // Take adds every use in minute where each use's share has room for it: where the share's minutes
 // from the first minute of its window that ends in minute on, a later minute too (as after a backward
-// step of the database's clock), hold at most its Limit less the use's quantity. Where a share has no
-// room, Take answers the shares that have none, in the order of uses, and adds nothing to any share
-// of the set; it reads and does not write, so tx stays usable. Each use it adds also deletes its
-// share's minutes before that window. After an error, the caller rolls tx back.
+// step of the database's clock), hold fewer uses than its Limit. Where a share has no room, Take
+// answers the shares that have none, in the order of uses, and adds nothing to any share of the set;
+// it reads and does not write, so tx stays usable. Each use it adds also deletes its share's minutes
+// before that window. After an error, the caller rolls tx back.
 func Take(ctx context.Context, tx pgx.Tx, minute time.Time, uses ...Use) ([]Share, error) {
 	if err := check(uses); err != nil {
 		return nil, err
@@ -130,11 +118,11 @@ func Take(ctx context.Context, tx pgx.Tx, minute time.Time, uses ...Use) ([]Shar
 	var refused []Share
 	for _, use := range uses {
 		// The database compares the sum, so a window that Count has filled past any int64 still
-		// answers a refusal; Limit less a quantity of at least one does not overflow.
+		// answers a refusal.
 		var full bool
 		if err := tx.QueryRow(ctx, `
-			select coalesce(sum(used), 0) > $3::bigint from github_send_allowances where share = $1 and minute >= $2
-		`, use.Share.Key, use.Share.since(minute), use.Share.Limit-use.quantity()).Scan(&full); err != nil {
+			select coalesce(sum(used), 0) >= $3::bigint from github_send_allowances where share = $1 and minute >= $2
+		`, use.Share.Key, use.Share.since(minute), use.Share.Limit).Scan(&full); err != nil {
 			return nil, fmt.Errorf("read the GitHub send share %s: %w", use.Share.Key, err)
 		}
 		if full {
@@ -162,10 +150,10 @@ func Count(ctx context.Context, tx pgx.Tx, minute time.Time, uses ...Use) error 
 func add(ctx context.Context, tx pgx.Tx, minute time.Time, uses []Use) error {
 	for _, use := range uses {
 		if _, err := tx.Exec(ctx, `
-			insert into github_send_allowances (share, minute, used) values ($1, $2, $3)
+			insert into github_send_allowances (share, minute, used) values ($1, $2, 1)
 			on conflict (share, minute) do update set used = github_send_allowances.used + excluded.used
-		`, use.Share.Key, minute, use.quantity()); err != nil {
-			return fmt.Errorf("add %d uses of the GitHub send share %s: %w", use.quantity(), use.Share.Key, err)
+		`, use.Share.Key, minute); err != nil {
+			return fmt.Errorf("add a use of the GitHub send share %s: %w", use.Share.Key, err)
 		}
 		if _, err := tx.Exec(ctx, `
 			delete from github_send_allowances where share = $1 and minute < $2
@@ -176,9 +164,8 @@ func add(ctx context.Context, tx pgx.Tx, minute time.Time, uses []Use) error {
 	return nil
 }
 
-// GiveBack takes back every use, added in minute. Where that minute of a share holds fewer uses
-// than the use's quantity, or none, as once it has left the share's window, it takes back what the
-// minute holds.
+// GiveBack takes back every use, added in minute. Where that minute of a share holds no use, as once
+// it has left the share's window, it takes back nothing.
 func GiveBack(ctx context.Context, tx pgx.Tx, minute time.Time, uses ...Use) error {
 	if err := check(uses); err != nil {
 		return err
@@ -188,15 +175,15 @@ func GiveBack(ctx context.Context, tx pgx.Tx, minute time.Time, uses ...Use) err
 	}
 	for _, use := range uses {
 		kept, err := tx.Exec(ctx, `
-			update github_send_allowances set used = used - $3 where share = $1 and minute = $2 and used > $3
-		`, use.Share.Key, minute, use.quantity())
+			update github_send_allowances set used = used - 1 where share = $1 and minute = $2 and used > 1
+		`, use.Share.Key, minute)
 		if err == nil && kept.RowsAffected() == 0 {
 			_, err = tx.Exec(ctx, `
-				delete from github_send_allowances where share = $1 and minute = $2 and used <= $3
-			`, use.Share.Key, minute, use.quantity())
+				delete from github_send_allowances where share = $1 and minute = $2 and used <= 1
+			`, use.Share.Key, minute)
 		}
 		if err != nil {
-			return fmt.Errorf("give back %d uses of the GitHub send share %s: %w", use.quantity(), use.Share.Key, err)
+			return fmt.Errorf("give back a use of the GitHub send share %s: %w", use.Share.Key, err)
 		}
 	}
 	return nil

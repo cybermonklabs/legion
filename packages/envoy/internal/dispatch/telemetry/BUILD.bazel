@@ -782,7 +782,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_segments_open_visit_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_test": ("clickhouse_migrated_held", 1500),
     "telemetry_containers_state_spans_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_step_run_launch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stored_visit_phase_mark_test": ("clickhouse_before_phase_session_end", 1500),
@@ -858,6 +858,7 @@ go_test(
         "one_snapshot_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "project_window_reads_test.go",
         "projection_by_kind_time_test.go",
         "public_view_isolation_derived_test.go",
         "public_view_isolation_test.go",
@@ -911,6 +912,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

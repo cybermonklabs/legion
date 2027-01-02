@@ -65,13 +65,13 @@
     {
       "reply": "first",
       "reader": null,
-      "topic": "notifications.dispatch.issue.ANS-1.comment.created",
+      "topic": "notifications.dispatch.issue.ANS.ANS-1.comment.created",
       "relation": null,
       "envelope": {
         "event_id": "dispatch-1",
         "source": "dispatch",
         "source_event_id": "1",
-        "topic": "notifications.dispatch.issue.ANS-1.comment.created",
+        "topic": "notifications.dispatch.issue.ANS.ANS-1.comment.created",
         "dedupe_key": "dispatch-1",
         "issued_at": 1767225601000,
         "payload_summary": "ANS-1 comment created: Which pool size do you need?",

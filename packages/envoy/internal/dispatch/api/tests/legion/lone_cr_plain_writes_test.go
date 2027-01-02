@@ -211,7 +211,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	riskTexts := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
-			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", map[string]any{
+			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", map[string]any{
 				"kind": graphstore.LensKindPreMortem, "on": rig.Spec,
 			}, "invoke the pre-mortem"))
 			risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/risks", map[string]any{
@@ -221,17 +221,15 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the risk's prevention", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributePrevention), again)
 		}
 	}
-	priorityWritten := func(prefix string) func(t *testing.T) {
-		return func(t *testing.T) {
-			title := "Plain\rfields, " + strings.TrimPrefix(prefix, "/api/")
-			id := idOf(t, post(t, prefix+"/priorities", map[string]any{"title": title, "owner": sent}, "create the priority"))
-			requireLineFeeds(t, "the written title", priorityAttribute(t, id, prioritystore.AttributeTitle), title)
-			requireLineFeeds(t, "the written owner", priorityAttribute(t, id, prioritystore.AttributeOwner), sent)
-		}
+	priorityWritten := func(t *testing.T) {
+		const title = "Plain\rfields"
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{"title": title, "owner": sent}, "create the priority"))
+		requireLineFeeds(t, "the written title", priorityAttribute(t, id, prioritystore.AttributeTitle), title)
+		requireLineFeeds(t, "the written owner", priorityAttribute(t, id, prioritystore.AttributeOwner), sent)
 	}
 	priorityEdited := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
-			id := idOf(t, post(t, prefix+"/priorities", map[string]any{
+			id := idOf(t, post(t, "/api/v2/priorities", map[string]any{
 				"title": "Edited plain fields, " + strings.TrimPrefix(prefix, "/api/"),
 			}, "create the priority"))
 			patch(t, prefix+"/priorities/"+id, map[string]any{"title": again, "owner": more}, "edit the title and the owner")
@@ -241,7 +239,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	priorityExpectedTitle := func(t *testing.T) {
 		const held = "Held\rtitle."
-		id := idOf(t, post(t, "/api/v1/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
+		id := idOf(t, post(t, "/api/v2/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
 		apitest.SeedExec(t, database, "the priority's title with a raw CR",
 			`update priority_nodes set attributes = attributes || jsonb_build_object('title', $2::text) where kind = $3 and id = $1`,
 			id, held, prioritystore.KindPriority)
@@ -298,8 +296,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v2/issues/{key}/constraints: value and taken_where", constraintValue("/api/v2")},
 		{"POST /api/v1/issues/{key}/risks: early_warning and prevention", riskTexts("/api/v1")},
 		{"POST /api/v2/issues/{key}/risks: early_warning and prevention", riskTexts("/api/v2")},
-		{"POST /api/v1/priorities: title and owner", priorityWritten("/api/v1")},
-		{"POST /api/v2/priorities: title and owner", priorityWritten("/api/v2")},
+		{"POST /api/v2/priorities: title and owner", priorityWritten},
 		{"PATCH /api/v1/priorities/{id}: title and owner", priorityEdited("/api/v1")},
 		{"PATCH /api/v2/priorities/{id}: title and owner", priorityEdited("/api/v2")},
 		{"PATCH /api/v1/priorities/{id}: expected.title over a title stored with a raw CR", priorityExpectedTitle},

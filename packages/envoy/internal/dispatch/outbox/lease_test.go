@@ -111,7 +111,7 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 				on conflict (id) do update set attempted_at = excluded.attempted_at;
 			return new;
 		end $$;
-		create trigger test_outbox_attempt after update on events for each row
+		create trigger test_outbox_attempt after update on event_delivery_state for each row
 			when (new.attempt_count > old.attempt_count) execute function test_outbox_attempt();
 	`); err != nil {
 		t.Fatalf("record the database moment of each failed attempt: %v", err)
@@ -122,7 +122,7 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 		var attemptedAt, due time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
 			select e.attempt_count, a.attempted_at, e.next_attempt_at
-			from events e join test_outbox_attempts a using (id) where e.id = $1
+			from event_delivery e join test_outbox_attempts a using (id) where e.id = $1
 		`, id).Scan(&attempt, &attemptedAt, &due); err != nil {
 			t.Fatalf("read event %d's failed attempt and back-off: %v", id, err)
 		}
@@ -160,7 +160,7 @@ func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id
 // retry timer that the resting holder already armed. Updating an event does not wake the holder.
 func plantRetry(t *testing.T, database *store.Store, timers *clocktest.Fake, ids ...int64) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() where id = any($1)`, ids); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() where id = any($1)`, ids); err != nil {
 		t.Fatalf("make events %v due: %v", ids, err)
 	}
 	waitFor(t, fmt.Sprintf("the holder's armed retry timer for events %v", ids), func() bool {
@@ -557,7 +557,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	}
 	var left int64
 	if err := database.Pool.QueryRow(t.Context(), `
-		select (extract(epoch from next_attempt_at - now()) * 1000000)::bigint from events where id = $1
+		select (extract(epoch from next_attempt_at - now()) * 1000000)::bigint from event_delivery where id = $1
 	`, backedOff.ID).Scan(&left); err != nil {
 		t.Fatalf("read the back-off's remaining time: %v", err)
 	}
@@ -572,7 +572,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 			t.Fatalf("one tick before retry the back-off is published at %v, still ahead: %v; want unpublished and ahead", at, beforeDue)
 		}
 		makeDue(t, other, backedOff)
-		if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at from events where id = $1`, backedOff.ID).Scan(&due); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at from event_delivery where id = $1`, backedOff.ID).Scan(&due); err != nil {
 			t.Fatalf("read the planted back-off deadline: %v", err)
 		}
 		if made := outbox.claims.Load() - since[0].claims; made != 0 {
@@ -618,7 +618,7 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 		t.Fatalf("append event: %v", err)
 	}
 	var due time.Time
-	if err := tx.QueryRow(ctx, `update events set next_attempt_at = now() + make_interval(secs => $2), attempt_count = 1 where id = $1 returning next_attempt_at`,
+	if err := tx.QueryRow(ctx, `update event_delivery_state set next_attempt_at = now() + make_interval(secs => $2), attempt_count = 1 where id = $1 returning next_attempt_at`,
 		event.ID, wait.Seconds()).Scan(&due); err != nil {
 		t.Fatalf("back the event off: %v", err)
 	}
@@ -636,7 +636,7 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 	t.Helper()
 	var ahead *bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_at, now() < next_attempt_at from events where id = $1`, eventID).Scan(&published, &ahead); err != nil {
+		`select published_at, now() < next_attempt_at from event_delivery where id = $1`, eventID).Scan(&published, &ahead); err != nil {
 		t.Fatalf("read the event's back-off state: %v", err)
 	}
 	return published, ahead != nil && *ahead
@@ -1038,7 +1038,7 @@ func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testi
 
 	openBatch := func(issue string) (written []model.Event, waitEnd time.Time) {
 		t.Helper()
-		held := proxy.Withhold(contracts.LegacyDispatchIssueSubject(issue, "message.created"), "")
+		held := proxy.Withhold(contracts.DispatchIssueSubject("TT", issue, "message.created"), "")
 		t.Cleanup(held.Drop)
 		written = make([]model.Event, 2)
 		for i := range written {
@@ -1273,7 +1273,7 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	}
 	var published, attempted int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) filter (where published_at is not null), count(*) filter (where attempt_count <> 0) from events
+		select count(*) filter (where published_at is not null), count(*) filter (where attempt_count <> 0) from event_delivery
 	`).Scan(&published, &attempted); err != nil {
 		t.Fatalf("read the events: %v", err)
 	}
@@ -1801,7 +1801,7 @@ func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T)
 	t.Parallel()
 	publisher := &lateWatcher{first: make(chan struct{}), next: make(chan struct{})}
 	change := sync.OnceFunc(func() { close(publisher.first) })
-	outbox := New(Deps{Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}})
