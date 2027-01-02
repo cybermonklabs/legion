@@ -120,7 +120,7 @@ var personNodesKeptQuery = `with recursive ` + personNodeProjects + `, unlike as
 		select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
 	), chosen as (
 		select * from listed
-		order by created_at desc, kind, id desc
+		order by created_at desc, stored_kind, id desc
 		limit $3 offset $4::bigint - (select passed from start)
 	)
 	` + personNodesPageColumns + `
