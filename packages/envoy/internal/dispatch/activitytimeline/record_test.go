@@ -2,6 +2,8 @@ package activitytimeline
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"testing"
@@ -110,5 +112,90 @@ func TestTheRecordReadsTheTiesAndEventsOfASessionAtTheCut(t *testing.T) {
 	}
 	if issues, err := record.Issues(ctx, []string{"TL-1"}); err != nil || len(issues) != 1 || issues[0].Title != "TL-1" {
 		t.Errorf("issues = %+v, %v; want TL-1 with its title", issues, err)
+	}
+}
+
+// TestTheRecordTiesThePastHoldersOfARoleToTheWindowTheyHeldItIn holds the ties to the holders of a
+// role inside the window, not the holders Dispatch keeps now. By the issue's change events, the
+// reviewer role of TL-2 was held by ses-old from 0 to 20, by ses-past from 30 to 120 and by ses-next
+// from 120 to 300, and ses-later holds it since 300, the one holder Dispatch keeps now. For the window
+// [60, 240) read at 480, ses-past and ses-next are tied in the reviewer role and hold nothing at the
+// cut, while ses-old, whose hold ended before the window, and ses-later, whose hold began after it,
+// are not tied. Read at 200, ses-next holds the role at the cut. The control reads the same window
+// with the change events' payloads emptied: ses-past and ses-next are then not tied, so the test
+// reads the events and not only the holders kept now.
+func TestTheRecordTiesThePastHoldersOfARoleToTheWindowTheyHeldItIn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed %s: %v", what, err)
+		}
+	}
+	exec("the project", `insert into projects (key, name, default_assignee) values ('TL', 'TL', 'nobody@example.test')`)
+	exec("the issue", `insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+		values ('TL-2', 'TL', 2, 'TL-2', 'todo', '{"kind":"user","id":"seed"}'::jsonb, 'TL-2', $1, $1)`, at(0))
+	holder := func(session string, recorded float64) map[string]any {
+		return map[string]any{"role": "reviewer", "session": session, "recorded_at": at(recorded)}
+	}
+	for _, change := range []struct {
+		at                float64
+		previous, holders []map[string]any
+	}{
+		{20, []map[string]any{holder("ses-old", 0)}, []map[string]any{}},
+		{30, []map[string]any{}, []map[string]any{holder("ses-past", 30)}},
+		{120, []map[string]any{holder("ses-past", 30)}, []map[string]any{holder("ses-next", 120)}},
+		{300, []map[string]any{holder("ses-next", 120)}, []map[string]any{holder("ses-later", 300)}},
+	} {
+		payload, err := json.Marshal(map[string]any{"key": "TL-2", "holders": change.holders, "previous_holders": change.previous})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(fmt.Sprintf("the change at %g", change.at), `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'TL-2', coalesce(max(seq), 0) + 1, 'issue.role_holders_changed', '{"kind":"user","id":"seed@example.test"}'::jsonb,
+				$1::jsonb, false, $2
+			from events where issue_key = 'TL-2'`, string(payload), at(change.at))
+	}
+	exec("the holder kept now", `insert into issue_role_session_holders (issue_key, role, session, recorded_at)
+		values ('TL-2', 'reviewer', 'ses-later', $1)`, at(300))
+	record := PGRecord{DB: database.Pool}
+	window := activity.Window{From: at(60), To: at(240)}
+	read := func(cut time.Time) map[string]RecordTie {
+		t.Helper()
+		ties, err := record.Ties(ctx, []string{"TL-2"}, nil, window, cut)
+		if err != nil {
+			t.Fatalf("ties at %s: %v", cut, err)
+		}
+		out := map[string]RecordTie{}
+		for _, tie := range ties {
+			out[tie.SessionID] = tie
+		}
+		return out
+	}
+	late := read(at(480))
+	for _, session := range []string{"ses-past", "ses-next"} {
+		if tie, ok := late[session]; !ok || tie.Role != "reviewer" || tie.Holds {
+			t.Errorf("read at 480, %s = %+v (tied %v), want tied in the reviewer role it held inside the window, holding nothing at the cut", session, tie, ok)
+		}
+	}
+	for _, session := range []string{"ses-old", "ses-later"} {
+		if tie, ok := late[session]; ok {
+			t.Errorf("read at 480, %s is tied (%+v), want it left out: its hold of the role does not meet the window", session, tie)
+		}
+	}
+	if next, ok := read(at(200))["ses-next"]; !ok || !next.Holds || next.Role != "reviewer" {
+		t.Errorf("read at 200, ses-next = %+v (tied %v), want it holding the reviewer role at the cut", next, ok)
+	}
+	if only, err := record.Ties(ctx, []string{"TL-2"}, []string{"ses-past"}, window, at(480)); err != nil || len(only) != 1 || only[0].SessionID != "ses-past" {
+		t.Errorf("ties of ses-past alone = %+v, %v; want its one tie", only, err)
+	}
+	exec("the control: the changes say nothing", `update events set payload = '{}'::jsonb where issue_key = 'TL-2' and type = 'issue.role_holders_changed'`)
+	control := read(at(480))
+	for _, session := range []string{"ses-past", "ses-next"} {
+		if tie, ok := control[session]; ok {
+			t.Errorf("control: with the change events emptied, %s is still tied (%+v): the check does not read the events", session, tie)
+		}
 	}
 }

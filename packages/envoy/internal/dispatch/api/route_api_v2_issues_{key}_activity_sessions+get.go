@@ -19,7 +19,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue's subagents whose agent is not known. project, from and to are required, and to is at most 7 days " +
 			"after from; cut, when given, is the instant every figure is read through and must not be after the " +
 			"request; role keeps the agents that worked in that role. An agent is a session that Dispatch's record ties " +
-			"to the issue, or whose spans name the issue with no agent name; a subagent is a session whose spans name " +
+			"to the issue (it wrote on the issue, holds its claim at the cut, or held one of its roles inside the " +
+			"window, a past holder known from the issue's changes of its role holders, which name one session for " +
+			"each role, so that a second session of one role that has since given it up is not), or whose spans " +
+			"name the issue with no agent name; a subagent is a session whose spans name " +
 			"the issue and an agent, and it counts under the agent its chain of parents reaches. A session the caller " +
 			"may not know by name is read as if it did not exist: it is no agent and no subagent, and its work counts " +
 			"nowhere. Every figure of work " +
