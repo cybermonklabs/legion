@@ -1,0 +1,19 @@
+Fault: the close lets a pass of any check of the issue stand for each other check at the same delivery, so one separate check covers both deliveries' checks
+Expect: prodcov first-one-check-on-the-joint-build: \S+ holds .* by CLOSE_CHECK_PENDING, want \["cov-b for 
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index a07e7eafdd56..3c7e2c007fe7 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -795,7 +795,12 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, workflow *workflowstore.Ta
+ 		}
+ 	}
+ 	merges := selectedCloseCheckMerges(workflow)
++	var pooled []displaymodel.CheckResult
+ 	for _, check := range read.checks {
++		pooled = append(pooled, check.Results...)
++	}
++	for _, check := range read.checks {
++		check.Results = pooled
+ 		compared := false
+ 		if check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch {
+ 			scope := checkkit.CiRepoScopeOf(check.CIRepo)
