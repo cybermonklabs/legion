@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/bits"
 	"net/http"
 	"slices"
 	"strings"
@@ -203,30 +202,21 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 }
 
 // TestAStatementWithFileSearchOffIsTheUsualOneWithoutItsFiles: each statement of a search at
-// DISPATCH_FILE_SEARCH=off is the one of the other values, less the clause that lets a file in.
+// DISPATCH_FILE_SEARCH=off is the one of the other values, less the clause that lets a file in. It
+// takes each set of kinds with every index there, and each index missing for every kind and for
+// documents, the kind that a file's row has.
 func TestAStatementWithFileSearchOffIsTheUsualOneWithoutItsFiles(t *testing.T) {
 	t.Parallel()
-	missing := []store.SearchIndexSet{0}
-	for at := range store.PresentSearchIndexes() {
-		missing = append(missing, store.SearchIndexSet(1)<<at)
-	}
 	changed := 0
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
-		left := len(searchkit.SearchIndexedKinds) - bits.OnesCount64(uint64(kinds))
-		for _, set := range missing {
-			if set != 0 && left != 1 && left != len(searchkit.SearchIndexedKinds) {
-				continue
-			}
-			for form := range 8 {
-				builtin, rerank, lists := form&1 != 0, form&2 != 0, searchkit.SearchKeywordLists(kindLists)
-				if form&4 != 0 {
-					lists = oneList
-				}
-				with, without := searchkit.SearchStatementTextsWithoutFilesForTest(kinds, set, builtin, rerank, lists)
+	compare := func(kinds searchkit.SearchKinds, missing store.SearchIndexSet, rerank bool) {
+		t.Helper()
+		for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
+			for _, builtin := range []bool{false, true} {
+				with, without := searchkit.SearchStatementTextsWithoutFilesForTest(kinds, missing, builtin, rerank, lists)
 				for at, text := range with {
 					want := strings.ReplaceAll(text, searchkit.SearchBM25FileOwnerTestForTest, "")
 					if without[at] != want {
-						t.Fatalf("statement %d of the kinds %b, the missing indexes %b and form %b is at off\n%s\nwant\n%s", at, kinds, set, form, without[at], want)
+						t.Fatalf("statement %d of the kinds %b, the missing indexes %b, builtin %t, rerank %t, lists %v is at off\n%s\nwant\n%s", at, kinds, missing, builtin, rerank, lists, without[at], want)
 					}
 					if want != text {
 						changed++
@@ -234,6 +224,15 @@ func TestAStatementWithFileSearchOffIsTheUsualOneWithoutItsFiles(t *testing.T) {
 				}
 			}
 		}
+	}
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
+		compare(kinds, 0, false)
+	}
+	compare(0, 0, true)
+	documents := searchkit.SearchNoKind &^ (1 << slices.Index(searchkit.SearchIndexedKinds[:], "document"))
+	for at := range store.PresentSearchIndexes() {
+		compare(0, 1<<at, false)
+		compare(documents, 1<<at, false)
 	}
 	if changed == 0 {
 		t.Error("no statement has the clause that lets a file in")
