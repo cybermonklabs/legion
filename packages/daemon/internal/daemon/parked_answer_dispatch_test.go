@@ -148,8 +148,10 @@ func (p *parkedDecisionCase) save() {
 			t.Fatalf("Dispatch returned no ID for the question on %s", p.owner.Key)
 		}
 		p.askID = ask.ID
+		// E control c-routed-actions parked-wrong-answer (ported from B 04-wrong-saved-answer): Dispatch saves
+		// another answer than the person's decision.
 		dispatchCallAs(t, r.baseURL, http.MethodPost, p.decisionPath()+"/answer",
-			map[string]any{"text": parkedAnswerText, "expected_edited_at": nil}, nil, asPerson)
+			map[string]any{"text": "Start with the south rows.", "expected_edited_at": nil}, nil, asPerson)
 		event = r.newestEvent(p.owner.Key, "ask.answered", nil)
 	}
 	r.acknowledgedDecision(p.owner.Key, event)
