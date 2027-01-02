@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,26 @@ type versionWrite struct {
 	index            indexPart
 	keptEditor       *model.Actor
 	staged           *stagedVersion
+	before           versions.TextBefore
+}
+
+type versionText struct {
+	markdown string
+	before   versions.TextBefore
+	sha256   []byte
+}
+
+func (v latestVersionRow) before(ctx context.Context, artifactID string) versions.TextBefore {
+	before := versions.TextBefore{ArtifactID: artifactID, Number: v.Number, Text: v.markdown}
+	if !v.otherText {
+		return before
+	}
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil || v.textSum == nil || !bytes.Equal(write.copied.text.sha256, v.textSum) {
+		return versions.TextBefore{}
+	}
+	before.Text = write.copied.text.markdown
+	return before
 }
 
 func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
@@ -51,7 +72,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	latest, err := latestVersion(ctx, tx, artifactID)
+	latest, err := latestVersionBeside(ctx, tx, artifactID, rendered.markdown)
 	if err != nil {
 		return VersionResult{}, err
 	}
@@ -69,8 +90,15 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return unwritten()
+		if !changed {
+			if latest.otherText {
+				if latest, err = newestVersionRow(ctx, tx, artifactID); err != nil {
+					return VersionResult{}, err
+				}
+			}
+			if readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
+				return unwritten()
+			}
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -91,6 +119,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		docUpdateVersion: rendered.head,
 		closedIssue:      closedIssue,
 		settlement:       settles,
+		before:           latest.before(ctx, artifactID),
 		index:            indexUnlessMuchChanged,
 		removals: func(tree *pmdoc.Node) error {
 			return holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, tree), capture.roomAuthors())
@@ -182,7 +211,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		part = ofEdit
 	}
 
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs, rendered.layout)
+	version, err := queueVersionInsert(ctx, tx, artifactID, versionText{markdown: markdown, before: spec.before}, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs, rendered.layout)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -293,7 +322,7 @@ const moveReadingStatement = `
 	update document_version_totals set doc_update_version = $2
 	where artifact_id = $1 and doc_update_version = $2 - 1`
 
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns, layout *pmdoc.Layout) (model.Version, error) {
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID string, text versionText, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns, layout *pmdoc.Layout) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -312,11 +341,12 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, fmt.Errorf("queue document %s version %d: task runs were prepared for version %d", artifactID, number, runs.number)
 	}
 	ledger := queueFor(ctx, tx)
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, runs.starts)
+	reading, known := layout.ReadingRecord(text.markdown)
+	text.sha256 = reading.TextSHA256
+	version, insert, err := versionInsert(artifactID, text, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, runs.starts)
 	if err != nil {
 		return model.Version{}, err
 	}
-	reading, known := layout.ReadingRecord(markdown)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		if err := insert(b); err != nil || !known {
 			return err
@@ -329,19 +359,19 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	}
 	if ledger != nil {
 		ledger.queuedVersion(artifactID, latestVersionRow{
-			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
+			Version: version, markdown: text.markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
 			schemaVersion: schemaVersion, taskRunStarts: runs.starts,
 		})
 	}
 	return version, nil
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
+func versionInsert(artifactID string, text versionText, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
 	}
-	size := len(markdown)
+	size := len(text.markdown)
 	version := model.Version{Number: number, Named: named, Summary: summary, CreatedAt: createdAt, Size: &size}
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
@@ -350,9 +380,11 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		With:          RenderStampHead,
 		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
 		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
-		Returning:     "search is not null",
+		Returning:     "search is not null, markdown is not null",
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer, stamp.otherTree},
-		Markdown:      markdown,
+		Markdown:      text.markdown,
+		Before:        text.before,
+		TextSHA256:    text.sha256,
 		SchemaVersion: schemaVersion,
 		SchemaDigest:  stamp.schema,
 		TaskRunStarts: taskRunStarts,
@@ -360,12 +392,16 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
 	}
+	before := text.before.Number
 	return version, func(b *store.WriteBatch) error {
 		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
 		b.Queue("write document version", statement, args...).QueryRow(func(row pgx.Row) error {
-			var madeWords bool
-			if err := row.Scan(&madeWords); err != nil {
+			var madeWords, holdsText bool
+			if err := row.Scan(&madeWords, &holdsText); err != nil {
 				return err
+			}
+			if !holdsText {
+				return fmt.Errorf("version %d of document %s does not hold the text that version %d was made from", before, artifactID, number)
 			}
 			if madeWords {
 				slog.Info("dispatch: a save made the search words of its version itself, because too many document versions wait for theirs",

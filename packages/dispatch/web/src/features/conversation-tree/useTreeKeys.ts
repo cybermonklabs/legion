@@ -56,7 +56,9 @@ function inAnswer(): boolean {
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
 
-const BODY_LINKS = '[data-tree-words] a[href], [data-tree-words] [role="link"]';
+const BODY_LINKS = ["words", "choices", "fields"]
+  .flatMap((part) => [`[data-tree-${part}] a[href]`, `[data-tree-${part}] [role="link"]`])
+  .join(", ");
 
 function rowHolding(list: HTMLElement | null): HTMLElement | null {
   const row = document.activeElement?.closest<HTMLElement>(ROW) ?? null;
@@ -278,7 +280,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves the reader",
       id: "tree-next-link",
       keys: "f",
-      label: "Next link in the row's words",
+      label: "Next link in the row",
       palette: false,
       run: () => {
         const row = rowHolding(keys().list);

@@ -927,6 +927,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Where nothing says that an open document's text reads back, as after a person typed, an edit reads the whole text once before it takes the lock.
   Where another write or a person's typing lands between the edit's load and its lock, the edit reads the blocks that it changed in the same way, and goes on from there.
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
+  The digest in a reading of the newest version's own update also tells an edit whether that version holds its text; a text of another length differs without one, and where neither answers, the edit reads the version's text.
+  Where that digest is the one of the text that the edit was loaded with, the edit sends the database only the part of its version's text that changed, and the insert makes the new text from the newest version's.
+  The insert checks the SHA-256 of what it made, and the edit is refused where that is another one, so a stored digest that is not its version's own stores no wrong text.
+  The whole text goes where no such text stands before, and where more than half of the text is new.
   A settlement that its timer or the last page to close starts ends with the document's reading in place: where none stands at the document's last update, as after a person's typing, an accepted suggestion or a reworded question, it reads the text back once after its commit, with no lock held, and its reading stays out where a newer one stands.
   One that a request, a page's first edit or a shutdown waits for stores no reading, so where none stands the next edit of that document reads the whole text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
@@ -1466,6 +1470,7 @@ The six share one module, which pins their dependency versions, and one image; t
   No copy holds a page's update that waits for a missing one, because the store keeps it apart as a guarded range (`doc_guarded_ranges`), and a newer row brings it once the missing one is stored.
   So such an update makes an edit load again under its lock only where it was stored after the edit's load.
   A copy whose room keeps no rendering under the served block schema is rendered before the lock too.
+  The ids of its blocks are counted there as well, and under the lock an edit counts again only those of the blocks that changed since.
   An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
 
@@ -1721,7 +1726,6 @@ The six share one module, which pins their dependency versions, and one image; t
   In every other case it names the same path under `/api/v2` where a route serves it, unless a word stands where the route takes the id of an issue, a project, an artifact, an ask, a comment or a message, and otherwise the list alone.
   It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
-  `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.

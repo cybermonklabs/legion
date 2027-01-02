@@ -24,9 +24,15 @@ type preloadedEdit struct {
 	commits    *commitFollower
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
+	text       summedText
 	unstored   roomPoint
 	foldFirst  bool
 	again      accesslog.EditCase
+}
+
+type summedText struct {
+	markdown string
+	sha256   []byte
 }
 
 func (e *preloadedEdit) drop(again accesslog.EditCase) {
@@ -183,6 +189,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	context.AfterFunc(ctx, commits.stop)
 	edit.loaded, edit.room, edit.seq, edit.commits = loaded, room, seq, commits
 	read, err := s.readKeepingTree(loaded.Doc, kept)
+	read.tree = read.tree.WithDistinctBlockIDs()
 	if err != nil {
 		return true
 	}
@@ -192,8 +199,12 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	} else if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
 		edit.rendered = rendered
 	}
-	if rendered := edit.rendered; rendered != nil && !rendered.Layout.Reading().Known() {
-		rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(rendered.Tree, rendered.Markdown))
+	if rendered := edit.rendered; rendered != nil {
+		if !rendered.Layout.Reading().Known() {
+			rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(rendered.Tree, rendered.Markdown))
+		}
+		sum := pmdoc.TextSum(rendered.Markdown)
+		edit.text = summedText{markdown: rendered.Markdown, sha256: sum[:]}
 	}
 	return true
 }
@@ -204,16 +215,26 @@ func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
 	return markedTree{tree: tree, schema: schema}, err
 }
 
+func (s *Service) readForEdit(doc *crdt.Doc) (markedTree, error) {
+	read, err := s.readMarkedTree(doc)
+	read.tree = read.tree.WithDistinctBlockIDs()
+	return read, err
+}
+
 func (s *Service) readPreloaded(edit *preloadedEdit) {
 	edit.read, edit.rendered = markedTree{}, nil
-	read, err := s.readMarkedTree(edit.loaded.Doc)
+	read, err := s.readForEdit(edit.loaded.Doc)
 	if err != nil {
 		return
 	}
 	edit.read = read
 	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
-		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
+		reading := edit.loaded.reading.Of(rendered.Markdown)
+		rendered.Layout = rendered.Layout.WithReading(reading)
 		edit.rendered = rendered
+		if reading.Known() {
+			edit.text = summedText{markdown: rendered.Markdown, sha256: edit.loaded.reading.TextSHA256}
+		}
 	}
 }
 

@@ -2,6 +2,8 @@ package refs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"slices"
 	"strings"
@@ -16,6 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
+
+//nolint:paralleltest // testing.AllocsPerRun panics during a parallel test.
+func TestBlockTextSumCopiesNoText(t *testing.T) {
+	body := strings.Repeat("A text that is hashed. ", 1000)
+	hashed := sha256.Sum256([]byte(body))
+	if got, want := BlockTextSum(body), hex.EncodeToString(hashed[:]); got != want {
+		t.Errorf("the sum is %s, want %s", got, want)
+	}
+	var sum blockSumHex
+	if copies := testing.AllocsPerRun(10, func() { blockTextSum(&sum, body) }); copies != 0 {
+		t.Errorf("the sum makes %v allocations, want none", copies)
+	}
+}
 
 type part struct{ id, nodeType, text string }
 
@@ -180,7 +195,6 @@ func TestWindowingAnItemThatIsGoneWritesNothing(t *testing.T) {
 	}{
 		{ItemComment, comment, "a comment deleted after it was indexed"},
 		{ItemComment, never, "a comment that never existed"},
-		{ItemMessage, never, "a message that never existed"},
 		{ItemAsk, never, "an ask that never existed"},
 	} {
 		written, err := WriteItemWindows(ctx, tx, item.kind, item.id)

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -936,6 +937,77 @@ func requireNoStoredReadingOfSomethingElse(t *testing.T, justOpened bool) {
 			t.Errorf("%s: the edit read whole texts of %v bytes back, want one read: %t", test.name, *read, test.whole)
 		}
 		document.requireWholeReading(t, test.name)
+	}
+}
+
+const digestOfAnother = `update document_version_totals set text_sha256 = sha256(convert_to($2, 'UTF8')), `
+
+func TestANewestVersionIsReadWhereNothingElseTellsItsTextFromARendering(t *testing.T) {
+	t.Parallel()
+	document := newClosedDocument(t, "Round 0.\n\n"+numberedLines(20))
+	document.replace(t, "Round 0.", "Round 1.")
+	text := latestVersionMarkdown(t, document.service, document.id)
+	changed := strings.Replace(text, "Round 1.", "Round 2.", 1)
+	errUndone := errors.New("undone")
+	for _, test := range []struct {
+		name, statement, rendering string
+		read                       bool
+	}{
+		{name: "its own text", rendering: text},
+		{name: "another text of its length", rendering: changed},
+		{name: "a longer text", rendering: changed + "More.\n"},
+		{name: "a longer text, without a digest", rendering: changed + "More.\n", statement: `delete from document_version_totals where artifact_id = $1 and $2 <> ''`},
+		{name: "its own text, without a digest", rendering: text, read: true, statement: `delete from document_version_totals where artifact_id = $1 and $2 <> ''`},
+		{name: "no digest", rendering: changed, read: true, statement: `delete from document_version_totals where artifact_id = $1 and $2 <> ''`},
+		{name: "the digest of an earlier update", rendering: changed, read: true, statement: digestOfAnother + `doc_update_version = doc_update_version - 1 where artifact_id = $1`},
+		{name: "the digest of a later update", rendering: changed, read: true, statement: digestOfAnother + `doc_update_version = doc_update_version + 1 where artifact_id = $1`},
+		{name: "the digest of another history", rendering: changed, read: true, statement: digestOfAnother + `history_generation = history_generation + 1 where artifact_id = $1`},
+		{name: "the digest of another block schema", rendering: changed, read: true, statement: digestOfAnother + `schema_digest = schema_digest || '0' where artifact_id = $1`},
+		{name: "the digest of another renderer", rendering: changed, read: true, statement: digestOfAnother + `renderer_version = renderer_version + 1 where artifact_id = $1`},
+		{name: "a version of another renderer", rendering: changed + "More.\n", read: true, statement: `update artifact_versions set renderer_version = renderer_version - 1 where artifact_id = $1 and $2 <> ''`},
+	} {
+		if err := joinedWrite(document.service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			if test.statement != "" {
+				if done, err := tx.Exec(ctx, test.statement, document.id, test.rendering); err != nil || done.RowsAffected() == 0 {
+					return fmt.Errorf("the statement changes %d rows: %w", done.RowsAffected(), err)
+				}
+			}
+			whole, err := newestVersionRow(ctx, tx, document.id)
+			if err != nil {
+				return err
+			}
+			latest, err := latestVersionBeside(ctx, tx, document.id, test.rendering)
+			if err != nil {
+				return err
+			}
+			read := !latest.otherText && unsafe.StringData(latest.markdown) != unsafe.StringData(test.rendering)
+			if read != test.read {
+				t.Errorf("%s: the text of the newest version is read: %t, want %t", test.name, read, test.read)
+			}
+			if got, want := latest.holds(test.rendering), whole.holds(test.rendering); got != want {
+				t.Errorf("%s: the newest version holds the rendering: %t, want %t", test.name, got, want)
+			}
+			if !reflect.DeepEqual(latest.Version, whole.Version) || latest.docUpdateVersion != whole.docUpdateVersion || latest.schemaVersion != whole.schemaVersion {
+				t.Errorf("%s: the newest version is %+v, want %+v", test.name, latest, whole)
+			}
+			return errUndone
+		}); !errors.Is(err, errUndone) {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+	}
+}
+
+func TestAnUneditedDocumentWritesNoVersionWhereItsNewestReadsAsItInAnotherSpelling(t *testing.T) {
+	t.Parallel()
+	document := newClosedDocument(t, "- one\n- two\n")
+	document.exec(t, `update artifact_versions set markdown = markdown || E'\n\n' where artifact_id = $1`)
+	var result VersionResult
+	if err := joinedWrite(document.service, func(ctx context.Context) (err error) {
+		result, err = document.service.SnapshotVersion(ctx, document.id, closedDocumentWriter)
+		return err
+	}); err != nil || result.Wrote {
+		t.Fatalf("the snapshot of an unedited document answers %+v, %v, want the version that stands", result, err)
 	}
 }
 

@@ -32,8 +32,11 @@ type DirectionSummary struct {
 
 // ClosureSummary is the links of issueKey that Closure lists, out of its own content and into it,
 // with the newest mentions of each direction alone. It loads only the nodes it answers. seen says
-// whether the reader may be told of a node of a project, empty for a node that has none. Its
-// statements must read one snapshot.
+// whether the reader may be told of a node of a project, empty for a node that has none; a direct
+// post that the issue's own content names is kept without it, since the post's loader asks the
+// conversation's own rule. A direct post counts as no reference of the issue, so none is among the
+// incoming links, and none that the issue names has AlsoReferences.
+// Its statements must read one snapshot.
 func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
 	return summarizeClosure(ctx, q, who, issueKey, seen, timedClosureLinks, mentions, origins)
 }
@@ -108,9 +111,9 @@ func splitClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKe
 	}
 	nodeOf := func(lookup [2]string) (nodeIdentity, bool) {
 		node, found := nodes[lookup]
-		return node, found && seen(node.project)
+		return node, found && (node.direct || seen(node.project))
 	}
-	outgoing, incoming := mergeLinks(outRows, nodeOf), mergeLinks(inRows, nodeOf)
+	outgoing, incoming := mergeLinks(outRows, nodeOf), mergeLinks(inRows, citing(nodeOf))
 	type directions struct {
 		out, in, deliberate bool
 		newest              time.Time
@@ -169,13 +172,13 @@ func (l *nodeLoad) identify(nodes map[[2]string]nodeIdentity) error {
 	if l.identity.node == "" {
 		return fmt.Errorf("refs: the loader of the kind %s does not say which node a row of its statement is", l.kind)
 	}
-	l.sql = `select ` + l.identity.node + ` from (` + l.sql + `
+	l.sql = `select ` + l.identity.node + `, ` + cmp.Or(l.identity.direct, `false`) + ` from (` + l.sql + `
 		) loaded (` + l.identity.columns + `)`
 	l.scan = func(row pgx.CollectableRow) error {
 		var lookup string
 		var node nodeIdentity
 		var id *string
-		if err := row.Scan(&lookup, &node.kind, &id, &node.project); err != nil {
+		if err := row.Scan(&lookup, &node.kind, &id, &node.project, &node.direct); err != nil {
 			return fmt.Errorf("scan which node a %s is: %w", l.kind, err)
 		}
 		if id != nil {

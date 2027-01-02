@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -139,10 +140,12 @@ type latestVersionRow struct {
 	rendererVersion  *int
 	schemaVersion    int
 	taskRunStarts    map[string]int
+	otherText        bool
+	textSum          []byte
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
+	return !v.otherText && holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
 }
 
 func (v latestVersionRow) stored() versions.Stored {
@@ -166,12 +169,59 @@ func VersionOf(metadata versions.Metadata) (model.Version, error) {
 }
 
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		if pending, queued := ledger.latest[artifactID]; queued {
-			return pending, nil
-		}
+	if pending, queued := queuedLatestVersion(ctx, tx, artifactID); queued {
+		return pending, nil
 	}
 	return newestVersionRow(ctx, tx, artifactID)
+}
+
+func queuedLatestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (pending latestVersionRow, queued bool) {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		pending, queued = ledger.latest[artifactID]
+	}
+	return pending, queued
+}
+
+var newestVersionUnread = `
+	select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, ` + versions.SizeOf("v") + `,
+		v.doc_update_version, v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0),
+		octet_length(v.markdown), k.text_sha256
+	from artifact_versions v
+	left join document_version_totals k on k.artifact_id = v.artifact_id and k.doc_update_version = v.doc_update_version
+		and k.renderer_version = v.renderer_version and k.schema_digest = ` + versions.SchemaDigestOf("v") + `
+		and k.history_generation = ` + historyGenerationSQL + `
+	where v.artifact_id = $1
+	order by v.number desc
+	limit 1`
+
+func latestVersionBeside(ctx context.Context, tx pgx.Tx, artifactID, rendering string) (latestVersionRow, error) {
+	if pending, queued := queuedLatestVersion(ctx, tx, artifactID); queued {
+		return pending, nil
+	}
+	var latest latestVersionRow
+	var metadata versions.Metadata
+	var length *int
+	var digest []byte
+	err := tx.QueryRow(ctx, newestVersionUnread, artifactID).Scan(&metadata.Number, &metadata.Named, &metadata.Summary,
+		(*[]byte)(&metadata.Authors), &metadata.CreatedAt, &metadata.MIME, &metadata.SHA256, &metadata.Size,
+		&latest.docUpdateVersion, &latest.rendererVersion, &latest.schemaVersion, &length, &digest)
+	if err != nil {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
+	}
+	sameLength := length != nil && *length == len(rendering)
+	if length == nil || pmdoc.OtherRenderer(latest.rendererVersion) || sameLength && digest == nil {
+		return newestVersionRow(ctx, tx, artifactID)
+	}
+	if latest.Version, err = VersionOf(metadata); err != nil {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
+	}
+	latest.otherText, latest.textSum = true, digest
+	if sameLength {
+		if sum := pmdoc.TextSum(rendering); bytes.Equal(digest, sum[:]) {
+			latest.markdown, latest.otherText = rendering, false
+		}
+	}
+	return latest, nil
 }
 
 func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string) (latestVersionRow, error) {

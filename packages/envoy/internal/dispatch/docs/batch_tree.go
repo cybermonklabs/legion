@@ -42,7 +42,7 @@ type editBatch struct {
 	backs        *blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
-	distinctIDs  bool
+	distinctIDs  *pmdoc.DistinctBlockIDs
 }
 
 type operationWrite struct {
@@ -224,7 +224,7 @@ func (b editBatch) changedStretch(written *pmdoc.Node) (before, after []*pmdoc.N
 	if written != nil {
 		after = written.Children
 	}
-	if !b.distinctIDs {
+	if b.distinctIDs == nil {
 		return before, after, ""
 	}
 	first, end := pmdoc.ChangedBlocks(before, after)
@@ -509,7 +509,7 @@ type batchTree struct {
 	wrote            map[string]struct{}
 	asRead           *pmdoc.Node
 	rendered         *pmdoc.RenderedDocument
-	distinctIDs      bool
+	distinctIDs      *pmdoc.DistinctBlockIDs
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
@@ -697,7 +697,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 }
 
 func settleBatchTree(batch editBatch) (editBatch, error) {
-	batch.tree = pmdoc.WithBlockIDs(pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree, batch.distinctIDs)))
+	batch.tree = batch.distinctIDs.WithBlockIDs(pmdoc.SettleDerived(batch.beforeTree, batch.tree, batch.backs.edited(batch.beforeTree, batch.tree, batch.distinctIDs != nil)))
 	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}

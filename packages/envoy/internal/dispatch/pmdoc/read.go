@@ -91,7 +91,7 @@ func ReadUnsharedAfter(before ValidDocument, frag *crdt.YXmlFragment, kept func(
 	if err := before.validateChanged(tree); err != nil {
 		return ValidDocument{}, unknownBeside(tree, err)
 	}
-	return ValidDocument{doc: tree, schema: before.schema, inexact: reader.inexact}, nil
+	return ValidDocument{doc: tree, schema: before.schema, inexact: reader.inexact, ids: before.heldIDs().movedTo(tree)}, nil
 }
 
 func unsharedReader(inexact map[*Node]bool) *treeReader {

@@ -282,12 +282,153 @@ func WithBlockIDs(tree *Node) *Node {
 }
 
 func withBlockIDs(node *Node, seen map[string]struct{}, mint func() string) *Node {
+	countTreeWork(1)
 	out := node
 	if lacksOwnBlockID(node, seen) {
 		out = shallowCopy(node)
 		out.Attrs = out.Attrs.withID(mintUniqueBlockID(seen, mint))
 	}
 	return withChangedChildren(node, out, func(child *Node) *Node { return withBlockIDs(child, seen, mint) })
+}
+
+// DistinctBlockIDs is the ids of the blocks of one tree in which each block has a storable id of its own.
+type DistinctBlockIDs struct {
+	tree *Node
+	held map[string]struct{}
+}
+
+// WithDistinctBlockIDs is d with DistinctBlockIDs worked out.
+func (d ValidDocument) WithDistinctBlockIDs() ValidDocument {
+	d.ids = d.DistinctBlockIDs()
+	return d
+}
+
+// DistinctBlockIDs is the ids of the blocks of d, and nil where BlockIDRepairCount would count one of them.
+func (d ValidDocument) DistinctBlockIDs() *DistinctBlockIDs {
+	if ids := d.heldIDs(); ids != nil || d.doc == nil {
+		return ids
+	}
+	ids := &DistinctBlockIDs{tree: d.doc, held: make(map[string]struct{}, len(d.doc.Children))}
+	Walk(d.doc, func(node *Node) bool {
+		if lacksOwnBlockID(node, ids.held) {
+			ids = nil
+		}
+		return ids != nil
+	})
+	return ids
+}
+
+func (d ValidDocument) heldIDs() *DistinctBlockIDs {
+	if d.ids == nil || d.ids.tree != d.doc {
+		return nil
+	}
+	return d.ids
+}
+
+func (ids *DistinctBlockIDs) movedTo(tree *Node) *DistinctBlockIDs {
+	if ids == nil {
+		return nil
+	}
+	changes := ids.changesTo(tree)
+	if changes.lacking || changes.repeated {
+		return nil
+	}
+	for id, times := range changes.times {
+		switch {
+		case times < 0:
+			delete(ids.held, id)
+		case times > 0:
+			ids.held[id] = struct{}{}
+		}
+	}
+	ids.tree = tree
+	return ids
+}
+
+// WithBlockIDs answers what the function WithBlockIDs does for tree, an edit of the tree of ids that holds each
+// unchanged block as the same node. It reads only what the edit changed, and all of tree where an id names two blocks.
+func (ids *DistinctBlockIDs) WithBlockIDs(tree *Node) *Node {
+	if ids == nil {
+		return WithBlockIDs(tree)
+	}
+	changes := ids.changesTo(tree)
+	switch {
+	case changes.repeated:
+		return WithBlockIDs(tree)
+	case !changes.lacking:
+		return tree
+	}
+	mint := func() string {
+		for {
+			id := MintBlockID()
+			if _, held := ids.held[id]; !held {
+				return id
+			}
+		}
+	}
+	out, seen := shallowCopy(tree), make(map[string]struct{})
+	first, end := ChangedBlocks(ids.tree.Children, tree.Children)
+	for index := first; index < end; index++ {
+		out.Children[index] = withBlockIDs(tree.Children[index], seen, mint)
+	}
+	return out
+}
+
+type blockIDChanges struct {
+	times             map[string]int
+	lacking, repeated bool
+}
+
+func (ids *DistinctBlockIDs) changesTo(tree *Node) blockIDChanges {
+	changes := blockIDChanges{times: make(map[string]int)}
+	changes.between(ids.tree, tree)
+	for id, times := range changes.times {
+		_, held := ids.held[id]
+		changes.repeated = changes.repeated || times > 1 || held && times > 0
+	}
+	return changes
+}
+
+func (c *blockIDChanges) between(before, after *Node) {
+	if before == after {
+		return
+	}
+	countTreeWork(1)
+	c.count(before, -1)
+	c.count(after, 1)
+	first, end := ChangedBlocks(before.Children, after.Children)
+	gone, came := before.Children[first:len(before.Children)-len(after.Children)+end], after.Children[first:end]
+	if len(gone) == len(came) {
+		for index, block := range came {
+			c.between(gone[index], block)
+		}
+		return
+	}
+	for _, block := range gone {
+		c.countAll(block, -1)
+	}
+	for _, block := range came {
+		c.countAll(block, 1)
+	}
+}
+
+func (c *blockIDChanges) countAll(block *Node, times int) {
+	Walk(block, func(node *Node) bool {
+		c.count(node, times)
+		return true
+	})
+}
+
+func (c *blockIDChanges) count(node *Node, times int) {
+	if node.Type == "doc" || isInlineNodeType(node.Type) {
+		return
+	}
+	id, storable := storedBlockID(node)
+	if !storable {
+		c.lacking = true
+		return
+	}
+	c.times[id] += times
 }
 
 func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
