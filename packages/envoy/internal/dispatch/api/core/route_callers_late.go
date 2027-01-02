@@ -45,7 +45,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			project := writer.CallerProject.Key()
-			if project == "" || !writer.ProvesProjectDaemon(project) || writer.Credential.Delegated {
+			if project == "" || !writer.ProvesProjectDaemon(project) {
 				s.RefuseCaller(w, r, rule)
 				return
 			}
