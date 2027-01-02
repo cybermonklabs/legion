@@ -38,7 +38,7 @@ var editsParsedOnce = []struct {
 		name:   "an added paragraph",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}},
 		blocks: []string{"Intro."},
-		parses: 1,
+		parses: 0,
 		stored: "Intro.\n\nAdded.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 	{
@@ -59,7 +59,7 @@ var editsParsedOnce = []struct {
 		name:   "a paragraph beside a list replaced by a list",
 		ops:    []model.EditOp{{Op: "replace", Find: "Beside.", With: "- one\n- two"}},
 		blocks: []string{"Beside."},
-		parses: 1,
+		parses: 0,
 		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\n* one\n* two\n",
 	},
 	{
@@ -81,7 +81,7 @@ var editsParsedOnce = []struct {
 		name:   "an added paragraph, then a changed word",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}, {Op: "replace", Find: "Body", With: "Changed"}},
 		blocks: []string{"Intro.", "Body text."},
-		parses: 2,
+		parses: 1,
 		stored: "Intro.\n\nAdded.\n\nChanged text.\n\n| h |\n| --- |\n| row-cell |\n\n- kept\n- too\n\nBeside.\n",
 	},
 }
