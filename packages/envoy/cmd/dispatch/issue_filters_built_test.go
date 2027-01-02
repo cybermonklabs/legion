@@ -241,6 +241,26 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 
 	database, corpus, rows := openIssueListCorpus(t)
 	horizon := rows.ids[rows.padding[len(rows.padding)-1]]
+	t.Cleanup(func() {
+		extra, err := database.Pool.Query(context.Background(), `select id, created_at::text, left(row_to_json(e)::text, 700) from events e where id > $1 order by id limit 20`, horizon)
+		if err != nil {
+			t.Logf("EXTRA events: %v", err)
+			return
+		}
+		defer extra.Close()
+		n := 0
+		for extra.Next() {
+			var id int64
+			var at, row string
+			if err := extra.Scan(&id, &at, &row); err != nil {
+				t.Logf("EXTRA scan: %v", err)
+				return
+			}
+			n++
+			t.Logf("EXTRA %s %d %s %s", t.Name(), id, at, row)
+		}
+		t.Logf("EXTRA %s: %d events after %d", t.Name(), n, horizon)
+	})
 	var subtree, subtreeInPA int
 	if err := database.Pool.QueryRow(ctx, `
 		with recursive walk as (
