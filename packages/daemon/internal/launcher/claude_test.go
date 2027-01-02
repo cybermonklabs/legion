@@ -2161,6 +2161,7 @@ func directorySyncs(t *testing.T, file string) *[]string {
 
 func syncOf(dir, body string) string { return fmt.Sprintf("%s, with %q", dir, body) }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
 	root := realTempDir(t)
 	dir := filepath.Join(root, agentConfigDir)
@@ -2177,6 +2178,7 @@ func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
 }
 
 func TestARestoreThatCannotOpenItsDirectoryLeavesTheOlderFile(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("as root a directory without read permission still opens")
 	}
@@ -2200,6 +2202,7 @@ func TestARestoreThatCannotOpenItsDirectoryLeavesTheOlderFile(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreSyncsTheDirectoryAboveEachDirectoryItMakes(t *testing.T) {
 	root := realTempDir(t)
 	projects := filepath.Join(root, "projects")
@@ -2215,6 +2218,7 @@ func TestARestoreSyncsTheDirectoryAboveEachDirectoryItMakes(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreRetriedAfterAFailedSyncSyncsEachDirectoryAboveItsFile(t *testing.T) {
 	root := realTempDir(t)
 	projects := filepath.Join(root, "projects")
@@ -2240,6 +2244,7 @@ func TestARestoreRetriedAfterAFailedSyncSyncsEachDirectoryAboveItsFile(t *testin
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreRefusesAFileOutsideItsRootAndMakesOrSyncsNothing(t *testing.T) {
 	root := filepath.Join(realTempDir(t), "state")
 	outside := filepath.Join(realTempDir(t), agentConfigDir)
@@ -2251,6 +2256,7 @@ func TestARestoreRefusesAFileOutsideItsRootAndMakesOrSyncsNothing(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreThatMakesItsRootSyncsTheDirectoryThatHoldsTheHighestDirectoryItMade(t *testing.T) {
 	base := realTempDir(t)
 	scratch := filepath.Join(base, "scratch")
@@ -2264,6 +2270,26 @@ func TestARestoreThatMakesItsRootSyncsTheDirectoryThatHoldsTheHighestDirectoryIt
 	want := []string{syncOf(scratch, "no file"), syncOf(base, "no file"), syncOf(root, "no file"), syncOf(config, "{\"row\":1}\n")}
 	if !slices.Equal(*synced, want) {
 		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreThatCannotSyncTheDirectoryThatHoldsTheHighestDirectoryItMadeFails(t *testing.T) {
+	base := realTempDir(t)
+	scratch := filepath.Join(base, "scratch")
+	root := filepath.Join(scratch, "state")
+	path := filepath.Join(root, agentConfigDir, "envoy-host-records-"+claudeSession+".ndjson")
+	fsync := syncDirectory
+	t.Cleanup(func() { syncDirectory = fsync })
+	syncDirectory = func(directory *os.File) error {
+		if directory.Name() == base {
+			return errors.New("the disk refused the sync")
+		}
+		return fsync(directory)
+	}
+	err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root)
+	if _, there := os.Stat(path); err == nil || !errors.Is(there, os.ErrNotExist) {
+		t.Errorf("a restore that could not sync %s answered %v and left %s with %v, want a refusal and no file", base, err, path, there)
 	}
 }
 
@@ -2294,6 +2320,7 @@ func TestAStartWithoutAClaimRefusesSlashAsItsConfigDirectory(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreWithoutAClaimTakesNoSlashStateHomeAsItsRoot(t *testing.T) {
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_slash_state_home")
 	c := keeperRigWithOwnership(t, dsnFile, false)
@@ -2309,6 +2336,7 @@ func TestARestoreWithoutAClaimTakesNoSlashStateHomeAsItsRoot(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreWithoutAClaimSyncsTheStateHomeThatHoldsItsConfigDirectory(t *testing.T) {
 	r := newRunKeeperRig(t)
 	transcript := r.file(claudeSession)
@@ -2323,6 +2351,7 @@ func TestARestoreWithoutAClaimSyncsTheStateHomeThatHoldsItsConfigDirectory(t *te
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreWithoutAClaimSyncsTheDirectoryOfAFileThatAlreadyHoldsItsRow(t *testing.T) {
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_matching_sync")
 	c := keeperRigWithOwnership(t, dsnFile, false)
@@ -2339,6 +2368,7 @@ func TestARestoreWithoutAClaimSyncsTheDirectoryOfAFileThatAlreadyHoldsItsRow(t *
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreWithoutAClaimSyncsTheDirectoryOfALocalFileThatWins(t *testing.T) {
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_local_winner_sync")
 	c := keeperRigWithOwnership(t, dsnFile, false)
@@ -2373,6 +2403,38 @@ func TestARestoreWithoutAClaimSyncsTheDirectoryOfALocalFileThatWins(t *testing.T
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithoutAClaimThatKeepsItsLocalFileFailsWhenASyncFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		local   string
+		written time.Time
+	}{
+		"the file already holds its row": {local: "{\"n\":1}\n", written: time.Now()},
+		"a newer local file wins":        {local: "{\"n\":2}\n", written: time.Now().Add(-time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_kept_sync_fails")
+			c := keeperRigWithOwnership(t, dsnFile, false)
+			if err := ompsessions.Replace(context.Background(), c.conn, c.transcript, ompsessions.Absent, []byte("{\"n\":1}\n"), tc.written); err != nil {
+				t.Fatal(err)
+			}
+			write(t, c.transcript, tc.local, time.Now())
+			fsync := syncDirectory
+			t.Cleanup(func() { syncDirectory = fsync })
+			syncDirectory = func(*os.File) error { return errors.New("the disk refused the sync") }
+			k := c.resumed()
+			t.Cleanup(k.close)
+			if err := k.open(context.Background(), nil); err == nil {
+				t.Error("a start whose sync failed went on")
+			}
+			if got := local(t, c.transcript); got != tc.local {
+				t.Errorf("a start whose sync failed left %q, want %q", got, tc.local)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreWithAClaimSyncsNoDirectory(t *testing.T) {
 	_, dsnFile := testdb.DSNFile(t, "legion_keeper_claimed_restore_sync")
 	old := newKeeperRig(t, dsnFile)

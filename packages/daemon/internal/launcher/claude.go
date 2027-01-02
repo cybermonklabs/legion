@@ -1258,27 +1258,8 @@ func writeMarker(transcript string) error {
 
 func writeRestored(path string, row, rest []byte, root string) error {
 	dir := filepath.Dir(path)
-	if root != "" {
-		if err := below(root, dir); err != nil {
-			return err
-		}
-	}
-	made, err := highestMissing(root)
-	if err != nil {
+	if err := makeRestoredDirectory(dir, root); err != nil {
 		return err
-	}
-	if err := rolefile.MakeDirectories(dir, 0o700); err != nil {
-		return err
-	}
-	if made != "" {
-		if err := syncBelow(filepath.Dir(made), root); err != nil {
-			return err
-		}
-	}
-	if root != "" {
-		if err := syncBelow(root, dir); err != nil {
-			return err
-		}
 	}
 	dirfd, name, err := rolefile.Walk(path)
 	if err != nil {
@@ -1287,12 +1268,12 @@ func writeRestored(path string, row, rest []byte, root string) error {
 	defer rolefile.CloseWalked(dirfd)
 	var directory *os.File
 	if root != "" {
-		if directory, err = openDirectory(dirfd, filepath.Dir(path)); err != nil {
+		if directory, err = openDirectoryAt(dirfd, ".", dir); err != nil {
 			return err
 		}
 		defer directory.Close()
 	}
-	staged, err := rolefile.CreateTemp(dirfd, filepath.Dir(path), ".legion-restore-")
+	staged, err := rolefile.CreateTemp(dirfd, dir, ".legion-restore-")
 	if err != nil {
 		return err
 	}
@@ -1319,10 +1300,32 @@ func writeRestored(path string, row, rest []byte, root string) error {
 	return err
 }
 
+func makeRestoredDirectory(dir, root string) error {
+	if root == "" {
+		return rolefile.MakeDirectories(dir, 0o700)
+	}
+	if err := below(root, dir); err != nil {
+		return err
+	}
+	made, err := highestMissing(root)
+	if err != nil {
+		return err
+	}
+	if err := rolefile.MakeDirectories(dir, 0o700); err != nil {
+		return err
+	}
+	if made != "" {
+		if err := syncBelow(filepath.Dir(made), root); err != nil {
+			return err
+		}
+	}
+	return syncBelow(root, dir)
+}
+
 var syncDirectory = (*os.File).Sync
 
-func openDirectory(dirfd int, path string) (*os.File, error) {
-	fd, err := rolefile.OpenDirectory(dirfd, ".", path)
+func openDirectoryAt(dirfd int, name, path string) (*os.File, error) {
+	fd, err := rolefile.OpenDirectory(dirfd, name, path)
 	if err != nil {
 		return nil, err
 	}
@@ -1330,14 +1333,18 @@ func openDirectory(dirfd int, path string) (*os.File, error) {
 }
 
 func openDir(path string) (*os.File, error) {
-	if path != "/" {
-		return rolefile.OpenDir(path)
+	if path == "/" {
+		return openDirectoryAt(unix.AT_FDCWD, "/", "/")
 	}
-	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, path, path)
+	return rolefile.OpenDir(path)
+}
+
+func syncDir(path string) error {
+	directory, err := openDir(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return os.NewFile(uintptr(fd), path), nil
+	return errors.Join(syncDirectory(directory), directory.Close())
 }
 
 func syncPathOf(path, root string) error {
@@ -1347,11 +1354,7 @@ func syncPathOf(path, root string) error {
 	if err := syncBelow(root, filepath.Dir(path)); err != nil {
 		return err
 	}
-	directory, err := rolefile.OpenDir(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	return errors.Join(syncDirectory(directory), directory.Close())
+	return syncDir(filepath.Dir(path))
 }
 
 func syncBelow(root, dir string) error {
@@ -1359,11 +1362,7 @@ func syncBelow(root, dir string) error {
 		return err
 	}
 	for ; dir != root; dir = filepath.Dir(dir) {
-		directory, err := openDir(filepath.Dir(dir))
-		if err != nil {
-			return err
-		}
-		if err := errors.Join(syncDirectory(directory), directory.Close()); err != nil {
+		if err := syncDir(filepath.Dir(dir)); err != nil {
 			return err
 		}
 	}
@@ -1384,7 +1383,7 @@ func below(root, dir string) error {
 
 func highestMissing(root string) (string, error) {
 	var missing string
-	for dir := root; root != ""; dir = filepath.Dir(dir) {
+	for dir := root; ; dir = filepath.Dir(dir) {
 		_, err := os.Lstat(dir)
 		switch {
 		case err == nil:
@@ -1394,7 +1393,6 @@ func highestMissing(root string) (string, error) {
 		}
 		missing = dir
 	}
-	return "", nil
 }
 
 func (k *claudeKeeper) syncRoot() string {

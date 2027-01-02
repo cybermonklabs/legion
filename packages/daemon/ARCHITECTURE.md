@@ -909,6 +909,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
 
+- A Claude Code launch that names no claim takes no ownership, and its session confirms a host record once the record is on local disk, which can be before the keeper's next save.
+  So before the agent starts, its keeper syncs the directories on the path of each file that it restores or keeps, up to the session's root, and the file's own directory after the rename; a launch with a claim syncs none, since it confirms each record against the session database.
+  The root is the role's `XDG_STATE_HOME` where that is absolute, is not `/` and holds `CLAUDE_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`; a restore that makes the root or directories above it also syncs the directory that holds each directory that it made, `/` included.
+  Such a launch whose `CLAUDE_CONFIG_DIR` is `/` is refused, and so is a file that is not below the root.
+  The directory that holds a root that was already there is not synced, even where an earlier start made it and failed before its syncs, and the launcher takes no lock on the path between its syncs and the rename.
+
 - The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
   The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
   A record's last line without its newline stays there too.

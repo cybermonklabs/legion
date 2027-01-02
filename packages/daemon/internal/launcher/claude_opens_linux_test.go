@@ -63,6 +63,7 @@ func TestClaudeKeeperOpensTheTranscriptAsOftenForManyRowsAsForOne(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // it replaces the package variable syncDirectory.
 func TestARestoreBelowASearchOnlyDirectorySyncsNothingAboveItsRoot(t *testing.T) {
 	above := realTempDir(t)
 	root := filepath.Join(above, "state")
@@ -144,6 +145,13 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 	}
 	var synced []string
 	syncDirectory = func(directory *os.File) error {
+		got, err := directory.Stat()
+		if err != nil {
+			return err
+		}
+		if named, err := os.Stat(directory.Name()); err != nil || !os.SameFile(got, named) {
+			return fmt.Errorf("the directory synced as %s is not %s", directory.Name(), directory.Name())
+		}
 		synced = append(synced, directory.Name())
 		return directory.Sync()
 	}
