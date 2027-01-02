@@ -51,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	taskGrantReview   func(context.Context, record.SlotReservation, int64) (*record.ParkedDecision, error)
 	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
@@ -133,6 +134,11 @@ func (a *Admission) UseTaskWaitOwnership(read func(context.Context, dispatch.Wor
 
 func (a *Admission) UseTaskGrantFence(check func(context.Context, record.SlotReservation) (int64, error)) {
 	a.taskGrantCurrent = check
+}
+
+// UseTaskGrantReview reads the standing review before the checked root takes its slot.
+func (a *Admission) UseTaskGrantReview(read func(context.Context, record.SlotReservation, int64) (*record.ParkedDecision, error)) {
+	a.taskGrantReview = read
 }
 
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
@@ -2623,7 +2629,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
-	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]int64)
+	checked, _ := ctx.Value(taskGrantChecksKey{}).(map[string]taskGrantCheck)
 	if err := a.observePendingRank(ctx, tx); err != nil {
 		return 0, nil, err
 	}
@@ -2840,10 +2846,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			grant := checked[reservation.ID]
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)
-				if !takes || !canonical || !known || read.err != nil || checked[reservation.ID] <= 0 ||
-					read.revision != checked[reservation.ID] ||
+				if !takes || !canonical || !known || read.err != nil || grant.revision <= 0 ||
+					read.revision != grant.revision || candidate.Kind == record.LineQueuedRoot && grant.reviewUnread ||
 					(reservation.MoveToActive && (read.status != "in_progress" || !read.canResumeInSlot)) {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					continue
@@ -3024,6 +3031,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineQueuedRoot:
+				if reserved && grant.review != nil {
+					if err := a.engine.ReplaceUnclaimedPrimaryReview(ctx, tx, *grant.review); err != nil {
+						return admitted, released, err
+					}
+				}
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
 				issue.Status = "in_progress"
 				issue.Ancestry = nil

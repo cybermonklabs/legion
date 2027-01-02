@@ -63,6 +63,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
 		return w.taskGrantRevision(ctx, client, r)
 	})
+	w.admission.UseTaskGrantReview(w.taskGrantPrimaryReview)
 	return nil
 }
 

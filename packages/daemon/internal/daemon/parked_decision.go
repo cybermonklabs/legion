@@ -87,6 +87,48 @@ func (w *workflowRuntime) readPrimaryReviewAt(ctx context.Context, shown dispatc
 		Actor: current.By.Name(), At: current.At, Seq: seq, Artifact: artifact, Version: *current.Version}, nil
 }
 
+func (w *workflowRuntime) taskGrantPrimaryReview(ctx context.Context, reservation record.SlotReservation, revision int64) (*record.ParkedDecision, error) {
+	key := reservation.Issue
+	ref := dispatch.DocumentRef(key, true, "")
+	earlier, err := store.ReadOnly(ctx, w.pool, "read the review a reserved root still owes", func(ctx context.Context, tx pgx.Tx) (*record.ParkedDecision, error) {
+		root, err := w.records.Issue(ctx, tx, key)
+		if err != nil || root == nil || root.Tree != key || root.Project != reservation.Project || root.StoppedBy != "" ||
+			root.LastDispatchSeq > revision || (root.Status != "todo" && root.Status != "in_progress") {
+			return nil, err
+		}
+		decisions, err := w.records.ParkedDecisions(ctx, tx, key)
+		if err != nil {
+			return nil, err
+		}
+		for _, kept := range decisions {
+			if kept.Issue == key && kept.Ref == ref && kept.Artifact != "" && kept.Seq > 0 && kept.Seq < reservation.Revision &&
+				kept.ClaimedBy == 0 && kept.HeldBy.Claim == "" &&
+				(kept.Decision == record.DecisionDesignApproved || kept.Decision == record.DecisionDesignChangesRequested) {
+				return &kept, nil
+			}
+		}
+		return nil, nil
+	})
+	if err != nil || earlier == nil {
+		return nil, err
+	}
+	shown, err := w.taskRootIssueAt(ctx, key, reservation.Project, "in_progress", revision)
+	if err != nil {
+		return nil, err
+	}
+	if !shown.HandedOver || shown.PrimaryArtifactID != earlier.Artifact {
+		return nil, nil
+	}
+	review, err := w.readPrimaryReviewAt(ctx, shown)
+	if err != nil || review == nil || review.Seq <= earlier.Seq {
+		return nil, err
+	}
+	if review.Seq > reservation.Revision {
+		return nil, fmt.Errorf("the primary review of %s at %d follows the reserved admission revision %d", key, review.Seq, reservation.Revision)
+	}
+	return review, nil
+}
+
 func (w *workflowRuntime) waitingPrimaryReviewIssue(ctx context.Context, fact intake.DispatchArtifact) (*dispatch.Issue, error) {
 	decision := fact.DirectReviewDecision()
 	if w.pool == nil || w.records == nil || decision == "" {

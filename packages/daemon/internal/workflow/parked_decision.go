@@ -33,22 +33,29 @@ func (e *Engine) replaceWaitingPrimaryReview(ctx context.Context, tx pgx.Tx, fac
 	if err != nil || !waiting {
 		return err
 	}
-	decisions, _, err := e.store.UnclaimedKept(ctx, tx, root.Key)
+	return e.ReplaceUnclaimedPrimaryReview(ctx, tx, record.ParkedDecision{
+		Issue: root.Key, Ref: dispatch.DocumentRef(root.Key, true, ""), Decision: decision,
+		Actor: fact.Actor.Name(), At: fact.Mark.At, Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version,
+	})
+}
+
+// ReplaceUnclaimedPrimaryReview updates a retained review while its root is locked.
+func (e *Engine) ReplaceUnclaimedPrimaryReview(ctx context.Context, tx pgx.Tx, review record.ParkedDecision) error {
+	decisions, _, err := e.store.UnclaimedKept(ctx, tx, review.Issue)
 	if err != nil {
 		return err
 	}
-	ref := dispatch.DocumentRef(root.Key, true, "")
 	for _, kept := range decisions {
-		if kept.Issue != root.Key || kept.Ref != ref || kept.Artifact != fact.ArtifactID || kept.Seq <= 0 || kept.Seq >= fact.Mark.Seq ||
+		if kept.Issue != review.Issue || kept.Ref != review.Ref || kept.Artifact != review.Artifact ||
+			kept.Seq <= 0 || kept.Seq >= review.Seq || kept.ClaimedBy != 0 || kept.HeldBy.Claim != "" ||
 			(kept.Decision != record.DecisionDesignApproved && kept.Decision != record.DecisionDesignChangesRequested) {
 			continue
 		}
-		forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, root.Key, record.KeptDecisions{Decisions: []record.DecisionMark{kept.Mark()}}, 0)
+		forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, review.Issue, record.KeptDecisions{Decisions: []record.DecisionMark{kept.Mark()}}, 0)
 		if err != nil || len(forgotten.Decisions) != 1 {
 			return err
 		}
-		return e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref, Decision: decision,
-			Actor: fact.Actor.Name(), At: fact.Mark.At, Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version})
+		return e.store.AddParkedDecision(ctx, tx, review)
 	}
 	return nil
 }
