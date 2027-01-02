@@ -455,7 +455,14 @@ function inputDeclarations(names: readonly string[]): Record<string, Declared> {
 }
 
 function inputSignatures(names: readonly string[]): Record<string, RegExp> {
-  return Object.fromEntries(names.map((name) => [name, new RegExp(`^type ${name} struct\\s*\\{`)]));
+  return Object.fromEntries(
+    names.map((name) => [
+      name,
+      name === "ActorInput"
+        ? /^type ActorInput (?:struct\s*\{|= resource\.ActorInput$)/
+        : new RegExp(`^type ${name} struct\\s*\\{`),
+    ])
+  );
 }
 
 function inputsOfPackage(
