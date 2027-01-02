@@ -67,6 +67,7 @@ const (
 	secondAccount        = "system:serviceaccount:example-ns:example-second-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
+	roleMoveAccount      = "system:serviceaccount:example-ns:example-role-move"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
@@ -98,6 +99,10 @@ type programs struct {
 	serviceURL string
 	listener   *listenertest.Listener
 	roles      int
+	port       int
+	canStop    bool
+	reconnects bool
+	secondHub  string
 
 	open, private    *session
 	dispatch, daemon sender
@@ -114,7 +119,13 @@ func startPrograms(t *testing.T) *programs {
 // each program gets out of those of the servers.
 func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
-	p := startHubOn(t, roles.GroupListener, copies, hub)
+	p := startHubOn(t, roles.GroupListener, hubServers, copies, hub)
+	p.startAll(t)
+	return p
+}
+
+func (p *programs) startAll(t *testing.T) {
+	t.Helper()
 	p.startAuthService(t, testpg.URL(t))
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
 	p.private = p.newSession(t, "ses_private", privateWorkerAccount, launcherAccount)
@@ -124,26 +135,38 @@ func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string
 	p.listPrivateProjects(t, privateProject)
 	p.startRoleService(t, p.tokenFile(t, roleServiceAccount, hubAudience, ""))
 	p.startListener(t)
-	return p
 }
 
 func firstServer(servers []string) string { return servers[0] }
 
 func startHub(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
-	return startHubOn(t, side, 1, firstServer)
+	return startHubOn(t, side, hubServers, 1, firstServer)
 }
 
-func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers []string) string) *programs {
+func startSingleHub(t *testing.T) *programs {
+	t.Helper()
+	return startHubOn(t, roles.GroupListener, 1, 1, firstServer)
+}
+
+func startServers(t *testing.T, count int, keys testnats.CalloutKeys, static testnats.StaticUser) *testnats.Cluster {
+	t.Helper()
+	if count > 1 {
+		return testnats.StartClusterWithCallout(t, count, keys, static)
+	}
+	server, _ := testnats.StartWithCalloutServer(t, keys, static)
+	return &testnats.Cluster{Servers: []*testnats.Server{server}}
+}
+
+func startHubOn(t *testing.T, side roles.GroupSide, count, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	p.hubKeys = testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
-	cluster := testnats.StartClusterWithCallout(t, hubServers, p.hubKeys,
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	servers := make([]string, hubServers)
+	cluster := startServers(t, count, p.hubKeys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	servers := make([]string, count)
 	for i, server := range cluster.Servers {
 		servers[i] = server.URL()
 	}
@@ -216,6 +239,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
 			"role-storage/-/*=" + roleServiceAccount,
+			"role-move/-/*=" + roleMoveAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"listener/" + secondMachine + "/*=" + secondAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
@@ -260,7 +284,7 @@ func (p *programs) startRoleService(t *testing.T, tokenFile string) {
 func (p *programs) startListener(t *testing.T, settings ...string) {
 	t.Helper()
 	p.listener = listenertest.Start(t, listenertest.Options{
-		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: listenerMachine, PublicURL: true, Unprovisioned: true,
+		Binary: program(t, "envoy-listener", "listener"), NATSURL: p.hub, MachineID: listenerMachine, PublicURL: true, Unprovisioned: true, Port: p.port,
 		Env: append([]string{
 			natscred.ServiceTokenFileEnvVar + "=" + p.tokenFile(t, listenerAccount, hubAudience, ""),
 			"ENVOY_AGENT_SECRETS_URL=" + p.broker,
@@ -397,7 +421,12 @@ func (p *programs) newDispatch(t *testing.T) sender {
 
 func (p *programs) connect(t *testing.T, credential nats.Option) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(p.hub, credential, nats.NoReconnect(), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	conn, err := nats.Connect(p.hub, credential, func(options *nats.Options) error {
+		if p.reconnects {
+			return keepsTrying(options)
+		}
+		return nats.NoReconnect()(options)
+	}, nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
@@ -457,6 +486,8 @@ func (s sender) ask(t *testing.T, question *nats.Msg) (*nats.Msg, error) {
 type relayed struct {
 	sequence string
 	item     contracts.Envelope
+	storedAt string
+	cameAt   time.Time
 }
 
 type session struct {
@@ -531,6 +562,9 @@ func (p *programs) call(t *testing.T, s *session, method, path string, data []by
 	}
 	request.Header.Set("Authorization", authorization)
 	status, answer, err := answerOf(client, request)
+	if err != nil && p.canStop {
+		return nobodyAnswered, []byte(err.Error())
+	}
 	require.NoError(t, err)
 	return status, answer
 }
