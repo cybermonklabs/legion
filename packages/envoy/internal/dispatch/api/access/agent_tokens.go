@@ -166,7 +166,7 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 		return nil, err
 	}
 	ctx, tokens := r.Context(), []model.AgentToken{}
-	err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `
 			select `+agentTokenColumns+`
 			from agent_tokens
