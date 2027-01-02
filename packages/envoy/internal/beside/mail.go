@@ -253,6 +253,13 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
+		if refused == legionacp.ReasonRoleMoved {
+			m.cfg.Log.Info("a message of a role that this session does not hold goes back to Envoy, for the role's holder", "message", message.ID, "topic", d.topic, "role", message.Role)
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.giveBack(d)
+			return
+		}
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {
@@ -294,6 +301,16 @@ func (m *Mail) close(d *delivery) {
 	}
 	for _, reply := range d.replies {
 		m.reply(reply, bus.RelayReplyDone)
+	}
+}
+
+func (m *Mail) giveBack(d *delivery) {
+	if m.open[d.key] != d {
+		return
+	}
+	delete(m.open, d.key)
+	for _, reply := range d.replies {
+		m.reply(reply, bus.RelayReplyNak)
 	}
 }
 

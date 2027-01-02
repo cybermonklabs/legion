@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  envoy-agent reads the claim of a message's role before it offers the message to Legion's launcher, and sends the
+  claim's holder epoch with it. When the session does not hold the role, or the launcher refuses the message with
+  `role_moved` after another session took the role, envoy-agent answers the listener with a nak and not as taken,
+  so the role's holder gets the message and the old session starts no turn for it.
+time: 2027-01-02T13:54:34Z
+custom:
+  Issue: INFRA-3570

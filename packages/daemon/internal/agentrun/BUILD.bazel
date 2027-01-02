@@ -1,4 +1,35 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+NOTICE_CUT_TESTS = [
+    "TestAnEnvoyNoticeCutOffAfterItsTurnStartedKeepsThatTurnWhenItComesAgain",
+    "TestAnEnvoyNoticeCutOffBeforeItsTurnStartsGetsOneTurnWhenItComesAgain",
+]
+
+# keep
+NOTICE_HELD_TESTS = [
+    "TestAnEnvoyNoticeAfterAStoppedTurnBeginsATurnOfItsOwn",
+    "TestAnEnvoyNoticeHeldBackByAStopBeginsNoTurnWhenItComesAgain",
+    "TestAnEnvoyNoticeReachingARunnerThatIsEndingWaitsForTheNextRun",
+    "TestAnEnvoyNoticeToABusyRunnerGoesIntoTheRunningTurn",
+    "TestAnEnvoyRoleNoticeBeginsNoTurnOnASessionThatLostTheRole",
+]
+
+# keep
+NOTICE_DATA = glob(["testdata/**"]) + [
+    "//packages/contracts:fixtures/launcher/lines.json",
+    "//packages/envoy/cmd/envoy-agent",
+    "//packages/envoy/cmd/listener",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+]
+
+# keep
+NOTICE_ENV = {
+    "LEGION_TEST_BUILD_BAZEL": "1",
+    "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+    "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
+    "LEGION_TEST_ENVOY_AGENT": "$(rlocationpath //packages/envoy/cmd/envoy-agent)",
+}
 
 go_library(
     name = "agentrun",
@@ -71,9 +102,12 @@ go_test(
         "live_subreaper_other_test.go",
         "live_test.go",
         "lost_test.go",
+        "main_test.go",
         "messages_test.go",
         "new_try_count_test.go",
         "newworkspace_test.go",
+        "notice_rig_test.go",
+        "notice_test.go",
         "open_task_test.go",
         "order_test.go",
         "overdue_test.go",
@@ -101,6 +135,10 @@ go_test(
         "work_test.go",
         "writers_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(NOTICE_CUT_TESTS + NOTICE_HELD_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/launcher/lines.json",  # keep
     ],
@@ -117,14 +155,51 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/acpclient",
+        "//packages/envoy/cipherfake",
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
+        "//packages/envoy/natscred",
+        "//packages/envoy/testnatscallout",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# keep
+go_test_part(
+    name = "agentrun_notice_cut_test",
+    size = "small",
+    timeout = "short",
+    of = "agentrun_test",
+    args = [
+        "-test.run",
+        anchored(NOTICE_CUT_TESTS),
+    ],
+    data = NOTICE_DATA,
+    deadline = 60,
+    env = NOTICE_ENV,
+)
+
+# keep
+go_test_part(
+    name = "agentrun_notice_held_test",
+    size = "small",
+    timeout = "short",
+    of = "agentrun_test",
+    args = [
+        "-test.run",
+        anchored(NOTICE_HELD_TESTS),
+    ],
+    data = NOTICE_DATA,
+    deadline = 60,
+    env = NOTICE_ENV,
 )

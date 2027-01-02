@@ -75,6 +75,13 @@ const (
 	// A message without a known one is not in it, and without any the key is missing. One that waited for a later
 	// turn goes with that turn, so it can be in it with a line before KeyFrom.
 	KeyDeliveryIDs = Namespace + "/deliveryIds"
+	// KeyRole and KeyHolderEpoch are on session/prompt and MethodSteering of a message to a role, beside
+	// KeyDeliveryID: the role, and the holder epoch of the claim under which the client's session held the role when
+	// it sent the message. A launcher that gets them asks the client with MethodRoleHeld before the message starts a
+	// turn or goes into one, and refuses it with ReasonRoleMoved when the session does not hold the role under that
+	// claim any more. A message without KeyRole is no message of a role.
+	KeyRole        = Namespace + "/role"
+	KeyHolderEpoch = Namespace + "/holderEpoch"
 )
 
 // The kinds of Sources. SourcesNone: a launcher of Legion opened the conversation new, with nothing
@@ -174,6 +181,29 @@ const (
 // ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
 // ended in each of them.
 const ReasonProgramDied = "program_died"
+
+// ReasonRoleMoved is why a message of a role is refused when the client's session does not hold the role under the
+// claim of its KeyHolderEpoch any more. The launcher saves nothing of the message and starts no turn for it. The
+// client does not confirm it to Envoy, so Envoy gives it to the role's holder.
+const ReasonRoleMoved = "role_moved"
+
+// MethodRoleHeld is a request of the launcher to the client that sent a message with KeyRole, with RoleHeldParams
+// and a RoleHeldResult. The launcher asks it before the message starts a turn or goes into one, and again each time
+// it is about to do so.
+const MethodRoleHeld = "_" + Namespace + "/role_held"
+
+// RoleHeldParams asks whether the session still holds the role under the claim of this holder epoch.
+type RoleHeldParams struct {
+	SessionID   string `json:"sessionId"`
+	Role        string `json:"role"`
+	HolderEpoch uint64 `json:"holderEpoch,omitempty"`
+}
+
+// RoleHeldResult answers MethodRoleHeld. Held is false when another session holds the role, when none does, and
+// when the session holds it under a later claim.
+type RoleHeldResult struct {
+	Held bool `json:"held"`
+}
 
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
