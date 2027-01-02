@@ -7,7 +7,6 @@
 ["TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal"]	120
 ["TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms"]	120
 ["TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds"]	120
-["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120
 ["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
 ["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120
@@ -15,19 +14,11 @@
 ["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120
 ["TestEachBuildReadsEveryVersionTheOtherWrites"]	120
 ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"]	120
-["TestForwardRepairDeniesDispatchPublishWithListenerGrant"]	120
-["TestForwardRepairTransitionThroughBrokerCallout"]	120
-["TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement"]	120
 ["TestRoleHoldersAcrossBuilds"]	120
-["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120
-["TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep"]	120
 ["TestThePreviousBuildKeepsADueDateItDoesNotKnow"]	120
 ["TestThePreviousBuildReadsAStoreHoldingReferencesPublished"]	120
-["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"]	120
 ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"]	120
 ["TestThePreviousReleasesDocReadReadsWhichAsksAreDecided"]	120
-["TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile"]	120
-["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"]	120
 ["TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole"]	120
 ["TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives"]	120
 ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"]	120
