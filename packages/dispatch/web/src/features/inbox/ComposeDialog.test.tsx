@@ -1275,7 +1275,6 @@ test("an outcome follows the delivery read after the answer", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
   const body = "Ship it when green.";
-  const refusedCopy = "the session refused the copy";
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(async (input) =>
     broadcast(input.body, input.session_ids ?? [], () => [])
   );
@@ -1295,7 +1294,7 @@ test("an outcome follows the delivery read after the answer", async () => {
           ? attempt(session, "sent")
           : session === "reviewer-session"
             ? attempt(session, "queued")
-            : attempt(session, "failed", refusedCopy, {
+            : attempt(session, "failed", "the session refused the copy", {
                 first_tried_at: "2026-12-27T10:02:30Z",
                 stopped_at: "2026-12-27T10:02:42Z",
               }),
@@ -1306,7 +1305,7 @@ test("an outcome follows the delivery read after the answer", async () => {
       "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours"
     );
     expect(outcomeOf("builder-session")).toEndWith(
-      `Failed: ${refusedCopy}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+      `Failed: the agent refused the copy. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
     );
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {

@@ -179,7 +179,7 @@ test("a delivery the session's own error reply fails is the session's answer", a
   ]);
   hook.rerender({ thread: [{ message: failed, replies: [] }] });
   expect(hook.result.current.status).toEqual(
-    words("The agent answered: the session refused the attempt")
+    words("The agent answered: the agent refused the attempt")
   );
   expect(hook.result.current.pending).toBe(false);
 });

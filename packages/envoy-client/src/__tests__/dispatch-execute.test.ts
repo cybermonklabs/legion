@@ -20526,7 +20526,7 @@ describe("executeDispatchTool", () => {
         `${id} · user sami`,
         "Body: Look at this.",
         "Attempt 1 to role:reviewer failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
-        "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
+        "Attempt 2 to role:reviewer failed: no agent holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
         "Reply chain:",
         "- none",
       ]);

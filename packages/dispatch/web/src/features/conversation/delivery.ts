@@ -288,7 +288,7 @@ export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
 export const closedBeforeSeenText = `The agent's program reported that it closed before the agent saw this message. ${runsTwice}`;
 
 export function answeredErrorText(error: string | null | undefined): string {
-  return `The agent answered: ${error ?? "the attempt failed"}`;
+  return `The agent answered: ${deliveryCauseText(error ?? "the attempt failed")}`;
 }
 
 export const withdrawnText = "A stop withdrew this message before it ran.";
