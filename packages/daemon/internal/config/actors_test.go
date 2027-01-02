@@ -450,3 +450,26 @@ func TestAnActorsDaemonWithNoEnvoyBearerPresentsItsBrokerToken(t *testing.T) {
 		t.Fatal("a tmux daemon with no envoy_token_file presents a broker token; want none: it has no pod identity to trade")
 	}
 }
+
+// TestTheActorsBlockReadsThePluginPair: runtime.actors.plugins names the exact pi-legion and pi-envoy
+// pair a stale-plugin relaunch installs into an actor's role.
+//
+// Control: a dist-tag is refused, as it is under runtime.kubernetes.plugins.
+func TestTheActorsBlockReadsThePluginPair(t *testing.T) {
+	t.Parallel()
+	const pair = "    plugins:\n      pi_legion: 9.7.0\n      pi_envoy: https://cache.example/pi-envoy-9.6.1.tgz\n    env:\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "    env:\n", pair)), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if got, want := cfg.Runtime.Actors.Plugins, (&PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "https://cache.example/pi-envoy-9.6.1.tgz"}); got == nil || *got != *want {
+		t.Fatalf("Plugins = %+v, want %+v", got, want)
+	}
+	if cfg.Runtime.Actors.PluginsFromBinary {
+		t.Fatal("the file's pair settled as the binary's")
+	}
+	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "    env:\n", "    plugins:\n      pi_legion: latest\n      pi_envoy: 9.6.1\n    env:\n")), noEnv)
+	if want := "runtime.actors.plugins.pi_legion must be an exact version"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a dist-tag loaded with err %v, want %q", err, want)
+	}
+}

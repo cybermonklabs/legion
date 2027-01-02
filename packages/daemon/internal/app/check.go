@@ -20,13 +20,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+// applyLinkedPlugins gives a daemon whose file names no plugin pair the pair the release workflow
+// linked into this binary, under each runtime that installs a pair at a stale-plugin relaunch.
 func applyLinkedPlugins(cfg *config.Config) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins != nil || piLegionVersion == "" || piEnvoyVersion == "" {
+	if piLegionVersion == "" || piEnvoyVersion == "" {
 		return
 	}
-	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
-	k.PluginsFromBinary = true
+	linked := &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
+	if k := cfg.Runtime.Kubernetes; k != nil && k.Plugins == nil {
+		k.Plugins, k.PluginsFromBinary = linked, true
+	}
+	if a := cfg.Runtime.Actors; a != nil && a.Plugins == nil {
+		copied := *linked
+		a.Plugins, a.PluginsFromBinary = &copied, true
+	}
 }
 
 func pluginsSourceWords(source string) string {
@@ -37,7 +44,7 @@ func pluginsSourceWords(source string) string {
 }
 
 func pluginsLine(cfg config.Config) string {
-	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
+	line := "plugins: none — set " + pluginsKeyOf(cfg) + " or run a release build; a daemon that knows none relaunches no process on another plugin contract"
 	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
@@ -126,7 +133,17 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
 		_, _ = fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
+	if cfg.Runtime.Name == config.RuntimeActors {
+		_, _ = fmt.Fprintln(stdout, pluginsLine(cfg))
+	}
 	return 0
+}
+
+func pluginsKeyOf(cfg config.Config) string {
+	if cfg.Runtime.Name == config.RuntimeActors {
+		return "runtime.actors.plugins"
+	}
+	return "runtime.kubernetes.plugins"
 }
 
 func planGuidanceLine(cfg config.Config) (string, bool) {

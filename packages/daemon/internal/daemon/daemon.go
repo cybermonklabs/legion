@@ -128,9 +128,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer quota.close()
 	}
 	logLeakCheck(log, cfg.LeakCheck)
-	if cfg.Runtime.Name == "kubernetes" {
-		logPlugins(log, plan.plugins, plan.pluginsSource)
+	switch cfg.Runtime.Name {
+	case "kubernetes":
+		logPlugins(log, cfg, plan.plugins, plan.pluginsSource)
 		logProbeBudget(log, cfg)
+	case config.RuntimeActors:
+		logPlugins(log, cfg, plan.plugins, plan.pluginsSource)
 	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "prompts")

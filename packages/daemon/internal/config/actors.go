@@ -71,6 +71,12 @@ type Actors struct {
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
 	Env                map[string]string
+	// Plugins is the exact pi-legion and pi-envoy pair a stale-plugin relaunch installs into an
+	// actor's role; nil installs the pair the release workflow linked into the binary, which
+	// `legion start` settles before the daemon reads the block. PluginsFromBinary says the pair
+	// came from the binary rather than from the file.
+	Plugins           *PluginsConfig
+	PluginsFromBinary bool
 	// Operators sets up the operator route beside the worker stream; nil serves no route.
 	Operators *ActorOperators
 }
@@ -241,6 +247,9 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	}
 	if block.Env, err = readOperatorEnv(fields["env"], actorsKey+".env",
 		"an actor's roles sign in with its actor token, and the block's env carries no credential"); err != nil {
+		return nil, err
+	}
+	if block.Plugins, err = readPlugins(fields["plugins"], actorsPluginsKey); err != nil {
 		return nil, err
 	}
 	if block.ActorTokenIssuers, err = readActorTokenIssuers(fields["actor_token_issuers"]); err != nil {
