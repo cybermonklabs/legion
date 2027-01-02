@@ -191,6 +191,7 @@ export function countedRuns(read: IssueTimeline, tasks = timelineTasks(read)): C
     needs: [],
     outputs: [],
     runs: [run],
+    under_way: !done && run.role !== "plan" && run.started_at !== null,
   });
   const children = read.child_issues;
   return {
