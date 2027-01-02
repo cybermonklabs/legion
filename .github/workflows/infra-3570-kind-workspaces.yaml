@@ -131,11 +131,45 @@ jobs:
           printf 'checkout=%s\nimage=%s\nworkflow=%s\nrun=%s\nattempt=%s\n' \
             "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/input.txt"
+      - name: Use the same disposable broker identity for the daemon and the test client
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("packages/daemon/internal/daemon/first_message_pod_kind_live_test.go")
+          anchor = "\to := r.overrides()\n\ttokens := "
+          source = path.read_text()
+          if source.count(anchor) != 1:
+              raise SystemExit("expected one daemon launch in the baseline fixture")
+          fixture = (
+              "\to := r.overrides()\n"
+              "\tif len(identity) != 0 {\n"
+              "\t\to.environ = issueCreateDaemonIdentity(o.environment(), broker.URL, brokerExchange)\n"
+              "\t}\n"
+              "\ttokens := "
+          )
+          path.write_text(source.replace(anchor, fixture))
+          PY
+          test "$(git diff --name-only)" = packages/daemon/internal/daemon/first_message_pod_kind_live_test.go
       - name: Run the workspace scenarios
         id: scenario
         run: |
           set -euo pipefail
-          bash scripts/e2e/first-message-pod-kind.sh 2>&1 | tee "$FIRST_MESSAGE_POD_EVIDENCE_DIR/output.log"
+          status=0
+          bash scripts/e2e/first-message-pod-kind.sh > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/output.log" 2>&1 || status=$?
+          test "$status" -ne 0
+          proof="$FIRST_MESSAGE_POD_EVIDENCE_DIR/proof.log"
+          if ! awk -F '\t' '$2 == "concurrent-shared" && $3 == "PASS" { found=1 } END { exit !found }' \
+            "$FIRST_MESSAGE_POD_EVIDENCE_DIR/workspace-verdicts.tsv" ||
+            ! grep -Fq 'Dispatch confirms the task task-d' "$proof" ||
+            ! grep -Eq '"error":"[^"]*task workspace pod is unavailable: this runtime gives no task of [A-Z0-9]+-[0-9]+ a pod of its own, so the task would share the issue.s working copy' "$proof"; then
+            echo 'The proof did not observe both the working issue Pod and the daemon refusing the separate task Pod.'
+            if grep -Fq 'BROKER_TOKEN_NOT_ACTIVE' "$proof"; then echo 'The scratch Dispatch rejected a broker token.'; fi
+            exit 1
+          fi
+          printf '%s\n' 'issue-pod=concurrent sibling tasks' 'task-d=task workspace pod is unavailable' \
+            | tee "$FIRST_MESSAGE_POD_EVIDENCE_DIR/refusal.txt"
       - name: Record the shared run outcome
         if: always()
         env:
@@ -152,6 +186,6 @@ jobs:
           path: |
             ${{ runner.temp }}/workspace-kind/input.txt
             ${{ runner.temp }}/workspace-kind/status.txt
-            ${{ runner.temp }}/workspace-kind/proof.log
+            ${{ runner.temp }}/workspace-kind/refusal.txt
           if-no-files-found: error
           retention-days: 14
