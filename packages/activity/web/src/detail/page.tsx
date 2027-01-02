@@ -7,7 +7,7 @@ import { isStaleGeneration } from "../api";
 import { useActivityPages } from "../pages";
 import { LoadError } from "../receipt";
 import { sessionName, type Target, targetData } from "../surfaces/timeline/inspector";
-import { hours, measured, stamp, words } from "../surfaces/timeline/present";
+import { countLabel, hours, measured, stamp, words } from "../surfaces/timeline/present";
 import { SkillsPanel, WorkflowSkillsPanel } from "../surfaces/timeline/skills";
 import { Agents } from "./agents";
 import { ago, dayHeading, type EventGroup, eventGroup, eventWords, hhmm, stateName } from "./words";
@@ -153,12 +153,18 @@ function TimeBar({ target }: { target: Target }) {
   const timeByState: RoleRow["timeByState"] = data.timeByState;
   const total = measured(timeByState);
   const unknown = data.timeByPart?.unknown ?? 0;
+  const sessions = "sessions" in data ? data.sessions : undefined;
   const parts = Object.entries(timeByState ?? {})
     .filter(([, ms]) => ms >= 60_000)
     .sort((a, b) => b[1] - a[1]);
   return (
     <section className="detail-section" aria-labelledby="detail-time">
       <h3 id="detail-time">Where the time went</h3>
+      {total !== null && total > 0 && sessions !== undefined && sessions > 1 && (
+        <p className="detail-muted">
+          {hours(total)} summed over {countLabel(sessions, "session")}
+        </p>
+      )}
       {total === null || total === 0 ? (
         <p className="detail-muted">No measured time in this window.</p>
       ) : (

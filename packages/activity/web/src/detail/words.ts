@@ -86,7 +86,7 @@ const stateNames: Record<string, string> = {
   tool_work: "Tools",
   message_wait: "Waiting for messages",
   poll_loop: "Polling",
-  parked: "Parked",
+  parked: "Parked until woken",
   stalled: "Stalled",
   interrupted: "Interrupted",
   outside_classifier: "Not classified",
