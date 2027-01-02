@@ -1,6 +1,6 @@
 # nats-loss-lost-list-becomes-empty: a trade whose person lost its projects goes on without a project in place of a refusal.
 # package: ./internal/cipher/oauth/
-# must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack/a_machine_login
+# must fail: TestAnAnswerFromBeforeTheLossGivesNothingBack/a_machine_login_of_a_limited_member
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
 @@ -409,7 +409,11 @@

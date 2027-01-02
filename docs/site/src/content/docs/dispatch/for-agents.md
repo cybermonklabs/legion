@@ -84,6 +84,7 @@ A registered Legion controller can [make work P0 in its own project](/legion/dis
 It does not need the `p0` scope.
 Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
+Without `--scope` the command makes a [machine login](/legion/broker/concepts/#machine-login), and a session under one works on no private project.
 A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
 A sign-in's scopes never change, so a session that later needs another scope, `p0` among them, needs a new sign-in.

@@ -22,6 +22,7 @@ An answer without `issued_projects` is read as the legacy form.
 
 Dispatch never opts in: Cipher asks Dispatch for the effective list before it answers, so a token check in Dispatch would wait for Dispatch.
 It reads the projects that a token lost at its trade (`Caller.RefusedProjects`) from an answer that has `issued_projects` without being asked, and none from any other.
+The token of a machine login or of a person's pod gets no such answer, whatever its trade named: it lost nothing, and it opens every public project as a token does whose trade named none.
 
 A live Dispatch answer decides access.
 A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal keeps the project without a usable check time.

@@ -5886,6 +5886,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It ends when Dispatch tells the broker that the person became a restricted member, else when it expires, `BROKER_ACCESS_TOKEN_SECONDS` after that trade (900 seconds by default).
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
+- A login that a machine gets by itself names no private project, neither when it is made nor at a renewal (`sharedLogin` in `internal/cipher/oauth/exchange.go`).
+  Such a login is a person's machine login or the pod of a person, where the token acts as the person.
+  Its trade drops every project that it names and refuses none of them, since an old client still names them, and the token opens each public project without a name.
+  Each trade decides this anew and its token comes without a refresh token, so no project is carried past `BROKER_ACCESS_TOKEN_SECONDS`.
+  The trade's answer, and no other one, has `issued_projects` and `projects`, the projects that the trade named and those of the token, so that a client can tell.
+  The introspection of the token does not say what was dropped: a service reads a project there as one that the token had and lost.
+  The machine login of a restricted member has to name one project, so there the rule is that the project is public (`projectaccess.VisiblePublic`), by an answer that Dispatch gives at that trade and never by a kept one.
+  A project that turns private ends each token that names it, as every loss of access does, so this login then has neither its old token nor a new one for the project.
+  A sign-in that the person confirmed by hand keeps its projects, and so does a token whose projects an operator's entry lists: a Legion daemon and the pods of its agents.
+  A broker that has no Dispatch to ask still refuses each of these logins that names a project.
+
 - The secrets broker keeps verified pod-account evidence with each permanent session-to-registrar binding: the account and the URL of the issuer whose token verified it.
   Registration release ends the pod's own exchanges, not its registrar's authority to delegate for that session.
   Issuance checks the current account policy, that the account's entry names the stored issuer by the pod exchange's own rule (`identity.PodProvider.IssuerNamed`), the subject person's Dispatch hold and project visibility, and the entry's fixed session before its token-storage transaction.

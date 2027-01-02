@@ -74,6 +74,11 @@ const (
 	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
 	// member who signs in themselves and names no project. No other answer has it.
 	ExtraProjectsRequired = "projects_required"
+	// ExtraIssuedProjects holds the projects that the trade of a machine login, or of a person's pod,
+	// named, and ExtraProjects, beside it, those that its token names: none. Only the answer to such a
+	// trade that named a project has them.
+	ExtraIssuedProjects = "issued_projects"
+	ExtraProjects       = "projects"
 )
 
 // AccountLacksPower is the code of the broker's 403 to an account whose name does not let it do what
@@ -520,9 +525,10 @@ type Introspection struct {
 	// project, or none for an account entry that names a person and no project or for one that
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
 	// acts as the account, always one for a job's token, and the one project a restricted
-	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
-	// projects its trade asked for, each one its person could see then, and none for a token that
-	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
+	// member's machine login asked for, a public one; for a ProjectScopePerson token, the 0 to
+	// MaxProjects projects its trade asked for, each one its person could see then, and none for a
+	// machine login's token, a person's pod's or one that names a service; for a ProjectScopePublic
+	// token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
 	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
@@ -533,7 +539,8 @@ type Introspection struct {
 	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
 	// explicit empty list where no project is left. A project here that Projects leaves out is one
 	// that the token lost. The listener gets the member by asking for the effective projects. No
-	// answer to another reader has it yet: it is for one whose token's trade left a project out.
+	// answer to another reader has it yet: it is for one whose token's trade left a project out. What
+	// the trade of a machine login or of a person's pod named is not in it, since that token lost nothing.
 	IssuedProjects []string `json:"issued_projects,omitzero"`
 	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
 	// including refused ones, in Unix milliseconds. Tokens without a person or issued project

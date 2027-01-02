@@ -208,8 +208,8 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 // account that no setting names. The token acts as the person the pod's cluster says the pod acts
 // for (PersonOfPod: a review of the very token traded, a read of the pod it is bound to, its owner
 // label and its namespace's roster group), as a token of the person's own machine login does: the
-// person scope, the projects the trade names, none or more, which the exchange holds to what
-// Dispatch says the person sees, and the session the trade names. That name is held under the
+// person scope, no project (the exchange drops those the trade names, or refuses them where the
+// broker does not ask Dispatch), and the session the trade names. That name is held under the
 // person's own principal (exchange.PersonPrincipal), which holds the person's machine logins'
 // names too, and needs no registration (no Instance). Envoy reads the token as the person's own
 // (person:<email>), the principal it reads the person's dev box token as. So a session resumed in

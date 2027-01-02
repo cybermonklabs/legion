@@ -1250,7 +1250,7 @@ func projectAccessStandIn(t *testing.T) *projectaccesstest.Server {
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privateProject: {Visibility: "private", Owner: privateOwner, Listed: []string{restricted}},
 		publicProject:  {Visibility: "public", Owner: privateOwner},
-	}, map[string]string{restricted: projectaccess.MemberRestricted, privateOwner: projectaccess.MemberFull, fullMember: projectaccess.MemberFull})
+	}, map[string]string{restricted: projectaccess.MemberRestricted, privateOwner: projectaccess.MemberFull, fullMember: projectaccess.MemberFull, listedNowhere: projectaccess.MemberFull})
 }
 
 func projectAccessEnv(t *testing.T, databaseURL string, cluster, github *oidctest.Issuer, server *projectaccesstest.Server) []string {
@@ -1334,23 +1334,21 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 		return answer
 	}
 
-	t.Run("a trade naming a project its person may see is answered a token listing exactly that project", func(t *testing.T) {
-		live, _, body := trade(t, privateOwner, "example-host-carol-1", "carol-box-1", privateProject)
-		if got := projectsOf(t, introspected(t, live, body, privateOwner)); !slices.Equal(got, []string{privateProject}) {
-			t.Fatalf("%s's token names the projects %v, want exactly [%s]", privateOwner, got, privateProject)
-		}
-	})
-	t.Run("a trade naming a project its person may not see is refused", func(t *testing.T) {
-		live, status, body := trade(t, listedNowhere, "example-host-alice-1", "alice-box-1", privateProject)
-		if token, _ := body["access_token"].(string); token != "" {
-			_, answer := live.introspect(t, token, apiToken)
-			t.Fatalf("the broker answered %s's trade naming %s with a token naming %v; a trade naming a project its person may not see must be refused", listedNowhere, privateProject, projectsOf(t, answer))
-		}
-		description, _ := body["error_description"].(string)
-		if status != http.StatusBadRequest || body["error"] != "invalid_request" || !strings.Contains(description, "cannot see: "+privateProject) {
-			t.Fatalf("%s's trade naming %s = %d %v %q, want 400 invalid_request naming %s", listedNowhere, privateProject, status, body["error"], description, privateProject)
-		}
-	})
+	for _, c := range []struct{ project, who, host, session string }{
+		{"a project its person may see", privateOwner, "example-host-carol-1", "carol-box-1"},
+		{"a project its person may not see", listedNowhere, "example-host-alice-1", "alice-box-1"},
+	} {
+		t.Run("a machine login's trade naming "+c.project+" is answered a token that names none", func(t *testing.T) {
+			live, _, body := trade(t, c.who, c.host, c.session, privateProject)
+			if got := projectsOf(t, introspected(t, live, body, c.who)); len(got) != 0 {
+				t.Fatalf("%s's token names the projects %v, want none", c.who, got)
+			}
+			asked, _ := body[oauthwire.ExtraIssuedProjects].([]any)
+			if named := projectsOf(t, body); named == nil || len(named) != 0 || !slices.Equal(asked, []any{privateProject}) {
+				t.Fatalf("%s's trade naming %s was answered %v, want issued_projects [%s] beside an empty projects", c.who, privateProject, body, privateProject)
+			}
+		})
+	}
 	t.Run("a restricted member's trade naming none is refused", func(t *testing.T) {
 		_, status, body := trade(t, restricted, "example-host-bob-1", "bob-box-1", "")
 		description, _ := body["error_description"].(string)
@@ -1397,16 +1395,27 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 func TestTheProjectsClaimSurvivesTheStore(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	cluster, github := oidctest.New(t), oidctest.New(t)
+	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
+	googleKey := google.PublishKey(t, "google-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t)), giveUp)})
+	env := append(projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t)),
+		"BROKER_GOOGLE_OIDC_ISSUER="+google.URL(),
+		"BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
+		"BROKER_VM_SERVICES="+pinnedFleetService+"="+pinnedFleetAccount,
+		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
+		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceGlob,
+		"BROKER_SIGNIN_DEVICE_AUDIENCE="+deviceAudience)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.Await(t, "project access check")
 	const session = "carol-store-1"
-	live, access := devBoxSession(t, broker.Addr, apiToken, privateOwner, "example-host-carol-store")
-	status, body := live.exchange(t, machineTrade(access, session, publicProject+" "+privateProject))
+	form := signInForm(mintPersonToken(t, google, googleKey, privateOwner, deviceAudience, true, signInDomain),
+		mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), session)
+	form.Set(oauthwire.FormProjects, publicProject+" "+privateProject)
+	live := newLiveBroker(broker.Addr, proofKey(t))
+	status, body := live.exchange(t, form)
 	token, _ := body["access_token"].(string)
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the trade for the session %s = %d %v, want an access token", session, status, body)
