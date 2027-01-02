@@ -14,8 +14,8 @@ import { issueBlockerAddCommand, issueBlockerRemoveCommand } from "./blockers";
 import { configCommand } from "./config";
 import {
   type CommandContext,
-  DRY_RUN_DEADLINE_MS,
   type DispatchToolResult,
+  DRY_RUN_DEADLINE_MS,
   type DryRunContext,
   type DryRunVerdict,
   type ReadingContext,
