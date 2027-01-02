@@ -3476,7 +3476,6 @@ func (q *taskIssueQueue) deferAdmissionRead(issue string) {
 	if q.retryAdmissions == nil {
 		q.retryAdmissions = make(map[string]bool)
 	}
-	q.retryAdmissions[issue] = true
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }
