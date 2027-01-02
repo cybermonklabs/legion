@@ -47,6 +47,15 @@ func Place(body string, hashes []string) (spans []Span, ok bool) {
 	return nil, false
 }
 
+// PlaceIndexed is Place for the blocks that an index holds of body. ok is false too where the index
+// is owed, or holds the blocks of another body: bodySHA256 is that of the body it was written from.
+func PlaceIndexed(body string, owed bool, bodySHA256 *string, hashes []string) (spans []Span, ok bool) {
+	if owed || bodySHA256 == nil || *bodySHA256 != BodySHA256(body) {
+		return nil, false
+	}
+	return Place(body, hashes)
+}
+
 // startsUnderDefinitions is each line that the first block of body can start on below its first
 // line: the definition of a link is in no block, and can be all that stands before that block.
 func startsUnderDefinitions(body string) []int {

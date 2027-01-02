@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An edit with no carried ids keeps each block's id by its text: a reworded block between two
@@ -797,6 +798,40 @@ func TestACommentKeepsTheBlocksItWasStoredWith(t *testing.T) {
 			t.Errorf("after %s the blocks = %q, want those the comment was stored with, %q", step.name, got, want)
 		}
 	}
+	requireItemBlockList(t, database, refs.ItemComment, refs.ItemBlockList{ItemID: comment, Indexed: true, Blocks: []refs.ListedBlock{
+		{ID: "b1", Type: "paragraph", Hash: itemblocks.Hash(lead), From: 0, To: 13},
+		{ID: "b3", Type: "table", Hash: itemblocks.Hash(table), From: 14, To: 31},
+		{ID: "b2", Type: "paragraph", Hash: itemblocks.Hash("Done."), From: 33, To: 38},
+	}})
+	if _, err := database.Pool.Exec(t.Context(), `update comment_block_state set owed_at = now() where comment_id = $1`, comment); err != nil {
+		t.Fatal(err)
+	}
+	requireItemBlockList(t, database, refs.ItemComment, refs.ItemBlockList{ItemID: comment})
+}
+
+func requireItemBlockList(t *testing.T, database *store.Store, kind refs.ItemKind, want refs.ItemBlockList) {
+	t.Helper()
+	gone := refs.ItemBlockList{ItemID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
+	lists, err := refs.ListItemBlocks(t.Context(), database.Pool, kind, []string{gone.ItemID, want.ItemID})
+	if err != nil || !reflect.DeepEqual(lists, []refs.ItemBlockList{gone, want}) {
+		t.Errorf("the blocks listed for one %s that is gone and one that stands = %+v (%v), want %+v and %+v", kind, lists, err, gone, want)
+	}
+}
+
+func TestTheListOfAnAsksBlocksIsItsParts(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Listed parts", "before")
+	ask := apitest.CreateIssueAsk(t, handler, issue.Key, "Which table?\n| a |\n|---|")
+	requireItemBlockList(t, database, refs.ItemAsk, refs.ItemBlockList{ItemID: ask, Indexed: true, Blocks: []refs.ListedBlock{
+		{ID: "b1", Type: refs.AskQuestionPart, Hash: itemblocks.Hash("question\nWhich table?\n| a |\n|---|")},
+		{ID: "b2", Type: refs.AskOptionPart, Hash: itemblocks.Hash("option\nYes")},
+		{ID: "b3", Type: refs.AskOptionPart, Hash: itemblocks.Hash("option\nNo")},
+	}})
+	if _, err := database.Pool.Exec(t.Context(), `update ask_block_state set body_sha256 = 'of other parts' where ask_id = $1`, ask); err != nil {
+		t.Fatal(err)
+	}
+	requireItemBlockList(t, database, refs.ItemAsk, refs.ItemBlockList{ItemID: ask})
 }
 
 func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
