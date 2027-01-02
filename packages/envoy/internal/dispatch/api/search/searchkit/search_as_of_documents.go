@@ -41,6 +41,7 @@ func searchAsOfDocumentsOfTheReader(cut string) string {
           select v.artifact_id, v.created_at, v.no, v.search, a.kind, a.issue_key, a.created_by
             from ` + searchAsOfDocumentsWithTheWords(cut) + ` v
             join public.artifacts a on a.id = v.artifact_id
+            cross join lateral (select from public.artifacts one where one.id = v.artifact_id offset 0) again
            where ` + searchPlanNeutral(asof.DocumentMayStand("a", cut)+` and `+ofTheReader) + `
           offset 0)`
 }
