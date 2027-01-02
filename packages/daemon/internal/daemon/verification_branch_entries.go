@@ -93,8 +93,8 @@ func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, sn
 		if err != nil {
 			return err
 		}
-		queued = true
-		return w.records.Enqueue(ctx, tx, row)
+		_ = row
+		return nil
 	})
 	if err == nil && queued {
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindNotice)
