@@ -268,7 +268,7 @@ begin
       insert into public.table_copy_open as held (copy, kind, id, why, detail)
       values ('text_links', split_part(of_text, ' ', 1), split_part(of_text, ' ', 2), 'to_build', 'commit')
       on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
-        where held.why <> 'differs';
+        where held.why <> 'differs' and (held.why, held.detail, held.at) is distinct from (excluded.why, excluded.detail, excluded.at);
     else
       began := clock_timestamp();
       perform public.text_links_follow(split_part(of_text, ' ', 1), split_part(of_text, ' ', 2)::uuid, false);
