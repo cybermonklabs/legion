@@ -518,8 +518,8 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 		name, slow, rows string
 		fails            bool
 	}{
-		{"an issue", "survey", "comment 5", false},
-		{"a moved post", "third", "comment 2, message 3", true},
+		{"an issue", "third", "comment 5", false},
+		{"a moved post", "survey", "comment 2, message 3", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
