@@ -14,8 +14,16 @@ The editor's code gets the same condition in its own pull request of INFRA-8402 
 
 ## Verification
 
-The run at `7368aa9079ca6d8c25b3bfad316fbf9b7a88add4` has started; its results follow here.
+Run `20270102T124842Z-7368aa9079ca-6068` at `7368aa9079ca6d8c25b3bfad316fbf9b7a88add4`, in `packages/envoy` with `-tags testhooks`:
 
-Run `20270102T115631Z-8da8e76e1999-2453`, at the commit before it, `8da8e76e1999b6f468c9b6a89fd47b1f616fa08d`, which did not count a backslash before a line end yet: the new tests fail with the condition taken out and pass with it, but for `TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads`, which passed both times and has another example now. `go vet` is clean and all tests of `pmdoc` pass. The tests of `docs` and of the API still run there.
+| What | Result |
+|---|---|
+| The new tests with the new condition taken out of `find.go` | fail as meant: the eight new rows of `TestFindQuoteStripsInlineMarkdownFromQuote`, `TestFindQuoteWithBackslashesCountsEachPlace` and `TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads` in `pmdoc`, and the edits of `docs`. The printed output ends at the third of the four edits; the fourth one, and the comment, which answers `404 TARGET_NOT_FOUND`, are in run `20270102T115631Z-8da8e76e1999-2453`, at the commit before this one |
+| The tests of `pmdoc` with only the two line ends taken out of the condition | fail as meant: the two rows with a hard line break |
+| The same tests with the whole change | pass |
+| `go vet` of the three changed packages | clean |
+| All tests of `pmdoc`, of `docs` and of `api/tests/documents`, `conversations`, `asks` and `artifacts` | still running; the result follows here |
+
+`TestFindQuoteTakesTheBackslashesOfTheTextBeforeThoseOfMarkdown` and the row "backslash before a letter" hold what stays as it was, so they pass without the change too.
 
 Checks: `dispatch results --issue INFRA-8402` at `7368aa9079ca6d8c25b3bfad316fbf9b7a88add4`.

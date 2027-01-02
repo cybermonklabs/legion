@@ -12,7 +12,7 @@ s = s[:a] + f'''Run `{R}` at `{H}`, in `packages/envoy` with `-tags testhooks`:
 
 | What | Result |
 |---|---|
-| The new tests with the new condition taken out of `find.go` | fail as meant: the eight new rows of `TestFindQuoteStripsInlineMarkdownFromQuote`, `TestFindQuoteWithBackslashesCountsEachPlace` and `TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads` in `pmdoc`, the four edits of `docs`, and the comment, which answers `404 TARGET_NOT_FOUND` |
+| The new tests with the new condition taken out of `find.go` | fail as meant: the eight new rows of `TestFindQuoteStripsInlineMarkdownFromQuote`, `TestFindQuoteWithBackslashesCountsEachPlace` and `TestFindQuoteMissWithBackslashesRanksBlocksByTheTextItReads` in `pmdoc`, and the edits of `docs`. The printed output ends at the third of the four edits; the fourth one, and the comment, which answers `404 TARGET_NOT_FOUND`, are in run `20270102T115631Z-8da8e76e1999-2453`, at the commit before this one |
 | The tests of `pmdoc` with only the two line ends taken out of the condition | fail as meant: the two rows with a hard line break |
 | The same tests with the whole change | pass |
 | `go vet` of the three changed packages | clean |
