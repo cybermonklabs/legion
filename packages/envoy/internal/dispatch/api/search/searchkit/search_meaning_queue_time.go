@@ -42,6 +42,7 @@ func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
 	if budget := cmp.Or(q.s.MeaningColdBudget, meaningColdBudget); budget > 0 {
 		timeout = min(timeout, budget-q.coldTimeSpent(now))
 	}
+	timeout = q.deadline.Sub(now) - meaningShareReserve
 	timeout = q.aroundColdTimeout(timeout, q.deadline.Sub(now))
 	return timeout, timeout > 0
 }
