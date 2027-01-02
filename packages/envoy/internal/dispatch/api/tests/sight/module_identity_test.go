@@ -10,6 +10,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/machine-logins":             "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/me/agent-tokens":            "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/me/signins":                 "the caller's own sign-ins and devices, no project's row",
+	"GET /api/v2/tokens":                     "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v2/settings/credential-broker": "the server's own setup, the same for every caller: no project's row",
 })
 
@@ -29,6 +30,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/me",
 	"GET /api/v2/me/agent-tokens",
 	"GET /api/v2/me/signins",
+	"GET /api/v2/tokens",
 	"GET /api/v2/me: a person's token",
 	"GET /api/v2/users",
 	"PATCH /api/v2/me/agent-tokens/{id}",
