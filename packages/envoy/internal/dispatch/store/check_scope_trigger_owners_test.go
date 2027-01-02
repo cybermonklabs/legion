@@ -80,6 +80,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 		},
 		{
 			function:  "check_scope_owe_applicability",
+			seed:      `update pull_request_heads set verified_head_repository = repo, verified_repository_head_sha = head_sha`,
 			statement: `update pull_request_window_facts set cross_repository = true where repo = 'example/one' and number = 7`,
 			want:      "HIDDEN-1",
 		},
