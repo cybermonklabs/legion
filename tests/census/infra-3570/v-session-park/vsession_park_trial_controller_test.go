@@ -172,7 +172,7 @@ func TestVSessionParkTrialController(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = logFile.Close() })
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{binary: binary, root: root, log: logFile})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{binary: binary, root: root, log: logFile, env: vspDispatchEnv})
 	b := vspBoard{t: t, base: scratch.base}
 	dispatchRevision := vspDispatchRevision(binary)
 	project, open := "CT"+randomSuffix(t)[:6], "CO"+randomSuffix(t)[:6]

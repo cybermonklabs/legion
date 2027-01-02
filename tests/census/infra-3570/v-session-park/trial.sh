@@ -70,9 +70,21 @@ run)
     > "$out/test.log" 2>&1 || status=$?
   printf 'exit %s\n' "$status" > "$out/exit.txt"
   touch "$out/summary.tsv"
+  awk '/"message":"dispatch: request"/ {
+      m = $0; sub(/.*"method":"/, "", m); sub(/".*/, "", m)
+      r = $0; sub(/.*"route":"/, "", r); sub(/".*/, "", r)
+      p = $0; sub(/.*"path":"/, "", p); sub(/".*/, "", p)
+      s = $0; sub(/.*"status":/, "", s); sub(/[,}].*/, "", s)
+      u = $0; sub(/.*"user_agent":"/, "", u); sub(/".*/, "", u)
+      if (r == "unmatched") r = "unmatched:" p
+      if (s + 0 >= 400 && u ~ /legion-daemon/) { n[m "\t" s "\t" r]++; last[m "\t" s "\t" r] = p }
+    }
+    END { for (k in n) printf "%s\t%d\t%s\n", k, n[k], last[k] }' "$out"/copies/*dispatch*.log 2>/dev/null | sort > "$out/failed-calls.txt" || true
+  awk '/"level":"(WARN|ERROR)"/ && /NOT_FOUND|no route|answers 4[0-9][0-9]|"status":[45][0-9][0-9]/' "$out"/copies/*daemon*.log 2>/dev/null |
+    cut -c1-600 | sort -u > "$out/daemon-call-warnings.txt" || true
   if [[ $expect == record ]]; then
-    awk '/\/api\/[a-z0-9]+\// && / (4[0-9][0-9]|5[0-9][0-9])[ :,)]/' "$out/test.log" "$out"/copies/*.log 2>/dev/null | sort -u > "$out/failed-calls.txt" || true
-    printf '%s\t%s\tPASS\trecorded %s lines of failed calls, test exit %s\n' "$label" "$expect" "$(wc -l < "$out/failed-calls.txt")" "$status" | tee -a "$EVIDENCE/verdicts.tsv"
+    printf '%s\t%s\t%s\trecorded %s failed calls (method, status, route, count, last path), test exit %s: %s\n' "$label" "$expect" "$([[ $status == 0 ]] && echo PASS || echo FAIL)" "$(wc -l < "$out/failed-calls.txt")" "$status" \
+      "$(awk -F'\t' '{printf "%s%s %s %s x%s", (NR>1 ? "; " : ""), $1, $3, $2, $4}' "$out/failed-calls.txt")" | tee -a "$EVIDENCE/verdicts.tsv"
     exit 0
   fi
   verdict=$(awk -F'\t' -v expect="$expect" -v parts="$parts" '
