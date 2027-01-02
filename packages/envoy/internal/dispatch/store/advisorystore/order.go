@@ -49,10 +49,10 @@ package advisorystore
 // across its send and the record of GitHub's answer, and takes no other lock while it does
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
-// (goingrun). A run's reversal takes its reviewed writes' lock
-// (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
-// dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (going.callApprovedRow). A deploy write takes its repository's
+// (goingrun). A run's reversal holds its reviewed writes' lock, session-level on a connection of
+// its own, across the whole reversal (going.undoGoingEffects), before its deploy,
+// dependency, rank and owner locks; an approved call holds it the same way
+// around its canonical write route (going.tryApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
 // exclusive, or the locks of the programs it checks shared, after a reversal's reviewed writes'

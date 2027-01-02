@@ -253,6 +253,11 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, atCommit store.BeforeCommit) (goingplan.Undo, error) {
 	out := goingplan.Undo{Run: id, Lines: []goingplan.UndoLine{}}
 	pool := s.Deps.Store.Pool
+	release, err := s.serializeGoingWrites(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	defer release()
 	run, err := goingrun.Read(ctx, pool, id, person)
 	if err != nil {
 		return out, err
@@ -447,9 +452,6 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		return saved, err
 	}
 	prepare := func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockGoingWrites(ctx, tx, id); err != nil {
-			return err
-		}
 		saved, err := receipt(ctx, tx)
 		if err != nil {
 			return err
