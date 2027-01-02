@@ -19,7 +19,7 @@ import (
 // routes a copy by (repository.full_name, or repository.owner.login and repository.name where the
 // body names no full name: copyrules.CIRepository): a JSON path from the body's top, with
 // [] for each item of an array. The intake reads a check suite's pull requests only for whether
-// there is one. It applies no merge_group or pull_request copy (cievents.ciCopyKind), and a receipt
+// there is one. It applies no merge_group or pull_request copy (contracts.GitHubCICopyKinds), and a receipt
 // names the copy of each, so their copies keep the action and the repository alone. The action, or
 // a status's state, is the copy subject's last token, which the intake reads again when it replays
 // a parked copy (cievents.copyToken). The list is written out, not read from githubbody's shapes,
