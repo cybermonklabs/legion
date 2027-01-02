@@ -2635,7 +2635,7 @@ The record names one of these reasons for giving up a message.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,
-with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record`, `record_kept` and the
+with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` and the
 start of the `error`. Where the error is cut, the lines `intake: a given-up message's error in
 full; …` with the same `record` carry the whole of it.
 
@@ -2643,13 +2643,19 @@ A give-up of an event of an issue that the daemon records in a Legion tree keeps
 stays open until a replay or a discard closes it, and the issue's architect is told: one
 `message-refused` notice goes a minute after the issue's first give-up, counts each give-up of
 that minute and names up to 20 of them by record id, consumer and subject, with the commands an
-operator runs on them. A give-up of an event of an issue that no Legion tree records keeps only
-the error line, with `record_kept=false`: no record and no notice. No Legion issue owns a GitHub
-event, because no intake consumer reads a GitHub subject, so a failed GitHub event is dropped at
-once, whatever failed: no record, no notice and no retry. The daemon logs only the warning
-`intake: a failed event that names no Legion issue was dropped`. Any other give-up (a wake report,
-a handoff, or a message whose subject names no issue) keeps its record for an operator, and nobody
-is told. The controller is not told of give-ups.
+operator runs on them.
+
+No Legion issue owns an event of an issue that no Legion tree records, so the daemon drops a failed
+event of such an issue: no record, no notice and no error line. The daemon logs only the warning
+`intake: a failed event that names no Legion issue was dropped`. It retries the event and drops it
+at its give-up, where the warning carries the give-up's `reason` (or the sweep's `ack_floor`). But
+where the event, as Dispatch stores it, cannot bring its issue into a Legion tree (the issue holds
+no `legion` label and is not in `todo` under a parent of its project), a failure after the daemon
+read the event back from Dispatch drops it at once, with no retry. No Legion issue owns a GitHub
+event either, because no intake consumer reads a GitHub subject, so a failed GitHub event is
+dropped at once, whatever failed, with the same warning. Any other give-up (a wake report, a
+handoff, or a message whose subject names no issue) keeps its record for an operator, and nobody is
+told. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2776,10 +2782,11 @@ the whole log from its start and Dispatch never rewrites a log.
 
 While the daemon does not record the root, a live event that still shows the root labelled and in
 `triage` reads the log too. Its preparation fails the same way, with the warning `prepare the
-issue's repository`, and the intake gives the message up at its bound
-([A message the intake gave up](#a-message-the-intake-gave-up)). The daemon keeps no record of that
-give-up, because no Legion issue owns the event: the give-up line, with `record_kept=false`, is all
-that is left of it.
+issue's repository`. The labelled root can come into a Legion tree, so the intake retries the
+message to its bound ([A message the intake gave up](#a-message-the-intake-gave-up)). There the
+daemon drops it and keeps no record, because no Legion issue owns the event: the warning `intake: a
+failed event that names no Legion issue was dropped`, with `reason=bound`, is all that is left of
+it.
 
 A person ends the line, whatever its cause. Either the person moves the issue to `todo`, which
 admission takes without reading the log, or the person takes the `legion` label off. Any other

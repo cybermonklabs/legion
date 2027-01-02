@@ -656,8 +656,8 @@ func populatedPodHolds(s *seeding) {
 func populatedIntake(s *seeding) {
 	publish := func(given record.IntakeFailure, at time.Time) {
 		s.t.Helper()
-		if given.NoticeID == 0 || given.Dropped {
-			s.t.Fatalf("seed the give-up of %s's message %d: no notice told its issue's architect of it (dropped %v)", given.Consumer, given.StreamSeq, given.Dropped)
+		if given.NoticeID == 0 {
+			s.t.Fatalf("seed the give-up of %s's message %d: no notice told its issue's architect of it", given.Consumer, given.StreamSeq)
 		}
 		row := s.lease(given.NoticeID, at, time.Minute)
 		s.in("the publish of the give-up notice", func(ctx context.Context, tx pgx.Tx) error {
@@ -716,7 +716,7 @@ func populatedIntake(s *seeding) {
 		swept, err = s.records.SweepPassedFailures(ctx, tx, "LEGION", []int64{listed[0].ID}, at(22, 7, 50, 0), at(22, 7, 55, 0))
 		return err
 	})
-	if len(swept) != 1 || swept[0].NoticeID != 0 || swept[0].Dropped {
+	if len(swept) != 1 || swept[0].NoticeID != 0 {
 		s.t.Fatalf("seed the sweep of the GitHub consumer: it gave up %+v, want the one failure it listed, kept for an operator with no notice", swept)
 	}
 

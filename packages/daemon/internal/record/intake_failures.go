@@ -71,8 +71,6 @@ type IntakeFailure struct {
 	DiscardedAt     time.Time
 	DiscardedBy     string
 	DiscardReason   string
-	// Dropped says the give-up kept no record: no Legion issue owns its event.
-	Dropped bool
 }
 
 func (f IntakeFailure) GivenUp() bool { return !f.GivenUpAt.IsZero() }

@@ -70,10 +70,7 @@ func (r *issueReconcileRig) giveUpEvent(t *testing.T, event intake.DispatchIssue
 		if err != nil || !fromEarlierRelease {
 			return err
 		}
-		if !given.Dropped {
-			return errors.New("the unrecorded root's give-up was kept, want it dropped")
-		}
-		// A replay can still read the record an earlier release kept for this event.
+		// An earlier release kept the record of this give-up, and a replay can still read it.
 		given, err = records.NoteFailure(ctx, tx, message, noted.Deliveries, noted.LastError, noted.FirstFailedAt)
 		if err != nil {
 			return err
