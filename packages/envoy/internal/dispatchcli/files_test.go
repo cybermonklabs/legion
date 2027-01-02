@@ -117,3 +117,23 @@ func TestReadTextReportsStdinPathsAndEncoding(t *testing.T) {
 		}
 	}
 }
+
+func TestReadTextRefusesABareDash(t *testing.T) {
+	for _, flag := range []string{"run", "--body", "observed"} {
+		name := "--" + strings.TrimPrefix(flag, "--")
+		want := name + ` - sends the one character "-". ` + name + "-file <path> reads " + name + " from a file, and " + name + "-file - reads it from stdin. One flag of a call may read stdin."
+		_, err := ReadTextValue(flag, "-", "", fileReader{stdin: strings.NewReader("stdin text")}.readFile)
+		var refusal *clikit.CommandError
+		if !errors.As(err, &refusal) || refusal.Exit != 2 || len(refusal.Problem.Problems) != 1 || refusal.Problem.Problems[0] != want {
+			t.Errorf("Inline - for %s: %#v", flag, err)
+		}
+	}
+	if got, err := ReadTextValue("run", "", "-", fileReader{stdin: strings.NewReader("stdin text")}.readFile); err != nil || got != "stdin text" {
+		t.Errorf("--run-file - = %q, %v", got, err)
+	}
+	for _, text := range []string{"--", "- ", " -", "-x", "a - b"} {
+		if got, err := ReadTextValue("run", text, "", fileReader{}.readFile); err != nil || got != text {
+			t.Errorf("Inline %q = %q, %v", text, got, err)
+		}
+	}
+}
