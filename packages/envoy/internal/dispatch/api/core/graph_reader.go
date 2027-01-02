@@ -3,8 +3,10 @@ package core
 import (
 	"context"
 	"errors"
-
 	"net/http"
+	"reflect"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -74,6 +76,33 @@ func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 		}
 		return read, err
 	})
+}
+
+// QueueSnapshotViewer puts the read of SnapshotViewerOf on b, so that a caller can send with it what they read for the viewer
+// of ctx, in one round trip. Once b has been sent, the answered function gives the context of the snapshot's viewer, and tells
+// whether that is another viewer than the one of ctx: what was read for ctx is then not theirs, and the caller reads it again.
+// It serves no read at a past time, whose statements b would all send to that time.
+func QueueSnapshotViewer(ctx context.Context, b *pgx.Batch) (func() (context.Context, bool, error), error) {
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !carried {
+		return nil, ErrNoRequestViewer
+	}
+	before, held := ViewerFrom(ctx)
+	if lazy.Held {
+		return func() (context.Context, bool, error) { return ctx, false, nil }, nil
+	}
+	var read model.Viewer
+	if err := access.QueueResolve(b, lazy.Caller, &read); err != nil {
+		return nil, err
+	}
+	return func() (context.Context, bool, error) {
+		if held && reflect.DeepEqual(read, before) {
+			return ctx, false, nil
+		}
+		access.KeepReader(ctx, read)
+		seen, _, err := WithSnapshotViewer(ctx, read)
+		return seen, true, err
+	}, nil
 }
 
 func WithSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context, model.Viewer, error) {

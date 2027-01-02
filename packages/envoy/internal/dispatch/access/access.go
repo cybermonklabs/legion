@@ -707,6 +707,27 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
+	return credential.viewerIn(actor, q.QueryRow(ctx, VisibleProjectsSQL, credential.arguments()...))
+}
+
+// QueueResolve puts the read of Resolve on b, whose results set read.
+func QueueResolve(b *pgx.Batch, actor model.Actor, read *model.Viewer) error {
+	credential, err := visibilityCredentialOf(actor)
+	if err != nil {
+		return err
+	}
+	b.Queue(VisibleProjectsSQL, credential.arguments()...).QueryRow(func(row pgx.Row) (err error) {
+		*read, err = credential.viewerIn(actor, row)
+		return err
+	})
+	return nil
+}
+
+func (credential visibilityCredential) arguments() []any {
+	return []any{credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Lost, credential.Own}
+}
+
+func (credential visibilityCredential) viewerIn(actor model.Actor, row pgx.Row) (model.Viewer, error) {
 	viewer := model.Viewer{AtOwnSignIn: AtOwnSignIn(actor), Issued: credential.Issued}
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
@@ -715,8 +736,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Lost, credential.Own).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	if err := row.Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
