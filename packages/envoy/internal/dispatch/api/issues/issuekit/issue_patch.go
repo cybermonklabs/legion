@@ -1364,6 +1364,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 		appended = append(appended, aboveEvents...)
+		mutation.Reopened(key, above.keys())
 		if reopening {
 			now := s.CheckInClock().Now()
 			for _, opened := range append([]string{key}, above.keys()...) {

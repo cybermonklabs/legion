@@ -705,6 +705,9 @@ func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
 			}
 			words = append(words, said)
 		}
+		if row.Also != "" {
+			words = append(words, GoingSaid{Words: row.Also})
+		}
 	}
 	return words, nil
 }

@@ -17,10 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
-	left, err := s.goingBesideOf(ctx, tx, effect, line)
+func (s *Server) goingBesideLeft(ctx context.Context, tx pgx.Tx, reader *PlanBackend, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+	left, err := s.goingBesideOf(ctx, tx, reader, effect, line)
 	return goingMarkedBeside(left), err
 }
 
@@ -31,7 +33,7 @@ func goingMarkedBeside(fields []goingplan.UndoField) []goingplan.UndoField {
 	return fields
 }
 
-func (s *Server) goingBesideOf(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+func (s *Server) goingBesideOf(ctx context.Context, tx pgx.Tx, reader *PlanBackend, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
 	reversed := func(name string) bool {
 		return slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK && (name == "" || field.Field == name) })
 	}
@@ -43,14 +45,32 @@ func (s *Server) goingBesideOf(ctx context.Context, tx pgx.Tx, effect *goingplan
 	if beside == nil {
 		return left, nil
 	}
-	switch {
-	case beside.Stopped == 1 && reversed(""):
-		left = append(left, goingplan.UndoField{Field: "stops", Message: "told 1 open issue under it to stop; Undo does not start it again"})
-	case beside.Stopped > 1 && reversed(""):
-		left = append(left, goingplan.UndoField{Field: "stops", Message: fmt.Sprintf("told %d open issues under it to stop; Undo does not start them again", beside.Stopped)})
+	if len(beside.Stopped) != 0 && reversed("") {
+		stopped, one, err := reader.stoppedBeneath(ctx, beside.Stopped)
+		if err != nil {
+			return nil, err
+		}
+		again := "them"
+		if one {
+			again = "it"
+		}
+		if stopped != "" {
+			left = append(left, goingplan.UndoField{Field: "stops", Message: "told " + stopped + " to stop; Undo does not start " + again + " again"})
+		}
 	}
 	if !reversed("status") {
 		return left, nil
+	}
+	reopened, err := reader.seenOf(ctx, beside.Reopened)
+	if err != nil {
+		return nil, err
+	}
+	if len(reopened) != 0 {
+		again := "them"
+		if len(reopened) == 1 {
+			again = "it"
+		}
+		left = append(left, goingplan.UndoField{Field: "parents", Message: "the reopen also reopened " + goingNamedKeys(reopened) + " above it; Undo does not close " + again + " again"})
 	}
 	if len(beside.Withdrawn) != 0 {
 		var closed int
@@ -171,6 +191,15 @@ func (b *PlanBackend) sayBeside(ctx context.Context, shown *goingplan.Observatio
 		}
 		also = append(also, closing...)
 	}
+	if moves && *before.Status == "done" {
+		reopened, err := b.reopenedAbove(ctx, shown.Issue)
+		if err != nil {
+			return err
+		}
+		if len(reopened) != 0 {
+			also = append(also, "reopens "+goingNamedKeys(reopened)+" above it")
+		}
+	}
 	var was, now model.Issue
 	if moves {
 		was.Status, now.Status = *before.Status, *after.Status
@@ -183,17 +212,65 @@ func (b *PlanBackend) sayBeside(ctx context.Context, shown *goingplan.Observatio
 		if err != nil {
 			return err
 		}
-		switch {
-		case len(recipients) == 1:
-			also = append(also, "stops 1 open issue under it")
-		case len(recipients) > 1:
-			also = append(also, fmt.Sprintf("stops %d open issues under it", len(recipients)))
+		stopped, _, err := b.stoppedBeneath(ctx, recipients)
+		if err != nil {
+			return err
+		}
+		if stopped != "" {
+			also = append(also, "stops "+stopped)
 		}
 	}
 	if len(also) != 0 {
 		shown.Also = "Also " + strings.Join(also, " and ") + "."
 	}
 	return nil
+}
+
+func (b *PlanBackend) stoppedBeneath(ctx context.Context, keys []string) (words string, one bool, err error) {
+	seen, err := b.seenOf(ctx, keys)
+	switch {
+	case err != nil || len(seen) == 0:
+		return "", false, err
+	case len(seen) < len(keys):
+		return "the open issues under it", false, nil
+	case len(keys) == 1:
+		return "1 open issue under it", true, nil
+	}
+	return fmt.Sprintf("%d open issues under it", len(keys)), false, nil
+}
+
+func (b *PlanBackend) reopenedAbove(ctx context.Context, key string) ([]string, error) {
+	above, err := refs.IssueAncestors(ctx, b.Q, key)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := issuekit.ReadIssueWriteRows(ctx, b.Q, above)
+	if err != nil {
+		return nil, err
+	}
+	var reopened []string
+	for row := range b.server.Deps.ParentStatusRule.AncestorsToReopen(above, rows) {
+		reopened = append(reopened, row.Key)
+	}
+	return b.seenOf(ctx, reopened)
+}
+
+func (b *PlanBackend) seenOf(ctx context.Context, keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	visible, err := b.VisibleIssues(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !visible[key] }), nil
+}
+
+func goingNamedKeys(keys []string) string {
+	if len(keys) == 1 {
+		return keys[0]
+	}
+	return strings.Join(keys[:len(keys)-1], ", ") + " and " + keys[len(keys)-1]
 }
 
 func (b *PlanBackend) closingWords(ctx context.Context, key string) ([]string, error) {
@@ -260,6 +337,22 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		}
 		if reopens {
 			also = "opens the resolved thread again"
+		}
+	case call.Method == http.MethodPut && strings.HasPrefix(call.Path, "/api/v2/issues/") && strings.HasSuffix(call.Path, "/state") && call.Body["state"] != "done":
+		key := strings.TrimSuffix(strings.TrimPrefix(call.Path, "/api/v2/issues/"), "/state")
+		if !text.IsIssueKey(key) {
+			return nil
+		}
+		issue, err := b.IssueForAPI(ctx, key)
+		if err != nil || issue.ClosedAt == nil {
+			return err
+		}
+		reopened, err := b.reopenedAbove(ctx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if len(reopened) != 0 {
+			also = "reopens " + goingNamedKeys(reopened) + " above it"
 		}
 	case edited:
 		edits, _ := call.Body["edits"].([]any)
