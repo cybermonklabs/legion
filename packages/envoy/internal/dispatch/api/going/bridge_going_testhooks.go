@@ -192,12 +192,6 @@ var GoingNodeRulesForTest = goingNodeRules
 
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
-const GoingPartPlacedForTest = goingPartPlaced
-
-const GoingPartShapeForTest = goingPartShape
-
-const GoingPartWordsForTest = goingPartWords
-
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 
 const GoingPlannerDecisionTimeForTest = goingPlannerDecisionTime
@@ -228,8 +222,6 @@ func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row 
 }
 
 const GoingRowMovedWordsForTest = goingRowMovedWords
-
-var GoingRowPartsForTest = goingRowParts
 
 const GoingRowBegunWordsForTest = goingRowBegunWords
 
