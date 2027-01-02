@@ -32,7 +32,6 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		}
 		nodes = append(nodes, one)
 	}
-<<<<<<< 1bdd9507167a624c85e827f490164140698c63fd:packages/envoy/internal/dispatch/refs/link_read_indexes_test.go
 	document := nodes[slices.IndexFunc(nodes, func(one node) bool { return one.kind == "artifact" })].out
 	post := nodes[slices.IndexFunc(nodes, func(one node) bool { return one.kind == "message" })].in
 	if _, err := fixture.database.Pool.Exec(t.Context(), `
@@ -47,15 +46,6 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		document, fixture.issue, post); err != nil {
 		t.Fatalf("mention the issue and a former message in a block of a document: %v", err)
 	}
-||||||| cf528b797a5:packages/envoy/internal/dispatch/refs/request_role_indexes_test.go
-=======
-	document := nodes[slices.IndexFunc(nodes, func(one node) bool { return one.kind == "artifact" })].out
-	if _, err := fixture.database.Pool.Exec(t.Context(), `
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-		values ('artifact', $1, '', 'mentions', 'issue', $2, now(), 1) on conflict do nothing`, document, fixture.issue); err != nil {
-		t.Fatalf("mention the issue in a whole document: %v", err)
-	}
->>>>>>> 39116eef3ba751097a27210c81f634138204ec17:packages/envoy/internal/dispatch/refs/request_role_indexes_test.go
 	request := storetest.Request(t, fixture.database)
 	judged, sent := storetest.WithOwnRequestStatements(t.Context())
 	everyProject := func(string) bool { return true }
@@ -83,7 +73,6 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 			out, in, err := ClosureDeliberate(ctx, q, who, fixture.issue, everyProject, referencedByOrigins)
 			return [][]SummaryLink{out, in}, err
 		},
-<<<<<<< 1bdd9507167a624c85e827f490164140698c63fd:packages/envoy/internal/dispatch/refs/link_read_indexes_test.go
 		"the links within an issue": func(ctx context.Context, q *store.Pool) (any, error) {
 			edges, err := Edges(ctx, q, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: fixture.issue, Within: true, Kinds: WithinKinds})
 			if err == nil && len(edges) == 0 {
@@ -98,23 +87,6 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 			}
 			return excerpts, err
 		},
-||||||| cf528b797a5:packages/envoy/internal/dispatch/refs/request_role_indexes_test.go
-=======
-		"the links within an issue": func(ctx context.Context, q *store.Pool) (any, error) {
-			edges, err := Edges(ctx, q, who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: fixture.issue, Within: true, Kinds: WithinKinds})
-			if err == nil && len(edges) == 0 {
-				err = fmt.Errorf("no link within %s", fixture.issue)
-			}
-			return edges, err
-		},
-		"the excerpts of the documents that mention an issue": func(ctx context.Context, q *store.Pool) (any, error) {
-			excerpts, err := StoredExcerptsOf(ctx, q, who, "issue", fixture.issue, []string{document})
-			if _, found := excerpts[document]; err == nil && !found {
-				err = fmt.Errorf("document %s has no excerpt: %v", document, excerpts)
-			}
-			return excerpts, err
-		},
->>>>>>> 39116eef3ba751097a27210c81f634138204ec17:packages/envoy/internal/dispatch/refs/request_role_indexes_test.go
 		"the mentions of an issue": func(ctx context.Context, q *store.Pool) (any, error) {
 			links, total, err := ClosureMentions(ctx, q, who, fixture.issue, everyProject, true, 0, 50, referencedByOrigins)
 			return []any{links, total}, err

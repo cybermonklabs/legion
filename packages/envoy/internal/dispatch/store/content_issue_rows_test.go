@@ -34,7 +34,7 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 1, 'paragraph-task-markers-v2')`)
+			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 1, 'paragraph-task-markers-v1')`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
@@ -43,7 +43,7 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'replacement-worker')`)
 			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'reviewer', 'modern-worker')`)
 			contentExec(t, database, `update issue_role_session_holders set claim = 'modern-claim', works_step = true, daemon_proven = true where session = 'modern-worker'`)
-			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 2, 'paragraph-task-markers-v2') on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`)
+			contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('KEYCASE-1', 2, 'paragraph-task-markers-v1') on conflict (issue_key) do update set counted_version = excluded.counted_version, rule = excluded.rule`)
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			for _, table := range tables {

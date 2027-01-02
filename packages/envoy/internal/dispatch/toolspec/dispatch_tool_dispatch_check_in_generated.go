@@ -13,4 +13,5 @@ var _ = declareTool(1510, DispatchTool{
 		{Name: "form", Kind: ToolFieldString, Description: "The filled form. Give --form-file <path> for the file that the command wrote, or - for stdin."},
 	},
 	Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
+	Nearest: &ToolNearest{Name: "dispatch_comment", Why: "a comment carries free text, and a check-in report carries the fields of the check-in's form, answers the one reminder its form was made for, and only the session the check-in names may send it"},
 })

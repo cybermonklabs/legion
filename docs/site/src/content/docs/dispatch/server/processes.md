@@ -110,7 +110,7 @@ What several processes share, and what each keeps of its own:
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
-  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
+  Session cookies and the sign-in state are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these two.
 
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.

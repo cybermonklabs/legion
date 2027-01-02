@@ -2494,6 +2494,7 @@ linters:
         shared:
           list-mode: lax
           files:
+            - "**/dispatchops/**"
             - "**/internal/dispatch/**"
             - "!**/internal/dispatch/answerswindow/**_test.go"
             - "!**/internal/dispatch/asof/**_test.go"
@@ -2903,7 +2904,6 @@ linters:
             - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
-            - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
             - "**/internal/dispatch/prompttags/**"
@@ -2947,8 +2947,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/tests3$", desc: "lib imports of Dispatch's packages only its own"}
             - {pkg: "github.com/sjawhar/envoy/internal/tests3/", desc: "lib imports of Dispatch's packages only its own"}
             - {pkg: "github.com/sjawhar/envoy/loadtest/", desc: "lib imports of Dispatch's packages only its own"}
-            - {pkg: "github.com/sjawhar/envoy/mergegroupcancel$", desc: "lib imports of Dispatch's packages only its own"}
-            - {pkg: "github.com/sjawhar/envoy/mergegroupcancel/", desc: "lib imports of Dispatch's packages only its own"}
             - {pkg: "github.com/sjawhar/envoy/poolguard$", desc: "lib imports of Dispatch's packages only its own"}
             - {pkg: "github.com/sjawhar/envoy/poolguard/", desc: "lib imports of Dispatch's packages only its own"}
             - {pkg: "github.com/sjawhar/envoy/steprecord$", desc: "lib imports of Dispatch's packages only its own"}
@@ -2975,7 +2973,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/prompttags$"
             - "github.com/sjawhar/envoy/internal/dispatch/rank$"
             - "github.com/sjawhar/envoy/internal/dispatch/retry$"
-            - "github.com/sjawhar/envoy/internal/dispatch/roles$"
+            - "github.com/sjawhar/envoy/dispatchsettings/roles$"
             - "github.com/sjawhar/envoy/internal/dispatch/statements$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$"
@@ -3001,7 +2999,6 @@ linters:
             - "**/internal/dispatch/processor/**"
             - "**/internal/dispatch/retry/**"
             - "**/internal/dispatch/reviewbasis/**"
-            - "**/internal/dispatch/roles/**"
             - "**/internal/dispatch/modelpace/**"
             - "**/internal/dispatch/modelrun/**"
             - "**/internal/dispatch/prompttags/**"
@@ -3060,7 +3057,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/prompttags$"
             - "github.com/sjawhar/envoy/internal/dispatch/rank$"
             - "github.com/sjawhar/envoy/internal/dispatch/retry$"
-            - "github.com/sjawhar/envoy/internal/dispatch/roles$"
+            - "github.com/sjawhar/envoy/dispatchsettings/roles$"
             - "github.com/sjawhar/envoy/internal/dispatch/statements$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames$"
             - "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$"
@@ -3154,6 +3151,8 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/dashboard/two_builds_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
       - {linters: [depguard], path: "internal/dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/deliveryaudit/deliveryaudit_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
+      - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/same_revision_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+      - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/same_revision_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
       - {linters: [depguard], path: "internal/dispatch/deliveryrank/integration/writers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/duty/repair_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
@@ -3177,8 +3176,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/mergebot/staging_gate_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
       - {linters: [depguard], path: "internal/dispatch/mergebot/tells_issue_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/core' is"}
-      - {linters: [depguard], path: "internal/dispatch/mergewindow/running_holder_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/modelpace/modelpace_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/modeltest' is"}
       - {linters: [depguard], path: "internal/dispatch/modelpace/modelpace_test.go$", text: "import 'net/http' is"}
       - {linters: [depguard], path: "internal/dispatch/outbox/answer_parties_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
@@ -3206,7 +3203,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/duty' is"}
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/legion' is"}
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/mergewindow' is"}
-      - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel' is"}
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}

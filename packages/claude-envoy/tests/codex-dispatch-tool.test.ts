@@ -797,7 +797,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
             writeInit,
           )
         }
-        if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
           return Response.json(
             {
               advice: {

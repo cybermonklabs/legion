@@ -10,29 +10,9 @@ import (
 var browserSpreadAttr = []byte("pmdoc-browser-spread")
 
 func browserListSpacing(root ast.Node, source []byte) error {
-	return refuseEndedOuterItem(root, spaceLists(root, source))
-}
-
-func spaceLists(root ast.Node, source []byte) sourceLines {
 	lines := newSourceLines(source)
 	lines.held = heldCodeLines(root, lines)
 	spread := readSpreads(root, lines)
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		switch node := node.(type) {
-		case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
-			return ast.WalkSkipChildren, nil
-		case *ast.List, *ast.ListItem:
-			node.SetAttribute(browserSpreadAttr, spread[node])
-		}
-		return ast.WalkContinue, nil
-	})
-	return lines
-}
-
-func refuseEndedOuterItem(root ast.Node, lines sourceLines) error {
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -41,25 +21,28 @@ func refuseEndedOuterItem(root ast.Node, lines sourceLines) error {
 		case *ast.Paragraph, *ast.TextBlock, *ast.Heading:
 			return ast.WalkSkipChildren, nil
 		case *ast.ListItem:
-			if itemEndedByEmptyItem(node, lines) != nil {
+			node.SetAttribute(browserSpreadAttr, spread[node])
+			if emptyItemEndsOuterItem(node, lines) {
 				return ast.WalkStop, fmt.Errorf("%w: an empty list item followed by a blank line inside another list item, where goldmark ends the outer item and the browser editor does not", ErrSchema)
 			}
+		case *ast.List:
+			node.SetAttribute(browserSpreadAttr, spread[node])
 		}
 		return ast.WalkContinue, nil
 	})
 }
 
-func itemEndedByEmptyItem(item *ast.ListItem, lines sourceLines) *ast.ListItem {
+func emptyItemEndsOuterItem(item *ast.ListItem, lines sourceLines) bool {
 	if item.FirstChild() != nil {
-		return nil
+		return false
 	}
 	next := nextBlock(item)
 	if next == nil {
-		return nil
+		return false
 	}
 	blanks := lines.blanksBefore(startOf(next), markersOrWhitespace)
 	if blanks == 0 {
-		return nil
+		return false
 	}
 	line := lines.lineOf(startOf(next))
 	for outer, nested := ancestor[*ast.ListItem](item); nested && !isAncestor(outer, next); outer, nested = ancestor[*ast.ListItem](outer) {
@@ -69,10 +52,10 @@ func itemEndedByEmptyItem(item *ast.ListItem, lines sourceLines) *ast.ListItem {
 			continue
 		}
 		if lines.textColumn(lines.pastQuoteMarkers(lines.starts[line], depth)) >= lines.itemContentColumn(outer) {
-			return outer
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 func browserOnlyShape(root ast.Node) string {

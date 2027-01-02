@@ -58,6 +58,7 @@ func TestKeptDecisionsLeaveAKeyFillThatRuns(t *testing.T) {
 			}
 			requireKeysOfAgreements(t, database, "before the key fill", "-", "-", "-")
 
+			changeRow(t, database, endKeyFillStep("text_editions"))
 			earlier := releaseBeforeKeptDecisionsLeft()
 			fills := earlier.keyFills()
 			at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == moment.step }) + moment.past

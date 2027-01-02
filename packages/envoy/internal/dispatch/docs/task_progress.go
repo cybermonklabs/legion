@@ -25,7 +25,7 @@ import (
 // writes stamps it, beside the version it counted, in issue_task_progress_rules (migration
 // 20261209152803), and a count stamped with another rule is counted again (TaskProgressDrift). A
 // change of what a count reads is a new label.
-const TaskProgressRule = "paragraph-task-markers-v2"
+const TaskProgressRule = "paragraph-task-markers-v1"
 
 // TaskProgressOwedChannel is the Postgres channel that the deferred triggers on artifact_versions
 // and issues (their function task_progress_owe, migrations 20261222175306 to 20261222175308)

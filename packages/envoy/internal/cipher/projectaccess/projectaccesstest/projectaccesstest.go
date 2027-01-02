@@ -17,16 +17,11 @@ import (
 )
 
 const (
-	membershipPrefix   = "/api/v2/projects/"
+	currentPrefix      = "/api/internal/"
+	projectPrefix      = currentPrefix + "projects/"
 	membershipSuffix   = "/membership"
-	repositoriesPath   = "/api/v2/access/projects/"
 	repositoriesSuffix = "/repositories"
-	personPath         = "/api/v2/access/person"
-)
-
-const (
-	releasedPrefix        = "/api/v1/"
-	releasedProjectPrefix = releasedPrefix + "access/projects/"
+	personPath         = currentPrefix + "access/person"
 )
 
 type Row struct {
@@ -75,8 +70,8 @@ func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Ser
 	return newServer(t, rows, people, false)
 }
 
-// NewReleasedServer supports released brokers that still use an old project-access
-// route or /api/v1; current-tree tests must use NewServer to catch obsolete requests.
+// NewReleasedServer supports released brokers that still read the three answers on /api/v2
+// or /api/v1; current-tree tests must use NewServer to catch obsolete requests.
 func NewReleasedServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
 	return newServer(t, rows, people, true)
@@ -170,7 +165,7 @@ func (s *Server) WhileOnItsWay(about string, run func()) {
 
 func (s *Server) takeOnItsWay(r *http.Request) func() {
 	about := r.URL.Query().Get("person")
-	if key, project := strings.CutPrefix(r.URL.Path, membershipPrefix); project {
+	if key, project := strings.CutPrefix(s.currentPath(r), projectPrefix); project {
 		about = strings.TrimSuffix(key, membershipSuffix)
 	}
 	s.mu.Lock()
@@ -232,22 +227,36 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = made.Body.WriteTo(w)
 }
 
-func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
+// currentPath is the address of today that a released broker's request stands for, and the
+// request's own path on every other server.
+func (s *Server) currentPath(r *http.Request) string {
 	path := r.URL.Path
-	if s.released {
-		if key, old := strings.CutPrefix(path, releasedProjectPrefix); old {
-			path = membershipPrefix + key + membershipSuffix
-		} else if route, old := strings.CutPrefix(path, releasedPrefix); old {
-			path = "/api/v2/" + route
+	if !s.released {
+		return path
+	}
+	if key, old := strings.CutPrefix(path, "/api/v1/access/projects/"); old {
+		return projectPrefix + key + membershipSuffix
+	}
+	if project, old := strings.CutPrefix(path, "/api/v2/access/projects/"); old {
+		return projectPrefix + project
+	}
+	for _, prefix := range []string{"/api/v2/", "/api/v1/"} {
+		if route, old := strings.CutPrefix(path, prefix); old {
+			return currentPrefix + route
 		}
 	}
+	return path
+}
+
+func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
+	path := s.currentPath(r)
 	if path == oauthwire.IssuedLoginPath {
 		s.takeLogin(w, r)
 		return
 	}
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(path, membershipPrefix) || strings.HasPrefix(path, repositoriesPath)
+	projectRoute := strings.HasPrefix(path, projectPrefix)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -279,14 +288,9 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	key, project := strings.CutPrefix(path, membershipPrefix)
-	if project {
-		key, project = strings.CutSuffix(key, membershipSuffix)
-	}
-	repositoriesKey, repositories := strings.CutPrefix(path, repositoriesPath)
-	if repositories {
-		repositoriesKey, repositories = strings.CutSuffix(repositoriesKey, repositoriesSuffix)
-	}
+	project, _ := strings.CutPrefix(path, projectPrefix)
+	key, membership := strings.CutSuffix(project, membershipSuffix)
+	repositoriesKey, repositories := strings.CutSuffix(project, repositoriesSuffix)
 	switch {
 	case path == personPath:
 		if person == "" {
@@ -299,7 +303,7 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 			answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
 		}
 		writeJSON(w, http.StatusOK, answer)
-	case repositories:
+	case projectRoute && repositories:
 		row, held := s.row(repositoriesKey)
 		if !held || repositoriesKey == "" || strings.Contains(repositoriesKey, "/") {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})
@@ -308,7 +312,7 @@ func (s *Server) answerTo(w http.ResponseWriter, r *http.Request) {
 		resolved := append([]string{}, row.Resolved...)
 		slices.Sort(resolved)
 		writeJSON(w, http.StatusOK, map[string]any{"project": repositoriesKey, "repositories": resolved})
-	case project:
+	case projectRoute && membership:
 		row, held := s.row(key)
 		if !held || key == "" || strings.Contains(key, "/") {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})

@@ -13,7 +13,7 @@ _PENDING = [
     "internal/dispatch/rank",
     # keep: dead-only-legion
     "internal/dispatch/legion",
-    "internal/dispatch/roles",
+    "dispatchsettings/roles",
     "internal/dispatch/rolesend",
     # keep: dead-only-search
     "internal/dispatch/graphstore",
@@ -24,6 +24,7 @@ _PENDING = [
     "internal/dispatch/envoy",
     "internal/dispatch/subjectnames",
     # keep: huma-kit
+    "internal/dispatch/platform/resource",
     "internal/dispatch/platform/routing",
     # keep: delivery
     "internal/dispatch/delivery",
