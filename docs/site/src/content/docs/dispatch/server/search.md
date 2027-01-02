@@ -888,6 +888,7 @@ A search by an author counts before its keyword read, so its count's time is in 
 They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
 The `short_walks` of `statement_round_1` count the walks of graphs that returned fewer rows than their kind asks for, and name the kind and the project of the first of them; a reader gets the whole count, but the name only of a walk in a project that they may see.
 `statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read, and while it waits for its embedding.
+It also leaves out the read of how each project is reached, where the search's own connection does it before the embedding is there.
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
 The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
