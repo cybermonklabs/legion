@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { PiHost } from "./host-records-pi-host";
+import { attempt, arrives, byTheRelay, followed, LATE_COPY_MS, LONGEST_MOVE_MS, marker, partnerOf, partnerSends, type Ran, ran, type Services, servicesOf, startNative, type Stores } from "./host-records-pi-real-native";
+import type { PiScenarios } from "./host-records-pi-scenarios";
+import { claimedRole } from "./host-records-role";
+import { type Json, Refusal, record, until } from "./host-records-runtime";
+
+/** Long enough for a stored message to reach the program behind its running turn. */
+const REACHES_MS = 10_000;
+const TURN_BESIDE_THE_MOVE_MS = 60_000;
+const ON_THE_RELAY_MS = 600_000;
+/** The stand-in model holds a turn for as long as the way back takes, and Oh My Pi must not give that turn up. */
+const UNHURRIED = { PI_STREAM_IDLE_TIMEOUT_MS: "0", PI_STREAM_FIRST_EVENT_TIMEOUT_MS: "0" };
+const SAID_BY_THE_MODEL = "HOST-RECORDS-MODEL-ACK";
+
+/** The program of the repository that gives a session back to the relay. */
+function goesBack(services: Services, session: string, flags: readonly string[], ms: number): Promise<Ran> {
+  return ran(
+    [
+      join(services.bin, "envoy-admin"), "session", "move", session, "--to", "legacy", "--servers", services.servers,
+      ...(services.nativeServers === undefined ? [] : ["--native-servers", services.nativeServers]),
+      "--sign-in-url", services.broker, "--token-file", join(services.tokens, "session-move-token"), ...flags,
+    ],
+    ms
+  );
+}
+
+/** Asks first whether the session can go back, as the guide says, and then starts the way back. */
+async function startsBack(host: PiHost, services: Services): Promise<{ readonly going: Promise<Ran & { readonly tookMs: number }> }> {
+  const checked = await goesBack(services, host.id, ["--check"], 300_000);
+  record(join(host.dir, "way-back-check.jsonl"), { at: Date.now(), ...checked });
+  console.log(`native-way-back-check ${JSON.stringify(checked).slice(0, 2_500)}`);
+  assert.equal(checked.code, 0, `The session could not go back: ${JSON.stringify(checked).slice(0, 2_500)}`);
+  const from = Date.now();
+  const begun = async (): Promise<Ran> => {
+    for (let tries = 1; ; tries += 1) {
+      const end = await goesBack(services, host.id, [], LONGEST_MOVE_MS + 20 * 60_000);
+      if (tries === 6 || end.code === 0 || !`${end.out}${end.err}`.includes("is changing its consumer at this moment")) return end;
+      await Bun.sleep(5_000);
+    }
+  };
+  const going = begun().then((end) => ({ ...end, tookMs: Date.now() - from }));
+  going.catch(() => undefined);
+  return { going };
+}
+
+async function ended(host: PiHost, going: Promise<Ran & { readonly tookMs: number }>): Promise<number> {
+  const back = await going;
+  record(join(host.dir, "way-back.jsonl"), { at: Date.now(), ...back });
+  console.log(`native-way-back ${JSON.stringify(back).slice(0, 2_500)}`);
+  assert.equal(back.code, 0, `The way back did not end well: ${JSON.stringify(back).slice(0, 2_500)}`);
+  return back.tookMs;
+}
+
+/** The live view of one agent as Dispatch's page opens it: over the page's own socket. `text` is all that came since it opened. */
+export function dispatchView(rig: { readonly dispatch: string }, session: string): { readonly text: () => string; readonly close: () => void } {
+  const frames: string[] = [];
+  // Bun takes the headers of the first request here. A page sends its sign-in with it.
+  const socket = new WebSocket(`${rig.dispatch.replace(/^http/, "ws")}/ws/live?web_build=dev`, { headers: { "X-Dispatch-User": "host-records-proof" } } as unknown as string[]);
+  socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "subscribe", sub: "turns", view: { kind: "agent", session_id: session } })));
+  socket.addEventListener("message", ({ data }) => void frames.push(String(data)));
+  socket.addEventListener("close", ({ code, reason }) => void frames.push(`the socket closed: ${code} ${reason}`));
+  socket.addEventListener("error", () => void frames.push("the socket failed"));
+  return { text: () => frames.join("\n"), close: () => socket.close() };
+}
+
+/** A turn as the live view shows it: it runs, it can be stopped, the model's words come, and it ends. Dispatch's own history holds the prompt. */
+async function liveView(scenarios: PiScenarios, host: PiHost, path: string): Promise<void> {
+  const { relay, model } = scenarios;
+  const from = relay.turns.length;
+  const unwatch = relay.watchTurns(host.id);
+  const page = dispatchView(scenarios.rig, host.id);
+  const isOnNative = path === "native" && servicesOf(scenarios).nativeServers !== undefined;
+  const mine = (): readonly Json[] => relay.turns.slice(from).filter((row) => row.session === host.id && row.isOnNative === isOnNative).map(({ frame }) => frame);
+  try {
+    const { busy } = await scenarios.busyTurn(host).catch((error: unknown) => {
+      throw new Error(`The live view on ${path} shows no running turn: ${String(error).slice(0, 600)}; frames: ${JSON.stringify(mine()).slice(0, 600)}`);
+    });
+    model.release(busy);
+    await until(`the live view on ${path} to show the end of the turn`, () => (mine().findLast(({ kind }) => kind === "turn")?.running === false ? true : undefined), 60_000);
+    await until(`Dispatch to show the turn on ${path}`, () => (page.text().includes(busy) && page.text().includes(SAID_BY_THE_MODEL) ? true : undefined), 60_000, () => page.text().slice(-1_500));
+    const seen = { path, kinds: [...new Set(mine().map(({ kind }) => kind))], words: mine().filter((frame) => JSON.stringify(frame).includes(SAID_BY_THE_MODEL)).length, onThePage: page.text().length };
+    record(join(host.dir, "live-view.jsonl"), { at: Date.now(), ...seen });
+    console.log(`native-live-view ${JSON.stringify(seen)}`);
+    assert(seen.words > 0, `The live view on ${path} does not show the model's words`);
+  } finally {
+    page.close();
+    unwatch();
+  }
+}
+
+/** Waits for the words in the conversation, and proves that the relay brought them. */
+async function byTheRelayAlone(scenarios: PiScenarios, host: PiHost, stores: Stores, words: string, sentAt: number): Promise<void> {
+  await until(`the conversation to show ${words}`, async () => ((await scenarios.rows(host, words)).length > 0 ? true : undefined), ON_THE_RELAY_MS, () => host.programLog().slice(-3_000));
+  const came = { words, afterMs: Date.now() - sentAt, relayFrames: byTheRelay(scenarios, host, words), copies: await stores.copies(words).then((copies) => copies.length, () => null) };
+  record(join(host.dir, "relay-arrivals.jsonl"), { at: Date.now(), ...came });
+  console.log(`native-relay-arrival ${JSON.stringify(came)}`);
+  assert(came.relayFrames > 0, `The relay did not carry ${words} after the way back`);
+  await scenarios.relay.settled(host.id, words);
+  assert.equal(came.copies ?? 0, 0, `A mailbox of native also holds ${words} after the way back`);
+}
+
+async function rowsOf(scenarios: PiScenarios, host: PiHost, all: readonly string[]): Promise<Record<string, number>> {
+  return Object.fromEntries(await Promise.all(all.map(async (words) => [words, (await scenarios.rows(host, words)).flatMap((row) => JSON.stringify(row.content ?? row.message?.content ?? "").split("envoy:\\n")).filter((card) => card.includes(words)).length] as const)));
+}
+
+/**
+ * A session that began on native writes to a role that an agent on the relay holds, and gets the answer. Then it goes back to the relay
+ * with one message waiting. Its live view works on both paths, and each message shows once.
+ */
+export async function piGoesBackToTheRelay(scenarios: PiScenarios, dir: string): Promise<void> {
+  const services = servicesOf(scenarios);
+  const { relay, rig, model } = scenarios;
+  const host = scenarios.pi(dir, { tools: ["envoy_publish"], environment: UNHURRIED });
+  const stores = await startNative(scenarios, host);
+  const issue = await followed(scenarios, host, stores);
+  const onTheTopic = marker("topic-on-native");
+  let sentAt = Date.now();
+  await relay.commentIssue(issue, onTheTopic);
+  await arrives(scenarios, host, stores, onTheTopic, sentAt);
+
+  const partner = await partnerOf(scenarios, dir);
+  const role = await claimedRole(partner, relay, rig.listener);
+  const asks = marker("asks-the-role");
+  sentAt = Date.now();
+  await scenarios.tool(host, "envoy_publish", { topic: `notifications.role.${role.name}`, message: asks });
+  await until("the holder of the role to get the letter", async () => ((await scenarios.rows(partner, asks)).length > 0 ? true : undefined), 120_000, () => host.programLog().slice(-3_000));
+  const lettersMs = Date.now() - sentAt;
+  const names = (await scenarios.rows(partner, asks)).map((row) => JSON.stringify(row).includes(host.id));
+  const answers = marker("the-role-answers");
+  sentAt = Date.now();
+  const told = await partnerSends(scenarios, partner, host.id, answers);
+  assert(!told.isError, `The holder of the role could not answer: ${told.text}`);
+  await arrives(scenarios, host, stores, answers, sentAt);
+  console.log(`native-letter-to-a-role ${JSON.stringify({ lettersMs, namesTheSender: names })}`);
+  assert.deepEqual(names, [true], "The holder of the role does not read the letter once, with its sender");
+
+  await liveView(scenarios, host, "native");
+
+  const unwatch = relay.watchTurns(host.id);
+  const { busy } = await scenarios.busyTurn(host).finally(unwatch);
+  const waiting = marker("waits-at-the-way-back");
+  await relay.agent(host.id, waiting);
+  await until("the mailbox to hold the waiting message", async () => ((await stores.copies(waiting)).length > 0 ? true : undefined), 120_000);
+  await Bun.sleep(REACHES_MS);
+  if ((await scenarios.rows(host, waiting)).length > 0) throw new Refusal("The message does not wait behind the turn");
+  const { going } = await startsBack(host, services);
+  await Bun.sleep(TURN_BESIDE_THE_MOVE_MS);
+  model.release(busy);
+  const during = marker("sent-during-the-way-back");
+  const duringAt = Date.now();
+  const taken = await attempt(relay.agent(host.id, during));
+  console.log(`native-sent-during-the-way-back ${JSON.stringify(taken).slice(0, 800)}`);
+  const tookMs = await ended(host, going);
+  await host.capture("after-the-way-back");
+
+  const after = marker("direct-after-the-way-back");
+  sentAt = Date.now();
+  await relay.agent(host.id, after);
+  await byTheRelayAlone(scenarios, host, stores, after, sentAt);
+  const topicAfter = marker("topic-after-the-way-back");
+  sentAt = Date.now();
+  await relay.commentIssue(issue, topicAfter);
+  await byTheRelayAlone(scenarios, host, stores, topicAfter, sentAt);
+  const person = marker("person-after-the-way-back");
+  sentAt = Date.now();
+  await relay.person(host.id, person);
+  await byTheRelayAlone(scenarios, host, stores, person, sentAt);
+  if ("answer" in taken) await until("the message sent during the way back", async () => ((await scenarios.rows(host, during)).length > 0 ? true : undefined), ON_THE_RELAY_MS, () => host.programLog().slice(-3_000));
+  await liveView(scenarios, host, "the relay");
+
+  await Bun.sleep(LATE_COPY_MS);
+  await host.capture("final-native");
+  const all = [onTheTopic, answers, waiting, during, after, topicAfter, person];
+  const rows = await rowsOf(scenarios, host, all);
+  const told2 = (await scenarios.rows(host, "")).map((row) => JSON.stringify(row)).filter((row) => /may be missing|moved|other path|check (your|its) topics/i.test(row) && !row.includes("HOST-RECORDS"));
+  const found = { tookMs, duringSinceMs: Date.now() - duringAt, rows, relayFrames: Object.fromEntries(all.map((words) => [words, byTheRelay(scenarios, host, words)])), toldOfTheMove: told2.map((row) => row.slice(0, 600)) };
+  record(join(host.dir, "way-back-verdict.jsonl"), { at: Date.now(), ...found });
+  console.log(`native-way-back-verdict ${JSON.stringify(found)}`);
+  assert.deepEqual(rows, { ...Object.fromEntries(all.map((words) => [words, 1])), [during]: "answer" in taken ? 1 : rows[during]! }, "A message does not show once after the way back");
+  assert((rows[during] ?? 0) <= 1, `A refused message shows ${rows[during]} times`);
+}
+
+const PRIVATE = "PRIV";
+/** The broker's login of a session ends within minutes, and the next one brings the projects that the session has then. */
+const NEXT_LOGIN_MS = 25 * 60_000;
+
+async function asThePerson(scenarios: { readonly rig: { readonly dispatch: string } }, method: string, path: string, body: Json): Promise<void> {
+  const response = await fetch(`${scenarios.rig.dispatch}${path}`, {
+    method, headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Refusal(`${method} ${path}: HTTP ${response.status}: ${(await response.text()).slice(0, 600)}`);
+}
+
+/** The operator's entry for the agents' pods loses a project: the broker starts again with the shorter list. */
+async function podsKeep(services: Services, projects: string): Promise<void> {
+  const has = join(services.tokens, "broker-has");
+  rmSync(has, { force: true });
+  writeFileSync(join(services.tokens, "broker-projects"), `${projects}\n`, { mode: 0o600 });
+  await until("the broker to start with the other projects", () => (existsSync(has) && readFileSync(has, "utf8").trim() === projects ? true : undefined), 120_000).catch((error: unknown) => {
+    throw new Refusal(`The broker did not start with ${projects}: ${String(error).slice(0, 600)}`);
+  });
+}
+
+export interface LostProject {
+  readonly issue: string;
+  readonly topic: string;
+  /** Takes the project from the agents' pods, and waits until the host tells of it in `said`. Null where it never does. */
+  readonly isTaken: (said: () => Promise<string>, log: () => string) => Promise<number | null>;
+}
+
+/** A private project with one issue, and the operator's change that takes it from the agents' pods. */
+export async function losesProject(scenarios: { readonly rig: { readonly dispatch: string }; readonly relay: Pick<PiScenarios["relay"], "ensureIssue"> }, services: Services): Promise<LostProject> {
+  await podsKeep(services, PRIVATE);
+  const issue = await scenarios.relay.ensureIssue(PRIVATE, "An issue of a private project");
+  await asThePerson(scenarios, "PUT", `/api/v2/projects/${PRIVATE}/access`, { visibility: "private" });
+  return {
+    issue,
+    topic: `notifications.dispatch.issue.${PRIVATE}.${issue}.comment.created`,
+    isTaken: async (said, log) => {
+      const takenAt = Date.now();
+      await podsKeep(services, "NAT");
+      return until("the host to hear that the project is gone", async () => (/can no longer see project PRIV/.test(await said().catch(() => "")) ? Date.now() - takenAt : undefined), NEXT_LOGIN_MS, log).catch(() => null);
+    },
+  };
+}
+
+/** A private project with one issue, which the agents' pods never have. */
+export async function hasNoProject(scenarios: { readonly rig: { readonly dispatch: string }; readonly relay: Pick<PiScenarios["relay"], "ensureIssue"> }): Promise<{ readonly issue: string; readonly topic: string }> {
+  const issue = await scenarios.relay.ensureIssue(PRIVATE, "An issue of a private project");
+  await asThePerson(scenarios, "PUT", `/api/v2/projects/${PRIVATE}/access`, { visibility: "private" });
+  return { issue, topic: `notifications.dispatch.issue.${PRIVATE}.${issue}.comment.created` };
+}
