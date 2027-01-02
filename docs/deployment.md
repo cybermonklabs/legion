@@ -1308,15 +1308,16 @@ project of the machine's exchange entry and never `legion-status`, so Dispatch r
 as that role's own session and never as the daemon's
 (`docs/site/src/content/docs/broker/operate.md`, `BROKER_PANE_REGISTRARS`).
 While the pane runs, the daemon writes the registration again every 6 hours; after a restart it
-takes up the registration of each pane it adopts from `registration.json`; and when the pane
-ends, it releases the registration. One it could not release lapses 24 hours after its last
+takes up, from `registration.json`, the registration of each pane it adopts that still runs its
+recorded process, and not of a pane that ended or of a launcher pane whose agent ended; and when
+the pane ends, it releases the registration. One it could not release lapses 24 hours after its last
 write. The claim's prune removes the directory with the claim's other secret files.
 
 A launcher pane runs the launcher, which starts the agent program (Oh My Pi, Claude Code or Codex) over the Agent Client Protocol.
 The program chooses the ID of its conversation itself, after the pane opens, so the daemon registers that conversation at the broker only when the agent names it to the daemon.
 Before the pane opens, its launch:
 
-- learns the registrar, the machine identity under which the broker keeps this daemon's registrations: the first launcher pane after the daemon starts registers a session and a key made for that alone and releases them at once, and the daemon keeps the machine the broker answered until it stops;
+- takes the registrar, the machine identity under which the broker keeps this daemon's registrations: the daemon learns it at boot, when it registers a session and a key made for that alone and releases them at once, and keeps the machine the broker answered until it stops; if the broker gave no answer at boot, the first launcher pane learns it in the same way;
 
 - makes a key of that launch and writes it as `key.pem` into `launch-<generation>` in the pane's agent-secrets directory, with the modes above, and removes the keys of the claim's earlier launches.
 
@@ -1334,7 +1335,9 @@ kind's variables): the daemon's own trade needs them, and the boot refuses to st
 either. The broker must list that machine identity in `BROKER_PANE_REGISTRARS`,
 and the identity's exchange entry must name a person and give no job list. List it before you run
 the daemon under tmux with `dispatch_token_broker: true`: until the list names it, the broker
-refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no Oh My Pi pane starts. The
+refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no Oh My Pi pane starts.
+At boot the daemon asks the broker for its registrar, and a daemon that the broker does not list refuses to start with an error that names `BROKER_PANE_REGISTRARS`.
+Any other answer at boot, or none, does not stop the boot, and each launch that the broker then refuses fails. The
 panes' Oh My Pi must take `--session-id`. The boot does not check it: a fresh pane whose Oh My Pi
 does not take it fails at its launch with Oh My Pi's own error.
 

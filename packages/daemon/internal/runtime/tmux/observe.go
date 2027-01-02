@@ -172,7 +172,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.adoptExactly(located)
 	if r.paneBroker != nil {
-		r.keepAdoptedPaneSessions(located, known)
+		r.keepAdoptedPaneSessions(ctx, located, known)
 	}
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}

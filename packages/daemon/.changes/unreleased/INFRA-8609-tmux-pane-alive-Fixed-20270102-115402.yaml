@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Under `runtime: tmux` and `dispatch_token_broker: true`, a restarted daemon wrote the broker registration of a pane that had ended again at each orphan sweep, once a minute, and released it about 30 seconds later.
+  Now it takes up the registration of an adopted pane only while the pane runs its recorded process, and, for a launcher pane, while its agent has not ended.
+  The daemon also learns the registrar of its panes at boot.
+  A daemon that the broker does not list in `BROKER_PANE_REGISTRARS` refuses to start with an error that names that setting, where it used to start and fail each launch `403 PANE_REGISTRAR_NOT_LISTED`.
+  Any other answer at boot, or none, does not stop the boot, and the first launcher pane learns the registrar as before.
+time: 2027-01-02T11:54:02Z
+custom:
+  Issue: INFRA-8609
