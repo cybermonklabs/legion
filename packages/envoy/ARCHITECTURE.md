@@ -2913,13 +2913,12 @@ The six share one module, which pins their dependency versions, and one image; t
   `pull_request_item_heads` is to replace `pull_request_former_heads`, whose commits it holds too.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
-  The keys of its delivery row claim it too, but don't prove that every word was read.
   Until every word was read once, a pull request that an issue links, or whose plan binds it, counts as unread, also where its own words chose its issue.
   Its own words count only against a GitHub issue that it cites, and only once every word was read.
   Until then, a pull request that cites a GitHub issue which an issue links counts as unread too, also where its own words chose its issue.
   Until the head that stands was read whole, neither a push, nor another list of its commits, nor the deletion of a row takes back a key that the row stored.
   The item takes over such a key (`own_issue_keys`), and the whole read clears it there.
-  It takes over in the same way the GitHub issues that a deleted delivery row cites, and what each read that is not whole names and cites (`own_issue_keys`, `own_cited_issues`).
+  It takes over in the same way what each read that is not whole names and cites (`own_issue_keys`, `own_cited_issues`).
   A read of every commit is whole, also one through a fork.
   The digest of a head that was read through a fork leaves out the title and the body, so it shows no change of them.
   A base branch that is reset gives a pull request more commits at the same head, and no field of the head shows that either.
@@ -2929,15 +2928,14 @@ The six share one module, which pins their dependency versions, and one image; t
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each GitHub issue that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
   A cited issue is kept as its owner, name and number, so a link finds it in every form of its address, as a link to a pull request does.
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
-  A moved issue finds the pull requests that name each issue of the moved subtree in the item, the head and the delivery row, through one index of hashes on each table.
-  A project with a new default repository marks the delivery rows of the old and the new one that have an issue and no head row: only whether their own words chose that issue depends on it.
+  A moved issue finds the pull requests that name each issue of the moved subtree in the item and the head, through one index of hashes on each table.
   The save of an issue or a link waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
 - Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
 
-- Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLockOf`).
+- Every write of a pull request's head or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLockOf`).
   The writes that change only when something was read or is read again, or why it cannot be read, take none.
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
@@ -2948,11 +2946,9 @@ The six share one module, which pins their dependency versions, and one image; t
   No server opens that pool yet, so a `worker` settles every mark.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.
 
-- A write that changes stored runs or deliveries locks their heads, their items, their runs and then the stored deliveries, in that order, before the lock of the delivery change log.
+- A write that locks rows of several pull requests takes their heads first and then their items.
   Rows of one kind go in the order of their repositories' names by their bytes (`collate "C"`), in the settlement too, since two statements in two orders deadlock over the two spellings of one pull request.
-  A transaction that writes several pull requests, as the credit pass and the save of a task plan do, takes the advisory locks of all of them first, and every other writer of stored deliveries holds one pull request alone.
-  The event of a deploy is appended before those rows are locked, so its writer takes the lock of the issue's owner first, as a write of a head does: without it, one could hold the issue and the other the head.
-  The credit pass notes its check of a row that it does not change after every other write, when it holds the lock of the change log, so it passes by a row that another transaction holds, and a later pass takes that row.
+  A transaction that writes several pull requests, as the save of a task plan does, takes the advisory locks of all of them first.
 
 - The settlement and the insert of an issue or a link take an advisory lock on each key or address that they share (`store/row_security_value_locks.go`), so the later of the two sees the other's row.
   All keys share 1,024 of these locks, and all addresses another 1,024, because one pull request can name any number of them and the locks of every session of the server stand in one table of a fixed size.
@@ -2962,19 +2958,17 @@ The six share one module, which pins their dependency versions, and one image; t
   So each writer that holds these locks has an end: a background step keeps them for 5 seconds at most, and in every other transaction a statement ends after 30 seconds and a pause between two after 15.
   A wait through `store.ExecLockWait` or a `store.LockBatch` lifts the limit of 30 seconds, so no statement that waits for these locks goes through them.
   Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`.
-  Every transaction that settles takes the locks of all its settlements before its first write of a head or of a stored delivery, whatever it names: a `worker` in the settlement of its one item, and every other one through `lock_unfound_item_sources`.
-  Its first settlement can take an address and a later one show a key, and a write of a stored delivery holds the lock of the delivery change log before it settles, so without that rule a new issue with a link could wait in a circle with it.
+  Every transaction that settles takes the locks of all its settlements before its first write of a head, whatever it names: a `worker` in the settlement of its one item, and every other one through `lock_unfound_item_sources`.
+  Its first settlement can take an address and a later one show a key, so without that rule a new issue with a link could wait in a circle with it.
   It names the words that it is about to store, which no row holds yet, and the keys that the claims leave out while the head counts as read whole, because its write can end that.
   It also takes the locks on the keys among those words that the item stores already, because the write of a head can take a key away with the title and bring it back with the body, after an address.
   It takes these locks after those of its pull requests and event owners.
   A write that stores a head first ends the holds of the head's commits (`commit_pull_reads`), which two pull requests can share.
   The insert of links takes its locks once every row of the statement is in, so the order in which a server stores them makes no difference.
-  The credit pass commits after every 25 stored rows that it credits anew (`attributionMovesTogether`), and after at most 100 rows (`attributionPortion`), so that no save waits for a whole pass.
-  Where it gives way to a writer that holds one of its locks, it takes the rest of those 100 rows one by one.
-  Before locking those rows, a finalizing head write or stored-credit pass locks every event owner it predicts, including dependents notified by a protected or joined merge.
+  Before it locks its rows, a finalizing head write locks every event owner it predicts, including dependents notified by a protected or joined merge.
   An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.
-  If the final event set needs another owner, a head write or stored-credit pass rolls back and tries again with the larger set, for at most three attempts.
-  None of those paths acquires another event owner while holding its rows.
+  If the final event set needs another owner, a head write rolls back and tries again with the larger set, for at most three attempts.
+  Neither of the two acquires another event owner while holding its rows.
 
 - `DISPATCH_SESSION_COPY_FORM=on` moves every copy that Dispatch addresses to one session from the session's agent subject onto Dispatch's own form, `notifications.dispatch.agent.<project>.<sid>`; unset, the default, moves none.
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).

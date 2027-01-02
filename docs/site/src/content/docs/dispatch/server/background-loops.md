@@ -105,6 +105,7 @@ A command that parses or writes documents must install the store's block schema,
 
 This server sends no statement to the eleven tables of the old delivery record: `delivery_settings`, `delivery_pull_requests`, `delivery_runs`, `delivery_run_jobs`, `delivery_run_warnings`, `delivery_reconcile_progress`, `delivery_session_groups`, `delivery_session_group_members`, `pull_request_deploys`, `delivery_changes` and `delivery_changes_pending`.
 They stay in the schema for one release, because a process of the release before still reads and writes them during a roll.
+The triggers of `delivery_pull_requests` turn each row that such a process writes into marks of its pull request (`pull_request_item_claim_marks`), so the claims that the row names reach the pull request without a read of the table.
 The triggers of `issue_facts` and `issue_filings` still log each change in `delivery_changes_pending`, which a write of those two tables, such as the delete of a project, reaches.
 The index retirement drops the indexes `delivery_run_jobs_named`, `delivery_run_jobs_failing`, `delivery_pull_requests_search_keys` and `delivery_changes_ref` in the background, and this server does not build them again.
 This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.

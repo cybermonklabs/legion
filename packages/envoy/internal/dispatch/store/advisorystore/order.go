@@ -35,7 +35,7 @@ package advisorystore
 // by which a pull request finds an issue comes after those: the insert of an issue and of a link
 // takes it in its triggers, and a write of a pull request takes it shared
 // (lock_unfound_item_sources) after its repository's, its pull request's and its owners' locks and
-// before its first write of a head or a delivery row, whose triggers take the change log's lock; the priority
+// before its first write of a head; the priority
 // members' lock comes after every lock a transaction takes before its commit, since the deferred
 // triggers of priority_members and issue_resolved take it at the commit and each boot fill's batch
 // takes no other, but for the meaning vectors' owner lock that a deferred trigger of the same
