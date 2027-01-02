@@ -186,7 +186,7 @@ func TestTheCopiesThatAFailedReadingReadAreKept(t *testing.T) {
 	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind), messageAt(1, time.Minute, "notifications.agent.a", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
 	over, end := context.WithCancel(ctx)
 	end()
-	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0); err == nil || len(copies) != 2 || copies[0].Reason != native.FanoutGapSubagentMailBeforeList || copies[1].LogSeq != 1 {
+	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0, nil); err == nil || len(copies) != 2 || copies[0].Reason != native.FanoutGapSubagentMailBeforeList || copies[1].LogSeq != 1 {
 		t.Errorf("a reading that fails at the third entry gives %+v, %v; want the gap with its reason, the copy, and why it failed", copies, err)
 	}
 }
@@ -237,13 +237,16 @@ func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 	b, trouble, js := openTroubled(t)
 	ctx := testnats.Context(t)
 	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind, issueTopic+"DEMO.>"), listAt(time.Minute, "a", ListKind, issueTopic+"OTHER.>"),
-		messageAt(1, 2*time.Minute, issueTopic+"OTHER.OTHER-1.comment.created", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
+		listAt(time.Minute+time.Second, "a", ListKind, issueTopic+"OTHER.>"), messageAt(1, 2*time.Minute, issueTopic+"OTHER.OTHER-1.comment.created", 0)), Arrangement{Name: "test", From: time.Second, Span: time.Hour, Sets: 1})
 	body := writesItsList(t, js, issueTopic+"OTHER.>")
 	b.log.within = 100 * time.Millisecond
 	trouble.silent, trouble.refused, trouble.led = 1, 1, 1
-	l := &Loaded{Began: time.Now().Add(-time.Minute)}
+	l, asked := &Loaded{Began: time.Now().Add(-time.Minute)}, time.Now()
 	if stored, err := b.ListsStood(ctx, FixtureLists{}, w, l, 0); err != nil || !slices.Contains(l.ListSeqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
 		t.Errorf("after three questions without the answer of its leader the lists stand at %v, as %+v, %v; want the one of the change at 1", l.ListSeqs, stored, err)
+	}
+	if took := time.Since(asked); took >= listsWithin {
+		t.Errorf("the lists took %v: the day's last one, which changes nothing, was waited for", took)
 	}
 	trouble.refused = 1
 	if times, err := b.LogTimes(ctx, 1, 1); err != nil || len(times) != 1 {

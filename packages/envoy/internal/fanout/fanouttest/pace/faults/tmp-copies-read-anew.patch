@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -137,7 +137,7 @@
+ 		if len(rec.Lists) == stood {
+ 			break
+ 		}
+-		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, rec.Stored)
++		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, nil)
+ 		r.noteEnd(ctx, nil)
+ 	}
+ 	if len(rec.Stored) > 0 {

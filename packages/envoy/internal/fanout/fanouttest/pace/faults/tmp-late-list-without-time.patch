@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -493,8 +493,7 @@
+ 
+ func (j *judge) loggedAt(seq uint64) (int64, bool) {
+ 	if j.run.TimesFrom == 0 || seq < j.run.TimesFrom || seq-j.run.TimesFrom >= uint64(len(j.run.LogTimes)) {
+-		at, isList := j.l.ListTimes[seq]
+-		return at, isList
++		return 0, false
+ 	}
+ 	return j.run.Started.UnixNano() + j.run.LogTimes[seq-j.run.TimesFrom], true
+ }

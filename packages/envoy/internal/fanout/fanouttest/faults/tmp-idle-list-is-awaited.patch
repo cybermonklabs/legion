@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/beside.go
++++ b/packages/envoy/internal/fanout/fanouttest/beside.go
+@@ -106,7 +106,7 @@
+ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64) (stored []StoredList, err error) {
+ 	for until := time.Now().Add(listsWithin); ; {
+ 		var absent int
+-		if stored, absent, err = b.MoreLists(ctx, decoder, w, l, after, stored); err != nil || absent == 0 || time.Now().After(until) {
++		if stored, absent, err = b.MoreLists(ctx, decoder, w, l, after, stored); err != nil || absent == 0 && !slices.Contains(l.ListSeqs, 0) || time.Now().After(until) {
+ 			return stored, err
+ 		}
+ 		select {
