@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { EDIT_REDRAW_DELAY_MS } from "../src/mermaid-code-block-view";
 import { type MermaidDrawer, type MermaidDrawing, mermaidSvgElement } from "../src/mermaid-svg";
@@ -606,19 +607,29 @@ test("a drawing that shrinks to fit the whole box loses the control, though it i
   );
 });
 
-test("a paste, a cut, a copy or a key aimed at a diagram's box never reaches the editor's handlers", async () => {
+test("a press, a drag begun, a paste, a cut, a copy or a key aimed at a diagram's box never reaches the editor's handlers, while a hover or a drop does", async () => {
   const { drawMermaid, requests } = fakeDrawer();
   await withMarksEditor(
     ONE_DIAGRAM,
     ({ view }) => {
       const [block] = blocks(view);
-      if (!block?.preview) throw new Error("the document draws a code block");
+      if (!block?.preview || !block.reserved) throw new Error("the document draws a code block");
       requests[0]?.answer(diagram(view.dom.ownerDocument, "drawn"));
       const reached: string[] = [];
-      const types = ["beforeinput", "copy", "cut", "keydown", "keypress", "paste"];
+      const types = [
+        "beforeinput",
+        "copy",
+        "cut",
+        "dragstart",
+        "keydown",
+        "keypress",
+        "mousedown",
+        "paste",
+      ];
+      const passing = ["mousemove", "drop"];
       view.setProps({
         handleDOMEvents: Object.fromEntries(
-          types.map((type) => [
+          [...types, ...passing].map((type) => [
             type,
             (_view: EditorView, event: Event) => {
               reached.push(`${type} at ${event.target === view.dom ? "the text" : "the box"}`);
@@ -627,16 +638,125 @@ test("a paste, a cut, a copy or a key aimed at a diagram's box never reaches the
           ])
         ),
       });
-      for (const type of types) {
-        block.preview.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
+      for (const target of [block.preview, block.reserved]) {
+        for (const type of types) {
+          target.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
+        }
       }
       expect(reached, "the box keeps its events from the editor").toEqual([]);
+      const heldHides: (() => void)[] = [];
+      const timers = spyOn(globalThis, "setTimeout").mockImplementation(((hide: () => void) => {
+        heldHides.push(hide);
+        return 0;
+      }) as unknown as typeof setTimeout);
+      try {
+        for (const type of passing) {
+          block.preview.dispatchEvent(new window.Event(type, { bubbles: true }));
+        }
+      } finally {
+        timers.mockRestore();
+      }
+      for (const hide of heldHides) hide();
+      expect(
+        reached,
+        "a hover or a drop over the box still reaches the editor's plugins, the drop indicator among them"
+      ).toEqual(passing.map((type) => `${type} at the box`));
+      reached.length = 0;
       for (const type of types) {
         view.dom.dispatchEvent(new window.Event(type, { bubbles: true, cancelable: true }));
       }
       expect(reached, "the same events aimed at the text reach the editor").toEqual(
         types.map((type) => `${type} at the text`)
       );
+    },
+    { drawMermaid }
+  );
+});
+
+test("a click on a drawing leaves the editor's caret where it was, and keys, a cut or a paste made while the page's selection lies in the drawing change no text", async () => {
+  const { drawMermaid, requests } = fakeDrawer();
+  await withMarksEditor(
+    TWO_DIAGRAMS,
+    ({ view }) => {
+      const [block] = blocks(view);
+      if (!block?.preview || !block.reserved) throw new Error("the document draws a code block");
+      requests[0]?.answer(diagram(view.dom.ownerDocument, "drawn"));
+      const page = view.dom.ownerDocument;
+      const selection = page.getSelection();
+      const drawn = block.preview.shadowRoot?.querySelector("rect");
+      if (!selection || !drawn) throw new Error("the page has no selection or the box no drawing");
+      const inIntro = TextSelection.create(view.state.doc, 3);
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(inIntro));
+      expect(view.hasFocus(), "the editor holds the focus, as after a reader's click").toBe(true);
+      const doc = view.state.doc;
+      const box = block.reserved;
+      const where = Array.prototype.indexOf.call(box.childNodes, block.preview);
+      const inDrawing: [string, () => void][] = [
+        ["a click, as Chromium and WebKit report it", () => selection.collapse(box, where)],
+        [
+          "a double-click on a word, as Chromium and WebKit report it",
+          () => selection.setBaseAndExtent(box, where, box, where + 1),
+        ],
+        ["a node of the drawing", () => selection.collapse(drawn, 0)],
+      ];
+      for (const [name, select] of inDrawing) {
+        view.dispatch(view.state.tr.setSelection(inIntro));
+        select();
+        page.dispatchEvent(new window.Event("selectionchange"));
+        expect(view.state.selection.eq(inIntro), `${name}: the caret stays in the intro`).toBe(
+          true
+        );
+        const prevented: string[] = [];
+        const events: Event[] = [
+          new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }),
+          new window.KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key: "Backspace",
+          }),
+          new window.KeyboardEvent("keypress", {
+            bubbles: true,
+            cancelable: true,
+            charCode: 120,
+            key: "x",
+          }),
+          new window.InputEvent("beforeinput", {
+            bubbles: true,
+            cancelable: true,
+            data: "x",
+            inputType: "insertText",
+          }),
+          new window.Event("cut", { bubbles: true, cancelable: true }),
+          new window.Event("paste", { bubbles: true, cancelable: true }),
+        ];
+        for (const event of events) {
+          view.dom.dispatchEvent(event);
+          if (event.defaultPrevented) prevented.push(event.type);
+        }
+        expect(view.state.doc.eq(doc), `${name}: no key, cut or paste changed the text`).toBe(true);
+        expect(prevented, `${name}: the browser makes no edit of its own`).toEqual([
+          "beforeinput",
+          "cut",
+          "paste",
+        ]);
+      }
+      const intro = view.domAtPos(3);
+      selection.collapse(intro.node, intro.offset);
+      page.dispatchEvent(new window.Event("selectionchange"));
+      view.dom.dispatchEvent(
+        new window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" })
+      );
+      expect(
+        view.state.doc.childCount,
+        "with the page's selection back in the intro, Enter splits it, so the keys above were read"
+      ).toBe(doc.childCount + 1);
+      selection.collapse(block.code, 0);
+      page.dispatchEvent(new window.Event("selectionchange"));
+      expect(
+        view.state.selection.$head.parent.type.name,
+        "a caret placed in the diagram's source is still the editor's caret"
+      ).toBe("code_block");
     },
     { drawMermaid }
   );

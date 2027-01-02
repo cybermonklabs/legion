@@ -31,14 +31,50 @@ const MERMAID_LANGUAGE = "mermaid";
 
 const mermaidCodeBlockKey = new PluginKey("mermaid-code-block");
 
-const PREVIEW_EVENTS: ReadonlySet<string> = new Set([
+const FRAME_CLASS = "proof-mermaid-frame";
+
+const DRAWING_EVENTS: ReadonlySet<string> = new Set([
   "beforeinput",
   "copy",
   "cut",
+  "dragstart",
   "keydown",
   "keypress",
+  "mousedown",
   "paste",
 ]);
+
+function drawingOf(node: Node | null): Element | null {
+  let scan = node;
+  while (scan !== null) {
+    const element = scan.nodeType === 1 ? (scan as Element) : scan.parentElement;
+    const frame = element?.closest(`.${FRAME_CLASS}`);
+    if (frame) return frame;
+    const root = scan.getRootNode();
+    scan = "host" in root ? (root as ShadowRoot).host : null;
+  }
+  return null;
+}
+
+function selectionInDrawing(view: EditorView): boolean {
+  const root = view.root as Partial<Pick<Document, "getSelection">>;
+  const selection = root.getSelection?.() ?? view.dom.ownerDocument.getSelection();
+  if (!selection) return false;
+  return [selection.anchorNode, selection.focusNode].some((node) => {
+    const frame = drawingOf(node);
+    return frame !== null && view.dom.contains(frame);
+  });
+}
+
+function holdKeyInDrawing(view: EditorView): boolean {
+  return selectionInDrawing(view);
+}
+
+function holdEditInDrawing(view: EditorView, event: Event): boolean {
+  if (!selectionInDrawing(view)) return false;
+  event.preventDefault();
+  return true;
+}
 
 const READER_INPUT_MS = 500;
 
@@ -191,7 +227,7 @@ class MermaidCodeBlockView implements NodeView {
     this.dom.className = "proof-code-block";
 
     this.frame = document.createElement("div");
-    this.frame.className = "proof-mermaid-frame";
+    this.frame.className = FRAME_CLASS;
     this.frame.hidden = drawMermaid === undefined;
     this.frame.setAttribute("contenteditable", "false");
 
@@ -280,16 +316,14 @@ class MermaidCodeBlockView implements NodeView {
   }
 
   stopEvent(event: Event): boolean {
-    if (event.target === this.preview && PREVIEW_EVENTS.has(event.type)) return true;
     const target = event.target as Node | null;
-    return (
-      typeof target?.nodeType === "number" &&
-      (this.sourceSummary.contains(target) || this.opener.contains(target))
-    );
+    if (typeof target?.nodeType !== "number") return false;
+    if (this.sourceSummary.contains(target) || this.opener.contains(target)) return true;
+    return this.frame.contains(target) && DRAWING_EVENTS.has(event.type);
   }
 
   ignoreMutation(mutation: ViewMutationRecord): boolean {
-    if (mutation.type === "selection") return false;
+    if (mutation.type === "selection") return drawingOf(mutation.target) === this.frame;
     return !this.contentDOM.contains(mutation.target);
   }
 
@@ -491,6 +525,13 @@ export function mermaidCodeBlockPlugin(
       new Plugin({
         key: mermaidCodeBlockKey,
         props: {
+          handleDOMEvents: {
+            beforeinput: holdEditInDrawing,
+            cut: holdEditInDrawing,
+            keydown: holdKeyInDrawing,
+            keypress: holdKeyInDrawing,
+            paste: holdEditInDrawing,
+          },
           nodeViews: {
             code_block: (node, view) =>
               new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels),
