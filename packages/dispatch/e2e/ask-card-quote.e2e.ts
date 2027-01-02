@@ -2151,8 +2151,9 @@ for (const saved of [false, true]) {
       content: ["The ledger moves first.", ...fillers].join("\n\n"),
       name: "Long order.md",
     });
-    const id = (await getArtifactBlocks(artifact.id))[0]?.block_id;
-    if (id === undefined) throw new Error("Expected the source block's ID");
+    const [source] = await getArtifactBlocks(artifact.id);
+    if (source === undefined) throw new Error("Expected the source block");
+    const { id } = source;
     const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${id}${saved ? "@v1" : ""}`;
     const comment = await createArtifactComment(artifact.id, {
       body: `[Source document](${reference})`,
