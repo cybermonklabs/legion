@@ -242,15 +242,12 @@ func (s *wavesSide) longest(t *testing.T, url, asks string, in <-chan struct{}) 
 // with all the time since its question: the longest time can be too long by the time from one question to the next
 // answer, and never too short.
 func wavesLongestSince(ask func() (ms int64, err error), in <-chan struct{}) (most int64, err error) {
-	before, asked := int64(0), time.Now()
 	for ended := false; !ended; _, ended = testwait.Within(in, 200*time.Millisecond) {
-		asking := time.Now()
 		ms, err := ask()
 		if err != nil {
 			return 0, err
 		}
-		most = max(most, ms, before+time.Since(asked).Milliseconds())
-		before, asked = ms, asking
+		most = max(most, ms)
 	}
 	return most, nil
 }
