@@ -77,6 +77,7 @@ interface UnitRecord {
   readonly unit: string;
   readonly texts: readonly StoredText[];
   readonly issues?: readonly string[];
+  readonly documents?: readonly string[];
   readonly versions?: readonly VersionRef[];
   readonly served?: "markdown" | "file";
   readonly error?: string;
@@ -158,7 +159,6 @@ interface ApiAsk {
 interface ApiArtifact {
   readonly id: string;
   readonly kind?: string;
-  readonly versions?: readonly { number: number }[] | null;
   readonly approval?: { reason?: string | null } | null;
 }
 
@@ -203,15 +203,8 @@ function componentTexts(tree: ApiComponentTree, project: string): StoredText[] {
   );
 }
 
-function artifactVersions(artifacts: readonly ApiArtifact[]): VersionRef[] {
-  return artifacts
-    .filter((artifact) => artifact.kind === "doc")
-    .flatMap((artifact) =>
-      (artifact.versions ?? []).map((version) => ({
-        artifact: artifact.id,
-        number: version.number,
-      }))
-    );
+function documentIds(artifacts: readonly ApiArtifact[]): string[] {
+  return artifacts.filter((artifact) => artifact.kind === "doc").map((artifact) => artifact.id);
 }
 
 class Rate {
@@ -280,6 +273,21 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
+function everyRowAt<Row>(
+  config: DispatchConfig,
+  path: string,
+  keyOf: (row: Row) => string,
+  rate: Rate,
+  spend: Spend
+): Promise<Row[]> {
+  return everyRow(
+    ({ limit, offset }) =>
+      get<ListPage<Row>>(config, `${path}?limit=${limit}&offset=${offset}`, rate, spend),
+    keyOf,
+    `GET ${path}: the list kept changing while it was read`
+  );
+}
+
 let requests = 0;
 
 interface Unit {
@@ -326,13 +334,14 @@ function projectUnits(project: string): Unit[] {
     {
       unit: `project-artifacts/${project}`,
       async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[]>(
+        const artifacts = await everyRowAt<ApiArtifact>(
           config,
-          `/api/v1/projects/${encoded}/artifacts`,
+          `/api/v2/projects/${encoded}/artifacts`,
+          (artifact) => artifact.id,
           rate,
           spend
         );
-        return { texts: approvalTexts(artifacts), versions: artifactVersions(artifacts) };
+        return { texts: approvalTexts(artifacts), documents: documentIds(artifacts) };
       },
     },
   ];
@@ -368,19 +377,33 @@ function issueUnits(key: string): Unit[] {
     {
       unit: `issue-artifacts/${key}`,
       async read(config, rate, spend) {
-        const artifacts = await get<ApiArtifact[] | null>(
+        const artifacts = await everyRowAt<ApiArtifact>(
           config,
-          `/api/v1/issues/${encoded}/artifacts`,
+          `/api/v2/issues/${encoded}/artifacts`,
+          (artifact) => artifact.id,
           rate,
           spend
         );
-        return {
-          texts: approvalTexts(artifacts ?? []),
-          versions: artifactVersions(artifacts ?? []),
-        };
+        return { texts: approvalTexts(artifacts), documents: documentIds(artifacts) };
       },
     },
   ];
+}
+
+function documentUnit(artifact: string): Unit {
+  return {
+    unit: `document-versions/${artifact}`,
+    async read(config, rate, spend) {
+      const versions = await everyRowAt<{ number: number }>(
+        config,
+        `/api/v2/artifacts/${artifact}/versions`,
+        (version) => String(version.number),
+        rate,
+        spend
+      );
+      return { texts: [], versions: versions.map(({ number }) => ({ artifact, number })) };
+    },
+  };
 }
 
 function versionUnit(version: VersionRef): Unit {
@@ -391,7 +414,7 @@ function versionUnit(version: VersionRef): Unit {
       try {
         const read = await get<{ markdown?: string }>(
           config,
-          `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
+          `/api/v2/artifacts/${version.artifact}/versions/${version.number}`,
           rate,
           spend
         );
@@ -546,6 +569,10 @@ function recordedIssues(corpus: Corpus, projects: readonly string[]): string[] {
   ]);
 }
 
+function recordedDocuments(corpus: Corpus): string[] {
+  return [...new Set([...corpus.done.values()].flatMap((unit) => unit.documents ?? []))];
+}
+
 function recordedVersions(corpus: Corpus): VersionRef[] {
   const seen = new Set<string>();
   const all: VersionRef[] = [];
@@ -591,6 +618,7 @@ async function readCorpus(
   await readUnits(config, corpus, projects.flatMap(projectUnits), rate, "projects");
   const issues = recordedIssues(corpus, projects);
   await readUnits(config, corpus, issues.flatMap(issueUnits), rate, "issues");
+  await readUnits(config, corpus, recordedDocuments(corpus).map(documentUnit), rate, "documents");
   await readUnits(
     config,
     corpus,
