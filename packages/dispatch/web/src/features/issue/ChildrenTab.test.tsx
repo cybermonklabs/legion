@@ -5,10 +5,10 @@ import { MemoryRouter } from "react-router-dom";
 import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
-import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PlanDrawingPage } from "../refs/Planned";
+import { resetPagePlan, setPagePlan } from "../search/page/page-plan";
+import { changePlan, planRow } from "../search/plan-card/plan-fixture";
 import { ChildrenTab } from "./ChildrenTab";
 
 beforeAll(async () => {

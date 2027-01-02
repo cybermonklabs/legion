@@ -43,8 +43,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import * as waitingItems from "../dashboard/useWaitingItems";
-import { resetPagePlan, setPagePlan } from "../going/page/page-plan";
-import { changePlan, planRow } from "../going/plan-card/plan-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -52,6 +50,8 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
+import { resetPagePlan, setPagePlan } from "../search/page/page-plan";
+import { changePlan, planRow } from "../search/plan-card/plan-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

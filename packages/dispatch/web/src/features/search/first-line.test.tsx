@@ -4,9 +4,9 @@ import { screen } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { ApiError } from "../../api/client";
 import type { SearchResult } from "../../api/types";
-import { panelState, resetPanel } from "../going/panel/panel-store";
-import { type Bar, box, flush, openBar, typeWords } from "../going/plan-card/plan-bar-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { panelState, resetPanel } from "./panel/panel-store";
+import { type Bar, box, flush, openBar, typeWords } from "./plan-card/plan-bar-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

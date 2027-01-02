@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
-import { type RunContext, wireContext } from "../going/plan-card/run-api";
+import { type RunContext, wireContext } from "./plan-card/run-api";
 export type FirstLine = "ask" | "do" | "file" | "search";
 
 export const LINE_DEADLINE_MS = 500;

@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 import type { DispatchEvent } from "@legion/contracts";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-import { changePlan, changeRun, planRow } from "../features/going/plan-card/plan-fixture";
-import { runQuery } from "../features/going/plan-card/run-reads";
 import {
   questionsQuery,
   referenceNodeQuery,
@@ -14,6 +12,8 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
+import { changePlan, changeRun, planRow } from "../features/search/plan-card/plan-fixture";
+import { runQuery } from "../features/search/plan-card/run-reads";
 import { eventRefreshTargets } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
