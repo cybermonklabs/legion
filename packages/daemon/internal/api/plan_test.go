@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -114,10 +115,9 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	_, called, _ := strings.Cut(r.URL.Path, "/api/")
 	version, path, _ := strings.Cut(called, "/issues/")
 	issue, operation, _ := strings.Cut(path, "/")
-	id, plans := strings.CutPrefix(operation, "plans/")
 	act := r.Method + " " + version + " " + operation
 	reads, lists := act == "GET internal workflow", act == "GET v2 pull-requests"
-	if !reads && !lists && (!plans || r.Method != http.MethodPut || version != "v2") {
+	if !reads && !lists && act != "PUT internal plan" {
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 	}
 	var answer any
@@ -133,10 +133,9 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case lists:
 		answer = dispatchtest.Page(r.URL.Query(), d.recorder.creditedPulls(issue))
 	default:
-		var write dispatch.TaskPlanWrite
-		defer r.Body.Close()
-		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
-			return nil, err
+		id, write, readErr := sentTaskPlan(r)
+		if readErr != nil {
+			return nil, readErr
 		}
 		answer, err = d.recorder.selectDispatchTaskPlan(issue, id, write)
 	}
@@ -153,6 +152,28 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	return response.Result(), nil
+}
+
+func sentTaskPlan(r *http.Request) (id string, write dispatch.TaskPlanWrite, err error) {
+	defer r.Body.Close()
+	var sent struct {
+		report.PlanSelection
+		Tasks []dispatch.WorkflowTask `json:"tasks"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+		return "", write, err
+	}
+	if sent.ID == "" || sent.Generation == nil || sent.Source == nil {
+		return "", write, fmt.Errorf("the plan %+v names no id, generation or source", sent)
+	}
+	write = dispatch.TaskPlanWrite{Generation: uint64(*sent.Generation), Source: *sent.Source, Group: sent.PlanGroup,
+		PreviousVersion: sent.PreviousVersion, PassesOverVersion: sent.PassesOverVersion, PlanAttempt: sent.PlanAttempt,
+		ArchitectSession: sent.ArchitectSession, Tasks: sent.Tasks, Cancellations: sent.Cancellations,
+		Transfers: sent.Transfers, Archives: sent.Archives}
+	if sent.ArtifactID != nil && sent.Version != nil {
+		write.PlanDocument = &dispatch.PlanDocument{ArtifactID: *sent.ArtifactID, Version: *sent.Version}
+	}
+	return sent.ID, write, nil
 }
 
 func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch.TaskPlanWrite) (*dispatch.WorkflowPlan, error) {
@@ -499,13 +520,12 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 		snapshot.Plan = d.snapshots[issue]
 		answer = snapshot
 		err = d.snapshotErr
-	case r.Method == http.MethodPut && version == "v2" && strings.HasPrefix(operation, "plans/"):
-		var write dispatch.TaskPlanWrite
-		defer r.Body.Close()
-		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
-			return nil, err
+	case r.Method == http.MethodPut && version == "internal" && operation == "plan":
+		id, write, readErr := sentTaskPlan(r)
+		if readErr != nil {
+			return nil, readErr
 		}
-		selected, putErr := d.selectTaskPlan(issue, strings.TrimPrefix(operation, "plans/"), write)
+		selected, putErr := d.selectTaskPlan(issue, id, write)
 		if putErr == nil && d.replyPlan != nil {
 			selected = d.replyPlan(selected)
 		}

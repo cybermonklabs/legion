@@ -8,8 +8,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The session that writes, for a caller with a bearer token."
+      ]
     }
   },
   "type": "object"

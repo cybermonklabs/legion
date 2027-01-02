@@ -9,14 +9,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -113,7 +116,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 					}
 					if _, err := r.client.OpenTaskRelease(r.ctx, r.issue, slot.Key,
 						dispatch.TaskReleaseOpen{TeamRun: old.TeamRun, ReleaseID: closed.ReleaseID,
-							Ended: []dispatch.TaskLaunchEnd{{Attempt: old.Attempt, Number: old.Launch, BindingID: old.BindingID}}}); err != nil {
+							Ended: []dispatch.TaskLaunchEnd{{Attempt: old.Attempt, Number: int64(old.Launch), BindingID: old.BindingID}}}); err != nil {
 						t.Fatal(err)
 					}
 					r.reconcile("to take the reopened task")
@@ -1194,17 +1197,23 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 	refusal.Store("ISSUE_CLOSED")
 	var opens atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/close":
+		var input report.TaskReleaseInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || r.URL.Path != "/api/internal/issues/"+issue+"/tasks/"+task+"/release" {
+			t.Errorf("unexpected request %s %s: %v", r.Method, r.URL.Path, err)
+			http.NotFound(w, r)
+			return
+		}
+		switch input.State {
+		case report.TaskClosed:
 			writeOutsideTaskTestJSON(t, w, map[string]any{"task": task, "release_id": custodyTestRelease, "closed_at": time.Now(), "launches": []any{}})
-		case "/api/v2/issues/" + issue + "/tasks/" + task + "/release/open":
+		case report.TaskOpened:
 			opens.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": refusal.Load().(string), "error": "refused"})
 		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
+			t.Errorf("unexpected release %+v", input)
+			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -1228,6 +1237,69 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 	refusal.Store("TASK_STALE")
 	if err := release(true); err == nil {
 		t.Fatal("another refusal of the open counted as done")
+	}
+}
+
+func TestATaskIsReleasedOnceDispatchServesTheCall(t *testing.T) {
+	t.Parallel()
+	const issue, task = "LEGION-210", "build"
+	var served atomic.Bool
+	var mu sync.Mutex
+	var released []report.TaskReleaseInput
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !served.Load() {
+			answerNoRoute(w, r)
+			return
+		}
+		var input report.TaskReleaseInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || r.Method != http.MethodPost ||
+			r.URL.Path != "/api/internal/issues/"+issue+"/tasks/"+task+"/release" {
+			t.Errorf("unexpected request %s %s: %v", r.Method, r.URL.Path, err)
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		released = append(released, input)
+		mu.Unlock()
+		answer := dispatch.TaskRelease{Task: task, ReleaseID: input.ReleaseID, Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}
+		if input.State == report.TaskClosed {
+			at := time.Now()
+			answer.ClosedAt = &at
+		}
+		writeOutsideTaskTestJSON(t, w, answer)
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	release := func() error {
+		closed, owned, err := closeOwnedTaskGrant(t.Context(), client, issue, dispatch.WorkflowTaskSlot{
+			Key: task, Attempt: custodyTestAttempt, TeamRun: "team",
+		}, custodyTestRelease)
+		if err != nil || !owned {
+			return err
+		}
+		return (&workflowRuntime{}).openEndedTaskGrant(t.Context(), client, issue, "team", closed, true)
+	}
+	for range 2 {
+		if err := release(); !dispatch.NoRoute(err) {
+			t.Fatalf("the release at a Dispatch without the call = %v, want its NO_ROUTE, so the daemon releases the task again", err)
+		}
+	}
+	closed := dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease, ClosedAt: new(time.Now()), Launches: []dispatch.TaskLaunchEnd{}, ScopeEndCensus: true}
+	if err := (&workflowRuntime{}).openEndedTaskGrant(t.Context(), client, issue, "team", closed, true); !dispatch.NoRoute(err) {
+		t.Fatalf("the open at a Dispatch without the call = %v, want its NO_ROUTE, so the task does not stay closed", err)
+	}
+	served.Store(true)
+	if err := release(); err != nil {
+		t.Fatalf("the release once Dispatch serves the call: %v", err)
+	}
+	want := []report.TaskReleaseInput{
+		{State: report.TaskClosed, TeamRun: "team", Attempt: custodyTestAttempt, ReleaseID: custodyTestRelease},
+		{State: report.TaskOpened, TeamRun: "team", ReleaseID: custodyTestRelease},
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(released, want) {
+		t.Fatalf("Dispatch received the releases %+v, want one close and one open of it: %+v", released, want)
 	}
 }
 

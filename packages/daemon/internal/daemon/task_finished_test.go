@@ -2790,7 +2790,7 @@ func TestAnArchitectIsToldTheTaskAPersonStopped(t *testing.T) {
 	}
 
 	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/tasks/"+url.PathEscape(slot.Key)+"/release/close",
-		dispatch.TaskReleaseClose{TeamRun: attempt.TeamRun, Attempt: start.Run}, http.StatusOK, nil)
+		map[string]string{"team_run": attempt.TeamRun, "attempt": start.Run}, http.StatusOK, nil)
 	stopped := readTypedPlan(t, client, r.key)
 	closed := typedPlanSlot(t, stopped, task)
 	if closed.Key != slot.Key || closed.ClosedAt == nil || closed.ReleaseID == "" || closed.Cancelled || closed.Cancellation != nil ||

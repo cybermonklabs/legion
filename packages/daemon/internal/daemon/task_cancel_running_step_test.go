@@ -120,7 +120,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		switch req.Method + " " + req.URL.Path {
 		case "GET " + internalPath(path) + "/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case "PUT " + path + "/runs/" + droppedAttempt + "/launches/1/execution":
+		case "PUT " + internalPath(path) + "/runs/" + droppedAttempt + "/launches/1/execution":
 			var execution report.LaunchExecution
 			if err := json.NewDecoder(req.Body).Decode(&execution); err != nil {
 				t.Errorf("read the launch execution: %v", err)
