@@ -34,8 +34,7 @@ var changeKindMembers = map[string][]string{
 	graphstore.KindAsk:         {"options", "multiple", "urgency", "asked_of"},
 }
 
-const replySeenSQL = `exists (select from graph_nodes n where n.kind = '` + graphstore.KindComment + `' and n.id = r.id::text
-	and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)`
+var replySeenSQL = seenByEveryReaderSQL(`'`+graphstore.KindComment+`'`, `r.id::text`, `''`)
 
 var changedPostSQL = map[string]string{
 	graphstore.KindAsk: `select p.issue_key, ` + postSeenSQL + `, false, false,
@@ -152,7 +151,7 @@ func (b *batch) lockChangedPost(ctx context.Context, key nodeKey, address string
 	var issue *string
 	var seen, deleted, answer, onText, shown bool
 	var author []byte
-	err := b.tx.QueryRow(ctx, changedPostSQL[key.kind], key.id, key.kind, graphstore.VisibilityProject, graphstore.StateGone).
+	err := b.tx.QueryRow(ctx, changedPostSQL[key.kind], key.id, key.kind).
 		Scan(&issue, &seen, &deleted, &answer, &onText, &shown, &author, &was.words, &was.ended, &was.notQuestion, &was.has)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
