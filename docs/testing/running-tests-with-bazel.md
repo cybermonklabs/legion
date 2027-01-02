@@ -36,7 +36,8 @@ The `Main cache` workflow runs on pushes to `main`, where a newer push can repla
 It builds the targets that the changes reach since the newest passing run on its first-parent history that has the test inventory's inputs, and runs their tests of every size.
 It selects all targets instead when it finds no such run, when that run's commit has no `MODULE.bazel` or another Bazel version, or when the changes touch shared Bazel configuration.
 The tests that it leaves out stand in `bazel/main-run-exceptions.tsv` with the reason, and the test inventory refuses any other.
-Bazel also skips a test that the machine cannot run, or that depends on a target that it cannot run, and still exits with 0. So the step "Build and test" fails for each skipped test without a row in that file.
+Bazel also skips a test that the machine cannot run, or that depends on a target that it cannot run, and still exits with 0.
+So the step "Build and test" fails for each skipped test without a row in that file.
 Separately, the deployment runs [the full suite](../deployment.md#the-full-run-of-main) on `main`.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
