@@ -238,10 +238,7 @@ func (w suppliedPlanWitness) selectionHolds(event suppliedPlanLogEvent) error {
 }
 
 func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) error {
-	if w.step == "" || w.task == "" || w.started == nil {
-		return fmt.Errorf("the witness of %s names no positional step, task and start to find in its log", w.issue)
-	}
-	held, accepted, positioned := false, w.receipt == "", false
+	held, accepted, positioned := false, w.receipt == "", w.step == ""
 	for _, row := range rows {
 		owner, err := suppliedPlanLogIssue(row)
 		if err != nil {
@@ -268,17 +265,17 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 			if err := json.Unmarshal(row.Payload, &step); err != nil {
 				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
 			}
-			if row.ID <= selection.ID || step.StartedAt != nil && !step.StartedAt.After(selection.CreatedAt) {
-				return fmt.Errorf("event %d of %s records a step at or before the selection %d of %s",
+			if row.ID <= selection.ID || step.StartedAt == nil || !step.StartedAt.After(selection.CreatedAt) {
+				return fmt.Errorf("event %d of %s records a positional step at or before the selection %d of %s",
 					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
 			}
 			if step.ID != w.step {
 				continue
 			}
-			if step.StartedAt == nil || step.Issue != w.issue || step.Task != w.task || step.Step != 1 || step.Kind != "step" ||
-				!step.StartedAt.Equal(*w.started) {
-				return fmt.Errorf("event %d of %s is not the first step of the task %s started at %s: issue %s, task %q, step %d, kind %q, started %v",
-					row.ID, w.issue, w.task, w.started.Format(time.RFC3339Nano), step.Issue, step.Task, step.Step, step.Kind, step.StartedAt)
+			if step.Issue != w.issue || step.Task != w.task || step.Step != 1 || step.Kind != "step" ||
+				w.started != nil && !step.StartedAt.Equal(*w.started) {
+				return fmt.Errorf("event %d of %s is not the first step of the task %s: issue %s, task %q, step %d, kind %q, started %s",
+					row.ID, w.issue, w.task, step.Issue, step.Task, step.Step, step.Kind, step.StartedAt.Format(time.RFC3339Nano))
 			}
 			positioned = true
 		}
