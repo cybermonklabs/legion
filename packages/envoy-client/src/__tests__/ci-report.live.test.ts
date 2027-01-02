@@ -653,7 +653,7 @@ describe.skipIf(!dispatchStackEnabled)(
       useRowGuard(120_000);
       const checkout = checkoutOf("no-echo-row", SPEC_WITHOUT_SECOND);
       const stored = routeAnswer(
-        "POST /api/v1/projects/{key}/results",
+        "POST /api/v2/projects/{key}/spec-check-results",
         {
           attestation: {
             subject: [

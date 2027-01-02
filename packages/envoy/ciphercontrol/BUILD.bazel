@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ciphercontrol",
+    srcs = [
+        "approver.go",
+        "capabilities.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/ciphercontrol",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/cipheroauth",
+        "//packages/envoy/cipherwire",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "ciphercontrol_test",
+    size = "small",
+    srcs = [
+        "access_losses_test.go",
+        "approver_test.go",
+        "capabilities_test.go",
+        "refusal_log_fields_test.go",
+    ],
+    deps = [
+        ":ciphercontrol",
+        "//packages/envoy/cipherwire",
+        "//packages/envoy/roundtrip",
+    ],
+)
