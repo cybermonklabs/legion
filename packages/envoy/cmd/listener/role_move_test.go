@@ -155,21 +155,24 @@ func TestAMessageThatIsStoredLateReachesTheSideThatServesItsRoleByNow(t *testing
 
 func TestASendWhoseAnswerIsLostInAMoveIsDoneOnceOnOneSide(t *testing.T) {
 	t.Parallel()
+	onThreeServers := func(t *testing.T, small, rest roles.Group) *sidesRig {
+		return newSidesRigOver(t, testnats.StartCluster(t, 3), small, rest)
+	}
 	for _, row := range []struct {
 		name                  string
-		servers               int
+		rig                   func(*testing.T, roles.Group, roles.Group) *sidesRig
 		stored                bool
 		movesInTry            int
 		atListener, atService int
 	}{
-		{"the log has stored it", 3, true, 1, 1, 0},
-		{"the log has stored it, and the role moves in the second try", 3, true, 2, 1, 0},
-		{"the log has not stored it", 1, false, 1, 0, 1},
-		{"the log has not stored it, and the role moves in the second try", 1, false, 2, 0, 1},
+		{"the log has stored it", onThreeServers, true, 1, 1, 0},
+		{"the log has stored it, and the role moves in the second try", onThreeServers, true, 2, 1, 0},
+		{"the log has not stored it", newSidesRig, false, 1, 0, 1},
+		{"the log has not stored it, and the role moves in the second try", newSidesRig, false, 2, 0, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newSidesRigOver(t, testnats.StartCluster(t, row.servers), onListener(sidesSmall), onListener())
+			rig := row.rig(t, onListener(sidesSmall), onListener())
 			holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
 			rig.takes(t, holder, sidesHolder, sidesRole)
 			rig.awaitHandoverIdle(t, sidesRole)
