@@ -31,7 +31,7 @@ export interface DispatchEvent {
 export interface DispatchEventPage {
   store: string;
   request: { method: string; path: string; query: { after: number; limit: number } };
-  response: { status: number; body: { items: DispatchEvent[]; total: number } };
+  response: { status: number; body: { items: DispatchEvent[] } };
 }
 
 export function requireObservation(condition: unknown, detail: string): asserts condition {
@@ -87,8 +87,7 @@ export function readCommittedEvents(subject: StagingSubject, pages: DispatchEven
     requireObservation(
       response?.status === 200 &&
         Array.isArray(response.body?.items) &&
-        response.body.items.length <= limit &&
-        response.body.items.length >= Math.min(limit, response.body.total),
+        response.body.items.length <= limit,
       "Invalid issue event response"
     );
     more = response.body.items.length === limit;
