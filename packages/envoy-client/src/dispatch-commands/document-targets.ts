@@ -54,6 +54,19 @@ async function liveOrDeletedByReference(
   { canonical, deleted, read }: { canonical: boolean; deleted: boolean; read: AsOfRead },
   withDeleted: () => Promise<readonly DocumentArtifact[]>
 ): Promise<DocumentArtifact> {
+  if (deleted && !artifacts.some((candidate) => candidate.id === reference)) {
+    const listed = await withDeleted();
+    const inclusive = [
+      ...artifacts,
+      ...listed.filter((candidate) => !artifacts.some((live) => live.id === candidate.id)),
+    ];
+    try {
+      return artifactByReference(inclusive, reference, owner, canonical);
+    } catch (unfound) {
+      if (!(unfound instanceof DocumentNotFoundError)) throw unfound;
+      throw new DocumentNotFoundError(documentReferenceProblem(reference, artifacts, owner));
+    }
+  }
   try {
     return artifactByReference(artifacts, reference, owner, canonical);
   } catch (error) {

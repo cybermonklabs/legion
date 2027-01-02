@@ -160,6 +160,7 @@ describe("dispatch artifact-delete", () => {
     expect(fixture.documents.find((document) => document.id === DESIGN_ID)).toBeUndefined();
     expect(fixture.requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `DELETE /api/v2/artifacts/${DESIGN_ID}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `GET /api/v1/artifacts/${DESIGN_ID}`,
@@ -294,6 +295,37 @@ describe("dispatch artifact-delete", () => {
     expect(fixture.requests).toContain(`POST /api/v2/artifacts/${DESIGN_ID}/restores`);
   });
 
+  test.each(["artifact-delete", "artifact-restore"] as const)(
+    "%s by a deleted document's ID acts on that document, not on a live document whose slug is that ID",
+    async (command) => {
+      fixture.markedDeleteEnabled = true;
+      fixture.deletedBefore(DESIGN_ID);
+      fixture.documents.push({
+        id: "other-5",
+        slug: DESIGN_ID,
+        name: "other.md",
+        kind: "doc",
+        primary: false,
+        issue: "DSP-1",
+      });
+
+      const { code, stdout } = await fixture.run([
+        command,
+        "--issue",
+        "DSP-1",
+        "--artifact",
+        DESIGN_ID,
+      ]);
+
+      expect(code, stdout).toBe(0);
+      expect(fixture.requests.filter((request) => /^(DELETE|POST) /.test(request))).toEqual([
+        command === "artifact-delete"
+          ? `DELETE /api/v2/artifacts/${DESIGN_ID}`
+          : `POST /api/v2/artifacts/${DESIGN_ID}/restores`,
+      ]);
+    }
+  );
+
   test.each([400, 404] as const)("%i after delete does not prove removal", async (status) => {
     const args = ["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"];
     const document = fixture.stored(DESIGN_ID);
@@ -318,6 +350,7 @@ describe("dispatch artifact-delete", () => {
     });
     expect(fixture.requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `DELETE /api/v2/artifacts/${DESIGN_ID}`,
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `GET /api/v1/artifacts/${DESIGN_ID}`,

@@ -751,11 +751,11 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 			counts[sql]++
 		}
 		matches := make(map[string][]int)
-		stopped := false
+		var observed []int
 		for i := call.first; i < call.end; i++ {
 			if sql := statements[i].SQL; counts[sql] != 0 {
 				matches[sql] = append(matches[sql], i)
-				stopped = stopped || statements[i].Failed
+				observed = append(observed, i)
 			} else if sql := backgroundSQL(sql); sql == backgroundLiftIn || sql == backgroundLiftOut {
 				if lifts[i] == nil {
 					lifts[i] = make(map[*pgx.Conn]bool)
@@ -763,9 +763,10 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 				lifts[i][call.conn] = true
 			}
 		}
+		stopped := call.failed && skippedAfterFailure(statements, observed, call.sql)
 		for sql, count := range counts {
 			indices := matches[sql]
-			if len(indices) != count && (!call.failed || !stopped || len(indices) > count) {
+			if len(indices) != count && (!stopped || len(indices) > count) {
 				t.Errorf("cannot assign %d wire statements to %d pgx statements: %q", len(indices), count, sql)
 				continue
 			}
@@ -786,6 +787,42 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 		}
 	}
 	return connections
+}
+
+func skippedAfterFailure(statements []storetest.SentStatement, observed []int, queued []string) bool {
+	if len(observed) == 0 || len(observed) >= len(queued) || !statements[observed[len(observed)-1]].Failed {
+		return false
+	}
+	for k, i := range observed {
+		if statements[i].SQL != queued[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestTheCensusExcusesOnlyTheStatementsAFailedPipelineSkips(t *testing.T) {
+	t.Parallel()
+	queued := []string{"select 1", "select 2", "select 3"}
+	for _, c := range []struct {
+		name string
+		wire []storetest.SentStatement
+		want bool
+	}{
+		{"the statements after the failed one are missing", []storetest.SentStatement{{SQL: "select 1"}, {SQL: "select 2", Failed: true}}, true},
+		{"a statement before the failed one is missing", []storetest.SentStatement{{SQL: "select 2", Failed: true}}, false},
+		{"a statement is missing after one that did not fail", []storetest.SentStatement{{SQL: "select 1"}, {SQL: "select 2"}}, false},
+		{"the statements arrived out of order", []storetest.SentStatement{{SQL: "select 2"}, {SQL: "select 1", Failed: true}}, false},
+		{"no statement is missing", []storetest.SentStatement{{SQL: "select 1"}, {SQL: "select 2"}, {SQL: "select 3", Failed: true}}, false},
+	} {
+		observed := make([]int, len(c.wire))
+		for i := range c.wire {
+			observed[i] = i
+		}
+		if got := skippedAfterFailure(c.wire, observed, queued); got != c.want {
+			t.Errorf("%s: excused = %v, want %v", c.name, got, c.want)
+		}
+	}
 }
 
 func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int) {
