@@ -421,6 +421,16 @@ func Transcript(file string) (session string, ok bool) {
 	return match[1], true
 }
 
+// RecordedTranscript is the transcript of the session that a claim recorded. The recorded file says only
+// in which folder it lies: Claude Code names a transcript for its session, so a file with another name holds
+// another conversation. A claim that recorded no session keeps the file.
+func RecordedTranscript(file, session string) string {
+	if file == "" || !IsSessionID(session) {
+		return file
+	}
+	return filepath.Join(filepath.Dir(file), session+".jsonl")
+}
+
 func ResumeSession(configDir, file string) (string, error) {
 	if filepath.Dir(filepath.Dir(file)) != filepath.Join(configDir, "projects") {
 		return "", fmt.Errorf("the recorded session %s is not a Claude Code transcript under %s", file, configDir)

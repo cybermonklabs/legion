@@ -178,13 +178,9 @@ func readHoldersCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, hol
 	if stored.Subject != subject {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: the stream holds no copy for %s at sequence %d", errStoredCopyRefused, subject, seq)
 	}
-	admitted, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-	if refusal != "" {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, seq, subject, refusal)
-	}
-	held, err := roleframe.DecodeEnvelope(admitted.Data())
+	held, err := decodeStoredFrame(stored, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, err
 	}
 	stored.Time = cfg.takeoverFaults.frameStoredAt(subject, seq, stored.Time)
 	return held, stored, refuseForgedCopy(cfg, stored)
