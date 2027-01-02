@@ -422,7 +422,7 @@ func TestLogLinkOverTheHandshake(t *testing.T) {
 		}
 		(&http2.Server{}).ServeConn(r.peer.Conn, &http2.ServeConnOpts{Handler: LogHandler(log, reg, r.peer, nil)})
 	}()
-	conn, err := client(addr, clientTLS, &bindingProver{}, nil).Open(context.Background(), LinkLog, uuid.Nil)
+	conn, err := client(addr, clientTLS, &recordingProver{}, nil).Open(context.Background(), LinkLog, uuid.Nil)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
