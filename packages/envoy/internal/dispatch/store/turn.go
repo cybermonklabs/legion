@@ -201,7 +201,7 @@ func WithTurnCaller(ctx context.Context, readAgain func(ctx context.Context) (co
 
 func (w *turnWriter) readCallerAgain(ctx, caller context.Context) (context.Context, error) {
 	readAgain, _ := ctx.Value(turnCallerKey{}).(func(ctx context.Context) (context.Context, error))
-	if readAgain == nil || !w.waited || !w.request.limited() || time.Since(w.callerRead) < turnCallerInterval {
+	if readAgain == nil || !w.waited || time.Since(w.callerRead) < turnCallerInterval {
 		return caller, nil
 	}
 	w.callerRead = time.Now()
