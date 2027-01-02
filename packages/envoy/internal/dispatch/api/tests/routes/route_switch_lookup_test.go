@@ -309,7 +309,7 @@ func TestALookUpThatFailsIsAnErrorAndNoRefusal(t *testing.T) {
 				by.name, answer.Code, answer.Body.String(), len(faults), rig.runs.Load(), strings.Join(faults, "\n"))
 		}
 		refused := by.send(t, "/api/v2/made-up-posts", map[string]any{"id": storeFull, "text": "Hello."}, uuid.NewString())
-		apitest.RequireTryAgain(t, by.name+" at a look-up that got no connection", refused.Result(), apicode.Overloaded)
+		apitest.RequireTryAgain(t, by.name+" at a look-up that got no connection", refused.Result(), apicode.DatabaseBusy)
 	}
 }
 
