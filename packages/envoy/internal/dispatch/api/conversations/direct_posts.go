@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -591,15 +589,7 @@ func (s *Server) agentCommentRows(ctx context.Context, q core.Queryer, who model
 	if len(roots) == 0 {
 		return []agentCommentRow{}, nil
 	}
-	ids := make([]string, len(roots))
-	for index, root := range roots {
-		ids[index] = root.ID
-	}
-	rows, err := q.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
-	if err != nil {
-		return nil, err
-	}
-	replies, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
+	replies, err := conversationkit.LoadReplies(ctx, q, roots)
 	if err != nil {
 		return nil, err
 	}

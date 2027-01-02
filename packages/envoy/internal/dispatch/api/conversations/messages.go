@@ -291,15 +291,7 @@ func (s *Server) readMessageThreadRows(ctx context.Context, q core.Queryer, who 
 	if len(roots) == 0 {
 		return messageThreadRows{}, nil
 	}
-	ids := make([]string, len(roots))
-	for index, root := range roots {
-		ids[index] = root.ID
-	}
-	rows, err := q.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
-	if err != nil {
-		return messageThreadRows{}, err
-	}
-	chained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
+	chained, err := conversationkit.LoadReplies(ctx, q, roots)
 	if err != nil {
 		return messageThreadRows{}, err
 	}

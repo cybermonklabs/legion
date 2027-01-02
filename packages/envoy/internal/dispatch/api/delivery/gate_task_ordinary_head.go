@@ -195,13 +195,9 @@ func (g *GateReader) returnTaskHead(ctx context.Context, issue, repo string, num
 	if stored != head || storedBranch != branch || storedBase != base || carried {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale'
-		where id = $1::uuid and task_decision = 'pass'`, current.Report.ID)
-	if err != nil {
+	stale, err := workflowstore.StalePass(ctx, tx, current.Report.ID)
+	if err != nil || !stale {
 		return false, err
-	}
-	if tag.RowsAffected() != 1 {
-		return false, nil
 	}
 	return false, g.publishTaskCarry(ctx, tx, held, current.Task)
 }

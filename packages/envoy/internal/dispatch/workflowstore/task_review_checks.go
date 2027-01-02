@@ -320,6 +320,15 @@ func (w *TaskWorkflow) keptWaitingReview(a *TaskAttempt) bool {
 		w.byTaskKey[slot.Key].resultAttempt == a.ID && w.reviewAwaitsChecks(a)
 }
 
+// AdvanceReviewChecks gives each report of the issue the generation of review checks that it owes, and answers
+// whether one was owed.
+func AdvanceReviewChecks(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		update workflow_run_reports r set review_check_generation = owed.generation
+		from workflow_review_checks_owed owed where owed.issue_key = $1 and r.id = owed.receipt`, issue)
+	return tag.RowsAffected() != 0, err
+}
+
 func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, evidence ReviewCIEvidenceReader) ([]string, error) {
 	var changed []string
 	if !w.Open {

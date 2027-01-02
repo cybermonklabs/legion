@@ -412,16 +412,8 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	)
 
 	// The write phase: the statements from here on run back to back.
-	var written int
-	var projectDefaultAssignee string
-	if err := tx.QueryRow(ctx, `
-		update projects
-		set next_number = next_number + 1
-		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing, so the
-		-- chain's last step always lands and this statement reads no other table for it.
-		returning next_number - 1, default_assignee
-	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
+	written, projectDefaultAssignee, err := access.TakeIssueNumber(ctx, tx, input.Project)
+	if err != nil {
 		return CreatedIssue{}, err
 	}
 	if written != number {
@@ -495,10 +487,7 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 		}
 	}
 
-	if _, err := tx.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
-		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
-	`, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
+	if err := docs.InsertSpec(ctx, tx, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
 		return CreatedIssue{}, err
 	}
 	issue, err := s.LoadIssue(ctx, tx, key)

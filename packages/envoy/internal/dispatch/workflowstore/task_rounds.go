@@ -231,6 +231,12 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	return nil
 }
 
+// StalePass makes the stored pass of a report stale, and answers whether it held one.
+func StalePass(ctx context.Context, tx pgx.Tx, receipt string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1::uuid and task_decision = 'pass'`, receipt)
+	return tag.RowsAffected() == 1, err
+}
+
 func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, receipt string) (bool, error) {
 	if attempt == nil || !attempt.Delivered {
 		return false, nil
@@ -396,7 +402,7 @@ func (w *TaskWorkflow) finishFailureRounds(ctx context.Context, tx pgx.Tx) ([]st
 				changed = append(changed, slot.ID)
 			}
 			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && w.byAttempt[a.ID].decision == report.TaskPass && !a.Delivered {
-				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
+				if _, err := StalePass(ctx, tx, a.Report.ID); err != nil {
 					return nil, err
 				}
 				a.Decision, a.PassStands = report.TaskStale, false

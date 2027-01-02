@@ -103,6 +103,24 @@ func OwedMarkAbsent(row, rule string) string {
 	return `(` + owedColumn(row, "store_owed_at") + ` is null or ` + owedColumn(row, "store_owed_rule") + ` < ` + rule + `)`
 }
 
+// MarkVersionedDocuments owes an index to those of the documents $1 whose version their blocks do not stand at.
+var MarkVersionedDocuments = `
+	with held as (
+		select b.artifact_id from document_block_versions b
+		where b.artifact_id = any($1::uuid[])
+		  and ` + OwedMarkAbsent("b", "$2::integer") + `
+		  and not coalesce(b.store_version = b.version, false)
+		order by b.artifact_id
+		for no key update of b
+	),
+	marked as (
+		update document_block_versions b set store_owed_at = coalesce(b.store_owed_at, now()), store_owed_rule = $2::integer
+		from held
+		where b.artifact_id = held.artifact_id and ` + OwedMarkAbsent("b", "$2::integer") + `
+		returning b.artifact_id
+	)
+	select count(*) from marked`
+
 func owedColumn(row, column string) string {
 	if row == "" {
 		return column

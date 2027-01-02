@@ -48,23 +48,6 @@ var readEventPage = `
 	       coalesce((select array_agg(comment_id::text order by comment_id) from commented), '{}'),
 	       coalesce((select array_agg(cause order by comment_id) from commented), '{}')`
 
-var markVersionedDocuments = `
-	with held as (
-		select b.artifact_id from document_block_versions b
-		where b.artifact_id = any($1::uuid[])
-		  and ` + refs.OwedMarkAbsent("b", "$2::integer") + `
-		  and not coalesce(b.store_version = b.version, false)
-		order by b.artifact_id
-		for no key update of b
-	),
-	marked as (
-		update document_block_versions b set store_owed_at = coalesce(b.store_owed_at, now()), store_owed_rule = $2::integer
-		from held
-		where b.artifact_id = held.artifact_id and ` + refs.OwedMarkAbsent("b", "$2::integer") + `
-		returning b.artifact_id
-	)
-	select count(*) from marked`
-
 func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTick) (full bool, err error) {
 	if err := s.startAgainIfTheEventLogWasReset(ctx); err != nil {
 		return false, err
@@ -178,7 +161,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	}
 	if len(named) > 0 {
 		if err := write(queued, tx, func(b *store.WriteBatch) error {
-			b.Queue("mark the documents the events after the cursor name", markVersionedDocuments, named, s.markingRule).QueryRow(func(row pgx.Row) error {
+			b.Queue("mark the documents the events after the cursor name", refs.MarkVersionedDocuments, named, s.markingRule).QueryRow(func(row pgx.Row) error {
 				return row.Scan(&marked)
 			})
 			return nil

@@ -247,15 +247,9 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	emitted := make([]*model.Event, 0, len(notices))
 	for index, notice := range notices {
 		comment, reads, stored := planned[index].comment, planned[index].reads, planned[index].stored
-		mention := comment.Mentions[0]
-		if err := core.QueueExec(queue, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, $2, $3, $4)`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
-			return nil, err
-		}
 		attemptOf := core.AttemptDelivery{QueuesUnknownSession: true, RequestedBy: &actor, CreatedAt: &createdAt}
 		var attempt model.CommentDelivery
-		if err := conversationkit.QueueMentionAttempt(queue, comment.ID, mention, attemptOf, &attempt); err != nil {
+		if err := conversationkit.QueueMention(queue, comment.ID, comment.Mentions[0], attemptOf, &attempt); err != nil {
 			return nil, err
 		}
 		indexing, err := refs.PlanItemIndex(reads.Item.Index, refs.ItemComment, comment.ID, comment.Body, text.Origins{}, createdAt, nil, nil)

@@ -29,12 +29,11 @@ func AttemptIsFor(attemptSession, session string) bool {
 	return attemptSession != "" && attemptSession == session
 }
 
+const CommentDeliverySelect = `select ` + inboxsql.CommentDeliveryColumns + `
+	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
+
 func LoadCommentDelivery(ctx context.Context, q core.Queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
-	attempt, err := ScanCommentDelivery(q.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`
-		from comment_deliveries
-		where comment_id = $1 and target = $2 and attempt = $3
-	`, commentID, target, attemptNumber))
+	attempt, err := ScanCommentDelivery(q.QueryRow(ctx, CommentDeliverySelect, commentID, target, attemptNumber))
 	if err != nil {
 		return model.CommentDelivery{}, err
 	}

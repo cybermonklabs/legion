@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +261,5 @@ func renameAcceptedVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, 
 		Number:     numbers[0],
 		Summary:    acceptedVersionName("", comment.Anchor.Quote, comment.Suggestion.ReplaceWith),
 	}
-	return &renamed, core.QueueExec(ledger, `
-		update artifact_versions set summary = $3, renamed_by_delete = $4 where artifact_id = $1 and number = $2
-	`, artifactID, renamed.Number, renamed.Summary, comment.ID)
+	return &renamed, core.QueueExec(ledger, versions.RenamedByDeleteStatement, artifactID, renamed.Number, renamed.Summary, comment.ID)
 }
