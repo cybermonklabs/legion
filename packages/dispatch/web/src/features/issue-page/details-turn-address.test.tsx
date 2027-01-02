@@ -14,7 +14,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { AuthGate } from "../../app";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
-import * as readersPlace from "../doc/readers-place";
+import * as readersPlace from "../../lib/readers-place";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueDetails } from "./issue-read-fixtures";
 import "./IssuePage";

@@ -16,10 +16,10 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { notConfirmedText } from "../writes/write-words";
 import { AskCard } from "./AskCard";

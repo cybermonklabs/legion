@@ -40,6 +40,8 @@ import {
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useKeymap } from "../../hooks/keymap";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
@@ -60,8 +62,6 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { useKeymap } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";

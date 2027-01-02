@@ -1,8 +1,7 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
-
-import { moveTheScroll } from "../../doc/readers-place";
-import type { KeyBinding } from "../../shell/keymap";
-import { focusOnDocument } from "../../shell/roving";
+import type { KeyBinding } from "../../../hooks/keymap";
+import { moveTheScroll } from "../../../lib/readers-place";
+import { focusOnDocument } from "../../../lib/roving";
 import { bringOnScreen, partToPlace, useHeldInRoom } from "../identity-block";
 import { DETAILS_ATTRIBUTE } from "../margin-slot";
 import { type Press, trackPress } from "../press-focus";

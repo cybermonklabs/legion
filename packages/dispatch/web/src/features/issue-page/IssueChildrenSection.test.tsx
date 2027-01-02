@@ -5,6 +5,7 @@ import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { useKeymapScope } from "../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { KEY } from "../decision-card/decision-fixture";
 import { ChildrenTab } from "../issue/ChildrenTab";
@@ -15,7 +16,6 @@ import {
   openedOnNewPage,
   parseIssuePath,
 } from "../refs/page-routes";
-import { useKeymapScope } from "../shell/keymap";
 import { ChildrenSection } from "./IssueChildrenSection";
 import { issueDetails } from "./issue-read-fixtures";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";

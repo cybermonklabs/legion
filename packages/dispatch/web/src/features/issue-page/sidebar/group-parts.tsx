@@ -1,6 +1,6 @@
 import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../../hooks/useDialog";
 import { pageQuietText } from "../../../theme/shell-classes";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../shell/useDialog";
 import { doubtedNote } from "../../writes/keyed-write";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "../details-rows";
 import { PROPERTY_GROUP_NAMES, type PropertyGroupName, pageChrome } from "../page-structure";

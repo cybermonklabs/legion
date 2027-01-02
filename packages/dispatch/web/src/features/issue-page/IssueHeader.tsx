@@ -1,15 +1,11 @@
 import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import {
-  type ReactNode,
-  type RefObject,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { QueryError } from "../../components/QueryError";
+import { isEditableTarget } from "../../hooks/keymap";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
   calloutWarningBg,
@@ -23,8 +19,6 @@ import { checkInThreadPath, useIssueCheckIn } from "../issue/check-in-thread";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
-import { isEditableTarget } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { standingDetailsControl } from "./DetailsControl";
 import { useSaidFailure } from "./details-error";

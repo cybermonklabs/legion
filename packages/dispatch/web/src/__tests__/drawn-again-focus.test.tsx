@@ -16,7 +16,7 @@ import { PageDrawings } from "../features/issue-page/drawing";
 import commentThreads from "../features/issue-threads/fixtures/comments-in.json";
 import { issue } from "../features/margin/margin-fixture";
 import { treeRowPath } from "../features/refs/page-routes";
-import { focusPageMain } from "../features/shell/roving";
+import { focusPageMain } from "../lib/roving";
 import { ROUTES } from "../route-data";
 import { preloadableLazy, ROUTE_LOADERS } from "../route-loaders";
 import { DASHBOARD_ROUTES } from "../route-table";

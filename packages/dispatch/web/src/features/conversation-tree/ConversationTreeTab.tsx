@@ -21,8 +21,8 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
+import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -30,7 +30,6 @@ import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
-import { takesText } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
@@ -62,6 +61,7 @@ interface MovePlaces {
   readonly back: NodePlace;
 }
 
+import { takesText } from "../../hooks/keymap";
 import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from "./steady-rows";
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";

@@ -1,11 +1,11 @@
 import type { Artifact, IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { type ReactNode, useRef } from "react";
+import { useKeymap } from "../../../hooks/keymap";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
 import { ApprovalChip, ApprovalText, approvalRequested } from "../../doc/ApprovalChip";
 import { ApprovalSteps, StepReason } from "../../issue/ApprovalSteps";
 import { gatedStepEntries, primaryStepEntry } from "../../issue/gated-steps";
-import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
 import { PROPERTY_LABELS } from "../property-labels";

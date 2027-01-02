@@ -12,11 +12,10 @@ import { COMPOSING, KEY_CODE_229, pressAsInputMethod } from "../__tests__/input-
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
-import { moveTheBox } from "../features/doc/readers-place";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymap } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { useKeymap } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
+import { moveTheBox } from "../lib/readers-place";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,
@@ -43,6 +42,7 @@ import {
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
+import { KeymapProvider } from "./KeymapProvider";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";
 
 function mainOf(...labels: string[]): HTMLElement {

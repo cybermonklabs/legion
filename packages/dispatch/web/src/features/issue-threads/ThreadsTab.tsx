@@ -39,7 +39,9 @@ import { openInLayout, pickEntry } from "../../components/list-pane/pane-selecti
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
+import { isEditableTarget, type KeyBinding } from "../../hooks/keymap";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
@@ -70,8 +72,6 @@ import { landingTurnOf, TurnLanding } from "../inbox/turn-landing";
 import { conversationItemId, stateForIssue } from "../issue/pins";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
-import { isEditableTarget, type KeyBinding } from "../shell/keymap";
-import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { useIssueReadMark } from "../threads/use-issue-read-mark";
 import { ListedAskContext } from "../writes/read-hold";

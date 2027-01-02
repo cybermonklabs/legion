@@ -14,8 +14,10 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";
+import { useKeymap } from "../../hooks/keymap";
 import { useUserPreference } from "../../hooks/userPreference";
 import { statusRank } from "../../lib/issue-status";
+import { isPageMainFocus } from "../../lib/roving";
 import { pageKindTag } from "../../theme/classes";
 import {
   pageInkText,
@@ -28,8 +30,6 @@ import { keptConversationSwitch } from "../issue/conversation-switch";
 import type { IssueOverPanelsProps } from "../issue/issue-frame";
 import { buildIssuePath, type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { useKeymap } from "../shell/keymap";
-import { isPageMainFocus } from "../shell/roving";
 import { useListPages } from "./details-leaves";
 import { ChildIssueFacts } from "./IssueChildren";
 import { NoTooltips } from "./NoTooltips";

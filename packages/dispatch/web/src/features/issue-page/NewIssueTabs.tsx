@@ -1,13 +1,13 @@
 import { type ReactNode, useMemo } from "react";
 
 import { FittingTabs, TABS_END_ATTRIBUTE } from "../../components/FittingTabs";
+import { useKeymap } from "../../hooks/keymap";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { pagePaperBg } from "../../theme/classes";
 import { type IssueTabRowProps, useIssueTabs } from "../issue/issue-tab-list";
 import { OutlineControl } from "../issue/OutlineControl";
 import { tabBindings } from "../issue/tab-chords";
 import type { IssueTab } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, useViewRowHeight } from "./identity-block";
 import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";

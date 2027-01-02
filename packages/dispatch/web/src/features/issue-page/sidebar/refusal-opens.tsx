@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { placeInView } from "../../doc/readers-place";
+import { placeInView } from "../../../lib/readers-place";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "../details-rows";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "../margin-slot";
 

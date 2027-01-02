@@ -89,6 +89,7 @@ import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
@@ -98,7 +99,6 @@ import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margi
 import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";

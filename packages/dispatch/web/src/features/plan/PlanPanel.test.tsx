@@ -6,14 +6,14 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { ApiError, api } from "../../api/client";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { EMPTY_STATE_LINES, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../issue-page/page-words";
 import { FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { timelineRead, timelineTask } from "../issue-page/timeline/timeline-fixture";
 import { TIMELINE_WORDS } from "../issue-page/timeline/timeline-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
 import PlanPanel from "./PlanPanel";
 

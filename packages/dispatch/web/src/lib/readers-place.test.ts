@@ -11,8 +11,8 @@ import {
   pageOf,
   restoreTheBrowser,
   thePagePort,
-} from "../../__tests__/readers-place-harness";
-import { appKeymap } from "../shell/keymap";
+} from "../__tests__/readers-place-harness";
+import { appKeymap } from "../hooks/keymap";
 import {
   keepTheReadersPlace,
   moveTheBox,

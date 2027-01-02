@@ -1,6 +1,6 @@
 import { tabButtonId } from "../../components/Tabs";
+import type { KeyBinding } from "../../hooks/keymap";
 import type { IssueTab } from "../refs/page-routes";
-import type { KeyBinding } from "../shell/keymap";
 
 export interface TabChord {
   readonly keys: KeyBinding["keys"];

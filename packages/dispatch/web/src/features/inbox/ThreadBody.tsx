@@ -50,6 +50,7 @@ import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { newestAttempt } from "../../lib/newest-attempt";
+import { placeInView } from "../../lib/readers-place";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
@@ -93,7 +94,6 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
-import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName, Avatar } from "../refs/AgentName";

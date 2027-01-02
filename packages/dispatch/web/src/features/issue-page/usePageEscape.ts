@@ -1,9 +1,8 @@
 import { type RefObject, useRef } from "react";
 import { useLocation } from "react-router-dom";
-
+import { useKeymap } from "../../hooks/keymap";
 import type { IssueTabRowProps } from "../issue/issue-tab-list";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
 
 const PANEL = '[role="tabpanel"]';
 

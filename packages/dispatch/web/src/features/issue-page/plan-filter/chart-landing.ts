@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
-import { focusOnDocument } from "../../shell/roving";
+import { focusOnDocument } from "../../../lib/roving";
 import { bringOnScreen } from "../identity-block";
 
 function holdOnScreen(row: HTMLElement): AbortController {

@@ -13,6 +13,7 @@ import {
 import { Link } from "react-router-dom";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { isEditableTarget } from "../../hooks/keymap";
 import { decisionUnsureAccent } from "../../theme/classes";
 import {
   card,
@@ -42,7 +43,6 @@ import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import type { TextSource } from "../refs/text-references";
-import { isEditableTarget } from "../shell/keymap";
 import { decisionTextSource, isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {

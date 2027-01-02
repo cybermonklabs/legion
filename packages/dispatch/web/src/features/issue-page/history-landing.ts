@@ -1,10 +1,9 @@
 import { type RefObject, useEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
-
-import { placeInView } from "../doc/readers-place";
+import type { ViewportAnchor } from "../../components/ViewportAnchor";
+import { placeInView } from "../../lib/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import type { HistoryInput } from "./history-model";
 import { scrollingAncestor } from "./scroll-box";
 

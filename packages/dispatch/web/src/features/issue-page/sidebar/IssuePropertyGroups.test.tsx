@@ -43,6 +43,8 @@ import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../../api/
 import { DispatchQueryClient } from "../../../api/query-client";
 import { isLiveQuery, refreshQueries } from "../../../api/query-refresh";
 import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import { pageFailedText } from "../../../theme/classes";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
@@ -62,8 +64,6 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { stoppedWriteNote } from "../../writes/keyed-write";
 import { blockedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";

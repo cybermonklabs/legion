@@ -17,6 +17,8 @@ import {
   standingResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
 import { conversationPage, sampleNodes } from "../conversation-tree/tree-fixtures";
 import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
@@ -25,8 +27,6 @@ import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import type { IssueTab } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { NewIssueTabs } from "./NewIssueTabs";
 import { CONTROL_LABELS, DASHBOARD_WORDS } from "./page-words";

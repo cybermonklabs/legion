@@ -16,7 +16,7 @@ import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueQuery, issueStepsQuery } from "../../api/queries";
-import { theReaderIsScrolling } from "../doc/readers-scroll";
+import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { PLAN_WORDS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

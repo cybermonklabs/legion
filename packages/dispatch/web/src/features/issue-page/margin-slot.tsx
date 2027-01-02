@@ -10,10 +10,10 @@ import {
   useState,
 } from "react";
 import { READER_ACTS } from "../../components/reader-acts";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useUserPreference } from "../../hooks/userPreference";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
-import { useMediaQuery } from "../shell/useDialog";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { useFollowing } from "./slots/following";
 

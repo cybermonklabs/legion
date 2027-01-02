@@ -6,12 +6,12 @@ import { useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import type { ConversationNode } from "../conversation-tree/conversation-wire";
 import { conversationPage, IDS, sampleNodes } from "../conversation-tree/tree-fixtures";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { issue } from "../margin/margin-fixture";
 import { treeRowOf } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { OutlineControl } from "./OutlineControl";
 
 const QUESTION = `ask/${IDS.q1}`;
