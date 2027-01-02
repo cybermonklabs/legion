@@ -174,7 +174,8 @@ func (r *Registry) releaseWhereServed(ctx context.Context, sessionID, role strin
 		} else {
 			stands, err = r.releaseRoleClaim(ctx, sessionID, role, release)
 		}
-		if try == roleReleaseTries || release.Elsewhere == nil || !errors.Is(err, ErrRoleMoved) {
+		moved := errors.Is(err, ErrRoleMoved) || errors.Is(err, ErrServedElsewhere)
+		if try == roleReleaseTries || release.Elsewhere == nil || !moved {
 			return stands, err
 		}
 		if elsewhere, err = release.Elsewhere(ctx, role, release.Stated.Epoch(role), release.handsBack); err != nil {

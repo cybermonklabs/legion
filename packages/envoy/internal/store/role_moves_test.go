@@ -144,6 +144,7 @@ func TestAnActDuringWhichItsRoleMovesDoesNotCount(t *testing.T) {
 				t.Parallel()
 				reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 				registerBeforeClaim(t, reg, other, machine)
+				passHolderEpoch(t, reg, role)
 				held := storedRoleClaim(t, reg, role)
 				if row.free {
 					if _, err := reg.ReleaseUnrenewedRoleClaims(t.Context(), map[string]RoleClaim{role: held}); err != nil {
@@ -190,7 +191,10 @@ func TestARenewalDuringWhichItsRoleMovesDoesNotCount(t *testing.T) {
 		together, each int
 	}{
 		{"a copy that answers", func(*testing.T, *Registry) {}, 2, 0},
-		{"no copy that answers", serveNoDirectGets, 2, 6},
+		{"no copy that answers", func(t *testing.T, reg *Registry) {
+			serveNoDirectGets(t, reg)
+			saysThatNoCopyAnswers(t, reg)
+		}, 2, 6},
 		{"a copy that falls behind", func(t *testing.T, reg *Registry) {
 			serveNoDirectGets(t, reg)
 			answerWithTheFirstRead(t, reg)
@@ -251,6 +255,25 @@ func serveNoDirectGets(t *testing.T, reg *Registry) {
 		t.Fatal(err)
 	}
 	if reg.roleKV, err = bus.WrapKeyValue(reg.roleKV.Conn(), raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func saysThatNoCopyAnswers(t *testing.T, reg *Registry) {
+	t.Helper()
+	conn, err := natsgo.Connect(reg.roleKV.Conn().ConnectedUrl())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	if _, err := conn.Subscribe("$JS.API.DIRECT.GET.KV_"+bus.RoleClaimBucket, func(request *natsgo.Msg) {
+		if err := request.RespondMsg(&natsgo.Msg{Header: natsgo.Header{"Status": {"503"}}}); err != nil {
+			t.Errorf("say that no copy answers: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
 }

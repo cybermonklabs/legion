@@ -47,6 +47,10 @@ func (kv KeyValue) ReadTogether(ctx context.Context, keys []string, notBelow uin
 	}
 	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, togetherWait)
 	defer cancel()
+	behind := func(upTo uint64) error {
+		return fmt.Errorf("%w: bucket %s, up to %d and not to %d", ErrCopyBehind, bucket, upTo, notBelow)
+	}
+	var answered *uint64
 	for pause := togetherFirstPause; ; pause *= 2 {
 		type batch struct {
 			messages []*nats.RawStreamMsg
@@ -58,6 +62,8 @@ func (kv KeyValue) ReadTogether(ctx context.Context, keys []string, notBelow uin
 		})
 		eventline.APIError("KeyValue.ReadTogether", "DIRECT.GET", err)
 		switch {
+		case ctx.Err() != nil && answered != nil:
+			return nil, behind(*answered)
 		case err != nil && !errors.Is(err, ErrNoneHeld):
 			return nil, fmt.Errorf("read %d keys of bucket %s together: %w", len(keys), bucket, err)
 		case err == nil && read.upTo >= notBelow:
@@ -72,8 +78,9 @@ func (kv KeyValue) ReadTogether(ctx context.Context, keys []string, notBelow uin
 			return entries, nil
 		}
 		if pause > togetherLastPause || clock.Real().Sleep(ctx, pause) != nil {
-			return nil, fmt.Errorf("%w: bucket %s, up to %d and not to %d", ErrCopyBehind, bucket, read.upTo, notBelow)
+			return nil, behind(read.upTo)
 		}
+		answered = &read.upTo
 	}
 }
 
