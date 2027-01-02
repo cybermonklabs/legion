@@ -248,8 +248,10 @@ class Agent {
       .filter(([, , words]) => words?.includes(text) && !words.startsWith("sh -c"))
       .map(([pid, began, words]) => ({ pid: Number(pid), began: Number(began), words }));
   }
+  /** The `envoy-agent` beside this agent: the pod has one for each role. */
   async programs(): Promise<Process[]> {
-    return (await this.processes("envoy-agent")).filter(({ words }) =>
+    const { token } = await this.claim();
+    return (await this.processes(`-role ${token} `)).filter(({ words }) =>
       /^\S*envoy-agent /.test(words)
     );
   }
