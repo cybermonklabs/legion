@@ -114,7 +114,8 @@ func TestTheStateOfAllAgentsAsksForTheWritersOfFirstPostsAtOnce(t *testing.T) {
 // TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
 // access.ConversationClause and access.PostClause pass one by one. Only an agent that began a conversation with an agent with a
 // mark is judged by itself. The conversations are with each agent, begun in the person's name by the person, by each agent and by
-// two that nobody wrote to, and answered by each agent. An agent began others under its own name, with each agent acting for it.
+// two that nobody wrote to, and answered by each agent. Each of them began two, and the person dismissed one of the two. An agent
+// began others under its own name, with each agent acting for it.
 func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
@@ -131,13 +132,13 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
 		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into comments (id, direct_session_id, author, body)
-			select md5(agent || ' by ' || coalesce(writer, 'the person'))::uuid, agent,
-				jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', writer))), 'Ready?'
-			from `+each("agent")+`, (select * from `+eachWriter("writer")+` union all select null) writers`,
+			select md5(agent || ' by ' || coalesce(writer, 'the person') || ': ' || body)::uuid, agent,
+				jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', writer))), body
+			from `+each("agent")+`, (select * from `+eachWriter("writer")+` union all select null) writers, unnest('{dismissed,unread}'::text[]) body`,
 		`insert into comments (direct_session_id, author, body, reply_to)
 			select root.direct_session_id, jsonb_build_object('kind', 'session', 'id', answerer), 'Yes.', root.id from comments root, `+each("answerer"),
 		`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
-			select '`+seenReader+`', id, 'comment', direct_session_id, '2026-01-01', now() from comments where reply_to is null`,
+			select '`+seenReader+`', id, 'comment', direct_session_id, '2026-01-01', now() from comments where body = 'dismissed'`,
 		`insert into comments (direct_session_id, author, body)
 			select agent, jsonb_build_object('kind', 'session', 'id', author, 'act', jsonb_build_object('session', writer)), 'Ready?' from `+each("agent")+`, `+each("author")+`, `+each("writer"),
 		`insert into user_agents (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
@@ -171,7 +172,7 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 				select id from comments root where `+access.ConversationClauseAmongAsked("root", "$1")+`) among`); !slices.Equal(among, judged) {
 			t.Errorf("for %s, ConversationClauseAmongAsked passes %d posts, and ConversationClause passes %d", who, len(among), len(judged))
 		}
-		want := passed(viewer, `id::text`, `comments root where reply_to is null and author->>'kind' = 'user' and `+access.ConversationClause("root", "$1"))
+		want := passed(viewer, `id::text`, `comments root where body = 'dismissed' and `+access.ConversationClause("root", "$1"))
 		if !slices.Equal(messages, want) {
 			t.Errorf("%s reads the marks of %d messages, and the access rule passes %d: %v and %v", who, len(messages), len(want), messages, want)
 		}
@@ -180,7 +181,7 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 		}
 		unread := passed(viewer, `agent || ' ' || unread`, `(
 				select agent, (select count(*) from comments reply join comments root on root.id = reply.reply_to
-					where root.direct_session_id = agent and `+access.ConversationClause("root", "$1")+` and `+access.PostClause("reply", "$1")+`) as unread
+					where root.direct_session_id = agent and root.body = 'unread' and `+access.ConversationClause("root", "$1")+` and `+access.PostClause("reply", "$1")+`) as unread
 				from unnest($2::text[]) agent) asked
 			where (unread > 0 or agent like 'marked %') and ($3 or `+access.PartyClause("array['session:' || agent]", "$1")+`)`, agents, ownSignIn)
 		for path, read := range agentStateRoutes {

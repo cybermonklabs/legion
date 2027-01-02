@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 )
 
 func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
@@ -34,7 +35,7 @@ func contentLeftThrough(source RowSecurityList, migration string) RowSecurityLis
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(leftThrough(source, migration))))
 }
 
-func leavingMigrations() ([]RowSecurityMigration, error) {
+var leavingMigrations = sync.OnceValues(func() ([]RowSecurityMigration, error) {
 	var names []string
 	for _, table := range withLeftTables(RowSecurityClasses, droppedTables) {
 		if table.Leaving != "" {
@@ -51,7 +52,7 @@ func leavingMigrations() ([]RowSecurityMigration, error) {
 		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up})
 	}
 	return migrations, nil
-}
+})
 
 // RowSecurityLeavingSQL renders the migration with which the tables that name it in Leaving leave the key fill.
 func RowSecurityLeavingSQL(migration string) (string, error) {
