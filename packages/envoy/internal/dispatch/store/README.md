@@ -994,7 +994,9 @@ The write shares the row until it commits (`store.RequireRowSecurity`), and turn
 
 ## Retired indexes
 
-Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+Once no statement of a release reads an index, a later release can retire it, unless it backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+A unique index can go this way only where another unique index keeps its rule, which its entry then names as its `replacement`.
+No running server, and none that can come back, may name its columns as a conflict target: once it is gone, such a write fails with SQLSTATE `42P10`.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`indexretirement.Run`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
 `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, is retired in the release that stops building it, against this rule, because no release reads it: the release before builds it only once the `meaning_vectors` fill is done.
@@ -1004,10 +1006,13 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 A meaning graph build cannot meet it: it takes `store.MeaningGraphBuildsKey` before it reads the retirement's key, and the retirement takes its own key before it reads the graph builds', so one of the two always finds the other and waits.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
-Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
+An index whose named replacement is unusable waits alone, whatever runs: the retirement goes on with the others, and tries that one again a minute later.
+Before each drop of another index it also reads whether a build of that index's table runs, and whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, it ends its round, sends no further drop, the retired index's own included, and tries again a minute later.
 For a retired graph of a `meaning_vectors` partition it reads the graph pass's key (`MVECIDXB`) too, because its drop between two graphs of a pass would end that pass.
 The read of those keys follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": the last wait of a search index build or a graph build would wait for the snapshot a queued drop holds.
 While a session holds one of them, the retirement's line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`, at INFO, because that wait ends with the build.
+It is at INFO too where each index that waits does so for a replacement whose build `index_build_declarations` still declares, unless another index stands under the replacement's name.
+A wait that no build ends keeps the line at WARNING, also where a held key ends the round.
 For every other reason to wait, the retirement writes that line at WARNING.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
@@ -1021,6 +1026,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
@@ -1117,6 +1123,34 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
+
+### Retire the two older repeat keys of graph_tuples
+
+**`graph_tuples_once` and `graph_tuples_value_once` are retired.**
+The newest baseline creates them.
+`graph_tuples_repeat_key` keeps their rule, one row for each thing that an event says, and is the `replacement` of both in [`retired_indexes.go`](retired_indexes.go).
+
+Deploy the retiring release in this order:
+
+1. Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process has stopped whose build writes `graph_tuples` with a conflict target.
+   `92a17173` is the first commit whose writes name none.
+   No controller template or rollback target may name an earlier build.
+   Beside the new index such a build's write can fail with SQLSTATE `23505`, and after the drop each of its writes fails with `42P10`.
+
+2. Confirm that the server has free disk for the new index, since the two older ones stand until it is built.
+
+3. Roll out the retiring release.
+   [`20261231003000`](migrations/20261231003000_graph_tuples_repeat_key.up.sql) declares the new index, and on a table over 64 MiB the background job builds it while the release serves ([Background index builds](background-index-builds.md)).
+   Until it is valid, the retirement drops neither older index: it goes on with the other retired indexes, logs at INFO which ones wait, and tries again each minute.
+   A migration that waits for a lock on `graph_tuples` cancels that build, which then begins again from the table's first row, or a drop, which the next pass finishes.
+   So ship no such migration until step 4 holds.
+   The new index is partial and on an expression, so the builds of the search and meaning-vector indexes wait while its build runs.
+
+4. On the primary, check that both older indexes are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
+
+A rollback to a build whose writes name no conflict target needs neither index back.
+The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
+It also refuses while a server drops retired indexes or builds a search index: run it again after that.
 
 ## Removing the older search upkeep
 
