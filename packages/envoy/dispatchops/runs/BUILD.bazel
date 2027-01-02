@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "runs",
@@ -13,6 +13,18 @@ go_library(
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
+
+go_test(
+    name = "runs_test",
+    size = "small",
+    srcs = ["launches_test.go"],
+    deps = [
+        ":runs",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
