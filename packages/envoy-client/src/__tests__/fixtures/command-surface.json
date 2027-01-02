@@ -1648,7 +1648,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "Corrected: the retry window is 72 hours, not 24."
+            "body": "Corrected: the retry window is 72 hours, not 24.",
+            "words_revision": null
           }
         }
       ],
