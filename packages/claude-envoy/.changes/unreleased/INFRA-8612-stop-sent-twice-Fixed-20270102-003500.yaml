@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  Where a person sent one message twice and then pressed Stop, they now read that its outcome is not
-  known if Claude Code may still have one of the two. Before, they could read that the message was
-  taken back, and the agent got it later.
+  Where a person sent one message twice and then pressed Stop, they now read the end of each of the
+  two: taken back, or its outcome is not known. A side question that still runs keeps its answer.
+  Before, they could read that the message was taken back, and the agent got it later.
 time: 2027-01-02T00:35:00Z
 custom:
   Issue: INFRA-8612

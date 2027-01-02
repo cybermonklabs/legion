@@ -598,6 +598,50 @@ test.each([
   expect(names).toEqual([row.named, row.named])
 })
 
+test.each(["command", "prompt"] as const)(
+  "a %s that is sent again after a Stop names the session that it was for, though a /clear came in between",
+  async (kind) => {
+    let sessionId = "session-a"
+    const names: (string | undefined)[] = []
+    const answers: { readonly [Name in ModCallName]?: unknown } = {
+      "command.run": { stopped: true },
+      "session.message": { as: "prompt", deny: HOST_STOPPED },
+      "composer.prepare": {},
+      "composer.ready": { ready: true },
+      "composer.finish": kind === "command" ? { kind } : { kind, uuid: "recovered-row" },
+      "composer.run": { text: "done" },
+    }
+    const session = modSession({
+      link: {
+        connected: () => true,
+        async request(call, _args, requestOptions) {
+          if (call === "composer.prepare" || call === "composer.run")
+            names.push(requestOptions?.sessionId)
+          return answers[call] as never
+        },
+      },
+      pane: {
+        verify: async () => {
+          sessionId = "session-b"
+        },
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          return true
+        },
+      },
+      sessionId: () => sessionId,
+      warn: () => undefined,
+    })
+    const recordRecovered = async (): Promise<void> => undefined
+    if (kind === "command") await session.runCommand("cost", "", "/cost")
+    else {
+      await session.deliver({ content: BLOCKS, messageId: MESSAGE, recordRecovered, text: CARD })
+    }
+    expect(names).toEqual(kind === "command" ? ["session-a", "session-a"] : ["session-a"])
+  },
+)
+
 test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
   const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]
   const asked: ModCallArguments["session.take-back"][] = []

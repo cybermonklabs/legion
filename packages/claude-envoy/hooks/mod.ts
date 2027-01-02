@@ -860,7 +860,12 @@ function createLink(): SessionLink {
 
   const staysIn = async (engine: ModHost, sessionId: string | undefined): Promise<void> => {
     if (sessionId === undefined) return
-    if (!(await isSessionOver(sessionId)) && (await engine.sessionId()) === sessionId) return
+    const isNamed = async (): Promise<boolean> => (await engine.sessionId()) === sessionId
+    if (!(await isSessionOver(sessionId))) {
+      if (await isNamed()) return
+      await lastEnded?.followed.promise
+      if (await isNamed()) return
+    }
     throw new Error(SESSION_LEFT)
   }
 
