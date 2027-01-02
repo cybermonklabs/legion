@@ -270,7 +270,27 @@ func TestManualCheckGuardFixtures(t *testing.T) {
 		{"P3", "tester.md", testInterface, "Do not carry a pass after an ordinary commit.", "", claim.RoleTester},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
-			composer, err := New(t.TempDir())
+			source := make(map[string][]byte)
+			if err := eachPart(func(name string, body []byte) error {
+				source[name] = body
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			text := string(source[tc.file])
+			if text == "" {
+				t.Fatalf("empty fixture source %s", tc.file)
+			}
+			if tc.after == "" {
+				text += "\n- " + tc.text + "\n"
+			} else {
+				if strings.Count(text, tc.after) != 1 {
+					t.Fatalf("expected one fixture position in %s for %q", tc.file, tc.after)
+				}
+				text = strings.Replace(text, tc.after, tc.after+" "+tc.text, 1)
+			}
+			source[tc.file] = []byte(text)
+			composer, err := newComposer(t.TempDir(), source, Options{Review: ReviewApprove})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,29 +299,16 @@ func TestManualCheckGuardFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			var composed strings.Builder
-			found := false
 			for _, path := range parts.RolePromptPaths {
 				body, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				text := string(body)
-				if filepath.Base(path) == tc.file {
-					found = true
-					if tc.after == "" {
-						text += "\n- " + tc.text + "\n"
-					} else {
-						if strings.Count(text, tc.after) != 1 {
-							t.Fatalf("expected one fixture position in %s for %q", tc.file, tc.after)
-						}
-						text = strings.Replace(text, tc.after, tc.after+" "+tc.text, 1)
-					}
-				}
-				composed.WriteString(text)
+				composed.Write(body)
 				composed.WriteByte('\n')
 			}
-			if !found {
-				t.Fatalf("the composed %s prompt lacks %s", tc.role, tc.file)
+			if !strings.Contains(composed.String(), tc.text) {
+				t.Fatalf("the composed %s prompt lacks the fixture in %s", tc.role, tc.file)
 			}
 			conflicts := checkInstructionConflicts(composed.String())
 			if tc.conflict != "" && !slices.Contains(conflicts, tc.conflict) {
