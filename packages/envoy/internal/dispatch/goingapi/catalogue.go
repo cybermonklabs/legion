@@ -61,10 +61,9 @@ import (
 // approves it; Unfilled names the members that the bar leaves out of every write it builds,
 // each with why a person's words give it none ("request_id": "it names the request an agent's
 // attempt answered"); Picks names the body members that every write of the route sends with the
-// value given, which the person never chooses ("role": "acceptance"); New names the path value
-// that the bar fills with a new random (version 4) uuid, for a write that makes a record under an
-// id its caller chooses; and Once says that the write sets each member only where its record holds
-// none, so that a value the record holds stays whatever the write sends.
+// value given, which the person never chooses ("role": "acceptance"); and New names the path
+// value that the bar fills with a new random (version 4) uuid, for a write that makes a record
+// under an id its caller chooses.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -100,7 +99,6 @@ type Declared struct {
 	Unfilled      map[string]string
 	Picks         map[string]any
 	New           string
-	Once          bool
 }
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
@@ -281,9 +279,9 @@ type Parameter struct {
 // answer under an Idempotency-Key, so a request repeated under the key it was first sent with
 // replays that answer rather than writing again; a route that chooses per request whether it keys
 // counts as unkeyed. Records, Prefix, Fills, Choices, People, Label, Content, Of, Noun, Row, Heading,
-// Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves, Unfilled, New
-// and Once are as the route declares them, Records naming each read, Copied its read and Same a
-// write by the name of its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
+// Count, Words, Example, Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves, Unfilled and New
+// are as the route declares them, Records naming each read, Copied its read and Same a write by the
+// name of its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -328,7 +326,6 @@ type Operation struct {
 	Leaves        Leaves
 	Unfilled      map[string]string
 	New           string
-	Once          bool
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -349,10 +346,6 @@ func (o Operation) Waits() string {
 // Writes says whether carrying the operation out changes a record, so that it becomes a row the
 // person approves rather than a read the bar may run at once.
 func (o Operation) Writes() bool { return o.Method != http.MethodGet }
-
-// Makes says whether the write makes the record its path names, under the new id the bar fills in
-// (New), so that no record stands at its path before it.
-func (o Operation) Makes() bool { return o.New != "" && strings.HasSuffix(o.Pattern, "{"+o.New+"}") }
 
 // LeftOut is one route, or one arm of one route, the catalogue does not offer, and why.
 type LeftOut struct {
