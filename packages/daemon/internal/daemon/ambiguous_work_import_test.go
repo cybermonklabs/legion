@@ -94,8 +94,9 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 	stage.Tasks = json.RawMessage(`[
 		{"id":"default","block_id":"b-default","role":"implementer","generation":3,"legacy_task":"default","legacy_place":1,"merges":true}
 	]`)
-	newer := source.Runs[0]
+	newer, planner := source.Runs[0], source.Runs[1]
 	newer.BlockID = "b-default"
+	planner.BlockID = newer.BlockID
 	older := reason802OlderRuns(newer)[0]
 	newer.State, newer.Claim = "ended", "implementation-claim"
 	newer.StartedAt = new(time.Unix(1, 0).UTC())
@@ -114,14 +115,34 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 	}
 	exact := *published.EndedAt
 	otherEnd := exact.Add(time.Microsecond)
+	const previousRepo = "example/previous-name"
 	for _, tc := range []struct {
-		name        string
-		ends        []time.Time
-		unpublished bool
-		oldResult   bool
+		name            string
+		ends            []time.Time
+		unpublished     bool
+		oldResult       bool
+		retryRepo       string
+		retryPullDiff   int
+		confirmRename   bool
+		earlier         bool
+		publishedPass   bool
+		wrongStepAuthor bool
+		retainedPass    bool
 	}{
 		{name: "published-without-any-retry"},
+		{name: "earlier-published-without-any-retry", earlier: true, oldResult: true},
+		{name: "earlier-retained-pass-disagrees-with-published-failure", ends: []time.Time{exact}, earlier: true, retainedPass: true},
+		{name: "earlier-published-with-exact-retry", ends: []time.Time{exact}, earlier: true},
+		{name: "earlier-published-with-wrong-time-retry", ends: []time.Time{otherEnd}, earlier: true, oldResult: true},
+		{name: "retained-failure-with-published-pass", ends: []time.Time{exact}, publishedPass: true},
+		{name: "retained-failure-with-unrelated-published-step", ends: []time.Time{exact}, wrongStepAuthor: true},
+		{name: "unrelated-published-step-without-retained-failure", wrongStepAuthor: true, oldResult: true},
 		{name: "retained-failure-not-yet-published", ends: []time.Time{exact}, unpublished: true},
+		{name: "retained-failure-across-confirmed-rename", ends: []time.Time{exact}, unpublished: true, retryRepo: previousRepo, confirmRename: true},
+		{name: "earlier-retained-failure-across-confirmed-rename", ends: []time.Time{exact}, unpublished: true, retryRepo: previousRepo, confirmRename: true, earlier: true},
+		{name: "earlier-conflicting-failure-across-confirmed-rename", ends: []time.Time{exact, otherEnd}, unpublished: true, retryRepo: previousRepo, confirmRename: true, earlier: true},
+		{name: "retained-failure-with-unconfirmed-repo", ends: []time.Time{exact}, unpublished: true, retryRepo: previousRepo, oldResult: true},
+		{name: "retained-failure-at-a-different-pull", ends: []time.Time{exact}, unpublished: true, retryRepo: previousRepo, retryPullDiff: 1, confirmRename: true, oldResult: true},
 		{name: "no-failure-on-either-side", unpublished: true, oldResult: true},
 		{name: "single-exact-retry", ends: []time.Time{exact}},
 		{name: "no-exact-retry", ends: []time.Time{otherEnd}, oldResult: true},
@@ -129,19 +150,40 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 		{name: "exact-retry-last", ends: []time.Time{otherEnd, exact}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			retryRepo := newer.PRRepo
+			if tc.retryRepo != "" {
+				retryRepo = tc.retryRepo
+			}
 			rows := make([]map[string]any, 0, len(tc.ends))
 			for i, end := range tc.ends {
+				payload := map[string]any{
+					"id": published.ID, "task": published.Task, "step": published.Step, "kind": published.Kind,
+					"role": published.Role, "agent": published.Agent, "generation": published.Generation,
+					"started_at": published.StartedAt, "ended_at": end, "result": "failed", "endCommit": newer.EndCommit,
+					"repo": retryRepo, "pull_request": newer.PRNumber + tc.retryPullDiff,
+				}
+				if tc.retainedPass {
+					payload["result"], payload["report"], payload["session"] = "passed", twoGenerationSecondReport, twoGenerationSecondSession
+				}
 				rows = append(rows, map[string]any{
-					"id": i + 1, "kind": "step_record", "issue": published.Issue,
-					"payload": map[string]any{
-						"id": published.ID, "task": published.Task, "step": published.Step, "kind": published.Kind,
-						"role": published.Role, "agent": published.Agent, "generation": published.Generation,
-						"started_at": published.StartedAt, "ended_at": end, "result": "failed", "endCommit": newer.EndCommit,
-						"repo": newer.PRRepo, "pull_request": newer.PRNumber,
-					},
+					"id": i + 1, "kind": "step_record", "issue": published.Issue, "payload": payload,
 				})
 			}
 			in := source
+			selected := stage
+			if tc.earlier {
+				selected.Generation = 4
+				selected.Tasks = json.RawMessage(`[
+					{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
+				]`)
+				in.Runs = []store.LegacyTaskRun{older, newer, planner}
+				in.Tasks = append(in.Tasks, store.LegacyTaskState{
+					Task: planner.Task, BlockID: planner.BlockID, Generation: planner.Generation, State: "running",
+				})
+				if tc.retainedPass {
+					in.Tasks[1].State, in.Tasks[1].PassedHead = "done", newer.EndCommit
+				}
+			}
 			var err error
 			in.Outbox, err = json.Marshal(rows)
 			if err != nil {
@@ -149,16 +191,28 @@ func TestPublishedFailureWithAnExactRetryKeepsAnOlderPassOnlyAsHistory(t *testin
 			}
 			var steps []report.StepRecord
 			if !tc.unpublished {
-				steps = []report.StepRecord{published}
+				step := published
+				if tc.publishedPass {
+					step.Result, step.EndCommit = "passed", &newer.EndCommit
+				}
+				if tc.wrongStepAuthor {
+					step.Agent = "different-implementation-claim"
+				}
+				steps = []report.StepRecord{step}
 			}
-			imported, err := convertTaskWorkflowReadingSteps(published.Issue, stage, twoGenerationTeam, in, nil,
-				func() ([]report.StepRecord, error) { return steps, nil }, nil)
+			imported, err := convertTaskWorkflowReadingSteps(published.Issue, selected, twoGenerationTeam, in, nil,
+				func() ([]report.StepRecord, error) { return steps, nil },
+				func(from, to string) bool { return tc.confirmRename && from == previousRepo && to == newer.PRRepo })
 			if err != nil {
 				t.Fatal(err)
 			}
 			requireReason802HistoricalAttempt(t, imported.Attempts, older, tc.oldResult)
-			if got := findImportAttempt(imported.Attempts, published.ID); got == nil || got.Report != nil || len(got.Launches) != 0 || got.Result {
-				t.Fatalf("the published failure acquired imported authority or lost its attempt: %+v", got)
+			got := findImportAttempt(imported.Attempts, published.ID)
+			if got == nil && !tc.earlier {
+				t.Fatal("lost the current failed attempt")
+			}
+			if got != nil && (got.Report != nil || len(got.Launches) != 0 || got.Result) {
+				t.Fatalf("the failed work acquired imported authority: %+v", got)
 			}
 		})
 	}
@@ -215,5 +269,113 @@ func TestAnUnrelatedEarlierStepCannotRefuseTaskImport(t *testing.T) {
 	requireReason802HistoricalAttempt(t, imported.Attempts, older, false)
 	if got := findImportAttempt(imported.Attempts, step.ID); got != nil {
 		t.Fatalf("the confirmed failed Step acquired an unproved report or launch: %+v", got)
+	}
+}
+
+func TestImportFollowsTheOriginalBlockAcrossTaskRename(t *testing.T) {
+	t.Parallel()
+	const originalBlock = "b-implementation"
+	for _, tc := range []struct {
+		name         string
+		selectedTask string
+		failureBlock string
+		wantStanding bool
+	}{
+		{name: "earlier-pass-follows-task-rename", selectedTask: "renamed", wantStanding: true},
+		{name: "renamed-failure-supersedes-older-pass", selectedTask: "default", failureBlock: originalBlock},
+		{name: "failure-on-a-different-block-does-not-supersede", selectedTask: "default", failureBlock: "b-other", wantStanding: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+			tasks, err := json.Marshal([]map[string]any{
+				{"id": tc.selectedTask, "legacy_task": tc.selectedTask, "block_id": originalBlock,
+					"legacy_place": 1, "role": "planner", "generation": 4, "merges": true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage.Tasks = tasks
+			newer, planner := source.Runs[0], source.Runs[1]
+			planner.Task, planner.BlockID = tc.selectedTask, originalBlock
+			older := reason802OlderRuns(newer)[0]
+			older.BlockID = originalBlock
+			source.Runs = []store.LegacyTaskRun{older, planner}
+			source.Tasks = []store.LegacyTaskState{
+				{Task: older.Task, BlockID: originalBlock, Generation: older.Generation, State: "done", PassedHead: older.EndCommit},
+				{Task: planner.Task, BlockID: originalBlock, Generation: planner.Generation, State: "running"},
+			}
+			var steps []report.StepRecord
+			if tc.failureBlock != "" {
+				newer.Task, newer.BlockID, newer.State = "renamed", tc.failureBlock, "ended"
+				newer.Claim, newer.StartedAt = "subsequent-implementer", new(time.Unix(1, 0).UTC())
+				newer.Record.Result, newer.Record.EndCommit, newer.Record.Report, newer.Record.Session = "", "", "", ""
+				source.Runs = append(source.Runs, newer)
+				source.Tasks = append(source.Tasks, store.LegacyTaskState{
+					Task: newer.Task, BlockID: newer.BlockID, Generation: newer.Generation, State: "done",
+				})
+				steps = []report.StepRecord{{
+					ID: newer.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: "renamed",
+					Step: newer.Place, Kind: "step", Role: "implementer", Agent: newer.Claim,
+					Generation: newer.Generation, StartedAt: newer.StartedAt, EndedAt: new(newer.StartedAt.Add(time.Second)),
+					Result: "failed", EndCommit: &newer.EndCommit, Repo: &newer.PRRepo, PullRequest: &newer.PRNumber,
+				}}
+			}
+			input, err := convertTaskWorkflowReadingSteps(twoGenerationIssue, stage, twoGenerationTeam, source, nil,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(input.Plan.Tasks) != 1 || input.Plan.Tasks[0].ID != tc.selectedTask || input.Plan.Tasks[0].BlockID != originalBlock {
+				t.Fatalf("the selected task lost its original block: %+v", input.Plan.Tasks)
+			}
+			got := findImportAttempt(input.Attempts, older.Record.ID)
+			if got == nil || got.Task != tc.selectedTask || got.LegacyTask != "default" || got.Current || got.Result != tc.wantStanding {
+				t.Fatalf("older attempt: %+v, want original legacy identity and standing=%v on task %s", got, tc.wantStanding, tc.selectedTask)
+			}
+			if got.Report == nil || got.Report.HandoffID != older.Record.Report || got.Report.Commit != older.EndCommit ||
+				got.Report.Session != older.Record.Session || got.Report.PullRequest == nil ||
+				got.Report.PullRequest.Repository != older.PRRepo || got.Report.PullRequest.Number != older.PRNumber {
+				t.Fatalf("older trial lost the original report: %+v", got.Report)
+			}
+		})
+	}
+}
+
+func TestConfirmedRepositoryRenameKeepsOriginalHistoricalReportPull(t *testing.T) {
+	t.Parallel()
+	stage, source := twoGenerationSource(t, twoGenerationPassedHead)
+	stage.Tasks = json.RawMessage(`[
+		{"id":"default","block_id":"b-default","role":"planner","generation":4,"legacy_task":"default","legacy_place":1,"merges":true}
+	]`)
+	earlier, planner := source.Runs[0], source.Runs[1]
+	earlier.BlockID, planner.BlockID = "b-default", "b-default"
+	source.Tasks[0].BlockID, source.Tasks[1].BlockID = "b-default", "b-default"
+	earlier.Claim, earlier.StartedAt = "earlier-implementer", new(time.Unix(1, 0).UTC())
+	earlier.State = "ended"
+	const previousRepo = "example/previous-name"
+	want := earlier
+	want.PRRepo = previousRepo
+	earlier.Record.Result, earlier.Record.EndCommit, earlier.Record.Report, earlier.Record.Session = "", "", "", ""
+	source.Runs = []store.LegacyTaskRun{earlier, planner}
+	step := report.StepRecord{
+		ID: earlier.ID(twoGenerationIssue), Issue: twoGenerationIssue, Task: earlier.Task, Step: earlier.Place,
+		Kind: earlier.Kind, Role: earlier.Role, Agent: earlier.Claim, Generation: earlier.Generation,
+		StartedAt: earlier.StartedAt, EndedAt: new(earlier.StartedAt.Add(time.Second)), Result: "passed",
+		EndCommit: &earlier.EndCommit, Repo: new(previousRepo), PullRequest: &earlier.PRNumber,
+		Report: new(twoGenerationReport), Session: twoGenerationWorkSession,
+	}
+	binding := store.LegacyTaskBinding{Run: step.ID, Number: 1, Claim: earlier.Claim, Session: step.Session,
+		ID: "b5e3cb79-250a-4d1c-aa0e-5c59f29b2477", Given: true}
+	input, err := convertTaskWorkflowReadingSteps(step.Issue, stage, twoGenerationTeam, source, []store.LegacyTaskBinding{binding},
+		func() ([]report.StepRecord, error) { return []report.StepRecord{step}, nil },
+		func(from, to string) bool { return from == previousRepo && to == earlier.PRRepo })
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReason802HistoricalAttempt(t, input.Attempts, want, true)
+	got := findImportAttempt(input.Attempts, step.ID)
+	if len(got.Launches) != 1 || got.Launches[0].BindingID != binding.ID || got.Launches[0].Placement == nil ||
+		got.Launches[0].Placement.Repository != previousRepo || got.Launches[0].Placement.PullRequest != twoGenerationPull {
+		t.Fatalf("historical launch lost its original pull or binding: %+v", got.Launches)
 	}
 }

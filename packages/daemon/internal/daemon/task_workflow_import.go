@@ -376,6 +376,7 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 	}
 	definitions := make(map[legacyTaskPlace]legacyTaskDefinition)
 	selected := make(map[string]legacyTaskDefinition)
+	selectedByBlock := make(map[string]string)
 	input := dispatch.TaskWorkflowImport{ID: stage.ID, TeamRun: team, Attempts: []dispatch.TaskImportAttempt{}, PersonWait: source.PersonWait}
 	if input.PersonWait != nil {
 		input.PersonWait.ID = importUUID(stage.ID, "person wait/"+input.PersonWait.AskID)
@@ -387,18 +388,26 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		task.Kind = "step"
 		definitions[legacyTaskPlace{task.LegacyTask, task.Kind, task.Place}] = task
 		selected[task.ID] = task
+		if task.ID == task.LegacyTask && task.BlockID != "" {
+			selectedByBlock[task.BlockID] = task.ID
+		}
 		plan.Tasks = append(plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task.WorkflowTask, Text: task.Body})
 		if task.Stopped {
 			input.Stopped = append(input.Stopped, task.ID)
 		}
 	}
 	input.Plan = &plan
-	matchesSelectedWork := func(task, block string) bool {
-		definition, found := selected[task]
-		return found && definition.LegacyTask == task && definition.BlockID == block &&
-			(block != "" || plan.Source == "default" && task == stepplan.DefaultTask)
+	selectedWork := func(task, block string) string {
+		if block != "" {
+			return selectedByBlock[block]
+		}
+		if definition, found := selected[task]; found && definition.LegacyTask == task && definition.BlockID == "" &&
+			plan.Source == "default" && task == stepplan.DefaultTask {
+			return definition.ID
+		}
+		return ""
 	}
-	normalized, err := source.WithDeliveredWork(issue, stage.Generation, matchesSelectedWork, readSteps, bindings, confirmedRename)
+	normalized, err := source.WithDeliveredWork(issue, stage.Generation, selectedWork, readSteps, bindings, confirmedRename)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, err
 	}
@@ -437,8 +446,8 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			task, found = selected[selectedID]
 		}
 		if historical {
-			task, found = selected[run.Task]
-			if !found || task.LegacyTask != run.Task || task.BlockID != run.BlockID {
+			task, found = selected[selectedWork(run.Task, run.BlockID)]
+			if !found {
 				continue
 			}
 		}
@@ -539,18 +548,18 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			}
 		}
 	}
-	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, matchesSelectedWork))
+	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
 }
 
-func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) bool) map[string]int64 {
+func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
 	latest := make(map[string]int64)
 	remember := func(task, block string, workGeneration int64) {
-		if selected(task, block) {
-			latest[task] = max(latest[task], workGeneration)
+		if id := selected(task, block); id != "" {
+			latest[id] = max(latest[id], workGeneration)
 		}
 	}
 	for _, task := range s.Tasks {
