@@ -264,15 +264,11 @@ func withAskAnswers(ctx context.Context, database *store.Store, fill func() erro
 	if held {
 		return fill()
 	}
-	migrations, err := store.EmbeddedMigrations()
+	text, err := store.MigrationText(askAnswersMigration)
 	if err != nil {
 		return err
 	}
-	at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == askAnswersMigration })
-	if at < 0 {
-		return fmt.Errorf("no embedded migration carries version %d", askAnswersMigration)
-	}
-	statements := pgmigrate.Statements(migrations[at].SQL)
+	statements := pgmigrate.Statements(text)
 	made := slices.IndexFunc(statements, func(statement string) bool {
 		return strings.HasPrefix(statement, "create view public.ask_answers (")
 	})

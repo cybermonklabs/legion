@@ -494,12 +494,11 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp, serverTag)
 	logPath, logFrom := droppedSchemaPostgresLog(t, dropped.database)
 	sides := []*droppedSchemaSide{full, dropped}
-	listener := startReleaseOneListener(t, "full", "dropped")
+	listener := startReleaseOneListener(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	for _, side := range sides {
-		env := listener.env(map[*droppedSchemaSide]string{full: "full", dropped: "dropped"}[side])
-		seedDroppedSchemaSide(t, side, binary, env)
+		seedDroppedSchemaSide(t, side, binary, listener.env())
 	}
 	applyDroppedSchema(t, dropped.database)
 	releaseOneExecDropped(t, dropped.database, "drop the texts queue", `drop table comment_block_texts_owed`)
@@ -511,7 +510,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 
 	answers, contents := map[string][]httpAnswer{}, map[string][]any{}
 	for _, side := range sides {
-		env := releaseOneEnv(listener.env(map[*droppedSchemaSide]string{full: "full", dropped: "dropped"}[side]), releaseOneBrokerEnv(t, broker))
+		env := releaseOneEnv(listener.env(), releaseOneBrokerEnv(t, broker))
 		side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
 		side.process.waitHealthy(t)
 		awaitDroppedSchemaNone(t, side, "index the edited post",

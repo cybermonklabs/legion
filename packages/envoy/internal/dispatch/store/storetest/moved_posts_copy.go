@@ -11,13 +11,8 @@ import (
 )
 
 const questionNodesSQL = `
-	select by_hand.write('ask', a.id::text, a.created_at, a.author,
-		('ask', a.id::text, owned.project, owned.members)::by_hand.node || author.nodes,
-		by_hand.documents_of(a.anchor, a.artifact_id, a.block_artifact_id) || author.facts, author.links)
-	from asks a
-	cross join lateral by_hand.owner_of(a.issue_key, a.artifact_id, a.block_artifact_id) owned
-	cross join lateral by_hand.author_of(a.author) author
-	where a.node_kind is null`
+	select by_hand.write_item('ask', id::text, created_at, author, issue_key, anchor, artifact_id, block_artifact_id)
+	from asks where node_kind is null`
 
 func giveOpenQuestionsNodes(ctx context.Context, tx pgx.Tx) error {
 	takeBack, err := facts.LendHandWrittenRows(ctx, tx)
