@@ -222,7 +222,7 @@ func (c *Context) sameSegment(left, right Segment) bool {
 	case pageKind:
 		return c.samePage(left.Text, right.Text)
 	case idKind:
-		return formOf(left.Text) == formOf(right.Text) && c.match(left.Text, right.Text) && (left == right || c.take(aGeneratedID))
+		return left.SameForm(right) && c.match(left.Text, right.Text) && (left == right || c.take(aGeneratedID))
 	}
 	return left == right || c.withHeadsPathValue(left.Text) == right.Text && c.take(aPathValue)
 }

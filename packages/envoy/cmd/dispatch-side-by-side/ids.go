@@ -190,7 +190,7 @@ func (s *sideServers) learnText(recorded, got string) {
 			}
 			continue
 		}
-		if _, known := s.ids[mine[k].Text]; !known {
+		if _, known := s.ids[mine[k].Text]; !known && mine[k].SameForm(theirs[k]) {
 			s.ids[mine[k].Text] = theirs[k].Text
 		}
 	}

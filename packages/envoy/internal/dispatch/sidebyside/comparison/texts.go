@@ -193,7 +193,7 @@ var idText = regexp.MustCompile(`[0-9A-Za-z_-]{8,}`)
 func (c *Context) SetPathValues(left, right string) {
 	if ids, heads := Segments(left), Segments(right); len(ids) == len(heads) {
 		for k := range ids {
-			if ids[k].Kind == idKind && heads[k].Kind == idKind && formOf(ids[k].Text) == formOf(heads[k].Text) {
+			if ids[k].Kind == idKind && heads[k].Kind == idKind && ids[k].SameForm(heads[k]) {
 				c.match(ids[k].Text, heads[k].Text)
 			}
 		}

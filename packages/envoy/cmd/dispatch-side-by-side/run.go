@@ -82,7 +82,7 @@ type served struct {
 	changes               []comparison.Change
 	published             sidebyside.Published
 	owed, private, unheld []string
-	unsettled             string
+	unsettled, refused    string
 	start, end            time.Time
 }
 
@@ -121,12 +121,12 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 			}
 		}
 		known, rewritten := len(r.log.Differences), len(r.log.Rewritten)
-		stopped, unsettled := unsettledAt(at, len(requests)-at-1, sides)
+		stopped, ended := stoppedAt(at, len(requests)-at-1, sides)
 		var compared error
 		if stopped == nil {
 			compared = r.compare(at, request, sides)
 		} else {
-			compared = r.stop(stopped, unsettled, requests, sides)
+			compared = r.stop(stopped, ended, requests, sides)
 		}
 		if compared != nil {
 			return fmt.Errorf("request %d (%s as %s): %w", at, request.Mount, request.Caller, compared)
@@ -175,7 +175,7 @@ func (r *runner) finish(ctx context.Context, requests []sidebyside.Request) erro
 	r.cmp.SetRequest(afterLast, end)
 	r.cmp.here = nil
 	known, rewritten := len(r.log.Differences), len(r.log.Rewritten)
-	if stopped, found := unsettledAt(end, 0, sides); stopped != nil {
+	if stopped, found := stoppedAt(end, 0, sides); stopped != nil {
 		r.log.Stopped, r.log.Differences = stopped, append(r.log.Differences, found)
 	} else {
 		stored := r.stored(sides)
@@ -311,6 +311,10 @@ func (r *runner) serve(ctx context.Context, which comparison.Side, at int, reque
 	switch {
 	case request.Replay != nil:
 		unheld, err := s.replay(ctx, request.Replay, r.shapes)
+		if done.refused = refusalOf(err); done.refused != "" {
+			done.end = time.Now()
+			return done, nil
+		}
 		if err != nil {
 			return done, fmt.Errorf("the store writes of its Setup: %w", err)
 		}

@@ -175,6 +175,12 @@ type Segment struct {
 	Text, Kind string
 }
 
+// SameForm is false for two ids written in different forms, such as in upper and in lower case, which are two
+// texts to a store. Any other two segments have one form: two times may hold a different number of digits.
+func (s Segment) SameForm(other Segment) bool {
+	return s.Kind != idKind || formOf(s.Text) == formOf(other.Text)
+}
+
 const (
 	idKind   = "id"
 	pageKind = "page"
