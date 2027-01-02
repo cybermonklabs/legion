@@ -1201,23 +1201,23 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 		apitest.TaskSlotIn(t, after, "right").Attempt != inputs["right"].Run || !slices.Equal(again.Findings, []string{receipt.ID}) {
 		t.Fatalf("the left check's failure did not return only the left input %s with finding %s: %+v", inputs["left"].Run, receipt.ID, after)
 	}
-	var returned []string
+	var targets []string
 	if err := f.Database.Pool.QueryRow(t.Context(), `
 		select failed::text[] from workflow_task_failure_rounds
-		where issue_key = $1 and reports = array[$2::uuid]`, f.Issue.Key, receipt.ID).Scan(&returned); err != nil {
+		where issue_key = $1 and reports = array[$2::uuid]`, f.Issue.Key, receipt.ID).Scan(&targets); err != nil {
 		t.Fatalf("read the failure round for the tester receipt: %v", err)
 	}
-	if !slices.Equal(returned, []string{inputs["left"]}) {
-		t.Fatalf("failure round targets = %v, want only left (%s)", returned, inputs["left"])
+	if !slices.Equal(targets, []string{inputs["left"].Run}) {
+		t.Fatalf("failure round targets = %v, want only left (%s)", targets, inputs["left"].Run)
 	}
 	t.Log("the recorded failure round targets only the left input")
 	if err := f.Database.Pool.QueryRow(t.Context(), `
 		select failed_attempts::text[] from workflow_run_reports
-		where issue_key = $1 and id = $2::uuid`, f.Issue.Key, receipt.ID).Scan(&returned); err != nil {
+		where issue_key = $1 and id = $2::uuid`, f.Issue.Key, receipt.ID).Scan(&targets); err != nil {
 		t.Fatalf("read the tester receipt's stored targets: %v", err)
 	}
-	if !slices.Equal(returned, []string{inputs["left"]}) {
-		t.Fatalf("tester receipt targets = %v, want only left (%s)", returned, inputs["left"])
+	if !slices.Equal(targets, []string{inputs["left"].Run}) {
+		t.Fatalf("tester receipt targets = %v, want only left (%s)", targets, inputs["left"].Run)
 	}
 	requireTimelineCounts := func(t *testing.T) {
 		t.Helper()
@@ -1247,7 +1247,7 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 			}
 		}
 	}
-	other := apitest.TaskAttemptIn(t, after, inputs["right"]).Report.ID
+	other := apitest.TaskAttemptIn(t, after, inputs["right"].Run).Report.ID
 	updateOne := func(t *testing.T, statement string, args ...any) {
 		t.Helper()
 		updated, err := f.Database.Pool.Exec(t.Context(), statement, args...)

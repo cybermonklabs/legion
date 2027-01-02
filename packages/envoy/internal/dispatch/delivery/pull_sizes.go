@@ -112,26 +112,15 @@ func PullSizeWindowSQL(repoSQL, repositoryIDSQL, limitSQL string) string {
 	columns := `p.repo, p.number, p.merged_at, p.pull_created_at as created_at,
 		p.file_counts[1] as additions, p.file_counts[2] as deletions, p.file_counts[3] as changed_files`
 	eligible := `coalesce(p.pull_repository_id, 0) = ` + repositoryIDSQL + ` and ` + pullSizeEligible
-	repo := `case when p.pull_repository_id > 0 then '' else lower(p.repo) end`
 	if repositoryIDSQL == "" {
 		eligible = `(` + pullSizeEligible + ` or ` + pullSizeUnread + `)`
-		repo = `lower(p.repo)`
 		columns += `, p.size_read_tried_at, ` + pullSizeUnread + ` as unread, p.pull_repository_id, p.pull_request_id`
 	}
-	window := `
+	return `
 		select ` + columns + `
 		from pull_request_heads p
-		where (` + repo + `) = ` + repoSQL + ` and ` + pullSizeMerged + ` and ` + eligible + `
-		order by p.merged_at desc, p.number desc`
-	if repositoryIDSQL == "" {
-		return window + ` limit (select (` + limitSQL + `)::bigint)`
-	}
-	// A renamed repository can still have a head under both names for the same pull number.
-	return `
-		select * from (
-			select distinct on (number) * from (` + window + ` limit (select 2 * (` + limitSQL + `)::bigint)) recent
-			order by number, merged_at desc, repo
-		) each_pull order by each_pull.merged_at desc, each_pull.number desc limit ` + limitSQL
+		where lower(p.repo) = ` + repoSQL + ` and ` + pullSizeMerged + ` and ` + eligible + `
+		order by p.merged_at desc, p.number desc limit (select (` + limitSQL + `)::bigint)`
 }
 
 var unreadPullSizes = `

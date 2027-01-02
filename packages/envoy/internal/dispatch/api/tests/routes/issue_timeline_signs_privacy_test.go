@@ -47,6 +47,29 @@ func TestIssueTimelineHidesARepositorysPullSignWithRowSecurityOn(t *testing.T) {
 		t.Fatalf("the reader must get a complete answer with no sign for the private repository and one failed check, got %+v", hidden)
 	}
 
+	apitest.SeedExec(t, tour.Database, "give the repository's former name to the private project",
+		`update projects set default_repo = 'example/old-widgets' where key = $1`, private)
+	apitest.SeedExec(t, tour.Database, "leave the measured merges under the private former name",
+		`update pull_request_heads
+			set pull_repository_id = 11, repo = case when state = 'merged' then 'example/old-widgets' else repo end
+			where repo = 'example/widgets'`)
+	reader = read("bob")
+	hidden = signTimelineTaskByKey(t, reader, "work")
+	if reader.SignsIncomplete || hidden.Large != nil || hidden.SentBack == nil || *hidden.SentBack != 1 {
+		t.Fatalf("the private former name changed the reader's signs or count: %+v", hidden)
+	}
+
+	apitest.SeedExec(t, tour.Database, "store the same number of measured merges under the current name", `
+		insert into pull_request_heads (repo, number, head_sha, base_ref, state, pull_created_at, merged_at,
+			file_counts, file_counts_head_sha, file_counts_base_ref, pull_repository_id)
+		select 'example/widgets', number + 1000, head_sha, base_ref, state, pull_created_at, merged_at,
+			file_counts, file_counts_head_sha, file_counts_base_ref, pull_repository_id
+		from pull_request_heads where repo = 'example/old-widgets' and state = 'merged'`)
+	reader = read("bob")
+	if work := signTimelineTaskByKey(t, reader, "work"); reader.SignsIncomplete || work.Large == nil || work.SentBack == nil || *work.SentBack != 1 {
+		t.Fatalf("the reader must get a sign from the current name and keep the failed check count: %+v", work)
+	}
+
 	apitest.SeedExec(t, tour.Database, "leave the repository unassigned",
 		`update projects set default_repo = null where key = $1`, private)
 	apitest.SeedExec(t, tour.Database, "link the pull from a private issue",

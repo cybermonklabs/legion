@@ -605,7 +605,7 @@ func TestPullSizeHistoryReadsBounded(t *testing.T) {
 		repo != "bench/repo-1" || !slices.Equal(numbers, []int{10000}) {
 		t.Fatalf("fill returned %s %v, want bench/repo-1 [10000]: %v", repo, numbers, err)
 	}
-	fit := explaintest.Statement{SQL: PullSizeWindowSQL("''", "1", "$1"), Args: []any{PullSizeHistory}}
+	fit := explaintest.Statement{SQL: PullSizeWindowSQL("$1", "1", "$2"), Args: []any{"bench/repo-1", PullSizeHistory}}
 	var count, oldest int
 	if err := pool.QueryRow(ctx, `select count(*), min(number) from (`+fit.SQL+`) history`, fit.Args...).Scan(&count, &oldest); err != nil ||
 		count != 199 || oldest != 9801 {

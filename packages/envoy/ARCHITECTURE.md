@@ -4012,7 +4012,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
 - The issue timeline fits one comparison per repository in its read snapshot for readers who can see the pull request and the repository.
-  It uses GitHub's immutable repository identifier where the head holds one and falls back to the repository name for heads without one.
+  It takes history only from the current visible name and keeps distinct GitHub repository identifiers under that name separate.
+  A rename starts a new history for the comparison.
+  A merged head under another name rules out a sign on any open row for the same GitHub repository and pull request identifiers.
   The head row stores GitHub's original creation time and the changed-line and changed-file counts for its current open or merged head.
   The worker takes those values from pull request webhooks and reads it already makes, and fills missing merged sizes in batches under the GitHub App's rate limits.
 

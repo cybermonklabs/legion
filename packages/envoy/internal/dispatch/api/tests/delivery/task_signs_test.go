@@ -99,7 +99,9 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		{"newer window read", "sample/growing", "open", "Visible", new(1), 0},
 		{"newer head read", "sample/growing", "open", "Visible", new(1), 2},
 		{"reused repository name", "sample/reused", "open", "Visible", new(51), 0},
-		{"same repository identity", "sample/renamed", "open", "Visible", new(51), 2},
+		{"renamed repository restarts history", "sample/renamed", "open", "Visible", new(51), 0},
+		{"same name and repository identity", "sample/reused", "open", "Visible", new(51), 2},
+		{"stale open head merged under another name", "sample/reused", "open", "Visible", new(51), 0},
 	}
 	var tasks []core.TaskForSigns
 	for i, c := range cases {
@@ -123,13 +125,19 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 				file_counts_head_sha = head_sha, file_counts_base_ref = base_ref where repo = $1 and number = $2`, c.repo, number)
 		case "window read before retarget":
 			signExec(t, q, `update pull_request_heads set base_ref = 'stable' where repo = $1 and number = $2`, c.repo, number)
-		case "reused repository name", "same repository identity":
+		case "reused repository name", "renamed repository restarts history", "same name and repository identity",
+			"stale open head merged under another name":
 			id := 11
 			if c.name == "reused repository name" {
 				id = 22
 			}
-			signExec(t, q, `update pull_request_heads set pull_repository_id = $3
+			signExec(t, q, `update pull_request_heads set pull_repository_id = $3, pull_request_id = number
 				where repo = $1 and number = $2`, c.repo, number, id)
+			if c.name == "stale open head merged under another name" {
+				signExec(t, q, `insert into pull_request_heads
+					(repo, number, state, head_sha, pull_repository_id, pull_request_id)
+					values ('sample/renamed', $1, 'merged', repeat('a',40), $2, $1)`, number, id)
+			}
 		case "head writer observed the current pair", "old writer moved head", "old writer retargeted base", "newer window read", "newer head read":
 			hours := -1
 			if c.name == "newer head read" {
@@ -176,14 +184,16 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 		task     int
 		wantSign bool
 	}{
-		{"use the growing repository for every fit", []string{"from sized s join models m using (fit_repo, repository_id)", "from sized s join models m on m.fit_repo = 'sample/growing'"}, 1, true},
+		{"use the growing repository for every fit", []string{"from sized s join models m using (repo, repository_id)", "from sized s join models m on m.repo = 'sample/growing'"}, 1, true},
 		{"omit file counts", []string{" * h.file_counts[3]", "", " * f.changed_files", "", " * d.changed_files", ""}, 0, false},
 		{"sign a merged pull request", []string{"h.number = w.number and h.state = 'open'", "h.number = w.number"}, 2, true},
 		{"accept counts without the observed pair", []string{
 			"where (h.file_counts_head_sha, h.file_counts_base_ref) = (h.head_sha, h.base_ref)", "where true",
 		}, 12, true},
-		{"order by creation time", []string{"each_pull.merged_at desc", "each_pull.created_at desc"}, 14, false},
+		{"order by creation time", []string{"p.merged_at desc", "p.pull_created_at desc"}, 14, false},
 		{"ignore the repository ID in history", []string{"coalesce(p.pull_repository_id, 0) = s.repository_id and ", ""}, 17, true},
+		{"ignore the current repository name in history", []string{"lower(p.repo) = s.repo and ", ""}, 18, true},
+		{"ignore merges under another name", []string{"merged.state = 'merged'", "false"}, 20, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutant := &signQueryControl{Queryer: q, replace: c.replace}
@@ -404,8 +414,9 @@ func seedSignScale(t testing.TB) *store.Pool {
 		t.Fatal(err)
 	}
 	if _, err := seed.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select 'bench/repo-' || r, n, repeat('a',40), 'main', 'merged', r, merged - files * interval '1 hour', merged,
+		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, pull_created_at, merged_at,
+			file_counts, file_counts_head_sha, file_counts_base_ref)
+		select 'bench/repo-' || r, n, repeat('a',40), 'main', 'merged', r, r * 100000 + n, merged - files * interval '1 hour', merged,
 			case when n > 9800 then array[60,40,files]::bigint[] end,
 			case when n > 9800 then repeat('a',40) end, case when n > 9800 then 'main'::text end
 		from generate_series(1,20) r cross join generate_series(1,10000) n
@@ -416,8 +427,8 @@ func seedSignScale(t testing.TB) *store.Pool {
 		t.Fatal(err)
 	}
 	signExec(t, q, `insert into pull_request_heads
-		(repo, number, head_sha, base_ref, state, pull_repository_id, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select 'bench/repo-' || r, 10001, repeat('a',40), 'main', 'open', r, '{60,40,51}', repeat('a',40), 'main'
+		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, file_counts, file_counts_head_sha, file_counts_base_ref)
+		select 'bench/repo-' || r, 10001, repeat('a',40), 'main', 'open', r, r * 100000 + 10001, '{60,40,51}', repeat('a',40), 'main'
 		from generate_series(1,20) r`)
 	signExec(t, q, `analyze pull_request_heads`)
 	seedSignBenchmarkFinishedTasks(t, q)
@@ -433,8 +444,10 @@ func seedSignScale(t testing.TB) *store.Pool {
 func addSignScaleSpellings(t testing.TB, q *store.Pool) {
 	t.Helper()
 	signExec(t, q, `insert into pull_request_heads
-		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref)
-		select upper(repo), number, head_sha, base_ref, state, pull_repository_id, pull_created_at, merged_at, file_counts, file_counts_head_sha, file_counts_base_ref
+		(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, pull_created_at, merged_at,
+			file_counts, file_counts_head_sha, file_counts_base_ref)
+		select upper(repo), number, head_sha, base_ref, state, pull_repository_id, pull_request_id, pull_created_at, merged_at,
+			file_counts, file_counts_head_sha, file_counts_base_ref
 		from pull_request_heads where repo like 'bench/repo-%' and number = 10000
 		on conflict (lower(repo), number) do nothing`)
 	requireSignCanonicalSpellings(t, q, "bench/repo-%", 10000, 20)
