@@ -208,7 +208,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
-  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
+  "custom-output": [
+    { tool: "apply_patch", call: "custom-call", output: "No files changed.\n[image]" },
+  ],
   "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
   "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
   "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],

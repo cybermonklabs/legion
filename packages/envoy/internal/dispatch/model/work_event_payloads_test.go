@@ -15,7 +15,7 @@ func TestWorkRecordPayloadsStoreExactlyWhatTheirWritersRecorded(t *testing.T) {
 		"workflow.report.accepted", "workflow.task.changed", "workflow.task.github_readiness.changed",
 		"workflow.wait.acknowledged", "workflow.wait.declared",
 		"result.recorded", "result.retracted", "result.superseded",
-		"check.state_changed", "step.recorded", "plan.recorded", "handoff.recorded",
+		"check.state_changed", "step.recorded", "plan.recorded", "milestone.recorded", "handoff.recorded",
 		"pull_request.finalized", "decision.kept", "controller.feed",
 	} {
 		paths, err := filepath.Glob("testdata/event_payloads/" + kind + "-*.json")
