@@ -1,10 +1,10 @@
 import type { CommentWithTrees } from "@legion/contracts";
 import { type ReactNode, useMemo, useState } from "react";
-import { AgentRecipientList } from "../agents/AgentRecipientList";
+import { AgentRecipientList, useAgentChoices } from "../agents/AgentRecipientList";
 import { useCachedAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { mentionOptions } from "../refs/party-options";
-import { MessageBox, type ThreadParty } from "./MessageBox";
+import { MessageBox } from "./MessageBox";
 import { MESSAGE_WORDS } from "./message-words";
 
 export function NewMessageThread({
@@ -16,24 +16,30 @@ export function NewMessageThread({
 }): ReactNode {
   const text = useCachedAgentText();
   const live = useAgentRows();
-  const [party, setParty] = useState<ThreadParty>();
+  const choices = useAgentChoices(issueKey);
+  const [chosen, setChosen] = useState<string>();
   const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
+  const party = chosen === undefined ? undefined : choices?.parties.get(chosen);
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-new-thread="">
       <AgentRecipientList
         choice={{
-          chosen: party?.target,
+          choices,
+          chosen,
           filterLabel: MESSAGE_WORDS.agent_filter,
-          issueKey,
           label: MESSAGE_WORDS.agent,
-          onChoose: ({ delivery, option }) => setParty({ delivery, target: option.target }),
+          onChoose: setChosen,
         }}
       />
       <div data-thread-box="new">
         <MessageBox
           options={live.current ? options : []}
-          party={party}
+          party={
+            party === undefined
+              ? undefined
+              : { delivery: party.delivery, target: party.option.target }
+          }
           autoFocus
           issueKey={issueKey}
           label={MESSAGE_WORDS.box}

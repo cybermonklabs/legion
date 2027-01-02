@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { IssueCollaboratorAgent } from "@legion/contracts";
 
 import type { MentionOption } from "../refs/party-options";
-import { type AgentChoices, type AgentParty, issueAgentsFirst, keptInPlace } from "./agent-choices";
+import { type AgentParty, issueAgentsFirst, keptInPlace } from "./agent-choices";
 
 function party(target: string, sessionId: string, title = target): AgentParty {
   const option: MentionOption = {
@@ -37,10 +37,6 @@ function collaborator(sessionId: string, roleToken?: string): IssueCollaboratorA
   };
 }
 
-function order(choices: AgentChoices): readonly string[] {
-  return [...choices.own, ...choices.rest];
-}
-
 const OTHER_ROLE = party("role:alpha-1-implementer", "alpha-1");
 const OTHER = party("session:alpha-1", "alpha-1");
 const WRITER = party("session:writer", "writer");
@@ -54,11 +50,12 @@ test("the issue's agents, a role it records and the session that holds it among 
     [OTHER_ROLE, HELD_ROLE, OTHER, HOLDER, WRITER, VACANT],
     [...ISSUE, collaborator("architect-then", "core-1-architect")]
   );
-  expect(first.own).toEqual([HELD_ROLE, HOLDER, WRITER, VACANT].map((one) => one.option.target));
-  expect(first.rest).toEqual([OTHER_ROLE, OTHER].map((one) => one.option.target));
+  expect(first.order).toEqual(
+    [HELD_ROLE, HOLDER, WRITER, VACANT, OTHER_ROLE, OTHER].map((one) => one.option.target)
+  );
 });
 
-test("a later read moves no row: each row keeps its place with the words that read gives it, and a new agent stands at the end of its group", () => {
+test("a later read moves no row: each row keeps its place with the words that read gives it, and every new agent, one of the issue's too, stands at the end", () => {
   const kept = keptInPlace(null, issueAgentsFirst([OTHER_ROLE, OTHER, WRITER, VACANT], ISSUE));
   const renamed = party("session:alpha-1", "alpha-1", "Alpha one, renamed");
   const newcomer = party("session:alpha-2", "alpha-2");
@@ -70,12 +67,12 @@ test("a later read moves no row: each row keeps its place with the words that re
       [...ISSUE, collaborator("second-writer")]
     )
   );
-  expect(order(again)).toEqual([
+  expect(again.order).toEqual([
     WRITER.option.target,
     VACANT.option.target,
-    newWriter.option.target,
     OTHER_ROLE.option.target,
     OTHER.option.target,
+    newWriter.option.target,
     newcomer.option.target,
   ]);
   expect(again.parties.get(OTHER.option.target)?.option.title).toBe("Alpha one, renamed");
@@ -84,7 +81,7 @@ test("a later read moves no row: each row keeps its place with the words that re
 test("a row whose agent a later read no longer lists keeps its place and the words of its last read", () => {
   const kept = keptInPlace(null, issueAgentsFirst([OTHER_ROLE, OTHER, WRITER, VACANT], ISSUE));
   const again = keptInPlace(kept, issueAgentsFirst([OTHER_ROLE, VACANT], ISSUE));
-  expect(order(again)).toEqual(order(kept));
+  expect(again.order).toEqual(kept.order);
   expect(again.parties.get(WRITER.option.target)).toBe(WRITER);
   expect(again.parties.get(OTHER.option.target)).toBe(OTHER);
 });
