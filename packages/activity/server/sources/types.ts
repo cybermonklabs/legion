@@ -40,6 +40,32 @@ export interface IssueRecord {
 }
 
 /**
+ * The newest snapshot that names an issue, as the issue's own or on the ancestor chain of an issue
+ * below it, with the issue's parent by that snapshot: the next issue on the chain, or null when
+ * the issue is the last on a chain that runs to a top-level issue. A snapshot gives the chain as
+ * it was when its issue last changed.
+ */
+export interface IssueParentRecord {
+  key: string;
+  parent: string | null;
+  /**
+   * False when the chain stops at this issue before a top-level issue, so the snapshot does not
+   * say the issue's parent: Dispatch names at most `dispatchAncestorCap` ancestors, and an older
+   * snapshot names its issue's parent with no ancestor chain. `parent` is then null.
+   */
+  parentKnown: boolean;
+  /** The snapshot's place in the order of its issue's events, as `IssueRecord.order` gives it. */
+  event: string;
+  /** The issue whose snapshot it is. */
+  owner: string;
+  /**
+   * The newest snapshot that says the issue's parent, with the parent by it, which is this record's
+   * snapshot when `parentKnown` is true; null when no snapshot says it.
+   */
+  known: { parent: string | null; event: string; owner: string } | null;
+}
+
+/**
  * A project whose Dispatch rows the store shows, with one of its issues that the store shows a
  * life of, which the next visibility read names to find whether the store still shows it.
  */
@@ -307,6 +333,14 @@ export interface Sources {
    */
   visibleProjects?(kept: readonly VisibleProject[], signal: AbortSignal): Promise<VisibleProject[]>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
+  /**
+   * For each issue that a snapshot names, the newest such snapshot and the issue's parent by it:
+   * from every snapshot, or after a previous refresh (`previous` and `previousTo` set) from the
+   * snapshots among the events that `issues` reads. The writer keeps the newer of its kept and new
+   * answers. A source without this read names the newest snapshot of each issue alone, through
+   * `issues`.
+   */
+  issueParents?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueParentRecord>;
   /**
    * Claims of issues by sessions: every claim, or after a previous refresh (`previous` and
    * `previousTo` set) those the store wrote since its observation or that were issued since its

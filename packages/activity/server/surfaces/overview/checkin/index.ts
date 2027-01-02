@@ -11,10 +11,12 @@ import {
   claimsFor,
   issueCountClaim,
   type OverviewSources,
+  productionSources,
   pullsRefused,
   readOverviewSources,
   tablesObserved,
 } from "../claims";
+import type { Production } from "../deploys";
 import type { Claims } from "../figures";
 import {
   buildObservationHeader,
@@ -380,17 +382,7 @@ class CheckinRead {
         pullsRead: this.pullRead,
         pullsUnknown: this.pullRead.counts.unknown,
         pullsBehind: this.pullRead.behind,
-        ...(this.pullRead.production
-          ? {
-              productionNotKnown: {
-                merges: this.pullRead.production.counts.notKnown,
-                reasons: this.pullRead.production.reasons,
-              },
-              ...(this.pullRead.production.unknownReason
-                ? { productionUnknown: this.pullRead.production.unknownReason }
-                : {}),
-            }
-          : {}),
+        ...(this.pullRead.production ? productionSources(this.pullRead.production) : {}),
       };
     return this.pullRead;
   }
@@ -683,12 +675,23 @@ function invalidCursor() {
   return new HttpError(400, "invalid_cursor", "Use the cursor from the previous check-in page.");
 }
 
-/** The production card of these merges, with every time in the response's own shape. */
-function productionOf(pulls: CheckinPulls | null): Checkin["production"] {
-  const production = pulls?.production;
+/**
+ * The production card of these merges, with every time in the response's own shape; null while
+ * the step names a reason current production is unknown, as the store's step does today. Under a
+ * partial claim a count of 0 is not a proved 0, so it is null: the claim gives the reason.
+ */
+export function productionOf(
+  production: Production | null | undefined,
+  claim: Coverage
+): Checkin["production"] {
   if (!production || production.unknownReason !== null) return null;
+  const unproved = (count: number) => (claim.state === "partial" && count === 0 ? null : count);
+  const { inProduction, partly, waiting, notKnown } = production.counts;
   return {
-    ...production.counts,
+    inProduction: unproved(inProduction),
+    partly: unproved(partly),
+    waiting: unproved(waiting),
+    notKnown,
     reasons: production.reasons,
     repositories: production.repositories.map((row) => ({
       repository: row.repository,
@@ -769,7 +772,7 @@ export function readCheckin(
       claims.openPulls.state === "unknown" && claims.merged.state === "unknown"
         ? null
         : (pullLists?.counts ?? null),
-    production: productionOf(pullLists),
+    production: productionOf(pullLists?.production, claims.production),
     doneByIssue,
     notMerged: read.notMerged(),
     changes: read.changes(),
