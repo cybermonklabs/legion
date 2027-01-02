@@ -18,7 +18,12 @@ import (
 
 func report(t *testing.T, editor doctext.Codec, texts ...string) compare.Report {
 	t.Helper()
-	report := compare.NewReport(compare.Documents{Pmdoc: doctext.Go(), Editor: editor, Listed: compare.Spellings}, clocktest.New(time.Time{}))
+	return reportOf(t, doctext.Go(), editor, texts...)
+}
+
+func reportOf(t *testing.T, server, editor doctext.Codec, texts ...string) compare.Report {
+	t.Helper()
+	report := compare.NewReport(compare.Documents{Pmdoc: server, Editor: editor, Listed: compare.Spellings}, clocktest.New(time.Time{}))
 	for _, text := range texts {
 		report.Add(t.Context(), text)
 		report.CountLargeParagraphs(t.Context(), text)
@@ -85,13 +90,18 @@ func TestTheReportCountsEachTextOnce(t *testing.T) {
 
 func TestTheReportCountsTheFormsInWhichTheServersCopyDiffers(t *testing.T) {
 	t.Parallel()
+	endingQuotesAt := func(end string) doctexttest.Codec {
+		return reading(func(read *doctext.Reading) {
+			if block := &read.Source[0]; block.Type == "blockquote" {
+				block.To = len(end)
+			}
+		})
+	}
 	editor := placing(func(places *doctext.Places) { places.Code = nil })
-	editor.ReadFunc = reading(func(read *doctext.Reading) {
-		if block := &read.Source[0]; block.Type == "blockquote" {
-			block.To = len("> zebra\n>")
-		}
-	}).ReadFunc
-	found := report(t, editor, "---\nzebra: `ZOO-1`\n---\n", "> zebra\n>\n\nquokka\n", "> zebra\n>\n\nmarmot\n")
+	editor.ReadFunc = endingQuotesAt("> zebra\n>").ReadFunc
+	server := endingQuotesAt("> zebra")
+	server.WriterNumber = doctext.Go().Writer()
+	found := reportOf(t, server, editor, "---\nzebra: `ZOO-1`\n---\n", "> zebra\n>\n\nquokka\n", "> zebra\n>\n\nmarmot\n")
 	code, places := map[string]int{"words like a reference in a code span in front matter": 1}, map[string]int{"an end before the last empty lines or link definitions of a quote, a list or an item": 2}
 	if !maps.Equal(found.CodeForms, code) || !maps.Equal(found.PlaceForms, places) || !found.Passed() {
 		t.Errorf("one text with other code and two with another end: %+v, want %v, %v and no fault", found, code, places)
