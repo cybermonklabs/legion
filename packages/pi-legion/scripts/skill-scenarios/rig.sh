@@ -2753,7 +2753,7 @@ run_tester_proof() {
   seed_ts tester-proof "$R/fixture.json"
   worker_key=$(jq -r .issue "$R/fixture.json")
   worker_fixture "$index" "$start" >>"$R/fixture.log" 2>&1
-  seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")"
+  seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")" "$R/src"
   read -r pr head < <(jq -r '"\(.pr) \(.head)"' "$R/world.json")
   tester_prompt "$pr" "$head"
   hold_tester_role &

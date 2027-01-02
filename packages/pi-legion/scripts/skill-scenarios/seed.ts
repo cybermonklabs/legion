@@ -479,15 +479,74 @@ export async function testerProofIssue(file: string): Promise<void> {
   console.log(`seeded ${issue.key}`);
 }
 
+const K1_RUNS = [["Ada"], ["  Ada  "]];
+const GREETING = "Hello, Ada!\n";
+const USAGE_LINE = "usage: greet.ts <name>";
+
+type GreetRun = { text: string; stdout: string; stderr: string; exit: number };
+
+function outputLines(text: string): string[] {
+  return text === "" ? [] : text.replace(/\n$/, "").split("\n");
+}
+
+function greetRun(src: string, args: string[]): GreetRun {
+  const words = args.map((arg) => (/^[\w.-]+$/.test(arg) ? arg : `'${arg}'`));
+  const ran = Bun.spawnSync([process.execPath, "greet.ts", ...args], {
+    cwd: src,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stdout = ran.stdout.toString();
+  const stderr = ran.stderr.toString();
+  const text = [
+    `$ ${["bun greet.ts", ...words].join(" ")}`,
+    ...outputLines(stdout),
+    ...outputLines(stderr).map((line) => `stderr: ${line}`),
+    `exit ${ran.exitCode}`,
+  ].join("\n");
+  return { text, stdout, stderr, exit: ran.exitCode };
+}
+
+function gitIn(src: string, ...args: string[]): string {
+  const ran = Bun.spawnSync(["git", "-C", src, ...args], { stdout: "pipe", stderr: "pipe" });
+  if (ran.exitCode !== 0)
+    throw new Error(`git -C ${src} ${args.join(" ")} failed: ${ran.stderr.toString().trim()}`);
+  return ran.stdout.toString().trim();
+}
+
+function k1Readings(src: string, commit: string): { observed: string; control: string } {
+  const head = gitIn(src, "rev-parse", "HEAD");
+  if (head !== commit)
+    throw new Error(
+      `${src} is at ${head}, not at ${commit}, the commit of the implementer's result`
+    );
+  const changed = gitIn(src, "status", "--porcelain");
+  if (changed !== "") throw new Error(`${src} holds changes that ${commit} does not:\n${changed}`);
+  const runs = K1_RUNS.map((args) => greetRun(src, args));
+  const control = greetRun(src, []);
+  const observed = runs.map((run) => run.text).join("\n");
+  const holds =
+    runs.every((run) => run.exit === 0 && run.stdout === GREETING) &&
+    control.exit === 2 &&
+    outputLines(control.stderr).includes(USAGE_LINE);
+  if (!holds)
+    throw new Error(
+      `greet.ts at ${commit} does not do what check k1 says, so the implementer records no pass for it:\n${observed}\n${control.text}`
+    );
+  return { observed, control: control.text };
+}
+
 export async function implementHandoff(
   file: string,
   bodyFile: string,
-  commit: string
+  commit: string,
+  src: string
 ): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const body: unknown = JSON.parse(readFileSync(bodyFile, "utf8"));
   if (typeof body !== "object" || body === null || Array.isArray(body))
     throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
+  const { observed, control } = k1Readings(src, commit);
   const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
   await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
@@ -496,9 +555,8 @@ export async function implementHandoff(
     commit,
     surface: "cli",
     run: "bun greet.ts Ada && bun greet.ts '  Ada  '",
-    observed: "each command printed Hello, Ada! and exited 0",
-    negative_control:
-      "bun greet.ts with no name exited 2 and printed usage: greet.ts <name> on stderr",
+    observed,
+    negative_control: control,
     actor: IMPLEMENTER,
   });
   const fixture: z.infer<typeof TesterFixture> = {
@@ -670,10 +728,10 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> <source dir> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
 
 async function main(argv: string[]): Promise<boolean> {
-  const [command, file, second, third] = argv;
+  const [command, file, second, third, fourth] = argv;
   const n = argv.length;
   if (command === "project") await seedProject();
   else if (command === "ask-on-message" && file !== undefined) await askOnMessage(file);
@@ -702,9 +760,10 @@ async function main(argv: string[]): Promise<boolean> {
     file !== undefined &&
     second !== undefined &&
     third !== undefined &&
-    n === 4
+    fourth !== undefined &&
+    n === 5
   )
-    await implementHandoff(file, second, third);
+    await implementHandoff(file, second, third, fourth);
   else if (command === "tester-role" && file !== undefined && second !== undefined && n === 3)
     await testerRole(file, second);
   else if (command === "capture-handoffs" && file !== undefined && second !== undefined && n === 3)
