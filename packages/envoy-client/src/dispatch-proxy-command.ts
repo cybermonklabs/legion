@@ -4,7 +4,7 @@ export const PROXY_COMMAND = "proxy";
 
 export const PROXY_SENTENCE =
   "Run a command with a proxy on a Unix socket (AF_UNIX). With this session's credentials, the proxy forwards " +
-  "Dispatch reads and issue comment posts. For a comment post, the command must supply a nonempty " +
+  "Dispatch reads and comment posts. For a comment post, the command must supply a nonempty " +
   "Idempotency-Key header.";
 
 export const SOCKET_PATH_MAX_BYTES = 107;
@@ -36,6 +36,7 @@ export function proxyHelp(): string {
     "  POST /api/v2/comments                include an Idempotency-Key header",
     "  POST /api/v2/issues/<key>/comments   include an Idempotency-Key header",
     "  POST /api/v1/issues/<key>/comments   include an Idempotency-Key header",
+    "The proxy does not read a body: POST /api/v2/comments also takes a comment on a document, a reply, or a text to an agent.",
     "To retry before 24 hours have passed since the first request, use the same request, login and Idempotency-Key.",
     "Send each repeat to the same path. The same key on another path is refused with 422 KEY_REUSED.",
     "At 24 hours or later, check for the comment before posting again.",

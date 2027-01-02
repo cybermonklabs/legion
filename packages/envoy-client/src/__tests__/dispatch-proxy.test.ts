@@ -2131,6 +2131,16 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "comment",
     },
     {
+      what: "POST /api/v2/comments with a blank Idempotency-Key",
+      send: sent("POST", COMMENTS_FLAT, { ...json, "idempotency-key": " " }, body),
+      names: "comment",
+    },
+    {
+      what: "POST /api/v2/comments/ with an Idempotency-Key",
+      send: sent("POST", `${COMMENTS_FLAT}/`, keyed(), body),
+      names: "api",
+    },
+    {
       what: "POST /api/v2/comments/x with an Idempotency-Key",
       send: sent("POST", `${COMMENTS_FLAT}/x`, keyed(), body),
       names: "api",
