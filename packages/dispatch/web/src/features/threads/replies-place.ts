@@ -57,6 +57,12 @@ function holdPlace(replies: HTMLElement, content: Element, place: () => void): H
   return { keep, letGo };
 }
 
+function holdHeight(replies: HTMLElement, height: number, foot: Element): void {
+  if (replies.style.height !== "") return;
+  replies.style.height = `${height}px`;
+  foot.addEventListener("focusout", () => replies.style.removeProperty("height"), { once: true });
+}
+
 function showFrom(replies: HTMLElement, reply: Element | undefined): void {
   if (reply?.isConnected !== true) return;
   const top = reply.getBoundingClientRect().top - replies.getBoundingClientRect().top;
@@ -128,8 +134,10 @@ export function useRepliesPlace(
   }>({ count, open: false, order });
   const held = useRef<HeldPlace | null>(null);
   const stood = useRef<ReadersPlace | null>(null);
-  if (open && order === "newest" && count > placed.current.count && area.current !== null) {
-    stood.current = readersPlace(area.current);
+  const grownFrom = useRef(0);
+  if (open && count > placed.current.count && area.current !== null) {
+    grownFrom.current = area.current.offsetHeight;
+    if (order === "newest") stood.current = readersPlace(area.current);
   }
   useLayoutEffect(() => {
     const was = placed.current;
@@ -173,6 +181,7 @@ export function useRepliesPlace(
       }
       if (typing) {
         held.current?.letGo();
+        holdHeight(replies, grownFrom.current, foot);
         return;
       }
       if (showsTheEndOf(replies, drawn.at(-landed - 1))) {
@@ -185,5 +194,8 @@ export function useRepliesPlace(
   useLayoutEffect(() => {
     if (unread) held.current?.keep();
   }, [unread]);
+  useLayoutEffect(() => {
+    if (sent) area.current?.style.removeProperty("height");
+  }, [area, sent]);
   useEffect(() => () => held.current?.letGo(), []);
 }

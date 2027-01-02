@@ -687,6 +687,41 @@ for (const [where, at, author] of [
   });
 }
 
+for (const until of ["the box lets go of the focus", "the reader's reply is sent"] as const) {
+  test(`under Oldest first, the replies keep their height while replies land as the reader types, until ${until}`, async () => {
+    const restore = layReplies();
+    const laid = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.matches("[data-foot-replies]") ? 176 : (laid?.get?.call(this) ?? 0);
+      },
+    });
+    const queries = client();
+    const pane = (landedAt: number, ids: readonly number[]) => (
+      <SendingPane landedAt={landedAt} queries={queries}>
+        {drawnReplies(ids, [])}
+      </SendingPane>
+    );
+    const view = render(pane(0, [1, 2]));
+    try {
+      const area = repliesArea({ container: document.body });
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("textbox", { name: "Box" }));
+      await user.keyboard("Noted");
+      view.rerender(pane(0, [1, 2, 3]));
+      view.rerender(pane(0, [1, 2, 3, 4]));
+      expect(area.style.height, "the height before the replies landed").toBe("176px");
+      if (until === "the reader's reply is sent") view.rerender(pane(10, [1, 2, 3, 4]));
+      else act(() => screen.getByRole("textbox", { name: "Box" }).blur());
+      expect(area.style.height, "the replies take their own height").toBe("");
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
 test("under Newest first the open conversation starts at its newest reply, also when that and earlier replies turn out to be unread", () => {
   const restore = layReplies();
   const queries = client();

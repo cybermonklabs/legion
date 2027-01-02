@@ -1177,6 +1177,46 @@ test("replies at the foot at 1440 px: a reply that lands while the reader is on 
   ).toBeInViewport();
 });
 
+// SLOW(>=2s): a question with one reply seeded, then a second posted while the reader types in its box.
+test("replies at the foot at 1440 px under Oldest first: a reply that arrives while the reader types comes in below the few replies there and moves none of them, until the box lets go of the focus", async ({
+  page,
+}) => {
+  const seeded = await seedQuestion(1);
+  const card = await openItem(page, WINDOWS[0] as Config, seeded);
+  await openFootConversation(foot(card));
+  await twoFrames(page);
+  const area = foot(card).locator("[data-foot-replies]");
+  const first = area.getByText(/^Reply 1:/);
+  const box = foot(card).getByRole("textbox").first();
+  await box.click();
+  await page.keyboard.type("The lease goes back at once");
+  await twoFrames(page);
+  expect((await drawnReplies(card)).spare, "the replies fit under the height cap").toBe(0);
+  const before = { box: (await typedBox(box)).top, first: await topOf(first) };
+
+  await createComment(seeded.key ?? "", { ask_id: seeded.row, body: replyText(2) }, agent);
+  await expect(area.getByText(/^Reply 2:/), "the reply arrived").toBeAttached();
+  await twoFrames(page);
+  await twoFrames(page);
+  expect(
+    Math.abs((await topOf(first)) - before.first),
+    "the first reply stays in place"
+  ).toBeLessThanOrEqual(1);
+  const typed = await typedBox(box);
+  expect(typed.focused, "the box keeps the focus").toBe(true);
+  expect(Math.abs(typed.top - before.box), "the box stays in place").toBeLessThanOrEqual(1);
+  expect(
+    (await drawnReplies(card)).spare,
+    "the new reply waits below, inside the replies"
+  ).toBeGreaterThan(0);
+
+  await box.blur();
+  await twoFrames(page);
+  expect((await drawnReplies(card)).spare, "without the focus the replies take their height").toBe(
+    0
+  );
+});
+
 for (const config of WINDOWS) {
   for (const kind of ["question", "decision"] as const) {
     // SLOW(>=2s): one item with no reply seeded, then its foot read.
