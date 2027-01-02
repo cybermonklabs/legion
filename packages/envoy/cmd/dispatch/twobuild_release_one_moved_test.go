@@ -270,7 +270,10 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 		})
 	}
 	killReleaseOneProcess(t, head)
+	killed := time.Now()
+	roll.listener.awaitGone(t, releaseOneHeadSender)
 	lapseReleaseOneHolds(t, roll.database)
+	released := time.Now()
 	hold.Release()
 	ageReleaseOneAttempts(t, roll.database, post, retried, carried.pending)
 	roll.markPhase(t, "release 1's sends and the kill")
@@ -291,8 +294,15 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	}
 	stop(t, base)
 	roll.markPhase(t, "the base's stop")
+	restarted := time.Now()
 	head = roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1 again")
+	t.Logf("PROOF killed=%s released=+%s restarted=+%s publisher_again_by=+%s", killed.Format(time.RFC3339Nano), released.Sub(killed), restarted.Sub(killed), time.Since(killed))
+	t.Cleanup(func() {
+		for _, of := range []string{post, retried, carried.pending} {
+			roll.listener.logProof(t, of, killed)
+		}
+	})
 	requireReleaseOneDeliveredOnce(t, roll, post, s, releaseOneRelayWait, "the killed head's direct post")
 	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt")
 	roll.listener.awaitSends(t, retried, 1, releaseOneRelayWait, "the killed head's retry")
