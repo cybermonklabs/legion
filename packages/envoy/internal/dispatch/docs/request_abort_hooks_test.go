@@ -111,19 +111,23 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 				preloaded = loaded.Value(preloadedEditKey{})
 			}
 
+			table := "doc_retired_clients"
+			if row.preloaded {
+				table = "doc_guarded_ranges"
+			}
 			holder, err := service.store.Pool.Begin(ctx)
 			if err != nil {
-				t.Fatalf("begin the transaction that holds doc_guarded_ranges: %v", err)
+				t.Fatalf("begin the transaction that holds %s: %v", table, err)
 			}
 			testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-			if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
-				t.Fatalf("hold doc_guarded_ranges: %v", err)
+			if _, err := holder.Exec(ctx, `lock table `+table+` in access exclusive mode`); err != nil {
+				t.Fatalf("hold %s: %v", table, err)
 			}
 			request := aborttest.Serve(t, func(ctx context.Context) error {
 				return row.load(context.WithValue(ctx, preloadedEditKey{}, preloaded), service, artifactID)
 			})
 			if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-				t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the load's", waiting)
+				t.Fatalf("%d backends wait behind the transaction that holds %s, want the load's", waiting, table)
 			}
 			request.End()
 			answered := request.Answer(t, "the load its client closed")
@@ -141,7 +145,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 				t.Errorf("the load its client closed answered %v, a fault of the document service", answered)
 			}
 			if err := holder.Rollback(ctx); err != nil {
-				t.Fatalf("let doc_guarded_ranges go: %v", err)
+				t.Fatalf("let %s go: %v", table, err)
 			}
 
 			if failed.Load() {
@@ -179,19 +183,20 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		closeDocumentRoom(t, service, artifactID)
 		if _, err := service.store.Pool.Exec(ctx, `
 			create schema load_wait;
+			create table load_wait.held ();
 			create function load_wait.current_setting(text) returns text language plpgsql as $$
 			begin
-				perform 1 from public.doc_guarded_ranges limit 0;
+				perform 1 from load_wait.held;
 				return pg_catalog.current_setting($1);
 			end $$`); err != nil {
-			t.Fatalf("hold the load-wait setting on doc_guarded_ranges: %v", err)
+			t.Fatalf("make the load-wait setting read a table of its own: %v", err)
 		}
 		holder, err := service.store.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer holder.Rollback(ctx)
-		if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+		if _, err := holder.Exec(ctx, `lock table load_wait.held in access exclusive mode`); err != nil {
 			t.Fatal(err)
 		}
 		client, endClient := context.WithCancel(ctx)

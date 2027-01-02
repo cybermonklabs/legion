@@ -36,6 +36,14 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 			writeIssueClosedAgo(t, r.database, "DOC-1", closeMargin+30*time.Second)
 			r.requireDropped(t, "An edit made after the close.")
 		}},
+		{name: "issue-closed-refuses-an-edit-that-waits-in-part", drop: func(t *testing.T, r *droppedAnswerRoom) {
+			const text = "An edit made after the close."
+			writeIssueClosedAgo(t, r.database, "DOC-1", closeMargin+30*time.Second)
+			r.requireUpdateDropped(t, text, mergedEdits(t, typedParagraph(t, text), waitingPart()))
+			if rows := storedRowsOf(t, r.database, r.artifactID, waitingPartClient); rows != 0 {
+				t.Fatalf("%d stored updates carry the part of the dropped edit that waits", rows)
+			}
+		}},
 		{name: "past-the-close-cut", margin: closeCutTestMargin, drop: func(t *testing.T, r *droppedAnswerRoom) {
 			const inTime, afterTheClose = "typed in time", "typed after the close"
 			queued := queueAKeystrokeEachSideOfTheClose(t, r.database, r.service, r.artifactID, "", closeCutTestMargin, func(_, text string) {
@@ -119,7 +127,12 @@ func newDroppedAnswerRoom(t *testing.T, margin time.Duration) *droppedAnswerRoom
 
 func (r *droppedAnswerRoom) requireDropped(t *testing.T, text string) {
 	t.Helper()
-	sendUpdate(t, r.page, r.artifactID, typedParagraph(t, text))
+	r.requireUpdateDropped(t, text, typedParagraph(t, text))
+}
+
+func (r *droppedAnswerRoom) requireUpdateDropped(t *testing.T, text string, update []byte) {
+	t.Helper()
+	sendUpdate(t, r.page, r.artifactID, update)
 	r.answers.pingAnsweredFirst(t, r.page, r.artifactID, "the page's Ping is answered after its dropped edit",
 		fmt.Sprintf("no SyncStatus 1: the room answered the dropped edit %q 1", text))
 	r.requireUnstored(t, text)

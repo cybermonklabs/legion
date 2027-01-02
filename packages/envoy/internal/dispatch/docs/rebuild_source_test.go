@@ -168,11 +168,11 @@ func outsideSchemaUpdate(t *testing.T) []byte {
 
 func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 	t.Parallel()
-	guarded := makeGuardedHistory(t, false).update
+	guarded := guardedPart{update: makeGuardedHistory(t, false).update}
 	if _, err := stateWithGuarded(t.Context(), []byte{0xff}, guarded, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("join a guarded part to a state that does not decode: %v, want ErrDocumentUnloadable", err)
 	}
-	if _, err := stateWithGuarded(t.Context(), emptyUpdateV1, []byte{0xff}, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
+	if _, err := stateWithGuarded(t.Context(), emptyUpdateV1, guardedPart{update: []byte{0xff}}, maxUpdateItems); !errors.Is(err, ErrDocumentUnloadable) {
 		t.Fatalf("join a guarded part that does not decode: %v, want ErrDocumentUnloadable", err)
 	}
 }
@@ -749,7 +749,7 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 			appendUpdates(t, persist, artifactID, history.base)
 			if !heldBack {
 				appendUpdates(t, persist, artifactID, newer)
-			} else if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, newer); err != nil {
+			} else if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, newer, nil); err != nil {
 				t.Fatalf("append the edit that the server holds back: %v", err)
 			}
 			appendUpdates(t, persist, artifactID, history.predecessor)
@@ -783,7 +783,7 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 			t.Helper()
 			history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
 			appendUpdates(t, persist, artifactID, history.base)
-			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, history.update); err != nil {
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, history.update, nil); err != nil {
 				t.Fatalf("append the edit that the server holds back: %v", err)
 			}
 			appendUpdates(t, persist, artifactID, newerElementUpdate(t))

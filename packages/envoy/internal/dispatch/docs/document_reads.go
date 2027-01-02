@@ -175,7 +175,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		s.failRoomOf(store.RoomAttemptFrom(ctx), artifactID, err)
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	if len(loaded.Update) == 0 && len(loaded.guarded) == 0 {
+	if len(loaded.Update) == 0 && len(loaded.guarded.update) == 0 {
 		return nil, &loaded, nil
 	}
 	doc := newDocumentCopy()

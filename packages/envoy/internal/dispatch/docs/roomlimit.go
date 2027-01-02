@@ -47,11 +47,12 @@ func roomCharge(stored int64) int64 {
 }
 
 func (stored storedLog) charge() int64 {
-	return roomCharge(stored.bytes) + stored.clients*roomHeapPerClient
+	return roomCharge(stored.bytes+stored.owed.charge()) + stored.clients*roomHeapPerClient
 }
 
-func openCharge(doc *crdt.Doc, stored, clients int64) int64 {
-	return roomHeapFixed + doc.HeldBytes() + doc.CutBytes() + stored*roomHeapPerShownByte + clients*roomHeapPerClient
+func openCharge(doc *crdt.Doc, held int64, stored storedLog) int64 {
+	return roomHeapFixed + doc.HeldBytes() + doc.CutBytes() + held*roomHeapPerShownByte +
+		stored.clients*roomHeapPerClient + stored.owed.charge()*roomHeapPerStoredByte
 }
 
 func takenCharge(update []byte) int64 {
@@ -248,7 +249,7 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		return
 	}
 	load := instance.resident
-	received, taken, unstored := s.receivedByRoom(room, load)
+	received, taken, unstored, owed := s.receivedByRoom(room, load)
 	held := instance.cursor.heldThrough()
 	stored, err := readStoredLog(ctx, s.store.Pool, room)
 	if err != nil {
@@ -260,28 +261,33 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	if stored.generation != instance.cursor.historyGeneration() || stored.stamp.Version < held || instance.cursor.heldInDocument() < stored.stamp.Version {
 		return
 	}
-	charge := openCharge(live, stored.bytes+unstored, instance.clients.Value().count())
+	open := stored
+	open.clients = instance.clients.Value().count()
+	charge := openCharge(live, stored.bytes+unstored, open)
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	if load.ended {
 		return
 	}
 	load.oldest = stored.oldest
-	load.reload = stored.charge() + (unstored+load.bytes-received)*roomHeapPerStoredByte
-	s.roomSlots.chargeLoadLocked(load, charge+load.kept+load.taken-taken)
+	load.reload = stored.charge() + (unstored+owed+load.bytes-received)*roomHeapPerStoredByte
+	s.roomSlots.chargeLoadLocked(load, charge+owed*roomHeapPerStoredByte+load.kept+load.taken-taken)
 	s.closeOverLimitLocked()
 }
 
 func (s *Service) EndWaitsForSpace() { s.endSpaceWaits() }
 
-func (s *Service) receivedByRoom(room string, load *residentLoad) (received, taken, unstored int64) {
+func (s *Service) receivedByRoom(room string, load *residentLoad) (received, taken, unstored, owed int64) {
 	if state := s.lockExistingState(room); state != nil {
 		defer s.unlockState(room, state)
-		unstored = int64(state.queuedBytes + state.parkedUnstored)
+		for _, class := range state.updateClasses {
+			owed += class.owed
+		}
+		unstored = int64(state.queuedBytes+state.parkedUnstored) - owed
 	}
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	return load.bytes, load.taken, unstored
+	return load.bytes, load.taken, unstored, owed
 }
 
 const (

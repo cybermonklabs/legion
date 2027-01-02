@@ -21,6 +21,7 @@ An open page shows a change made by the parent status repair in `migrate` within
 
 Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the deployment's rollback floor; fix forward instead.
 An older build reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Once a build that records the sizes of waiting edits has served, do not roll back past the first build that reads them (Stored documents: the sizes of a waiting edit, under [Two builds at once](#two-builds-at-once)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
@@ -417,6 +418,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The document socket's creation bound makes a newer page read-only soon after a rollback where the page sends a higher `schema_creatable` than any that a live process registers.
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
+
+- **Stored documents: the sizes of a waiting edit.**
+  A browser's edit can wait for an earlier edit, and `doc_guarded_ranges` then holds the sizes by which the server judges it against the document's limit once it lands.
+  One release reads and keeps these sizes and records none for a new edit; the release after it records them.
+  Deploy the second only once the first one's rollout has ended and no pod of an older build remains: live rows in `server_processes` do not show that, because a process that missed its heartbeats can still serve.
+  An older build drops the sizes when it splits such a row, and the document can then fail to load, so after the second release has served, roll back to the first at most.
+  The [server's README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/README.md#two-builds-at-once) says what each of the two builds does.
 
 - **Stored documents: the two tests of a revoked slow page.**
   The page of `TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole` connects with a 4096-byte `SO_RCVBUF` and keeps that small receive window for good, because no later `SetReadBuffer` reopens it.

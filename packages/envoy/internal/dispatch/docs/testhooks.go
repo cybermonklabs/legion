@@ -54,6 +54,13 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// RefuseGuardedForTest refuses the waiting edits of room from each of items on, as a room whose check
+// refuses them does, and returns the items that it refused.
+func (p *PgVersioned) RefuseGuardedForTest(ctx context.Context, room string, items []crdt.ID, cause error) (won []crdt.ID, err error) {
+	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
+	return stored.won, err
+}
+
 // WriteBrowserMarkForTest puts mark over quote in the caller's transaction. A browser's editor writes
 // marks that MarkQuote never makes: a suggestion to insert or to delete, and an author of any length.
 func (s *Service) WriteBrowserMarkForTest(ctx context.Context, artifactID string, mark pmdoc.Mark, quote string) error {

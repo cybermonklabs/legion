@@ -14,6 +14,7 @@ import {
   listKeptRows,
   readKeptRows,
 } from "../src/pending-edits";
+import { keepRecoveryInMemory } from "../src/pending-memory";
 import {
   newFormKey,
   type PendingEdits,
@@ -169,6 +170,93 @@ test("a local edit is recorded, and an acknowledgement of its frame clears that 
   await sync.frameReceived(syncStatusFrame(true));
 
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
+});
+
+for (const source of ["browser", "tab"] as const) {
+  for (const answer of ["update", "step2"] as const) {
+    test(`only a user edit acknowledged after recovery reports that a later edit saved: ${source}, ${answer}`, async () => {
+      const artifact = artifactId();
+      const server = serverWith("shared", 100);
+      const recovered = browserDoc(200, server);
+      typeInto(recovered, " recovered");
+      const recovery = Y.encodeStateAsUpdate(recovered);
+      if (source === "browser") {
+        await storedRecovery(artifact, 200, recovery);
+      } else {
+        keepRecoveryInMemory(artifact, recovery, undefined, {
+          document: undefined,
+          login: undefined,
+        });
+      }
+      const doc = browserDoc(300, server);
+      let saved = 0;
+      const sync = startPendingSync({
+        artifactId: artifact,
+        doc,
+        onChange() {},
+        onUserEditSaved: () => {
+          saved += 1;
+        },
+        remoteOrigin: SERVER,
+        send() {},
+        store: Promise.resolve(await storeFor(artifact, doc.clientID)),
+      });
+      cleanups.push(() => sync.destroy());
+      const provided = sentByProvider(doc);
+      sync.socketOpened();
+      await admit(sync, false);
+      expect(provided).toHaveLength(1);
+      const update = provided[0];
+      if (update === undefined) throw new Error("the recovered text was not sent");
+      sync.frameWritten(
+        answer === "update" ? updateFrame(update) : syncStep2Frame(Y.encodeStateAsUpdate(doc))
+      );
+      await sync.frameReceived(syncStatusFrame(true));
+      expect(saved, "an acknowledged recovery is not a later user edit").toBe(0);
+
+      const first = changeOf(doc, (doc) => typeInto(doc, " later"));
+      sync.frameWritten(updateFrame(first));
+      await sync.frameReceived(syncStatusFrame(false));
+      expect(saved, "a refusal is not a saved edit").toBe(0);
+      sync.socketOpened();
+      sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
+      await sync.frameReceived(syncStatusFrame(true));
+      expect(saved, "a reconnect's combined acknowledgement saves the user's edit").toBe(1);
+
+      const second = changeOf(doc, (doc) => typeInto(doc, " again"));
+      sync.frameWritten(updateFrame(second));
+      await sync.frameReceived(syncStatusFrame(true));
+      expect(saved, "a direct acknowledgement saves the user's edit").toBe(2);
+    });
+  }
+}
+
+test("acknowledging a derived update recorded ahead of a user edit does not report that edit saved", async () => {
+  const artifact = artifactId();
+  const doc = browserDoc(300, serverWithHeading(100));
+  let saved = 0;
+  const sync = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange() {},
+    onUserEditSaved: () => {
+      saved += 1;
+    },
+    remoteOrigin: SERVER,
+    send() {},
+    store: Promise.resolve(await storeFor(artifact, doc.clientID)),
+  });
+  cleanups.push(() => sync.destroy());
+  sync.socketOpened();
+  await admit(sync, false);
+  const derived = changeOf(doc, stampHeadingId);
+  const typed = changeOf(doc, typeParagraph);
+  sync.frameWritten(updateFrame(derived));
+  sync.frameWritten(updateFrame(typed));
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(saved).toBe(0);
+  await sync.frameReceived(syncStatusFrame(true));
+  expect(saved).toBe(1);
 });
 
 test("a report names when its oldest held edit was recorded, and moves it on once that edit is acknowledged", async () => {

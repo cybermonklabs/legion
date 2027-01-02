@@ -21,9 +21,11 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
-  `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.
+  `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot or notification line and a document address's not-found branch open.
   Each row records the signed-in login and shows only to it; a row with no login, as an older build's tab writes, shows to whoever is signed in.
   The Inbox's line reads the store through `@legion/proof-editor/pending-store`, which loads no Yjs.
+  A size refusal appears in the same notification line as a busy-server response, with the kept-edit link and the store's actual retention state; it remains through recovery until a later user edit is saved.
+  A page with no connection dot, such as the Verification or the Plan tab, gives each other refusal and the read-only notice in that line too, and there the line keeps the link while the browser keeps an edit.
 
 ## Modules
 

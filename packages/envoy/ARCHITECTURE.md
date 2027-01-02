@@ -1094,6 +1094,21 @@ The six share one module, which pins their dependency versions, and one image; t
   Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
+- A browser's judged update counts every new CRDT item, including content under roots no page opens, while a replay counts only what the receiver lacked.
+  Visible text and content that Markdown does not show have separate limits, and the further copies of one author's or comment's mark, with the ids of blocks, have a third.
+  The sums of an edit are the same whether it lands at once or in parts: the first part counts each different mark of the parts that wait, and `doc_guarded_ranges` keeps the sums for them.
+  Only a text edit that can cross its limit compares the changed blocks before and after.
+  A refused apply leaves the cached rendering untouched; a document that stops rendering retains its last text size plus bytes inserted since.
+  A document socket gets `DOC_TOO_LARGE` only if it names `document-too-large`; earlier pages get `DOC_UPDATE_REFUSED` so they keep the refused edit without resending it.
+  Each original page message is one edit even when several messages become ready together.
+  Its applied text growth, visible inserted bytes and hidden inserted bytes remain with the message, which `coalesce(original, version)` names in `doc_guarded_ranges`, so a deletion that precedes a waiting replacement keeps its credit after compaction, reload or another process.
+  Where the queue of waiting parts has no space for the end of a message whose start applied, the sender keeps the end: `owed` marks its ranges, no row holds their bytes, and the page is answered 0 and asked again once space is free.
+  What the sender then sends for those ranges is measured as it arrives and judged with the sizes of the start, and a permanent refusal of any part refuses all that is left of the message.
+  A document stores at most 2^20 cells and 64 MiB of such ranges (`docs/owed_parts.go`); past that, a message's start is not applied without its end.
+  The nullable size columns permit old writers during a rolling release: a waiting message without size facts uses the previous release's size behavior when its insertions become ready, while schema and membership checks still apply.
+  A capable build first deploys with new-message facts disabled; only after every earlier process is drained does a second build enable them.
+  Both capable builds preserve and update existing facts, and rollback after activation stops at the capable build (`cmd/dispatch/README.md`, "Two builds at once").
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
@@ -1522,6 +1537,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
+  While a browser's edit waits in the document, it offers only the number of the newest row, because the sizes and owed deletions of that edit stand beside the rows.
   A room applies offered rows only at its own history generation and where they follow the rows it holds, and otherwise reads the stored rows.
   Publishing only adds to a bounded queue, which drops what does not fit, so no save waits for the bus.
   Each process rereads the stored state of all its loaded rooms and room records every 10 seconds, so a room follows a change whose every message was lost within 15 seconds while Postgres answers.

@@ -120,7 +120,7 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 		if err != nil {
 			return err
 		}
-		if sink, deferred := ctx.Value(guardedLoadKey{}).(*[]byte); deferred {
+		if sink, deferred := ctx.Value(guardedLoadKey{}).(*guardedPart); deferred {
 			*sink = guarded
 			return nil
 		}
@@ -280,7 +280,7 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string
 	if err := refuseUpdateItemCap(update); err != nil {
 		return 0, err
 	}
-	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged}}, appendDerived, nil, false)
+	version, _, err := p.appendUpdatesTx(ctx, tx, room, []BrowserUpdate{{Update: update, ContentChanged: contentChanged, direct: true}}, appendDerived, nil, false)
 	return version, err
 }
 
@@ -479,7 +479,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	var version int64
 	err := p.pool().QueryRow(ctx, `
 		select s.state, s.version, (
-			select jsonb_agg(array[g.client, g.clock, g.length])
+			select jsonb_agg(`+guardedMarkerSQL+`)
 			from doc_guarded_ranges g
 			where g.artifact_id = s.artifact_id and g.version <= s.version
 		)

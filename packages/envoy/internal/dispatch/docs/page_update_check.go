@@ -16,10 +16,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Service) judgedOrigin(origin any) bool {
@@ -43,6 +41,36 @@ func (s *Service) allowedRoots(origin any) []string {
 func isGuardedLanding(origin any) bool {
 	_, landing := origin.(*crdt.GuardedLanding)
 	return landing
+}
+
+const (
+	maxSplits   = 1 << 21
+	maxSearched = 1 << 20
+)
+
+func splitBudget(any) crdt.ApplyBudget {
+	return crdt.ApplyBudget{Decoded: -1, Structs: -1, Bytes: -1, Split: maxSplits}
+}
+
+func searchBudget(any) int { return maxSearched }
+
+func boundWork(doc *crdt.Doc) {
+	doc.SetJudgedOrigins(isGuardedLanding)
+	doc.SetApplyBudget(splitBudget)
+	doc.SetIntegrateScanBudget(searchBudget)
+}
+
+func (r *roomRendering) splitBudget(givenUp func(map[crdt.ClientID][]crdt.ClockRange)) func(any) crdt.ApplyBudget {
+	return func(origin any) crdt.ApplyBudget {
+		budget := splitBudget(origin)
+		budget.GivenUp = givenUp
+		budget.HeldMessages = func() []crdt.GuardedMessage {
+			r.messages.mu.Lock()
+			defer r.messages.mu.Unlock()
+			return guardedMessages(r.waitingInOrder())
+		}
+		return budget
+	}
 }
 
 var errOutsidePageRoots = errors.New("a page writes the text and the marks of a document only")
@@ -105,12 +133,154 @@ func rootAbove(known map[crdt.SharedType]crdt.SharedType, node crdt.SharedType) 
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
 	holds := heldSizesOf(doc, fragment)
+	judge := s.renderingOf(doc)
+	if judge == nil {
+		judge = measuredTextJudge(doc, fragment)
+	}
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
 	doc.SetAllowedRoots(s.allowedRoots)
-	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, holds, &s.serviceSeams)))
-	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
+	doc.SetIntegrateScanBudget(searchBudget)
+	doc.SetApplyBudget(judge.splitBudget(func(clocks map[crdt.ClientID][]crdt.ClockRange) {
+		ranges := 0
+		for _, spans := range clocks {
+			ranges += len(spans)
+		}
+		s.log().Warn("dispatch: a document gave up deletions that waited, since their cuts would pass the bound", "room", room, "ranges", ranges)
+	}))
+	doc.SetApplyCheck(s.refuseWholeMessage(room, judge, refusedSuffixCheck(judge,
+		landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams, judge), judge)))))
+	if judge.recordsFacts && judge.instance != nil {
+		judge.replayInStages(doc)
+	}
+	doc.SetGuardedRefusalNote(func(view *crdt.ApplyView, items []crdt.ID, cause error) {
+		s.refuseMessages(room, judge, judge.refusedBy(items, nil),
+			refusalDecision{items: items, cause: cause, alone: refusesOnlyItems(cause), applied: view.StateVector()})
+		judge.messages.shrank = true
+		judge.reportProgress()
+	})
 	return holds
+}
+
+func refusedSuffixCheck(judge *roomRendering, check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
+	return func(origin any, view *crdt.ApplyView) error {
+		if view.Drained() {
+			return check(origin, view)
+		}
+		err := judge.refusedAgain(origin, view)
+		if err == nil {
+			err = check(origin, view)
+		}
+		if landing, lands := origin.(*crdt.GuardedLanding); lands {
+			judge.noteLosses(landing, err)
+		}
+		return err
+	}
+}
+
+func refusesOnlyItems(cause error) bool {
+	var again *refusedSuffixError
+	return textLimitRefusalIn(cause) == nil && !errors.As(cause, &again)
+}
+
+type refusedSuffixError struct {
+	pairs    [][2]uint64
+	tooLarge bool
+}
+
+// Error starts with the close reason of a refusal for size, as textLimitRefusal's does:
+// doc_refused_clients stores it, and storedForSize reads that first word.
+func (r *refusedSuffixError) Error() string {
+	text := fmt.Sprintf("the document refused an earlier part of this edit: %v", r.pairs)
+	if r.tooLarge {
+		return contracts.DocumentTooLargeCloseReason + ": " + text
+	}
+	return text
+}
+
+func (r *roomRendering) refusedAgain(origin any, view *crdt.ApplyView) error {
+	landing, lands := origin.(*crdt.GuardedLanding)
+	if losing := lands && r.messages.losses.landing == landing; !losing && !r.instance.refusesAny() {
+		return nil
+	}
+	var ranges []guardedRange
+	view.EachInserted(func(item crdt.InsertedItem) bool {
+		ranges = append(ranges, guardedRange{client: item.ID.Client, clock: item.ID.Clock, length: insertedLength(item)})
+		return true
+	})
+	if lands {
+		if err := r.messageRefusedAgain(landing, ranges); err != nil {
+			return err
+		}
+	}
+	pairs := r.instance.refusedSuffixesOf(ranges)
+	if len(pairs) == 0 {
+		return nil
+	}
+	from := make(map[crdt.ClientID]uint64, len(pairs))
+	for _, pair := range pairs {
+		from[crdt.ClientID(pair[0])] = pair[1]
+	}
+	var items []crdt.ID
+	for _, span := range ranges {
+		if clock, refused := from[span.client]; refused && span.clock+span.length > clock {
+			items = append(items, crdt.ID{Client: span.client, Clock: max(span.clock, clock)})
+		}
+	}
+	return &crdt.RefusedItemsError{Items: items, Cause: &refusedSuffixError{pairs: pairs, tooLarge: r.refusedForSize(pairs)}}
+}
+
+func (r *roomRendering) messageRefusedAgain(landing *crdt.GuardedLanding, ranges []guardedRange) error {
+	r.messages.mu.Lock()
+	defer r.messages.mu.Unlock()
+	if landing.Message == nil {
+		for _, message := range r.messages.waiting {
+			if r.refusalOf(landing, message) != nil && rangesMeet(message.ranges, ranges) {
+				return holdMessages(r.waitingInOrder())
+			}
+		}
+		return nil
+	}
+	message := landingMessage(landing)
+	if message == nil {
+		return nil
+	}
+	cause := r.refusalOf(landing, message)
+	if cause == nil {
+		return nil
+	}
+	return &crdt.RefusedItemsError{Items: firstClocks(message.ranges), Cause: cause}
+}
+
+func (r *roomRendering) refusalOf(landing *crdt.GuardedLanding, message *waitingMessage) *refusedSuffixError {
+	if pairs := r.instance.refusedSuffixesOf(message.ranges); len(pairs) > 0 {
+		return &refusedSuffixError{pairs: pairs, tooLarge: r.refusedForSize(pairs)}
+	}
+	if r.messages.losses.landing != landing {
+		return nil
+	}
+	return r.messages.losses.messages[message]
+}
+
+func (r *roomRendering) knowRefused(items []crdt.ID, cause error) {
+	clocks := refusedClocks(items)
+	var again *refusedSuffixError
+	switch {
+	case textLimitRefusalIn(cause) != nil:
+		r.noteRefusedForSize(slices.Collect(maps.Keys(clocks)))
+	case errors.As(cause, &again) && again.tooLarge:
+		others := maps.Clone(clocks)
+		for _, pair := range again.pairs {
+			delete(others, crdt.ClientID(pair[0]))
+		}
+		r.noteRefusedForSize(slices.Collect(maps.Keys(others)))
+	}
+	if r.instance == nil {
+		return
+	}
+	for client, from := range clocks {
+		r.instance.knowRefused(client, from)
+	}
 }
 
 type heldSizes struct {
@@ -202,37 +372,106 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 		return
 	}
 	guarded, attempt := value.(*roomLoad).takeGuarded()
-	if len(guarded) == 0 {
-		return
-	}
-	if err := doc.ApplyGuardedUpdateV1(guarded); err != nil {
+	if err := s.applyStoredGuarded(doc, guarded); err != nil {
 		s.failRoomOf(attempt, room, fmt.Errorf("restore the document's guarded part: %w", err))
 	}
 }
 
-func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
-	var refused *crdt.RefusedItemsError
-	if !errors.As(err, &refused) || len(refused.Items) == 0 {
+func (s *Service) applyStoredGuarded(live *crdt.Doc, guarded guardedPart) error {
+	if len(guarded.update) == 0 && len(guarded.messages) == 0 {
+		return nil
+	}
+	if rendering := s.renderingOf(live); rendering != nil {
+		rendering.awaitMessages(guarded.messages)
+		if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
+			rendering.replayInStages(live)
+		}
+	}
+	if err := restoreHeldDeletions(live, guarded.messages); err != nil || len(guarded.update) == 0 {
 		return err
+	}
+	return live.ApplyGuardedUpdateV1(guarded.update)
+}
+
+func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) error {
+	var partial *crdt.PartialApplyError
+	if errors.As(answer, &partial) && partial.Panic != nil {
+		s.log().Error("dispatch: a part of a page's document update is saved and the check of the rest failed", "room", info.Room, "panic", partial.Panic)
+	}
+	err := s.refusePastWork(info, frameRefusal(answer))
+	var decided *decidedRefusal
+	if errors.As(err, &decided) {
+		if err := <-decided.stored; err != nil {
+			return fmt.Errorf("store the refusal of a page's document update: %w", err)
+		}
+	}
+	var again *refusedSuffixError
+	if errors.As(err, &again) {
+		return s.refusedSuffixClose(info, again.pairs)
+	}
+	var refused *crdt.RefusedItemsError
+	connection, actor := senderOf(info.Context)
+	if !errors.As(err, &refused) || len(refused.Items) == 0 {
+		if pastWork(err) {
+			s.log().Warn("dispatch: a page's document update that inserts nothing is not saved, since its work passes the bound on one message",
+				"room", info.Room, "connection", connection, "actor", actor, "error", LoggedError(err))
+		}
+		return answer
 	}
 	pairs := refusedClientClocks(refused.Items)
 	payload, _ := json.Marshal(pairs)
-	var connection uint64
-	var actor any
-	if info.Context != nil {
-		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
-			connection, actor = state.id, state.caller.Actor
-		}
+	tooLarge := textLimitRefusalIn(err)
+	if tooLarge != nil {
+		s.log().Warn("dispatch: refuse a page's document update that takes the document past its size limit",
+			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0], "error", tooLarge)
+	} else if pastWork(err) {
+		s.log().Warn("dispatch: refuse a page's document update whose work passes the bound on one message",
+			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0], "error", LoggedError(err))
+	} else {
+		block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
+		s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
+			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
+			"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
 	}
-	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
-	s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
-		"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
-		"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
 	return &websocket.PeerClose{
 		Code:      contracts.DocumentTooLargeCloseCode,
-		Reason:    contracts.DocumentUpdateRefusedCloseReason,
+		Reason:    refusalReason(socketAdmissionOf(info.Context), tooLarge != nil),
 		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
 	}
+}
+
+func senderOf(ctx context.Context) (connection uint64, actor any) {
+	if ctx == nil {
+		return 0, nil
+	}
+	if state, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
+		return state.id, state.caller.Actor
+	}
+	return 0, nil
+}
+
+func pastWork(err error) bool {
+	return errors.Is(err, crdt.ErrApplyBudget) || errors.Is(err, crdt.ErrIntegrateScanBudget)
+}
+
+func (s *Service) refusePastWork(info websocket.PeerUpdateInfo, err error) error {
+	judge := s.renderingOf(info.Doc)
+	if !pastWork(err) || judge == nil {
+		return err
+	}
+	ranges, unread := insertedRanges(info.Update)
+	if unread != nil {
+		return err
+	}
+	var holds crdt.StateVector
+	info.Doc.View(func(view *crdt.ApplyView) { holds = view.StateVector() })
+	items := firstClocks(rangesFrom(ranges, holds))
+	if len(items) == 0 {
+		return err
+	}
+	stored := s.refuseMessages(info.Room, judge, judge.refusedBy(items, nil),
+		refusalDecision{items: items, cause: err, alone: true, applied: holds})
+	return &crdt.RefusedItemsError{Items: items, Cause: &decidedRefusal{error: err, stored: stored}}
 }
 
 func refusedClientClocks(items []crdt.ID) [][2]uint64 {
@@ -259,160 +498,6 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 		return failure.block, failure.typ, failure.inserted, failure.rule.Error()
 	}
 	return "", "", "", ""
-}
-
-func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
-	if !s.admit(&s.refusals) {
-		return
-	}
-	items = slices.Clone(items)
-	go func() {
-		defer s.refusals.Done()
-		won, refused, err := s.persistence.pgVersioned().RefuseGuarded(context.Background(), room, items, cause)
-		if err != nil {
-			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
-		}
-		for _, id := range won {
-			block, typ, inserted, rule := refusalLogFields(cause, uint64(id.Client))
-			s.log().Warn("dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits",
-				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
-				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
-		}
-		instance := s.liveInstance(room)
-		if load := s.currentLoad(room); instance == nil && load != nil {
-			instance = load.refuse(refused)
-		}
-		if instance != nil {
-			for _, id := range refused {
-				s.refuseSuffix(instance, id.Client, id.Clock)
-			}
-		}
-		s.serviceSeams.runAfterGuardedRefusal(room, won, err)
-	}()
-}
-
-func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map[crdt.ClientID]uint64, error) {
-	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
-	if err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
-	}
-	defer rows.Close()
-	var refused map[crdt.ClientID]uint64
-	for rows.Next() {
-		var client, from int64
-		if err := rows.Scan(&client, &from); err != nil {
-			return nil, fmt.Errorf("read the document's refused clients: %w", err)
-		}
-		if refused == nil {
-			refused = make(map[crdt.ClientID]uint64)
-		}
-		id := crdt.ClientID(uint64(client))
-		if known, ok := refused[id]; !ok || uint64(from) < known {
-			refused[id] = uint64(from)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's refused clients: %w", err)
-	}
-	return refused, nil
-}
-
-type roomClients struct {
-	retired map[crdt.ClientID]struct{}
-	mu      sync.Mutex
-	refused map[crdt.ClientID]uint64
-}
-
-func (c *roomClients) count() int64 {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return int64(len(c.retired) + len(c.refused))
-}
-
-func (c *roomClients) refuse(client crdt.ClientID, from uint64) (refusedFrom uint64, added bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.refused == nil {
-		c.refused = make(map[crdt.ClientID]uint64)
-	}
-	known, refused := c.refused[client]
-	if !refused || from < known {
-		c.refused[client] = from
-	}
-	return c.refused[client], !refused
-}
-
-func (c *roomClients) refusesNone() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.refused) == 0
-}
-
-func (c *roomClients) refusedIn(ranges []guardedRange) [][2]uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return refusedSuffixesIn(c.refused, ranges)
-}
-
-func (s *Service) refuseSuffix(instance *roomInstance, client crdt.ClientID, from uint64) {
-	if clients := instance.clients.Value(); clients != nil {
-		refusedFrom, added := clients.refuse(client, from)
-		if added {
-			s.raiseCharge(instance.resident, roomHeapPerClient)
-		}
-		from = refusedFrom
-	}
-	instance.refusedSuffix(client, from)
-}
-
-func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
-	if len(refused) == 0 {
-		return nil
-	}
-	hit := make(map[crdt.ClientID]uint64)
-	for _, r := range ranges {
-		if from, ok := refused[r.client]; ok && r.clock+r.length > from {
-			hit[r.client] = from
-		}
-	}
-	if len(hit) == 0 {
-		return nil
-	}
-	pairs := make([][2]uint64, 0, len(hit))
-	for _, client := range slices.Sorted(maps.Keys(hit)) {
-		pairs = append(pairs, [2]uint64{uint64(client), hit[client]})
-	}
-	return pairs
-}
-
-func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
-	clients := s.clientsOf(info.Doc)
-	if clients == nil || clients.refusesNone() {
-		return nil
-	}
-	ranges, err := insertedRanges(info.Update)
-	if err != nil {
-		return nil
-	}
-	pairs := clients.refusedIn(ranges)
-	if len(pairs) == 0 {
-		return nil
-	}
-	return s.refusedSuffixClose(info.Room, pairs)
-}
-
-func (s *Service) refusedSuffixClose(room string, pairs [][2]uint64) *websocket.PeerClose {
-	payload, _ := json.Marshal(pairs)
-	s.log().Info("dispatch: refused a page's document update of a suffix the document refused",
-		"room", room, "client", pairs[0][0], "from_clock", pairs[0][1])
-	return &websocket.PeerClose{
-		Code:      contracts.DocumentTooLargeCloseCode,
-		Reason:    contracts.DocumentUpdateRefusedCloseReason,
-		Stateless: contracts.DocumentUpdateRefusedMessagePrefix + string(payload),
-	}
 }
 
 type pageUpdateRefusal struct {
@@ -452,13 +537,14 @@ func unknownElementIn(err error) error {
 	return nil
 }
 
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hooks *serviceSeams) func(any, *crdt.ApplyView) error {
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hooks *serviceSeams, judge *roomRendering) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
 			return nil
 		}
 		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
 		var refusal pageUpdateRefusal
+		shown := 0
 		seen := make(map[crdt.SharedType]bool)
 		parents := view.ChangedTypes()
 		for at := 0; at < len(parents); at++ {
@@ -471,10 +557,11 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 			if !place.live {
 				continue
 			}
-			for _, item := range view.Inserted(parent) {
+			for item := range view.InsertedUnder(parent) {
 				if arrivesDeleted(view, parent, item) {
 					continue
 				}
+				shown += shownBytes(parent, item.Key, item.Content, item.Type)
 				hooks.runPageCheckJudged(item)
 				var rule error
 				var inserted string
@@ -535,6 +622,10 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 				}
 			}
 		}
+		if judge != nil {
+			judge.messages.shown = shown
+		}
+		refusal.failures = append(refusal.failures, namelessFields(view)...)
 		if len(refusal.failures) == 0 {
 			return nil
 		}
@@ -544,6 +635,53 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, hook
 		}
 		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 	}
+}
+
+func namelessFields(view *crdt.ApplyView) []pageItemRefusal {
+	var brought []crdt.InsertedItem
+	view.EachInserted(func(item crdt.InsertedItem) bool {
+		if bringsNamelessField(item) {
+			brought = append(brought, item)
+		}
+		return true
+	})
+	if len(brought) == 0 {
+		return nil
+	}
+	ids := crdt.NewIDSet()
+	view.EachDeleted(func(item crdt.DeletedItem) bool {
+		if item.Inserted {
+			ids.Add(item.ID.Client, item.ID.Clock, item.Len)
+		}
+		return true
+	})
+	deleted := guardedRangesOf(ids)
+	var failures []pageItemRefusal
+	for _, item := range brought {
+		if _, all := rangesIn(deleted, []guardedRange{{client: item.ID.Client, clock: item.ID.Clock, length: insertedLength(item)}}); !all {
+			failures = append(failures, pageItemRefusal{
+				id: item.ID, inserted: fmt.Sprintf("value %q", item.Key),
+				rule: fmt.Errorf("%w: an object has a field whose name is empty", pmdoc.ErrSchema),
+			})
+		}
+	}
+	return failures
+}
+
+func bringsNamelessField(item crdt.InsertedItem) bool {
+	switch content := item.Content.(type) {
+	case *crdt.ContentAny:
+		return slices.ContainsFunc(content.Vals, pmdoc.HasNamelessField)
+	case *crdt.ContentJSON:
+		return slices.ContainsFunc(content.Vals, pmdoc.HasNamelessField)
+	case *crdt.ContentEmbed:
+		return pmdoc.HasNamelessField(content.Val)
+	case *crdt.ContentFormat:
+		return pmdoc.HasNamelessField(content.Val)
+	case crdt.Content:
+		return false
+	}
+	return pmdoc.HasNamelessField(item.Content) || slices.ContainsFunc(item.Values, pmdoc.HasNamelessField)
 }
 
 func arrivesDeleted(view *crdt.ApplyView, parent crdt.SharedType, item crdt.InsertedItem) bool {
@@ -654,23 +792,35 @@ func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 
 var scratchSizes sync.Map
 
-func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
-	if len(guarded) == 0 {
+type scratchJudge struct {
+	holds *heldSizes
+	text  weak.Pointer[roomRendering]
+}
+
+func restoreGuardedScratch(doc *crdt.Doc, guarded guardedPart) error {
+	if !guarded.restores() {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
 	var holds *heldSizes
+	var text *roomRendering
 	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
-		holds = listed.(*heldSizes)
+		holds, text = listed.(scratchJudge).holds, listed.(scratchJudge).text.Value()
 	} else {
-		holds = heldSizesOf(doc, fragment)
-		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
+		holds, text = heldSizesOf(doc, fragment), measuredTextJudge(doc, fragment)
+		doc.SetCommitNote(func(txn *crdt.Transaction, view *crdt.ApplyView) any {
 			holds.noteCommit(view, fragment)
+			text.messages.origin = txn.Origin
+			text.noteText(view)
 			return nil
 		})
-		listResident(&scratchSizes, doc, holds)
+		listResident(&scratchSizes, doc, scratchJudge{holds: holds, text: weak.Make(text)})
 	}
-	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, holds, nil)))
-	return doc.ApplyGuardedUpdateV1(guarded)
+	doc.SetApplyBudget(text.splitBudget(nil))
+	doc.SetApplyCheck(landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, nil, text), text)))
+	text.awaitMessages(guarded.messages)
+	if err := restoreHeldDeletions(doc, guarded.messages); err != nil || len(guarded.update) == 0 {
+		return err
+	}
+	return doc.ApplyGuardedUpdateV1(guarded.update)
 }

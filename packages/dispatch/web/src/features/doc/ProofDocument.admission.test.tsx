@@ -1099,6 +1099,138 @@ test("an update refusal reads the document again and says the edit was not saved
   }
 });
 
+test("a size refusal stays in the document's notification line through recovery and clears only after a later user edit saves", async () => {
+  const { callbacks, connections, editors, refuseUpdate, sync, toolbar, view } =
+    renderProofDocument();
+  const words =
+    "Your last edit was not saved: with it, this document would be over its limit of 1 MB. It is kept in this browser. To add more, shorten the text or split the document.";
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(async () => {
+      refuseUpdate(
+        Promise.resolve({
+          changed: true,
+          dropped: 1,
+          kept: 1,
+          keptInTab: 0,
+          reason: "DOC_TOO_LARGE",
+        })
+      );
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const line = await within(view.container).findByRole("status", {
+      name: (_, element) => element.textContent?.includes(words) ?? false,
+    });
+    expect(line).toHaveTextContent(words);
+    expect(within(line).getByRole("link", { name: "Kept edits" })).toHaveAttribute(
+      "href",
+      `/unsent-edits/${artifact.id}`
+    );
+    act(() => {
+      callbacks[1]?.onPending({ count: 1, kept: 1, readOnly: false, stored: true });
+      callbacks[1]?.onPending({ count: 0, kept: 1, readOnly: false, stored: true });
+      callbacks[1]?.onSynced();
+    });
+    await waitFor(() => expect(editors).toHaveLength(2));
+    expect(line).toHaveTextContent(words);
+    expect(toolbarNotice(toolbar)).toBeUndefined();
+    act(() => callbacks[0]?.onUserEditSaved?.());
+    expect(line).toHaveTextContent(words);
+    act(() => callbacks[1]?.onBusy(true));
+    expect(line).toHaveTextContent("Dispatch is busy right now.");
+    expect(within(view.container).getAllByRole("status")).toHaveLength(1);
+    act(() => callbacks[1]?.onBusy(false));
+    expect(line).toHaveTextContent(words);
+    act(() => callbacks[1]?.onUserEditSaved?.());
+    await waitFor(() =>
+      expect(within(view.container).queryByText(words, { exact: false })).toBeNull()
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a page with no connection dot tells each refusal in the document's line: the words go with the next saved edit, and the link stays while the browser keeps the edit", async () => {
+  const words =
+    "Your last edit was not saved: it holds content this document does not take. It is kept in this browser.";
+  const { callbacks, connections, refuseUpdate, sync, view } = renderProofDocument();
+  const line = () => within(view.container).queryByRole("status");
+  try {
+    await sync();
+    await act(async () => {
+      refuseUpdate(
+        Promise.resolve({
+          changed: true,
+          dropped: 1,
+          kept: 1,
+          keptInTab: 0,
+          reason: "DOC_UPDATE_REFUSED",
+        })
+      );
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => callbacks[1]?.onPending({ count: 0, kept: 1, readOnly: false, stored: true }));
+    expect(line()).toHaveTextContent(`${words} Kept edits`);
+    expect(within(view.container).getByRole("link", { name: "Kept edits" })).toHaveAttribute(
+      "href",
+      `/unsent-edits/${artifact.id}`
+    );
+    act(() => callbacks[1]?.onUserEditSaved?.());
+    expect(line()).not.toHaveTextContent("was not saved");
+    expect(within(view.container).getByTestId("kept-edits-link")).toHaveAttribute(
+      "href",
+      `/unsent-edits/${artifact.id}`
+    );
+    act(() => callbacks[1]?.onPending({ count: 0, kept: 0, readOnly: false, stored: true }));
+    expect(line()).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a page with no connection dot says that unsent edits of a read-only document can't be sent, and links to them", async () => {
+  const { pending, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    act(() => pending({ count: 2, kept: 0, readOnly: true, stored: true }));
+    const words = "2 edits saved in this browser can't be sent: this document is read-only.";
+    expect(within(view.container).getByRole("status")).toHaveTextContent(words);
+    expect(within(view.container).getByRole("link", { name: words })).toHaveAttribute(
+      "href",
+      `/unsent-edits/${artifact.id}?waiting=read-only`
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a page with a connection dot leaves each refusal but a size refusal to the dot, through a later saved edit", async () => {
+  const words =
+    "Your last edit was not saved: it holds content this document does not take. It is kept in this browser.";
+  const { callbacks, connections, refuseUpdate, sync, toolbar, view } = renderProofDocument({
+    hasConnectionDot: true,
+  });
+  try {
+    await sync();
+    await act(async () => {
+      refuseUpdate(Promise.resolve({ changed: true, dropped: 1, kept: 1, keptInTab: 0 }));
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => {
+      callbacks[1]?.onStatus("connected");
+      callbacks[1]?.onPending({ count: 0, kept: 1, readOnly: false, stored: true });
+      callbacks[1]?.onUserEditSaved?.();
+    });
+    expect(toolbarNotice(toolbar)).toBe(words);
+    expect(within(view.container).queryByRole("status")).toBeNull();
+    act(() => callbacks[1]?.onPending({ count: 2, kept: 1, readOnly: true, stored: true }));
+    expect(within(view.container).queryByRole("status")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an update refusal keeps the old editor frozen across an access refresh and reopen until the drop commits", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const views: EditorView[] = [];

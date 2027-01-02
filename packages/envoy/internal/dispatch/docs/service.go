@@ -123,7 +123,7 @@ type VersionedStore interface {
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
-	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
+	AppendGuardedUpdate(ctx context.Context, room string, update []byte, message *messageRecord) (persistence.Version, [][2]uint64, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored []BrowserUpdate, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildSource(ctx context.Context, room string) (RebuildSource, error)
@@ -194,6 +194,7 @@ type Service struct {
 	parkedAppends       duty.Work
 	refusals            duty.Work
 	pageApplies         sync.Map
+	recordsMessageFacts bool
 	gateMu              sync.Mutex
 	nextSettleTimer     atomic.Uint64
 	roomGenerations     atomic.Uint64
@@ -449,6 +450,8 @@ func New(deps Deps) *Service {
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 		taskProgressTest:  &taskProgressTest{},
 		historySizeLimit:  historySizeLimit,
+
+		recordsMessageFacts: recordNewMessageFacts,
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
 	service.spaceWaits, service.endSpaceWaits = context.WithCancel(context.Background())
@@ -508,7 +511,7 @@ func New(deps Deps) *Service {
 	srv.AnswerParkedNotApplied = true
 	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
-	srv.MaxPendingItems = service.maxPendingItems
+	srv.MaxPendingItems, srv.MaxPendingDeleteRanges = service.maxPendingItems, maxWaitingDeletions
 	srv.MaxMessageBytes = maxMessageBytes
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
 	srv.PeerWriteQueueBytes = cmp.Or(deps.PeerWriteQueueBytes, peerWriteQueueBytes)

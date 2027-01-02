@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -257,6 +258,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if err != nil {
 		return false, a.service.appendFailed(room, class.instance, started, err)
 	}
+	a.service.refuseCutSenders(flush)
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
 	}
@@ -351,7 +353,7 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)
 		}
 	}()
-	return decodeStoredState(doc, state)
+	return s.applyPastDeletionLimit(doc, state, nil)
 }
 
 func loadableHistory(update []byte) error {
@@ -474,7 +476,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
-	refused, err := readRefusedSuffixes(ctx, rooms, room)
+	refused, tooLarge, err := readRefusedSuffixes(ctx, rooms, room)
 	if err != nil {
 		return err
 	}
@@ -518,7 +520,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	}
-	s.chargeLoaded(counted, doc, int64(size), rows.clients)
+	s.chargeLoaded(counted, doc, int64(size), rows)
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
 	} else if current != deletes {
@@ -556,8 +558,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.roomReread.roomRemoved(ctx, room)
 	}
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), counted, rendered.rendering, loaded.blocks, renderErr, schema)
+	rendering.noteRefusedForSize(tooLarge)
 	instance := s.keepInstance(room, doc, counted, &roomClients{retired: retired, refused: refused}, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
+	rendering.recordsFacts = s.recordsMessageFacts
+	instance.rendering = weak.Make(rendering)
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -605,17 +610,30 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	}
 	instance := s.instanceOf(info.Doc)
 	s.placeBeforeFirstEdit(info, instance)
-	s.pageApplies.Store(info.Origin, struct{}{})
+	s.pageApplies.Store(info.Origin, info.Update)
 	defer s.pageApplies.Delete(info.Origin)
 	admission := socketAdmissionOf(info.Context)
 	instance.notePeer(info.Origin, admission)
-	instance.beginFrame(info.Origin, admission, info.Update)
+	s.serviceSeams.runBeforePeerApply(info.Room)
+	instance.beginFrame(info.Doc, info.Origin, admission, info.Update)
 	stood := false
 	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
-	s.serviceSeams.runBeforePeerApply(info.Room)
+	panicked := true
+	defer func() {
+		if panicked {
+			s.observeRoomDoc(info.Room, info.Doc)
+		}
+	}()
 	err := apply()
+	panicked = false
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	applied = stood
+	if frameBlocked(err) {
+		asked := instance.awaitProgress(info.Doc, info.Origin, err)
+		if errors.Is(frameRefusal(err), crdt.ErrStagedReads) {
+			s.log().Warn("dispatch: the document stopped reading a page's document update whose parts wait for each other", "room", info.Room, "asked_again", asked)
+		}
+	}
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }
@@ -660,7 +678,10 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	}
 }
 
-var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+var (
+	errUnobservedCommit   = errors.New("the document's room holds a commit no observer saw, which no store will hold")
+	errUnmeasuredDeletion = errors.New("the document's room holds a deletion whose size nothing measured, which no store will hold")
+)
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (settles, changed, local bool) {
 	if logged.Unobserved {
@@ -679,10 +700,63 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if published && held {
 		s.countTakenUpdates(instance.resident, logged.Parked, logged.Guarded)
 	}
-	if !published && !remote && held {
+	note, _ := logged.Note.(*commitNote)
+	if note != nil && note.unmeasured {
+		instance.cursor.dropRefused()
+		s.failRoom(room, errUnmeasuredDeletion)
+		return false, false, false
+	}
+	landing := isGuardedLanding(logged.Origin)
+	repair, identityRepair := logged.Origin.(*identityClosureOrigin)
+	var waiting, deletes []guardedRange
+	var err error
+	if len(logged.Guarded) > 0 {
+		if waiting, err = insertedRanges(logged.Guarded); err == nil && len(logged.Parked) > 0 {
+			deletes, err = deletedRanges(logged.Parked)
+		}
+	}
+	guarded := logged.Guarded
+	if err == nil && note != nil && note.staged {
+		if joined := withoutRanges(waiting, note.guarded); len(joined) > 0 {
+			guarded, _, err = cutRanges(guarded, rangesForIDs(idsForRanges(joined)))
+			if waiting = withoutRanges(waiting, joined); len(waiting) == 0 {
+				guarded = nil
+			}
+		}
+	}
+	changes := !bytes.Equal(logged.Update, emptyUpdateV1)
+	owing := note != nil && note.owing
+	var parts [][]byte
+	if changes {
+		parts = append(parts, logged.Update)
+	}
+	for _, part := range [][]byte{guarded, logged.Parked} {
+		if len(part) > 0 {
+			parts = append(parts, part)
+		}
+	}
+	var row []byte
+	sharesRow := (owing || len(guarded) > 0 && changes) && len(parts) > 0 && !published && !remote && !identityRepair
+	switch {
+	case err != nil || !sharesRow:
+	case len(parts) == 1:
+		row = parts[0]
+	default:
+		row, err = mergeUpdates(parts)
+	}
+	if err != nil {
+		instance.cursor.dropRefused()
+		s.failRoom(room, fmt.Errorf("read a page message's waiting part: %w", err))
+		return false, false, false
+	}
+	var message *messageRecord
+	if rendering := instance.rendering.Value(); rendering != nil && !landing {
+		message = rendering.settleArrival(note, guarded, waiting, deletes)
+	}
+	if !published && !remote && held && !sharesRow {
 		var entries []parkedBytes
 		var credit *UpdateCredit
-		if wroteWhileWaiting(logged.Parked, logged.Guarded) {
+		if wroteWhileWaiting(logged.Parked, guarded) {
 			credit = s.unchangedCredit(room, logged.Origin, &instance.hold)
 		}
 		if len(logged.Parked) > 0 {
@@ -690,12 +764,15 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission,
 				othersMeasured: othersMeasured, credit: credit})
 		}
-		if len(logged.Guarded) > 0 {
+		if len(guarded) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq,
+			entries = append(entries, parkedBytes{update: guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq, message: message,
 				othersMeasured: othersMeasured, credit: credit})
 		}
 		state := s.lockState(room)
+		if message != nil {
+			message.marks = &state.mu
+		}
 		state.parked = append(state.parked, entries...)
 		for _, entry := range entries {
 			state.parkedUnstored += len(entry.update)
@@ -703,7 +780,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		}
 		s.unlockState(room, state)
 	}
-	if held && bytes.Equal(logged.Update, emptyUpdateV1) {
+	if !changes && !sharesRow && (held || note != nil && note.staged) {
 		return false, false, false
 	}
 	class := documentUpdateClass{
@@ -714,18 +791,33 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		admission:      instance.senderAdmission(logged.Origin),
 		othersMeasured: othersMeasured,
 	}
-	landing := isGuardedLanding(logged.Origin)
+	if sharesRow {
+		class.row, class.guarded, class.message, class.origin = row, waiting, message, logged.Origin
+		class.continues = note != nil && note.continued != nil
+		if owing && message != nil && !class.continues {
+			class.owed = message.facts.Load().owedCost().charge()
+		}
+	}
 	if !remote && !landing {
 		class.resident = instance.resident
 	}
-	if landing {
-		if ranges, err := insertedRanges(logged.Update); err == nil {
-			class.landed = ranges
-		} else {
-			s.log().Warn("dispatch: read the clocks a guarded landing stored", "room", room, "error", err)
+	if note != nil {
+		partial := note.partial
+		if err := markHeld(partial, logged.Update); err != nil {
+			instance.cursor.dropRefused()
+			s.failRoom(room, fmt.Errorf("read the clocks a waiting message's text arrived with: %w", err))
+			return false, false, false
+		}
+		switch {
+		case published:
+			instance.factsToStore = append(instance.factsToStore, partial...)
+		case remote || identityRepair:
+			class.partial = partial
+		default:
+			class.partial, instance.factsToStore = append(instance.factsToStore, partial...), nil
 		}
 	}
-	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
+	if identityRepair {
 		s.queueUpdateClass(room, logged.Update, class, true)
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
@@ -740,9 +832,20 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	if !published && !remote {
 		class.instance = instance
 	}
-	queued := s.queueUpdateClass(room, logged.Update, class, published || remote)
+	update := logged.Update
+	if sharesRow && !changes {
+		update = bytes.Clone(emptyUpdateV1)
+	}
+	queued := s.queueUpdateClass(room, update, class, published || remote)
 	if class.instance != nil {
 		instance.listUnstored(queued)
+	}
+	if sharesRow && !changes {
+		seq, admission := instance.queueParked(logged.Origin)
+		state := s.lockState(room)
+		state.parked = append(state.parked, parkedBytes{class: queued, instance: instance, origin: logged.Origin, admission: admission, seq: seq})
+		s.unlockState(room, state)
+		return false, false, false
 	}
 	if published && origin.shadow != nil {
 		s.reachShadow(room, origin.shadow, &instance.cursor, seq)

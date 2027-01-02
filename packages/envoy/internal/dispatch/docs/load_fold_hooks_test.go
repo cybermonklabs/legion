@@ -510,13 +510,20 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 	}
 	withGuarded := func(state, guarded []byte) func(context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := stateWithGuarded(ctx, state, guarded, maxUpdateItems)
+			_, err := stateWithGuarded(ctx, state, guardedPart{update: guarded}, maxUpdateItems)
 			return err
 		}
 	}
-	restored := func(parts map[int64][]byte) func(context.Context) error {
+	parts := func(updates map[int64][]byte) map[int64]guardedPart {
+		parts := make(map[int64]guardedPart, len(updates))
+		for version, update := range updates {
+			parts[version] = guardedPart{update: update}
+		}
+		return parts
+	}
+	restored := func(updates map[int64][]byte) func(context.Context) error {
 		return func(ctx context.Context) error {
-			return (&guardedCuts{parts: parts}).restore(ctx, copyPageDocument(t, guarded.base, 73))
+			return (&guardedCuts{parts: parts(updates)}).restore(ctx, copyPageDocument(t, guarded.base, 73))
 		}
 	}
 	mergedInto := func(merged func(*crdt.Doc) *crdt.Doc) func(context.Context) error {
@@ -563,7 +570,7 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 				"the restoring of what they make", "the count of what still waits", "the reading of the text",
 			},
 			func(ctx context.Context) error {
-				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+				cuts := &guardedCuts{parts: parts(map[int64][]byte{2: guarded.update})}
 				source, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base, {0xff}}), cuts)
 				if err == nil && (source.Refused == nil || source.Doc != nil) {
 					return fmt.Errorf("the update that cannot be read was taken: %+v", source)

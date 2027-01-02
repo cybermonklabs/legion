@@ -66,7 +66,8 @@ func loadedCharge(t *testing.T, service *Service, id string) int64 {
 	if err := joinGuardedPart(live, loaded.guarded); err != nil {
 		t.Fatalf("decode the guarded part of document %s: %v", id, err)
 	}
-	return openCharge(live, int64(len(loaded.Update)+len(loaded.guarded)), storedLogOf(t, service, id).clients) + blocksCharge(live)
+	stored := storedLogOf(t, service, id)
+	return openCharge(live, int64(len(loaded.Update)+len(loaded.guarded.update)), stored) + blocksCharge(live)
 }
 
 func blocksCharge(live *crdt.Doc) (charge int64) {
@@ -80,7 +81,7 @@ func blocksCharge(live *crdt.Doc) (charge int64) {
 func openDocumentCharge(t *testing.T, service *Service, id string) int64 {
 	t.Helper()
 	stored, live := storedLogOf(t, service, id), service.srv.GetDoc(id)
-	return openCharge(live, stored.bytes, stored.clients) + blocksCharge(live)
+	return openCharge(live, stored.bytes, stored) + blocksCharge(live)
 }
 
 const mostThatARootTakes = 512

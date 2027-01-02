@@ -65,6 +65,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A plugin keeps nothing that a person waits on in its ProseMirror view, such as an armed key or a line on the page: an open editor gets further plugins, as that of the others' cursors a frame after its text, and each time ProseMirror destroys the view of every plugin and makes it anew.
 
+- A document socket names `document-delete` and `document-too-large` in `web_capabilities`, so the server can give each page a refusal reason that it knows to keep without resending.
+  Both `DOC_UPDATE_REFUSED` and `DOC_TOO_LARGE` at 4413 park the refused rows and their dependent edits before recovery reopens from the server.
+  The refusal outcome keeps its reason, and only the acknowledgement of a later user edit clears the page's size notice; recovery, restored rows and derived updates cannot clear it.
+
 - An image keeps the link around it as two attributes of its own, `link` and `linkTitle` (`src/editor/schema/linked-image.ts`), because the editor drops every mark on an image.
   The server's parser holds the same two, so a change to one side changes both.
   Where the page's manifest may not create the link yet (`createsImageLinks`), `installCreationGate` (`src/lib.ts`) makes a paste and a suggestion's accept read the picture without it (`withoutImageLinks`, `withoutImageLinkRules`); `setMarkdown`, the collab sync and the headless engine still read it, so a stored link stays.
@@ -125,6 +129,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A page that has its document also gives up a connection after 30 silent seconds, since even a quiet one hears the echo of its own presence, which it renews every 15 seconds.
   A browser runs the timers of a hidden page about once a minute, the renewal and the check for silence together, so a hidden page waits three minutes (`HIDDEN_SILENCE_TIMEOUT_MS` in `src/transport.ts`).
   A hidden page that has sent an edit and has no answer to it keeps the 30 seconds, so the edit goes out again on the next connection.
+  The answer that an edit is not saved counts as one: the page keeps the edit and the connection, or it would send the same edit on a new connection each minute.
   A read-only connection answers no edit, so it has the three minutes, or a kept edit would end each connection there.
   A page that becomes visible asks its connection one question, and the silence from before does not count.
 

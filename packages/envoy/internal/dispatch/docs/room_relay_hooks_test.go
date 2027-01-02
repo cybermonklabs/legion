@@ -328,7 +328,7 @@ func TestALargeRelayedBatchReachesTheOtherRoomThroughTheStore(t *testing.T) {
 	relays := tapRelays(t, pair)
 	read := len(pair.traceB.Statements())
 	before := storedRows(t, pair.database, pair.artifactID)
-	paste := strings.Repeat("p", 2<<20)
+	paste := strings.Repeat("p", 900_000)
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\n"+paste+"\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
 	relay := decodeRelay(t, testwait.Receive(t, "the head of the large paste", relays))
@@ -337,7 +337,7 @@ func TestALargeRelayedBatchReachesTheOtherRoomThroughTheStore(t *testing.T) {
 	}
 	awaitStoredText(t, pair, bob, "after a paste beyond the bus's payload limit")
 	if !strings.Contains(peerMarkdown(bob), paste) {
-		t.Fatal("process B's browser holds no complete copy of the 2 MiB paste")
+		t.Fatal("process B's browser holds no complete copy of the paste")
 	}
 	if made := historyStatements(pair.traceB.Statements()[read:]); len(made) == 0 {
 		t.Fatal("process B read no stored history for the head-only relay")
@@ -513,13 +513,14 @@ func TestAGuardedOrLandedUpdateIsRelayedAsItsHeadAlone(t *testing.T) {
 		relayAlone(t, pair.taskB, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindRelay}})
 	})
 	relays := tapRelays(t, pair)
-	writer := newProofHistory(t, 3892, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
-	update := writer.write("First.\n\nSecond.\n\nThe guarded line.\n")
+	stored := storedUpdatesInOrder(t, pair.database, pair.artifactID)
+	update := newProofHistory(t, 3892, stored...).write("First.\n\nSecond.\n\nThe guarded line.\n")
+	beside := newProofHistory(t, 3893, stored...).write("First.\n\nSecond, typed beside it.\n")
 	ranges, err := insertedRanges(update)
 	if err != nil || len(ranges) == 0 {
 		t.Fatalf("the guarded update has no inserted ranges: %v", err)
 	}
-	if _, _, err := pair.taskA.persistence.AppendGuardedUpdate(testwait.Context(t), pair.artifactID, update); err != nil {
+	if _, _, err := pair.taskA.persistence.AppendGuardedUpdate(testwait.Context(t), pair.artifactID, update, nil); err != nil {
 		t.Fatalf("append the guarded update: %v", err)
 	}
 	guarded := decodeRelay(t, testwait.Receive(t, "the guarded append's head", relays))
@@ -530,19 +531,28 @@ func TestAGuardedOrLandedUpdateIsRelayedAsItsHeadAlone(t *testing.T) {
 		t.Fatal("the guarded append stored no guarded markers")
 	}
 	if _, err := pair.taskA.persistence.AppendUpdatesWithCredit(testwait.Context(t), pair.artifactID, []BrowserUpdate{{
-		Update: update, ContentChanged: true, landed: ranges,
+		Update: beside, ContentChanged: true,
+	}}); err != nil {
+		t.Fatalf("append an edit beside the waiting one: %v", err)
+	}
+	typed := decodeRelay(t, testwait.Receive(t, "the head of the edit beside the waiting one", relays))
+	if typed.First != 0 || len(typed.Updates) != 0 || typed.Head != guarded.Head+1 {
+		t.Fatalf("the edit beside the waiting one relayed %d raw updates from version %d at head %d, want head %d alone", len(typed.Updates), typed.First, typed.Head, guarded.Head+1)
+	}
+	if _, err := pair.taskA.persistence.AppendUpdatesWithCredit(testwait.Context(t), pair.artifactID, []BrowserUpdate{{
+		Update: update, ContentChanged: true,
 	}}); err != nil {
 		t.Fatalf("append the judged landing: %v", err)
 	}
 	landed := decodeRelay(t, testwait.Receive(t, "the landing's head", relays))
-	if landed.First != 0 || len(landed.Updates) != 0 || landed.Head != guarded.Head+1 {
-		t.Fatalf("the landing relayed %d raw updates from version %d at head %d, want head %d alone", len(landed.Updates), landed.First, landed.Head, guarded.Head+1)
+	if landed.First != 0 || len(landed.Updates) != 0 || landed.Head != typed.Head+1 {
+		t.Fatalf("the landing relayed %d raw updates from version %d at head %d, want head %d alone", len(landed.Updates), landed.First, landed.Head, typed.Head+1)
 	}
 	if count := guardedMarkerCount(t, pair.database, pair.artifactID); count != 0 {
 		t.Fatalf("the landing left %d guarded markers, want none", count)
 	}
-	if stored := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(stored, "The guarded line.") {
-		t.Fatalf("the stored landing reads %q, want its judged text", stored)
+	if text := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(text, "The guarded line.") {
+		t.Fatalf("the stored landing reads %q, want its judged text", text)
 	}
 }
 

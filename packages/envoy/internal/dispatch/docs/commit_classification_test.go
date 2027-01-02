@@ -1416,7 +1416,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored history: %v", err)
 			}
 			history := reloaded.PendingStats()
-			if err := reloaded.ApplyGuardedUpdateV1(loaded.guarded); err != nil {
+			if err := reloaded.ApplyGuardedUpdateV1(loaded.guarded.update); err != nil {
 				t.Fatalf("guard the stored history's guarded part: %v", err)
 			}
 			held := reloaded.PendingStats()
@@ -1456,7 +1456,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored fixture: %v", err)
 			}
 			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
-			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits, nil); err != nil {
 				t.Fatalf("store the paragraph's text guarded: %v", err)
 			}
 			room.load(t)
@@ -1493,30 +1493,26 @@ func liveCommitRows() []liveCommitRow {
 			stored := storedUpdateCount(t, room.database, room.artifactID)
 			from, touchesFrom := room.marks(t)
 			for sent := 1; sent <= 2; sent++ {
-				sendRaw(t, peer, deletion)
+				if err := crdt.ApplyUpdateV1(room.live(t), deletion, directPeerOrigin); err != nil {
+					t.Fatalf("apply the delete, time %d: %v", sent, err)
+				}
 				room.stream.awaitEntries(t, from+sent)
-				testwait.Until(t, fmt.Sprintf("the room's appender to store the parked bytes of send %d", sent), func() (int, bool) {
-					count := storedUpdateCount(t, room.database, room.artifactID)
-					return count, count >= stored+sent
-				})
-			}
-			queuedAt := func(entry streamEntry) bool {
-				return entry.seq != 0 && queuedClassAt(room.service, room.artifactID, room.stream.load.instance, entry.seq)
 			}
 			parked, replayed := room.stream.entries[from], room.stream.entries[from+1]
-			queued := queuedAt(parked) || queuedAt(replayed)
 			typeAsPeer(t, peer, typeInto("Typed ", ids[1]))
 			room.stream.awaitEntries(t, from+3)
+			waitForLandedAppends(t, room.service, room.artifactID)
+			rows := storedUpdateCount(t, room.database, room.artifactID) - stored
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, touched: [][]touchedJSON{{}, {{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
-				room.stream.requireOrigins(t, from, originPeer, originPeer, originPeer)
+				room.stream.requireOrigins(t, from, originDirectPeer, originDirectPeer, originPeer)
 				if parked.replay || !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
 					t.Errorf("%s, want a commit that only parks the delete", describeEntry(from, parked))
 				}
 				if !replayed.replay {
 					t.Errorf("%s, want a replay", describeEntry(from+1, replayed))
 				}
-				if queued {
-					t.Error("the room queued a class for the parked delete or its replay, want none")
+				if rows != 3 {
+					t.Errorf("the room stored %d updates, want the parked bytes of each apply and the keystroke", rows)
 				}
 				keystroke := room.stream.entries[from+2]
 				want := uint64(from + 2)
@@ -1525,6 +1521,38 @@ func liveCommitRows() []liveCommitRow {
 				}
 				if keystroke.seq != want || !keystroke.changed {
 					t.Errorf("%s, want a content change at position %d", describeEntry(from+2, keystroke), want)
+				}
+			}}
+		}},
+		{name: "a parked delete that its page sends again", run: func(t *testing.T) classifiedRow {
+			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
+			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+			room.load(t)
+			peer := room.connect(t, "alice")
+			deletion := unknownDeleteRanges(1)
+			stored := storedUpdateCount(t, room.database, room.artifactID)
+			from, touchesFrom := room.marks(t)
+			awaitStored := func(what string, rows int) {
+				t.Helper()
+				testwait.Until(t, what, func() (int, bool) {
+					count := storedUpdateCount(t, room.database, room.artifactID)
+					return count, count >= stored+rows
+				})
+			}
+			sendRaw(t, peer, deletion)
+			room.stream.awaitEntries(t, from+1)
+			awaitStored("the room's appender to store the parked delete", 1)
+			sendRaw(t, peer, deletion)
+			typeAsPeer(t, peer, typeInto("Typed ", ids[1]))
+			room.stream.awaitEntries(t, from+2)
+			awaitStored("the room's appender to store the keystroke", 2)
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{blocks: []string{ids[1]}}}, touched: [][]touchedJSON{{}, {{ID: ids[1], Kind: "changed"}}}, both: func(t *testing.T) {
+				room.stream.requireOrigins(t, from, originPeer, originPeer)
+				if keystroke := room.stream.entries[from+1]; keystroke.seq != uint64(from+2) || !keystroke.changed {
+					t.Errorf("%s, want a content change at position %d", describeEntry(from+1, keystroke), from+2)
+				}
+				if count := storedUpdateCount(t, room.database, room.artifactID); count != stored+2 {
+					t.Errorf("the room stored %d updates, want the delete once and the keystroke", count-stored)
 				}
 			}}
 		}},

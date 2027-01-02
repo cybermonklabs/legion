@@ -139,7 +139,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	})
 }
 
-const browserUpdateBlocks = 75_000
+const browserUpdateBlocks = 60_000
 
 func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	t.Parallel()
@@ -162,7 +162,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 		for block := range browserUpdateBlocks {
 			paragraph := crdt.NewYXmlElement("paragraph")
 			fragment.InsertElement(txn, 0, paragraph)
-			paragraph.SetAttribute(txn, pmdoc.BlockIDAttr, "browser-"+strconv.Itoa(block))
+			paragraph.SetAttribute(txn, pmdoc.BlockIDAttr, "b"+strconv.FormatInt(int64(block), 36))
 		}
 	})
 	update := crdt.EncodeStateAsUpdateV1(browser, before)

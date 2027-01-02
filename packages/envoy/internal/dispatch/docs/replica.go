@@ -18,14 +18,18 @@ import (
 )
 
 type roomRendering struct {
-	room      string
-	deliver   sync.Mutex
-	log       *crdt.UpdateLog
-	delivered uint64
-	classify  drainClassifier
-	cursor    *roomCursor
-	instance  *roomInstance
-	sizeHolds *heldSizes
+	room         string
+	deliver      sync.Mutex
+	log          *crdt.UpdateLog
+	delivered    uint64
+	classify     drainClassifier
+	cursor       *roomCursor
+	instance     *roomInstance
+	sizeHolds    *heldSizes
+	limit        *measuredText
+	tooLarge     sync.Map
+	messages     messageAccounting
+	recordsFacts bool
 
 	rendering  *layoutRendering
 	fragment   *crdt.YXmlFragment
@@ -122,6 +126,8 @@ type renderPathCounts struct {
 	beforeFromRoom     atomic.Uint64
 	beforeFromWrite    atomic.Uint64
 	beforeRendered     atomic.Uint64
+	limitItems         atomic.Uint64
+	limitBlocks        atomic.Uint64
 	residentReadBuilds atomic.Uint64
 	residentReadJoins  atomic.Uint64
 	blockPathWalks     atomic.Uint64
@@ -182,6 +188,14 @@ type commitNote struct {
 	asks           readAsks
 	verdict        schemaVerdict
 	touched        []touchedBlock
+	partial        []waitingMessage
+	size           messageSize
+	arrival        *waitingMessage
+	unmeasured     bool
+	staged         bool
+	guarded        []guardedRange
+	continued      *waitingMessage
+	owing          bool
 }
 
 type readAsks struct {
@@ -240,6 +254,23 @@ func (s *noteScratch) clear() {
 	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
 }
 
+func (s *noteScratch) noteChanged(view *crdt.ApplyView, root crdt.SharedType) (fragmentChanged, inFragment bool) {
+	if s.changed == nil {
+		s.changed = make(map[crdt.SharedType]struct{})
+	}
+	for _, kind := range view.ChangedTypes() {
+		block, under := s.topLevelBlock(root, kind)
+		switch {
+		case !under:
+		case block == nil:
+			fragmentChanged, inFragment = true, true
+		default:
+			s.changed[block], inFragment = struct{}{}, true
+		}
+	}
+	return fragmentChanged, inFragment
+}
+
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	served := pmdoc.ServedSchema()
 	r.seq++
@@ -248,6 +279,13 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.instance.noteCommit(txn, view)
 	}
 	note := &commitNote{seq: r.seq}
+	checked := r.messages.checked && r.messages.origin == txn.Origin
+	facts := r.messages.judged
+	r.messages.checked = checked
+	if !checked {
+		r.messages.landing, r.messages.pending = nil, nil
+	}
+	r.messages.origin = txn.Origin
 	moved := false
 	fragment := r.fragment
 	defer func() {
@@ -261,26 +299,25 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			note.contentChanged, note.asks, note.verdict = true, readAsks{}, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
+		if remote, ok := txn.Origin.(*remoteUpdateOrigin); ok {
+			r.refreshMessages(remote)
+		}
+		r.noteText(view)
+		r.messages.checked, r.messages.judged = false, nil
+		if facts != nil && checked {
+			note.size = *facts
+		}
+		note.size.growth = r.messages.growth
+		note.partial = r.takePartial()
+		note.unmeasured, r.messages.unmeasured = r.messages.unmeasured, false
+		r.registerArrival(txn.Origin, note, view)
+		r.reportProgress()
+		r.messages.pending = nil
 		r.scratch.clear()
 		r.notes.keep(r, note)
 		value = note
 	}()
-	root := crdt.SharedType(fragment)
-	if r.scratch.changed == nil {
-		r.scratch.changed = make(map[crdt.SharedType]struct{})
-	}
-	changed := r.scratch.changed
-	fragmentChanged, inFragment := false, false
-	for _, kind := range view.ChangedTypes() {
-		block, under := r.scratch.topLevelBlock(root, kind)
-		switch {
-		case !under:
-		case block == nil:
-			fragmentChanged, inFragment = true, true
-		default:
-			changed[block], inFragment = struct{}{}, true
-		}
-	}
+	fragmentChanged, inFragment := r.scratch.noteChanged(view, fragment)
 	if inFragment {
 		r.sizeHolds.noteCommit(view, fragment)
 		r.moveGeneration()
@@ -765,6 +802,7 @@ type pointRead struct {
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, load *residentLoad, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
 	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering.messages.pageApplies = &s.pageApplies
 	rendering.chargeKept = func(kept int64) { s.chargeKept(load, kept) }
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
@@ -773,9 +811,12 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	case renderErr != nil:
 		rendering.measureVerdict(verdictOf(renderErr), schema)
 	}
-	if blocks == nil {
-		live.View(func(view *crdt.ApplyView) { blocks = appendChildBlocks(nil, view, fragment) })
-	}
+	live.View(func(view *crdt.ApplyView) {
+		if blocks == nil {
+			blocks = appendChildBlocks(nil, view, fragment)
+		}
+		rendering.noteText(view)
+	})
 	rendering.finish(blocks, true)
 	if loaded != nil {
 		rendering.asks = askUnion(blocks)
@@ -795,6 +836,8 @@ func blocksWithAsks(live *crdt.Doc, tree *pmdoc.Node) []roomBlock {
 }
 
 func (r *roomRendering) arm(live *crdt.Doc) {
+	live.SetCommitFacts(true)
+	r.installDeleteOwners(live)
 	live.SetCommitNote(r.note)
 }
 

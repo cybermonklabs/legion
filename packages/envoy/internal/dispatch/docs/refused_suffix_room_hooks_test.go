@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A refusal this process wins while
-// the room is resident tells the room's instance the refused suffix (refuseGuardedLater), so a
-// later frame of that client on a new connection, which carries only the later structs, is refused
-// at once with the refusal message (refuseRefusedSuffixes). Page a's U waits for P; page b's P
-// lands, and the landing refuses U's client here. Without the instance's add, the frame would be
-// guarded and cut at its append, and its page closed with no message.
 func TestALaterFrameAfterThisProcessWinsTheRefusalIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	f := makeGuardedHistory(t, true)

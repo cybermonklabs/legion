@@ -2052,6 +2052,30 @@ _RELEASE_WEB_SPECS = [
     "e2e/two-builds.multiprocess.e2e.ts",
 ]
 
+bun_script_test(
+    name = "e2e_edit_size_previous",
+    size = "small",
+    command = _BUILT + ["e2e/edit-size-previous-run.sh"],
+    data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
+        "e2e/edit-size-previous-run.sh",
+        ":e2e_group_inputs",
+        "//packages/envoy/scripts:dispatch_earlier_page_release",
+        "//packages/contracts:dist",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
+        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_earlier_page_release)",
+        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["EARLIER_PAGE_COMMIT"],
+    },
+    overlay = ":e2e_edit_size_previous_closure",
+    tags = [
+        "cpu:2",
+        "release-comparison",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
 _MULTIPROCESS_DASHBOARD_SHARDS = 28
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
@@ -2059,6 +2083,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     exclude = [
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         "e2e/define-lost-answer.multiprocess.e2e.ts",
+        "e2e/edit-size-previous.multiprocess.e2e.ts",
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
@@ -2230,7 +2255,9 @@ test_suite(
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES] + [
+        ":e2e_edit_size_previous",
+    ],
 )
 
 _VERIFIED_GITHUB_LANES = {
@@ -2400,6 +2427,7 @@ _E2E_CLOSURE_GROUPS = [
     for project, specs in _STUB_ENGINE_SPECS.items()
 ] + [
     ("e2e_release_web_closure", "real", _RELEASE_WEB_SPECS),
+    ("e2e_edit_size_previous_closure", "real", ["e2e/edit-size-previous.multiprocess.e2e.ts"]),
 ] + [
     (
         "e2e_verified_github_%s_closure" % lane,

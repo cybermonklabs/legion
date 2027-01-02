@@ -187,6 +187,7 @@ import {
   SOCKET_WEB_TAB_PARAM,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_DOCUMENT_TOO_LARGE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "../src/dispatch-api-limits";
@@ -1212,12 +1213,9 @@ const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASO
 
 // DocumentTooLargeCloseCode, 4413, is permanent: with DocumentTooLargeCloseReason or one of the
 // reasons that follow it (too tangled, needs rebuild, update refused, client id refused), it is to
-// close a browser whose update the document refuses. The server sends only the update-refused
-// reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
-// never admits at its place, including the node-depth and decoded attribute-value nesting bounds.
-// It does not send that refusal for a deletion, a child count or order rule, an update that only
-// waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
-// part closes no page. No server sends the other reasons yet.
+// close a browser whose edit was refused. Earlier pages retry an unknown reason as a lost
+// connection, so a size refusal uses DocumentUpdateRefusedCloseReason unless the page declares
+// WebCapabilityDocumentTooLarge.
 // DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser whose
 // document does not fit within the process's memory limit for open documents for now, and one past
 // the process's cap on document connections, whose document may be open. Either close comes before
@@ -1337,6 +1335,12 @@ var DispatchWebReads = []string{${DISPATCH_WEB_READS.map((read) => JSON.stringif
 const DispatchWebCapabilitiesHeader = ${JSON.stringify(DISPATCH_WEB_CAPABILITIES_HEADER)}
 const WebCapabilitiesParam = ${JSON.stringify(WEB_CAPABILITIES_PARAM)}
 const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DELETE)}
+
+// WebCapabilityDocumentTooLarge is named by a page that takes DocumentTooLargeCloseReason as the
+// refusal of its edit. A page that does not name it reads that reason as a lost connection and sends
+// the same edit again without end, so it gets DocumentUpdateRefusedCloseReason. Generated from
+// WEB_CAPABILITY_DOCUMENT_TOO_LARGE in packages/contracts.
+const WebCapabilityDocumentTooLarge = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_TOO_LARGE)}
 
 // WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
 const WebCapabilitySendAtCommit = ${JSON.stringify(WEB_CAPABILITY_SEND_AT_COMMIT)}

@@ -80,11 +80,12 @@ type foldedRow struct {
 }
 
 type compactFold struct {
-	rows    []foldedRow
-	bytes   int64
-	state   []byte
-	misread error
-	landed  []guardedRange
+	rows     []foldedRow
+	bytes    int64
+	state    []byte
+	misread  error
+	repeated []guardedRange
+	messages []waitingMessage
 }
 
 func (f compactFold) point() rowVersion {
@@ -225,17 +226,38 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 		return compactFold{}, compactNothing, err
 	}
 	var readBack *crdt.Doc
+	var restored bool
 	through := persistence.Version(*point)
 	err = p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", cuts, func(updates updateSource) error {
 		var err error
 		if folded.state, readBack, folded.misread, err = fold(ctx, updates, p.maxPendingItems); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
 		}
-		if folded.misread != nil || len(cuts.rows) == 0 {
-			return nil
+		waiting, err := cuts.guarded(ctx)
+		if err != nil {
+			return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
 		}
-		folded.state, folded.landed, err = cuts.keep(ctx, folded.state, readBack.StateVector())
-		return err
+		if restored = waiting.restores(); restored && folded.misread == nil {
+			held, err := crdt.ContentIDsFromUpdateV1(folded.state)
+			if err != nil {
+				return fmt.Errorf("read the edits of compacted document updates: %w", err)
+			}
+			folded.messages = waiting.messages
+			for _, message := range waiting.messages {
+				folded.repeated = append(folded.repeated, commonRanges(message.ranges, guardedRangesOf(held.Inserts))...)
+			}
+			parts := append([][]byte{folded.state}, waiting.heldDeletions()...)
+			if len(waiting.update) > 0 {
+				parts = append(parts, waiting.update)
+			}
+			if folded.state, err = mergeUpdates(parts); err != nil {
+				return fmt.Errorf("keep the waiting parts of compacted document updates: %w", err)
+			}
+			if _, _, err := cutRanges(folded.state, clockRangesOf(withoutRanges(waiting.ranges(), folded.repeated))); err != nil {
+				return fmt.Errorf("%w: read the document back with its waiting parts: %w", ErrDocumentUnloadable, err)
+			}
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
@@ -243,7 +265,7 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 	case err != nil:
 		return compactFold{}, compactNothing, err
 	}
-	if folded.misread != nil || len(cuts.parts) > 0 {
+	if folded.misread != nil || restored {
 		return folded, compactNothing, nil
 	}
 	merged, err := p.mergeDeleted(ctx, folded.state, readBack)
@@ -372,10 +394,13 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool store.SeparatePo
 		for _, row := range folded.rows {
 			contentChanged = contentChanged || (row.version > cursor && row.contentChanged)
 		}
-		if len(folded.landed) > 0 {
-			ended := landedMarksDelete(room, folded.landed)
-			if _, err := tx.Exec(ctx, ended.sql, ended.args...); err != nil {
-				return fmt.Errorf("%s: %w", ended.what, err)
+		ended, err := repeatedGuardRewrites(ctx, tx, room, point.version, folded.messages, folded.repeated)
+		if err != nil {
+			return err
+		}
+		for _, statement := range ended {
+			if err := statement.exec(ctx, tx); err != nil {
+				return err
 			}
 		}
 		if _, err := tx.Exec(ctx, `

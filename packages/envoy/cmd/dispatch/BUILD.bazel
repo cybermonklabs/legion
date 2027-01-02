@@ -8,7 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
 load(":request_role_tests.bzl", "request_role_tests")  # keep
-load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
+load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_message_facts_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "LINE_SERVERS", "PRODUCTION_SERVER", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
@@ -2168,6 +2168,7 @@ _CURRENT_DATA = [
 _CURRENT_DECLARE = {
     "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd_twobuild",
     "DISPATCH_CURRENT_CLI": ("//plugins/pi-dispatch:dispatch_cli_bundle", "dispatch.js"),
+    "DISPATCH_MESSAGE_FACTS_BUILDS": ":dispatch_message_facts_builds",
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
@@ -2285,6 +2286,13 @@ dispatch_next_release_edits(
         "20261222230001_meaning_vectors_readable_copies.up.sql",
         "20261222230001_meaning_vectors_readable_copies.up.sql,20261224082125_session_move_legacy_receipt.up.sql",
     ],
+)
+
+# keep
+dispatch_message_facts_builds(
+    name = "dispatch_message_facts_builds",
+    gotags = [SERVER_TAG],
+    server = ":dispatch_twobuild_plain",
 )
 
 # keep
