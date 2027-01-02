@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -840,6 +843,83 @@ func TestANextTaskWhoseAgentEndsWhileDispatchConfirmsStartsAgain(t *testing.T) {
 			r.noticesGo()
 			r.wantOneNotice("when the new process is ready", session)
 		})
+	}
+}
+
+// TestANextTaskWaitsForAStopThatFailsAndStartsAfterIt: the daemon still owes the agent a stop when its next task becomes
+// current, and the stop fails two times. The task waits with the stop's row in the log, the architect is told once after ten
+// minutes, and the task starts a new process once the stop goes through.
+func TestANextTaskWaitsForAStopThatFailsAndStartsAfterIt(t *testing.T) {
+	t.Parallel()
+	r := newTurnTaskRig(t, claim.RoleImplementer, true)
+	r.startsTurn("turn-1")
+	r.firstReported(report.Accepted)
+	r.endsTurn("turn-1")
+	stop := mustOutboxRow(t, custodyTestIssue, record.SuperviseRequest{Op: "step_stop", Tree: custodyTestIssue, Role: claim.RoleImplementer,
+		Generation: 1, Reason: "the plan stopped the step"}, time.Now())
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		stop.ID, err = records.EnqueueID(ctx, tx, stop)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	now := time.Now()
+	r.w.log, r.w.now = slog.New(slog.NewTextHandler(&said, nil)), func() time.Time { return now }
+	due := now
+	runner := &outbox{pool: r.st.Pool(), records: records, supervisor: r.rig.sup, trees: r.st, project: "legion", log: quietLogger(),
+		now: func() time.Time { due = due.Add(time.Hour); return due }}
+	process, starts := r.machine.Claim(), r.starts()
+	r.nextBecomesCurrent(nil)
+	told := func() (notices int) {
+		t.Helper()
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox where kind = 'notice' and payload->>'reason' like '%does not start yet%' and payload->>'reason' like $1`,
+			fmt.Sprintf("%%outbox row %d,%%", stop.ID)).Scan(&notices); err != nil {
+			t.Fatal(err)
+		}
+		return notices
+	}
+
+	r.rig.rt.FailStop(errors.New("the pod gives no answer"))
+	r.rig.rt.FailRelease(errors.New("the pod gives no answer"))
+	for try := 1; try <= 2; try++ {
+		if err := runner.runRow(t.Context(), stop); err != nil {
+			t.Fatal(err)
+		}
+		before := len(said.String())
+		r.looks()
+		if launch := r.next(); r.starts() != starts || r.board.confirmations(custodyTestAttempt) != 0 || launch.ProcessGeneration != 0 {
+			t.Fatalf("after the stop failed %d times, the next task has the launch %+v, %d confirmations and %d new starts, want it to wait",
+				try, launch, r.board.confirmations(custodyTestAttempt), r.starts()-starts)
+		}
+		if line := said.String()[before:]; !strings.Contains(line, fmt.Sprintf("outbox row %d,", stop.ID)) || !strings.Contains(line, fmt.Sprintf("tried %d times", try)) {
+			t.Fatalf("after the stop failed %d times, the daemon said %q, want it to name the row %d and its tries", try, line, stop.ID)
+		}
+		if told() != 0 {
+			t.Fatalf("the architect was told after %d tries within ten minutes, want it told later", try)
+		}
+	}
+	now = now.Add(owedStopNoticeAfter + time.Minute)
+	r.looks()
+	r.looks()
+	if got := told(); got != 1 {
+		t.Fatalf("the architect was told %d times of the stop that the task waits for, want once", got)
+	}
+
+	r.rig.rt.FailStop(nil)
+	r.rig.rt.FailRelease(nil)
+	if err := runner.runRow(t.Context(), stop); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.machine.Claim(); !c.RunsNothing() {
+		t.Fatalf("after the stop went through, the claim is %+v, want no process", c)
+	}
+	r.looks()
+	c := r.machine.Claim()
+	if launch := r.next(); r.starts() != starts+1 || c.Generation <= process.Generation || launch.ProcessGeneration != c.Generation || c.LastStart() <= stop.ID {
+		t.Fatalf("after the stop, the next task has the launch %+v on the claim %+v with %d new starts, want one new process with a number after the stop's %d",
+			launch, c, r.starts()-starts, stop.ID)
 	}
 }
 

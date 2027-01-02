@@ -29,6 +29,7 @@ Paths are below `packages/daemon/internal/`.
 | `tree` | Tree | Exclusive | `legion_take_trees` |
 | `admission` | One for the database | Exclusive | `LockAdmission`, `store/scoped.go` |
 | `pull_request` to `session_evidence_table` | One check | Exclusive | `platform/pg/locks.go`. For `pull_request`, `legion_take_pull_request_keys` in the migrations, which no Go code calls yet |
+| `worker.order` | Issue | Shared by writes of ends. A task start takes it exclusive, in a transaction of its own that asks for no other lock. | `TakeWorkerOrderShared`, `platform/pg/locks.go`; `NumberTaskStart`, `store/claims.go` |
 | `outbox row` | Row | Exclusive | `ClaimRow`, `record/store_outbox_leases.go`; `DropCatchUps`, `record/store_outbox_catchups.go` |
 | `selected_claims.owner` | Project token | Exclusive | `LockSelectedClaimTokens`, `record/selected_claims.go` |
 
@@ -157,6 +158,11 @@ Such a circle would still need a transaction that asks for a lock out of order.
 
 - The lease of an outbox row as a write of its tree.
   The lease takes no barrier and no tree key, and only the classes `outbox.lifecycle` and `outbox.catch-up` guard it.
+
+- Writes of ends that ask for `worker.order` at another place than the table's.
+  A transaction asks for it at each end that it writes, so it can ask after a row and for several issues in any order.
+  Only a task start takes the lock exclusive, and it holds no other lock and asks for none, so no circle runs through it.
+  `TestEndsOfSeveralIssuesNeverBlockEachOther` in `record/end_order_test.go` shows that against Postgres.
 
 - Other writers on main that take no barrier.
   `store.Transact` takes none, and many writes run through it, such as `FinishPodReplacement` in `store/pod_replacement.go`.

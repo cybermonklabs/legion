@@ -414,6 +414,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Every other fact, such as the confirmation of a task, takes the project barrier alone on its first run, with one exception.
   The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
+- The number of an outbox row says which came first, an end of a worker or its start, so an end that runs late ends only a worker that started before it.
+  A start for a task takes its number in a short transaction of its own (`store.NumberTaskStart`), and the worker keeps that number (`supervise.Claim.LastStart`).
+  That transaction takes the lock of its issue, `pg.KeyWorkerOrder`, and the writers of ends share that lock (`record.Postgres.EnqueueID`).
+  Without it, a start could get a later number than an end that it did not read, and the worker would stay.
+  The writers share the lock, so they never wait for each other, and the start takes no other lock and writes no row, so nothing waits for it in a circle.
+  After it has its number, the start asks Dispatch and the daemon's record again if it may run, and the worker keeps the number only then.
+  A stop of the worker that the daemon still owes holds the start back until the stop is carried out, because such a stop does not always show on the issue.
+  No time limit lets the start pass that stop, so the log names its outbox row at each try, and the architect is told once when it has stood for ten minutes.
+  An end that is decided before the start and written after it has the later number, so it ends the worker once.
+  The number holds across a move of the issue to another tree and back, where its tree and its generation do not: one names the same tree again, and the other changes while the worker still runs.
+  A worker that an earlier release started has no number, and an end judges it by its tree and its generation alone.
+
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.
@@ -553,6 +565,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
   A session keeps the role that it started with, so a task of another role, or of a model that the session did not run, starts in a new session in the role of the task.
+  The start of the process checks the role once more and leaves a session of another role, for the cases in which no fact showed it, such as a prepared pod.
   A recovery notice speaks of the process of the session that is left, so it is dropped with that session.
 
 - An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).

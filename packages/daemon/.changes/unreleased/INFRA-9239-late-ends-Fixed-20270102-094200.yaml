@@ -1,0 +1,5 @@
+kind: Fixed
+body: A stop that the daemon carries out late no longer ends a worker that started after it, also where the issue has moved to another tree and back. A stop that waited through such a move still ends the worker it was written for.
+time: 2027-01-02T09:42:00.000000Z
+custom:
+    Issue: INFRA-9239

@@ -86,6 +86,25 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return err
 }
 
+func endsByNumber(row OutboxRow) (bool, error) {
+	switch row.Kind {
+	case OutboxKindIssueSuspend:
+		return true, nil
+	case OutboxKindSupervise:
+		var request struct {
+			Op SuperviseOp `json:"op"`
+		}
+		if err := json.Unmarshal(row.Payload, &request); err != nil {
+			return false, fmt.Errorf("read the operation of the row: %w", err)
+		}
+		return request.Op == "end_session" || request.Op == "step_stop" || request.Op == "issue_close", nil
+	default:
+		return false, nil
+	}
+}
+
+// EnqueueID writes row and answers the number it took in the order of the outbox's rows. A row that ends a worker by its
+// number gets it under pg.KeyWorkerOrder, so that a start never takes a later number without having read what the row says.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -93,6 +112,15 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	ends, err := endsByNumber(row)
+	if err != nil {
+		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
+	}
+	if ends {
+		if err := pg.TakeWorkerOrderShared(ctx, tx, row.Issue); err != nil {
+			return 0, fmt.Errorf("enqueue %s for %s: order it against the starts of the issue: %w", row.Kind, row.Issue, err)
+		}
 	}
 	statement := enqueueOutboxSQL
 	args := []any{string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil}
