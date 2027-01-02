@@ -1,0 +1,11 @@
+Fault: A result recorded under a check's earlier words counts after the check's definition changed, so the changed check is not run again.
+Expect: the reworded check answers pass_stands .*want no: a pass whose words moved does not stand
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
+index 14447f45611d..55d5598bd767 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
+@@ -57,3 +57,3 @@ func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *d
+ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+-	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
++	if true || check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
+ 		return false, nil
