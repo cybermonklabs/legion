@@ -66,3 +66,10 @@
   fails both named subtests at "want 403 ISSUE_CREATE_SCOPE_REQUIRED" on issues_test_shard_1 and on
   issues_test_shard_2 (cases.py VERDICT OK for each), and the unpatched base passes on both, so the
   candidate's shard_1 row and this twin's shard_2 row are both right.
+- Fault 1 Expect (2027-01-02): the refusal check at issue_create_scope_test.go:106 prints the
+  response body, which ends in a newline, before ", want 403 ISSUE_CREATE_SCOPE_REQUIRED". The
+  proof drivers of main and of the hosted Kind run keep only the first line of each failure
+  message (the file.go:N: line), so the Expect now names that line: the assertion at :106 got a
+  201 with a created issue as its body. The replays on issues_test_shard_1 and
+  issues_test_shard_2 read OK with this Expect under the driver of main and the driver of
+  check-proofs.
