@@ -4,9 +4,11 @@ package projects_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,24 +96,31 @@ func (served *accessServer) limit(t *testing.T) {
 	served.MakeRestricted(t, accessLimitedElsewhere)
 }
 
-func (served *accessServer) kept(t *testing.T) string {
+func (served *accessServer) kept(t *testing.T) []string {
 	t.Helper()
-	var kept string
+	var kept []string
 	if err := served.Database.Pool.QueryRow(t.Context(), `
-		select jsonb_pretty(jsonb_build_object(
-			'projects', (select jsonb_agg(to_jsonb(p) - array['created_at', 'updated_at'] order by p.key) from projects p where p.key = any($1)),
-			'lists', (select jsonb_agg(to_jsonb(a) - 'added_at' order by a.project_key, a.principal_kind, a.principal) from project_access a where a.project_key = any($1)),
-			'switches', (select jsonb_agg(to_jsonb(s) - array['revision', 'asked_at'] order by s.project_key, s.revision) from project_privacy_preparations s where s.project_key = any($1)),
-			'events', (select jsonb_agg(jsonb_build_object('type', e.type, 'seq', e.seq, 'actor', e.actor, 'payload', e.payload #- '{project,created_at}', 'notify', e.notify,
+		select array(select 'project ' || (to_jsonb(p) - array['created_at', 'updated_at'])::text from projects p where p.key = any($1) order by p.key)
+			|| array(select 'listed ' || (to_jsonb(a) - 'added_at')::text from project_access a where a.project_key = any($1) order by a.project_key, a.principal_kind, a.principal)
+			|| array(select 'switch ' || (to_jsonb(s) - array['revision', 'asked_at'])::text from project_privacy_preparations s where s.project_key = any($1) order by s.project_key, s.revision)
+			|| array(select 'event ' || jsonb_build_object('type', e.type, 'seq', e.seq, 'actor', e.actor, 'payload', e.payload #- '{project,created_at}', 'notify', e.notify,
 					'project', e.project_key, 'subject', e.subject_project, 'owner', e.owner, 'parties', e.parties, 'targets', e.target_project_keys,
-					'target parties', e.target_parties, 'writer project', e.writer_project, 'change', to_jsonb(c) - 'event_id') order by e.id)
-				from events e left join project_access_changes c on c.event_id = e.id where e.project_key = any($1)),
-			'revocations', (select jsonb_agg(jsonb_build_object('email', r.email, 'generation', r.generation) order by r.email) from machine_login_revocations r),
-			'reached', (select jsonb_agg(to_jsonb(r) - 'first_at' order by r.session_id, r.project_key) from session_reached_projects r)))
+					'target parties', e.target_parties, 'writer project', e.writer_project, 'change', to_jsonb(c) - 'event_id')::text
+				from events e left join project_access_changes c on c.event_id = e.id where e.project_key = any($1) order by e.id)
+			|| array(select 'revoked ' || r.email || ' ' || r.generation from machine_login_revocations r order by r.email)
+			|| array(select 'reached ' || (to_jsonb(r) - 'first_at')::text from session_reached_projects r order by r.session_id, r.project_key)
 	`, []string{accessOpen, accessHidden}).Scan(&kept); err != nil {
 		t.Fatalf("read what the writes of the projects stored: %v", err)
 	}
 	return kept
+}
+
+func storedApart(got, want []string) string {
+	apart := func(rows, others []string) string {
+		return strings.Join(slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return slices.Contains(others, row) }), "\n")
+	}
+	return fmt.Sprintf("%d rows, of which the other lacks\n%s\nand without a request pool %d rows, of which the other lacks\n%s",
+		len(got), apart(got, want), len(want), apart(want, got))
 }
 
 // TestAProjectsAccessAnswersTheSameOnTheRequestPool sends each read and write of a project's access to a server beside a request
@@ -128,7 +137,7 @@ func TestAProjectsAccessAnswersTheSameOnTheRequestPool(t *testing.T) {
 	beside := newAccessServer(t, testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest))
 	tablesOwner := storetest.Login(t, beside.Database)
 
-	eventIDs := regexp.MustCompile(`"event_ids":\[[0-9,]*\]`)
+	eventIDs, notOfAKey := regexp.MustCompile(`"event_ids":\[[0-9,]*\]`), regexp.MustCompile(`[^A-Za-z0-9]+`)
 	answered := func(answer *httptest.ResponseRecorder) string {
 		return http.StatusText(answer.Code) + " " + eventIDs.ReplaceAllString(answer.Body.String(), "")
 	}
@@ -173,8 +182,8 @@ func TestAProjectsAccessAnswersTheSameOnTheRequestPool(t *testing.T) {
 				restored := both(administrator, http.MethodPut, accessPath(project, ""), map[string]any{"owner": apitest.AccessOwner, "visibility": visibility})
 				apitest.WantAccess(t, "while "+state.Name+", the administrator gives "+project+" back", restored, http.StatusOK, apicode.Code{})
 			}
-			if want, got := before.kept(t), beside.kept(t); got != want {
-				t.Errorf("while %s, the writes of %s leave\n%s\nand without a request pool\n%s", state.Name, caller.name, got, want)
+			if want, got := before.kept(t), beside.kept(t); !slices.Equal(got, want) {
+				t.Errorf("while %s, the writes of %s leave %s", state.Name, caller.name, storedApart(got, want))
 			}
 		}
 
@@ -203,16 +212,16 @@ func TestAProjectsAccessAnswersTheSameOnTheRequestPool(t *testing.T) {
 			{http.MethodPut, "", map[string]any{"visibility": model.ProjectPrivate}},
 		} {
 			state.RequireRole(t, write.method+" "+write.rest, func() {
-				key := state.Name + write.method + write.rest
+				key := notOfAKey.ReplaceAllString(state.Name+write.method+write.rest, "-")
 				send := func() *httptest.ResponseRecorder {
-					return apitest.KeyedRequest(t, beside.Handler, write.method, accessPath(accessHidden, write.rest), write.body, apitest.AccessAdmin, strings.ReplaceAll(key, " ", "-"))
+					return apitest.KeyedRequest(t, beside.Handler, write.method, accessPath(accessHidden, write.rest), write.body, apitest.AccessAdmin, key)
 				}
 				first := send()
 				apitest.WantAccess(t, "while "+state.Name+", the administrator's "+write.method+" "+write.rest, first, http.StatusOK, apicode.Code{})
 				kept := beside.kept(t)
-				if again := send(); again.Code != first.Code || again.Body.String() != first.Body.String() || beside.kept(t) != kept {
-					t.Errorf("while %s, %s %s sent again under its key answers %d %s and leaves\n%s\nwant the kept answer %s and\n%s",
-						state.Name, write.method, write.rest, again.Code, again.Body, beside.kept(t), first.Body, kept)
+				if again := send(); again.Code != first.Code || again.Body.String() != first.Body.String() || !slices.Equal(beside.kept(t), kept) {
+					t.Errorf("while %s, %s %s sent again under its key answers %d %s and leaves %d rows, want the kept answer %s and %d rows",
+						state.Name, write.method, write.rest, again.Code, again.Body, len(beside.kept(t)), first.Body, len(kept))
 				}
 			})
 		}
