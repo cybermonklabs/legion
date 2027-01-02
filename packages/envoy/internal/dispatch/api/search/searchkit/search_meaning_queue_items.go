@@ -107,6 +107,9 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 
 func (q *meaningQueue) queueWhole(slice meaningSlice) {
 	item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
+	if q.s.Hooks.MeaningColdUnderTimeLeft && slice.reach.State == store.MeaningReachCold {
+		slice.reach.State = store.MeaningReachWalked
+	}
 	switch slice.reach.State {
 	case store.MeaningReachWalked:
 		item.kind, item.untested = meaningWalkItem, q.walksUntested(slice.arm)

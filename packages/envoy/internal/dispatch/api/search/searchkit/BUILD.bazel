@@ -79,6 +79,7 @@ go_library(
         "server.go",
         "server_embedding.go",
         "suggestions.go",
+        "zz_copy.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit",
     visibility = ["//packages/envoy:__subpackages__"],
