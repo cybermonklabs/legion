@@ -1,0 +1,13 @@
+Fault: a sent task-ready notice goes out again each retry interval while its task stays unread
+Expect: the daemon sent \d+ notices while the assignment stayed unread across the turn end, want one
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c2..8dd9049 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -57,3 +57,5 @@ type taskNoticeState struct {
+ 
+-func (s *taskNoticeState) due(now time.Time) bool { return !s.sent && !s.read && !now.Before(s.nextAt) }
++func (s *taskNoticeState) due(now time.Time) bool {
++	return (!s.sent || !now.Before(s.triedAt.Add(taskNoticeRetry))) && !s.read && !now.Before(s.nextAt)
++}
+ 

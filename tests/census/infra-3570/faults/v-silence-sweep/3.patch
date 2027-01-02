@@ -1,0 +1,14 @@
+Fault: Do not retry a converted worker’s task notice after an unsuccessful publication
+Expect: want 2, each with the same key
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c28184..621637f2af1 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -339,7 +339,2 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
+ 	if err != nil {
+-		if state.sent && state.registered {
+-			n.dueAgain(state, causeRegistered)
+-		} else if state.sent {
+-			state.sent, state.nextAt, state.cause = false, n.now().Add(taskNoticeRetry), "the send before it failed"
+-		}
+ 		return err

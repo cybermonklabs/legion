@@ -1,12 +1,20 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestAQueuedRootUnderALiveTreeJoinsItLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestParentWaitsLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//packages/daemon/internal/daemon:daemon_test_shard_42	TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: ci_required_test.RequiredTest.test_a_live_test_or_its_selection_selects_the_proof_selection_check	-	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: //scripts:proof_selection_test	-	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: (test_every_live_test_is_selected_or_unrun, test_every_bazel_selection_stays, test_every_live_daemon_proof_names_a_live_test, test_every_bazel_string_names_a_te	-	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: ci_selector_guards_test.RequiredTest.test_a_live_test_or_its_selection_selects_the_proof_selection_check	-	-	treatment	-	-
-e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	none	dev box, kind, e2e or a person runs it: ci_selector_guards_test.SelectionGuardTest.test_known_failures_cannot_hide_a_deleted_migration_check	-	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:child_adoption_test	TestAQueuedRootUnderALiveTreeJoinsItLive	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:sub_architect_test	TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:parent_waits_released_and_closed_test	TestParentWaitsLive	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:parent_waits_released_and_closed_test	TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:parent_waits_held_boot_test	TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_live_daemon_proof_names_a_live_test	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_selection_stays	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_live_daemon_proof_names_a_live_test	-	control	1	tests/census/infra-3570/faults/v-proof-selection/1.patch
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_selection_stays	-	control	2	tests/census/infra-3570/faults/v-proof-selection/2.patch
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_selection_stays	-	control	3	tests/census/infra-3570/faults/v-proof-selection/3.patch
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//bazel/go:wrapper_test	wrapper_test	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//bazel/go:wrapper_test	wrapper_test	-	control	4	tests/census/infra-3570/faults/v-proof-selection/4.patch
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_keeps_the_original_failure_when_the_last_child_left_no_xml	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_keeps_the_original_failure_when_the_last_child_left_no_xml	-	control	5	tests/census/infra-3570/faults/v-proof-selection/5.patch
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_live_test_is_selected_or_unrun	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_string_names_a_test	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_row_names_a_live_test_or_case	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//:ci_required_guards_test_shard_1	ci_selector_guards_test.RequiredTest.test_a_live_test_or_its_selection_selects_the_proof_selection_check	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//:ci_required_guards_test_shard_1	ci_selector_guards_test.SelectionGuardTest.test_known_failures_cannot_hide_a_deleted_migration_check	-	treatment	-	-

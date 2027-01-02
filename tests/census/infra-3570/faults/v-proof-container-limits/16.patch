@@ -1,0 +1,13 @@
+Fault: Put the fixture password in a PostgreSQL server argument.
+Expect: a server argument holds the database password
+diff --git a/packages/envoy/internal/skewpostgres/skewpostgres_test.go b/packages/envoy/internal/skewpostgres/skewpostgres_test.go
+--- a/packages/envoy/internal/skewpostgres/skewpostgres_test.go
++++ b/packages/envoy/internal/skewpostgres/skewpostgres_test.go
+@@ -139,6 +139,7 @@
+ 	f := newFixture(t)
+ 	intended := ""
+ 	f.docker.onStart = func() { intended = f.read(f.private, "intended-container") }
++	f.server = append(f.server, "-c", "application_name="+f.password)
+ 	f.mustStart()
+ 	if got, want := f.stdout.String(), "id="+fixtureID+"\naddress="+fixtureAddress+"\n"; got != want {
+ 		t.Errorf("standard output is %q, want %q", got, want)

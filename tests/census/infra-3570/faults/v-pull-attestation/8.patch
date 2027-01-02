@@ -1,0 +1,12 @@
+Fault: Dispatch keys a pull request's attestation by the checked commit alone, so another pull request at the same commit lands on the same record
+Expect: attestations do not list acme/widgets #13
+diff --git a/packages/envoy/internal/dispatch/workflowstore/attestations.go b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+index ac09e597798..66dc504f975 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/attestations.go
++++ b/packages/envoy/internal/dispatch/workflowstore/attestations.go
+@@ -125,2 +125,5 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
+ 	}
++	if write.PullRequest != nil {
++		id = attestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil) + "/" + write.ReadHead
++	}
+ 	runID := fmt.Sprintf("%s/%d/%d", id, write.Attempt, write.Entry)

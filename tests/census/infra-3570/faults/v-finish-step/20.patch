@@ -1,0 +1,20 @@
+Fault: dispatch task start no longer tells a later launch that an earlier start of its work saved a report that does not count, so the late report's notice never comes before the task text.
+Expect: Expected to contain: "late-report"
+diff --git a/packages/envoy-client/src/dispatch-launcher-task-start-command.ts b/packages/envoy-client/src/dispatch-launcher-task-start-command.ts
+index 8ca48ca1aa6..a12e414ab03 100644
+--- a/packages/envoy-client/src/dispatch-launcher-task-start-command.ts
++++ b/packages/envoy-client/src/dispatch-launcher-task-start-command.ts
+@@ -155,13 +155,2 @@ export async function runTaskStartCommand(
+     try {
+-      const reportPath = newestUncountedReport(
+-        savedDir,
+-        result.identity.attempt,
+-        result.identity.launch
+-      );
+-      if (reportPath !== undefined) {
+-        notices.push(
+-          `An earlier start of this work saved a report that does not count. It is in the file \`${reportPath}\`; the answer of Dispatch lies beside it if there is one. Do not do the work again. Check whether that report is still true. If it is, send it as your own with \`dispatch report\`. If it is not, do only what is missing, and report that.`
+-        );
+-      }
+-
+       const waitPath = newestEarlierWait(savedDir, result.identity.attempt, result.identity.launch);

@@ -17,3 +17,4 @@ The two checks have the same negative control. Each patch here gives one row in 
 - Target: //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1. bazel/go/wrapper.sh lines 9-11 and 99-100: a shard runs its modulo share unless the caller selects tests by name (--test_filter), so the named test runs on shard 1. The test is in no test_membership group, so skipped_tests() in parts.bzl does not skip it.
 - Unsupported write: not repeated; TestLegacyPlanWriteCannotReplaceSelectedTaskPlan covers it (faults 6.1 and 6.2).
 - Nothing red in the product: every earlier operation worked on the clean tree.
+- Integration: TestTaskCutoverKeepsEarlierClientHandoffAndStepOperations (fault 7) is on branch infra-3570/tests-07 (head 411e6f186cd346f0857bad91b8d842db7921d374), not on main; its rows hold only when that branch lands with this map.

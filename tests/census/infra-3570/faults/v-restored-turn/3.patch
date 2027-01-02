@@ -1,0 +1,15 @@
+Fault: the relaunch held for an open turn is dropped when the turn ends, so the stale process stays although a task waits behind the turn
+Expect: state = idle, want launching
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index 3abc8948202..db449b078b6 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -1572,7 +1572,3 @@ func (m *Machine) afterTurn(ctx context.Context) error {
+ 		m.staleRelaunch = nil
+-		if PluginWorkOwed(m.claim) {
+-			if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
+-				return err
+-			}
+-		}
++		_ = held
+ 	}

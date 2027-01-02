@@ -1,0 +1,12 @@
+Fault: a failure round keeps waiting for a member whose task the plan cancelled, so the return of the failed work is refused
+Expect: return default/join: status=409 body=.*the confirmed checks have not settled a failure for this attempt
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..d6bc0828497 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -480,5 +480,2 @@ func (w *TaskWorkflow) roundMemberSettled(round TaskFailureRound, a *TaskAttempt
+ 	state := w.roundMemberState(a)
+-	if state.Excused {
+-		return true
+-	}
+ 	if slices.Contains(round.Released, a.ID) && (a.Report == nil || a.Decision == report.TaskWaiting) {

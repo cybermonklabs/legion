@@ -1,0 +1,19 @@
+Fault: the launcher (agent runner) starts the agent program again on its own after the program ended by itself, instead of returning ErrProgramEnded so the daemon decides the replacement
+Expect: the runner did not end in an hour|want ErrProgramEnded
+diff --git a/packages/daemon/internal/agentrun/runner.go b/packages/daemon/internal/agentrun/runner.go
+index 59c76f1d45f..9ec400a66df 100644
+--- a/packages/daemon/internal/agentrun/runner.go
++++ b/packages/daemon/internal/agentrun/runner.go
+@@ -289,2 +289,12 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error
+ 	}
++	if ran && ctx.Err() == nil && errors.Is(err, ErrProgramEnded) {
++		r.kill(process, conn)
++		_ = conn.Close()
++		process, conn, exited, err = r.start(ctx)
++		if err == nil {
++			again := conn
++			work.Go(func() { r.ask(again, r.session) })
++			err = r.watch(ctx, conn, exited)
++		}
++	}
+ 

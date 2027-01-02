@@ -1,0 +1,21 @@
+Fault: A plan version that changes a task's non-text definition is refused while that task's launch runs, instead of applying at its next attempt
+Expect: select the next generation behind a gate: status=400
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26a..798a85dc085b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -664,2 +664,14 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
+ 		}
++		if held := previous.TaskByKey(key); held != nil &&
++			!reflect.DeepEqual(comparedExecutionDefinition(*held), comparedExecutionDefinition(task)) {
++			running, err := ReadTaskWorkflow(ctx, tx, issue)
++			if err != nil {
++				return err
++			}
++			if a := running.TaskResultAttempt(running.Slot(key)); a != nil && a.Current {
++				if l := a.LatestLaunch(); l != nil && !l.Retired && l.EndedAt == nil {
++					return refusal(ErrPlanInput, "task %s cannot change while launch %d of attempt %s runs", task.ID, l.Number, a.ID)
++				}
++			}
++		}
+ 		if reopened[key] || old[key] != string(body) {

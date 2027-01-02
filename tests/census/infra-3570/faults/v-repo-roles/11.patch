@@ -1,0 +1,14 @@
+Fault: Dispatch gives a session's role to a result whose credential does not prove that session, so a result the harness submits under the agent's session records as if the responsible agent made it
+Expect: the shared token named the tester.s session on a proven-sessions project: stored role "tester"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/issue_role_holders.go b/packages/envoy/internal/dispatch/api/core/legionkit/issue_role_holders.go
+index ed5bbeb83826..6eef166edd04 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/issue_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/issue_role_holders.go
+@@ -98,5 +98,5 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
+ 	switch {
+-	case provenSessions && !actor.Proven:
++	case false && provenSessions && !actor.Proven:
+ 		held.Role, held.Unproven = "", true
+-	case !holderEligible:
++	case false && !holderEligible:
+ 		held.Role, held.UnprovenRole = "", held.Role

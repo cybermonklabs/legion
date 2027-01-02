@@ -1,0 +1,10 @@
+Fault: a retained selection keeps an earlier selector, a live test name that no test function carries any more
+Expect: TestLeftIssueReadsLive'\] : these live_daemon_proof selections match no live test of packages/daemon/internal/daemon
+diff --git a/scripts/e2e/owner-steps-client.sh b/scripts/e2e/owner-steps-client.sh
+index c2c11f6c5a7..cd049db07fa 100755
+--- a/scripts/e2e/owner-steps-client.sh
++++ b/scripts/e2e/owner-steps-client.sh
+@@ -47,2 +47,2 @@ if [[ -z $part || $part == older ]]; then
+ fi
+-live_daemon_proof "owner steps client${part:+ ($part)}" "owner-steps-client${part:+-$part}" TestOwnerStepsClientLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}"
++live_daemon_proof "owner steps client${part:+ ($part)}" "owner-steps-client${part:+-$part}" TestLeftIssueReadsLive "${OWNER_STEPS_CLIENT_EVIDENCE_DIR:-}"

@@ -1,0 +1,12 @@
+Fault: an outside team's task take admits the source issue: the take moves the backlogged source to in_progress
+Expect: the take changed the original issue's status or parent: before .*Status:backlog.*after .*Status:in_progress
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+index 0ee63714886..719d6658dc3 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+@@ -390,2 +390,5 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
+ 		})
++		if err == nil && changed && input.TeamIssue != "" && input.TeamIssue != workflow.Issue {
++			_, err = tx.Exec(ctx, `update issues set status = 'in_progress' where key = $1`, workflow.Issue)
++		}
+ 		if err == nil && tookNativePlan {

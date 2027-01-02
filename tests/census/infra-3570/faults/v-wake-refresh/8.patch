@@ -1,0 +1,13 @@
+Fault: the task delivery route hands the task to the worker without the durable custody check, so work is delivered before the launch holds the registered process and session.
+Expect: pulled task = \{Task:Inspect the test output\. DeliveryID:task-check\}, want delivery ""
+diff --git a/packages/daemon/internal/api/claim_task.go b/packages/daemon/internal/api/claim_task.go
+index 5ca26365c4b9..fd1c0d65a283 100644
+--- a/packages/daemon/internal/api/claim_task.go
++++ b/packages/daemon/internal/api/claim_task.go
+@@ -350,6 +350,2 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
+ 	}
+-	held, err := store.TaskDeliveryHeld(ctx, s.pool, launch, c.Pending.TaskLaunchProof, c.Token, c.Generation, c.Session)
+-	if err != nil || !held {
+-		return errors.New("the daemon has no current process and session for this task delivery")
+-	}
+ 	if s.releaseHolds != nil && s.releaseHolds() {

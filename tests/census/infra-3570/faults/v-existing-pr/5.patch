@@ -1,0 +1,13 @@
+Fault: Assign every pull request attributed to the issue to the task review round.
+Expect: the links alone assigned pull requests: \[\{Repository:.*\} \{Repository:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
+index df9e6319254..16e695e938d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go
+@@ -321,2 +321,6 @@ var taskPullEvidenceQuery = `
+ 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
++		union all
++		select lower(h.repo), h.number, null::text, null::text, false, h.pull_repository_id, h.pull_request_id, false, true
++		from pull_request_heads h
++		where h.issue_key = $1 and h.attribution_complete
+ 	)

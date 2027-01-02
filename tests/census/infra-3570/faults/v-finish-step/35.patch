@@ -1,0 +1,11 @@
+Fault: Dispatch addresses the final-refusal notice of a task report to the original local team's issue, not to the executing team, so the current executing architect never receives it.
+Expect: read the executing team's final-refusal notice: no rows in result set
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_notices.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_notices.go
+index 52a14b88563..19d8a3a1cec 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_notices.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_notices.go
+@@ -98,3 +98,3 @@ func (write *runReportWrite) keepReportNotice(claim core.RequestKeyClaim, launch
+ 		on conflict (key_owner, request_key, pending) do nothing`, claim.Login, claim.Key, pending, write.Issue,
+-		cmp.Or(write.teamIssue, write.Issue), write.Run, launch, write.writer.Caller.ID, digest, afterReceipt, code, reason, due)
++		write.Issue, write.Run, launch, write.writer.Caller.ID, digest, afterReceipt, code, reason, due)
+ 	return err

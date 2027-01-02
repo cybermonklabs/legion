@@ -1,0 +1,11 @@
+Fault: the report publisher of the retained parent_waits and composed proof targets (scripts/e2e/lib/driver-junit.py) returns a pass for a run that failed, so a run whose last case was cut off by its timeout and left no report reads as passed
+Expect: AssertionError: 0 != 37 : b.driver report for TestInterrupted: 
+diff --git a/scripts/e2e/lib/driver-junit.py b/scripts/e2e/lib/driver-junit.py
+index 87da0243f5d..0e9d5f26c95 100644
+--- a/scripts/e2e/lib/driver-junit.py
++++ b/scripts/e2e/lib/driver-junit.py
+@@ -54,3 +54,3 @@ def publish(directory, output, status):
+             return status or 1
+-    return status
++    return 0
+ 

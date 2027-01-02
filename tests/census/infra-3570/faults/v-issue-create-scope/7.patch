@@ -1,0 +1,11 @@
+Fault: Plan selection no longer refuses a task that names a child issue nobody filed, so selecting the plan files that new child instead of refusing
+Expect: wanted plan refusal naming "[A-Z0-9]+-9999", got 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+index 24d3c5fbaa8c..c1020df1b4d3 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
+@@ -119,3 +119,3 @@ func validatePlanChild(ctx context.Context, tx pgx.Tx, issue string, task workfl
+ 	if !ok {
+-		return core.Errorf(apicode.PlanInput, "task %s names missing or inaccessible child issue %s", task.ID, task.ChildIssue)
++		return nil
+ 	}

@@ -1,0 +1,11 @@
+Fault: The parent-status rule no longer looks below a parent that closes, so write 1 (the close of P over Q in work and R on the backlog) is taken.
+Expect: PATCH /api/v2/issues/[A-Z]+-[0-9]+: status=200 body=\{"key":"[A-Z]+-[0-9]+","project":"[A-Z]+","number":[0-9]+,"title":"Parent of two open children","status":"done"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+index 2fe29d3ae65..a7f0de06586 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+@@ -223,3 +223,3 @@ func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWrite
+ 	for _, step := range closes {
+-		conflict.Issues = append(conflict.Issues, OpenBelow(step.Key, children)...)
++		conflict.Issues = append(conflict.Issues, OpenBelow(step.Key, nil)...)
+ 	}

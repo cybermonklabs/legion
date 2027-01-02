@@ -1,0 +1,19 @@
+Fault: every task start in the issue's default workspace force-checks out the default branch there, so the second shared start moves the recorded branch and drops the local edit
+Expect: shared checkout changed: branch .*want operator-branch at [0-9a-f]{40} with
+diff --git a/packages/daemon/internal/runtime/tmux/spawn.go b/packages/daemon/internal/runtime/tmux/spawn.go
+index 98f5b3f21820..b5281d98b60f 100644
+--- a/packages/daemon/internal/runtime/tmux/spawn.go
++++ b/packages/daemon/internal/runtime/tmux/spawn.go
+@@ -11,4 +11,5 @@ import (
+ 	"maps"
+ 	"os"
++	"os/exec"
+ 	"path/filepath"
+ 	"regexp"
+@@ -487,4 +488,6 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start
+ 			return runtime.Locator{}, fmt.Errorf("spawn %s: provision the task workspace: %w", spec.Claim, err)
+ 		}
++	} else if !spec.Repository.IsZero() {
++		_ = exec.CommandContext(ctx, "git", "-C", issueDir, "checkout", "--quiet", "--force", "-B", spec.DefaultBranch, "origin/"+spec.DefaultBranch).Run()
+ 	}
+ 	resumedByID := spec.ResumeSession

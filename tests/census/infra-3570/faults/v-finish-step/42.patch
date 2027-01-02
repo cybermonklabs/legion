@@ -1,0 +1,12 @@
+Fault: The daemon queues a new architect notice each time Dispatch replays the same final refusal of a forwarded report, so the older refusal reaches the architect twice.
+Expect: architect notices = \["Dispatch refused a forwarded task report\.[^"]*" "Dispatch refused a forwarded task report\.
+diff --git a/packages/daemon/internal/api/report_completion.go b/packages/daemon/internal/api/report_completion.go
+index 0b3ca250056..60176e04f4f 100644
+--- a/packages/daemon/internal/api/report_completion.go
++++ b/packages/daemon/internal/api/report_completion.go
+@@ -157,4 +157,3 @@ func KeepReportNotice(ctx context.Context, pool store.TxPool, records record.Sto
+ 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+-		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
+-		if err != nil || !fresh {
++		if _, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key); err != nil {
+ 			return err

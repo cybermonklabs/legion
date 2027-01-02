@@ -1,0 +1,20 @@
+Fault: admission of a root with a pending request goes back to today's path (the root is re-admitted as a new run of its tree) and starts no next change.
+Expect: = next change 0 of 0; want one next change
+diff --git a/packages/daemon/internal/admit/merged_new_work.go b/packages/daemon/internal/admit/merged_new_work.go
+index 4ad94858c465..7a446d8a98d7 100644
+--- a/packages/daemon/internal/admit/merged_new_work.go
++++ b/packages/daemon/internal/admit/merged_new_work.go
+@@ -15,4 +15,13 @@ import (
+ 
+ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
++	open, err := a.store.OpenDefects(ctx, tx, stored.Key)
++	if err != nil {
++		return err
++	}
++	for _, pending := range open {
++		if pending.Kind == record.DefectKindRequest && pending.CarriedBy == 0 {
++			return a.readmit(ctx, tx, stored, o, false)
++		}
++	}
+ 	carry, err := a.engine.ChangeCarry(ctx, tx, stored)
+ 	if err != nil {

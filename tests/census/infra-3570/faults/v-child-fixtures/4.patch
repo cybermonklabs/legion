@@ -1,0 +1,14 @@
+Fault: Remove both Go events for TestTaskAdmissionGrantWakesCurrentIssueAfterCommit while leaving the expected selection intact.
+Expect: ^required case TestTaskAdmissionGrantWakesCurrentIssueAfterCommit: absent$
+diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+--- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
++++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+@@ -664,8 +664,6 @@
+ {"Action":"pass","Test":"TestProjectReleaseSettlesTheRecordOfARoundCallThatRanOut"}
+ {"Action":"run","Test":"TestProjectReleaseWaitsForAPodUpdateSweepInFlight"}
+ {"Action":"pass","Test":"TestProjectReleaseWaitsForAPodUpdateSweepInFlight"}
+-{"Action":"run","Test":"TestTaskAdmissionGrantWakesCurrentIssueAfterCommit"}
+-{"Action":"pass","Test":"TestTaskAdmissionGrantWakesCurrentIssueAfterCommit"}
+ {"Action":"run","Test":"TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch"}
+ {"Action":"pass","Test":"TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch"}
+ {"Action":"run","Test":"TestTheBootGivesNoSlotToARootItCatchesUpBeforeItsCatchUpEnds"}

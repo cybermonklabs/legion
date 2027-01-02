@@ -1,0 +1,15 @@
+Fault: the owner's withdrawal of a request does not test who made it, so a person's request for new work is withdrawn like the controller's
+Expect: status = 200, want 409|withdrawing the person's request: HTTP 200
+diff --git a/packages/daemon/internal/workflow/defects.go b/packages/daemon/internal/workflow/defects.go
+index 458beeabbd7a..19d5f84d3925 100644
+--- a/packages/daemon/internal/workflow/defects.go
++++ b/packages/daemon/internal/workflow/defects.go
+@@ -139,8 +139,4 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
+ 	case defect.WithdrawnAt != nil:
+ 		return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+-	case defect.Kind == record.DefectKindRequest && defect.Role == record.RequesterPerson:
+-		return refused("DEFECT_REQUEST_OF_A_PERSON", fmt.Sprintf(
+-			"Request %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
+-			defect.ID, issue.Key, issue.Key)), nil
+ 	}
+ 	return e.withdrawDefect(ctx, tx, issue, *defect, fact.Reason)

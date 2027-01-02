@@ -1,0 +1,11 @@
+Fault: A carry records the new head, not the earlier commit whose pass it reuses, as its source in the stored reason line.
+Expect: stored observed = "carried from [0-9a-f]{40}: .*", want "carried from [0-9a-f]{40}: 
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results_carry.go b/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
+index ac4a1e4b583..20127454c40 100644
+--- a/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
+@@ -153,3 +153,3 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
+ 	input.Run, input.Surface, input.NegativeControl = source.Run, source.Surface, source.NegativeControl
+-	input.Observed = "carried from " + from + ": " + input.Reason
++	input.Observed = "carried from " + input.Commit + ": " + input.Reason
+ 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)

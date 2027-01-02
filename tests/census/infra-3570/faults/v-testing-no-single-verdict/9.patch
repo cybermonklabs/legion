@@ -1,0 +1,14 @@
+Fault: passing checks at the launch's bound commit let a tester's report that names another commit through the wrong-commit refusal, so it is accepted and writes the current attempt
+Expect: status=200 body=\{.*"status":"accepted".*"commit":"abcdef0123456789abcdef0123456789abcdef01"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..53c4182e8a5a 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -278,5 +278,6 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 	}
+ 	checking := reviewing || task.Checking()
+-	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
++	if evidence, _, _ := workflow.TestingDecision(a, placement, placement.Revision); checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision &&
++		!(task.Testing() && evidence == report.TaskPass) {
+ 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
+ 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")

@@ -1,8 +1,11 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
+fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDaemonPlanRelayRequiresTheCurrentArchitectSession	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_1	TestAReplacedManagersStatusWriteCommitsNothing	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/daemon/internal/engine:engine_test	TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake	-	treatment	-	-
 fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestARacingReplacedArchitectDecidesNothingAndTheCurrentDecisionCommitsOnce	-	treatment	-	-
+fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/daemon/internal/engine:engine_test	TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake	-	control	1	tests/census/infra-3570/faults/v-engine-work-record/1.patch
+fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce	pass	control	2	tests/census/infra-3570/faults/v-engine-work-record/2.patch
+fe7cf76e7ba730414fadad121728fb745c42f3ac5d12504b1f93a7e3853b2f94	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestARacingReplacedArchitectDecidesNothingAndTheCurrentDecisionCommitsOnce	-	control_case	3	-

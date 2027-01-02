@@ -1,0 +1,76 @@
+{
+  "checks": [
+    {
+      "block_id": "v-example",
+      "repo": "cybermonklabs/legion",
+      "sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "when": "before_merge",
+      "compared_with": [
+        {"kind": "pull_request", "pull_request": 41, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+      ],
+      "pass_stands": {
+        "answer": "yes",
+        "subjects": [
+          {
+            "basis": {"kind": "pull_request", "pull_request": 41, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "answer": "yes",
+            "results": ["manual-pass"]
+          }
+        ]
+      },
+      "results": [
+        {
+          "id": "manual-pass",
+          "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "check_sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "verdict": "pass",
+          "currency": "current",
+          "commit_stands": {"answer": "at_basis"},
+          "actor": {"kind": "person", "id": "fixture-reviewer"},
+          "session": "fixture-reviewer"
+        },
+        {
+          "id": "recorded-fail",
+          "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "check_sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "verdict": "fail",
+          "currency": "current",
+          "commit_stands": {"answer": "at_basis"},
+          "actor": {"kind": "agent", "id": "fixture-publisher"},
+          "session": "fixture-publisher"
+        }
+      ]
+    },
+    {
+      "block_id": "v-second",
+      "repo": "cybermonklabs/legion",
+      "sha256": "b123456789abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "when": "before_merge",
+      "compared_with": [
+        {"kind": "pull_request", "pull_request": 42, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+      ],
+      "pass_stands": {
+        "answer": "yes",
+        "subjects": [
+          {
+            "basis": {"kind": "pull_request", "pull_request": 42, "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            "answer": "yes",
+            "results": ["publisher-pass"]
+          }
+        ]
+      },
+      "results": [
+        {
+          "id": "publisher-pass",
+          "commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "check_sha256": "b123456789abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "verdict": "pass",
+          "currency": "current",
+          "commit_stands": {"answer": "at_basis"},
+          "actor": {"kind": "agent", "id": "fixture-publisher"},
+          "session": "fixture-publisher"
+        }
+      ]
+    }
+  ]
+}

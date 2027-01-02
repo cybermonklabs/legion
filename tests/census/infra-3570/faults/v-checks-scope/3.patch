@@ -1,0 +1,23 @@
+Fault: Defer branchless check states while a pull request on a named branch is open.
+Expect: both pull requests open: whole at [0-9a-f]+ has state "" [(]present false[)], want yes
+diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
+index df4d890b481..71256f75d9e 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
++++ b/packages/envoy/internal/dispatch/api/delivery/check_states_compute.go
+@@ -112,2 +112,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
+ 	}
++	partOpen := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
++		if !head.Open {
++			return false
++		}
++		applicable := checkapply.ChecksForPR(doc, head.Repo, head.ApplicabilityBranch())
++		return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
++			return len(check.Branches) != 0 && slices.Contains(applicable, check.BlockID)
++		})
++	})
+ 	subjects, err := checkkit.CheckStateSubjects(ctx, c.pool, heads)
+@@ -160,3 +169,3 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
+ 		for _, check := range checks {
+-			if !applicable[check.BlockID] {
++			if !applicable[check.BlockID] || partOpen && len(check.Branches) == 0 {
+ 				continue

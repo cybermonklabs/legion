@@ -1,0 +1,13 @@
+Fault: The read of a project does not count a failed review, so the issue with the failed review reports zero failed steps.
+Expect: LEG-1 counts 0 failed steps, want 1
+diff --git a/packages/envoy/internal/dispatch/workflowstore/project_plans.go b/packages/envoy/internal/dispatch/workflowstore/project_plans.go
+index 75bdd6306851..6a585716f23d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/project_plans.go
++++ b/packages/envoy/internal/dispatch/workflowstore/project_plans.go
+@@ -270,5 +270,5 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
+ 				issue.Experiment = step.Experiment
+ 			}
+-			failed := step.Kind == StepKindStep && step.Result == ResultFailed
++			failed := step.Kind == StepKindStep && step.Result == ResultFailed && step.Role != "reviewer"
+ 			if failed {
+ 				issue.FailedSteps++

@@ -1,0 +1,13 @@
+Fault: the grouped save-failure notice to the controller leaves out one of the failing agents
+Expect: unsaved_conversation_test.go:200: the controller hears .* want it to name "legion-legion-legion-209-architect"
+diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
+index 85c6c8d564fd..e85350b6f4f2 100644
+--- a/packages/daemon/internal/daemon/unsaved_conversation.go
++++ b/packages/daemon/internal/daemon/unsaved_conversation.go
+@@ -371,5 +371,5 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
+ 			"The agents work on. If a pod ends before a save succeeds, the next agent starts without the turns since then, so end none of these pods now. What the agents pushed is not affected. "+
+ 			"The daemon tells nobody of more agents that begin to fail in these minutes. The agents, each with the time since when its saves fail: %s. The error of the last save: %s",
+-		len(together), int(unsavedTogether.Minutes()), strings.Join(described, ", "), storetext.FarSideError(unsaved.Error))}, u.now().UTC())
++		len(together), int(unsavedTogether.Minutes()), strings.Join(described[1:], ", "), storetext.FarSideError(unsaved.Error))}, u.now().UTC())
+ 	if err != nil {
+ 		return false, false, err

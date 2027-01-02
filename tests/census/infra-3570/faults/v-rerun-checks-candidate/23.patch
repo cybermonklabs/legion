@@ -1,0 +1,11 @@
+Fault: With the setting on, the gate records the carry of the delivery's receipt at a merge of main but does not keep it while the manual check waits, so the receipt the merger needs to launch again is lost.
+Expect: the gate recorded 1 carries of the delivery.s receipt [0-9a-f-]+, 0 of them kept; want one, kept while proof waits
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go b/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go
+index 9546051f55d5..2c4afc67caac 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go
+@@ -259,3 +259,3 @@ func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, r
+ 		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
+-		    carry_kept = c.carry_kept or c.base_sha = $5,
++		    carry_kept = c.carry_kept,
+ 		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())

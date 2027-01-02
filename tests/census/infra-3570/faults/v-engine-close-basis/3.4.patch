@@ -1,0 +1,11 @@
+Fault: a Verification check judged at each merge that has no standing pass at one of those merges no longer holds the close, so verified close skips the pending per-merge check
+Expect: the close answered 200 \{.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae3..baf0465f7bf7 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -806,3 +806,3 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge)
+ 			failed.add(check, stands, delivery)
+-		default:
++		case delivery == nil:
+ 			pending.add(check, stands, delivery)

@@ -1,0 +1,19 @@
+Fault: the wait that the late commit registered and the next turn interrupted still gets a deadline timer and its holder the deadline notice
+Expect: unexpected deadline delivery \{request:\{MessageBody:\{Source:agent .*The time of your wait [0-9a-f-]+ came\.
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..76ab15a8709b 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -26,3 +26,3 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
+ 		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+-		if !taskWait.Current || !found {
++		if !taskWait.Current && taskWait.EndReason != report.WaitEndInterrupted || !found {
+ 			continue
+@@ -235,2 +235,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
+ 	if !taskWait.Current {
++		if taskWait.EndReason == report.WaitEndInterrupted && r.reportSender != nil {
++			return r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
++				Text: fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn),
++				IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true})
++		}
+ 		return taskWaitNotCurrent(snapshot, taskWait)

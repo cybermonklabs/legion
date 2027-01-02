@@ -1,0 +1,12 @@
+Fault: The daemon delays a task notice that is due again by 10 minutes after an unread notice that Envoy took
+Expect: taskway_notice_failure_test.go:194: the daemon published \[
+diff --git a/packages/daemon/internal/daemon/taskway_notice.go b/packages/daemon/internal/daemon/taskway_notice.go
+index 95947c281847..006a6cfc1a92 100644
+--- a/packages/daemon/internal/daemon/taskway_notice.go
++++ b/packages/daemon/internal/daemon/taskway_notice.go
+@@ -156,2 +156,5 @@ func (n *taskwayNotices) dueAgain(held *taskNoticeState, cause string) {
+ 	held.sent, held.nextAt, held.cause = false, now, cause
++	if held.taken {
++		held.nextAt = now.Add(10 * time.Minute)
++	}
+ 	if earliest := held.triedAt.Add(taskNoticePace); now.Before(earliest) {

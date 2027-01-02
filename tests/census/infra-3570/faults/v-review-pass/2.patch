@@ -1,0 +1,11 @@
+Fault: the review round's wait counts every running check, merge-only checks (merge-window, Dispatch verification) included, as checks the pass waits for
+Expect: Reason:checks_pending Checks:\[Dispatch verification merge-window\][}], want pull .* with reason merge_checks_pending|only the H2 merge check remains: readiness is .*Reason:checks_pending Checks:\[merge-window\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
+index 3e26d1b7445..b590aa86427 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
+@@ -297,3 +297,3 @@ func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
+ 	}
+-	if len(pending) > 0 {
++	if pending = append(pending, mergeChecks...); len(pending) > 0 {
+ 		slices.Sort(pending)

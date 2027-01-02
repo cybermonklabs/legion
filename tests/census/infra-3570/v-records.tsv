@@ -1,8 +1,12 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestTheReadOfAProjectListsEachFinishedIssue	-	treatment	-	-
 d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/workflowstore:workflowstore_test	TestProjectPlansListsEachFinishedIssueInOneStatement	-	treatment	-	-
-d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestARatingBelongsToARetroRecordAlone	-	treatment	-	-
-d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestTheStepRouteWritesItsPullRequestOnce	-	treatment	-	-
+d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestARatingBelongsToARetroRecordAlone	-	treatment	-	-
+d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	TestTheStepRouteWritesItsPullRequestOnce	-	treatment	-	-
 d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	TestTheCommitsRouteWritesEachFieldOnce	-	treatment	-	-
 d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskRetroReportRetainsItsSignedRating	-	treatment	-	-
 d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestWorkflowRecordsExecutionFactsForTheExactTaskLaunch	-	treatment	-	-
+d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/daemon/internal/api:api_test_shard_1	TestARetroReportWithNoRatingIsTaken	-	treatment	-	-
+d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/daemon/internal/api:api_test_shard_1	TestARatingOnAProductionChecksReportIsTakenAndDropped	-	treatment	-	-
+d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/daemon/internal/api:api_test_shard_1	TestARetroReportWithNoRatingIsTaken	-	control	2	tests/census/infra-3570/faults/v-records/2.patch
+d675b069236b3fa230ba28eb205159e05e89c6b6576da3ea1eaa441b1cf03dda	bazel	//packages/daemon/internal/api:api_test_shard_1	TestARatingOnAProductionChecksReportIsTakenAndDropped	-	control	3	tests/census/infra-3570/faults/v-records/3.patch

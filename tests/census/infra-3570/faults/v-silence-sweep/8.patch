@@ -1,0 +1,11 @@
+Fault: Key escalation by turn as well as by launch, so a further incomplete turn escalates again
+Expect: the executing team received .*want one notice
+diff --git a/packages/daemon/internal/daemon/taskway_runs.go b/packages/daemon/internal/daemon/taskway_runs.go
+index 413e9b6a454..323a8031268 100644
+--- a/packages/daemon/internal/daemon/taskway_runs.go
++++ b/packages/daemon/internal/daemon/taskway_runs.go
+@@ -562,3 +562,3 @@ func (t *taskwayRuns) silent(ctx context.Context, token claim.Token, ended shimw
+ 		}
+-		if err := t.tellArchitect(issue, "silent/"+row.BindingID, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
++		if err := t.tellArchitect(issue, "silent/"+row.BindingID+"/"+ended.End.Turn, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
+ 			"there is no report, and no wait that the agent declared is open. Legion asked it, and it ended that turn without an answer too. "+

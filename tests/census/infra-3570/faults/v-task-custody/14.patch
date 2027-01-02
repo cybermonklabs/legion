@@ -1,0 +1,11 @@
+Fault: A late report from a retired launch of an attempt that lost the task is accepted as the current result instead of being kept as history.
+Expect: an old action changed the new team's custody or did not keep its own evidence: \{.* Status:accepted Reason:
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..93bc0716712 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -639,3 +639,3 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	}
+-	historical := taskReport != nil && taskReport.historical
++	historical := taskReport != nil && taskReport.historical && !launch.Retired
+ 	if !historical {

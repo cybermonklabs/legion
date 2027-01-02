@@ -1,0 +1,12 @@
+Fault: Read every verification check as though its branches attribute were absent
+Expect: both pull requests open: part at fedcba9876543210fedcba9876543210fedcba98 has state "no"/"no_result", want no state
+diff --git a/packages/envoy/internal/dispatch/docs/ci_check.go b/packages/envoy/internal/dispatch/docs/ci_check.go
+index d097582c90f..a4776682f9d 100644
+--- a/packages/envoy/internal/dispatch/docs/ci_check.go
++++ b/packages/envoy/internal/dispatch/docs/ci_check.go
+@@ -212,5 +212,2 @@ func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
+ 	check.Program, _ = view.Program()
+-	if branches, present := view.Branches(); present {
+-		check.Branches = strings.Fields(branches)
+-	}
+ 	if check.When == "" {

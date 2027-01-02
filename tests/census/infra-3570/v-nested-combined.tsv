@@ -1,21 +1,20 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestDelegatedPlanTaskUsesExistingChild	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestSameBlockPlanSelectionsKeepOriginalChildExecution	-	treatment	-	-
-25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
+25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyRequiresCurrentVerifiedClose	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyCyclesWithParentWrites	-	treatment	-	-
-25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn	-	treatment	-	-
+25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAJoinedMergeDeliversOnlyInputsItsHeadContains	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskPlanRefusesTransitiveMergeWaitCycles	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/daemon/internal/api:api_test_shard_7	TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect	-	treatment	-	-
-25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/daemon/internal/daemon:daemon_test_shard_11	TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	-	treatment	-	-
+25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//scripts:sub_architect_test	TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test	TestComposedWorkflowsLive	child-wait-defaults	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestACancelledChildCloseCompletesNoParentTask	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/daemon/internal/daemon:daemon_test_shard_11	TestARefusedSettledCloseTellsTheArchitectOncePerCause	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAPlanVersionWhoseChecksWaitOnEachOthersDeliveryIsRefusedNamingTheCycle	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAnAcceptanceTaskLaunchesOnlyUnderItsIssuesOwnArchitect	-	treatment	-	-
-25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestAChildJoinMergesOnlyAfterTheChildArchitectAcceptsIt	-	treatment	-	-
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAJoinedMergeDeliversOnlyInputsItsHeadContains	the_merged_head_lacks_input_b	control	1	tests/census/infra-3570/faults/v-nested/1.patch
 25db2022918431af2fcaa4e7032e9756112f303afcf3abafc515878da6116073	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestAChildJoinMergesOnlyAfterTheChildArchitectAcceptsIt	-	control	3	tests/census/infra-3570/faults/v-nested/3.patch

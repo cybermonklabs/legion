@@ -1,0 +1,11 @@
+Fault: a stop that commits after the grant's Dispatch read no longer releases the reservation, so the raced reservation is kept
+Expect: completed check still reserves a slot: \[\{Slot:\{Issue:LEGION-901
+diff --git a/packages/daemon/internal/record/store_admission_reservations.go b/packages/daemon/internal/record/store_admission_reservations.go
+index bc7b543ac9a..6fa58005c63 100644
+--- a/packages/daemon/internal/record/store_admission_reservations.go
++++ b/packages/daemon/internal/record/store_admission_reservations.go
+@@ -67,3 +67,3 @@ func (s *Postgres) ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx
+ 			r.tree <> i.tree or r.generation <> i.generation or (not r.move_to_active and i.last_dispatch_seq > r.dispatch_revision) or
+-			i.status = any($2) or i.stopped_by <> '' or
++			i.status = any($2) or
+ 			exists (select 1 from slots where slots.issue = i.key))`, project, OutOfWorkflowStatuses)

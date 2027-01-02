@@ -1,0 +1,12 @@
+Fault: the daemon's roster read after a consumer gap reads no current Dispatch facts, so a Backlog stop it missed is never taken
+Expect: after the gap.s roster read = .*, want it as the delivered backlog leaves it
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f84..51d2280880d 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3377,2 +3377,5 @@ func (q *taskIssueQueue) deferReads(hint intake.IssueHint, err error) {
+ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
++	if ctx.Err() == nil {
++		return nil
++	}
+ 	listed, err := q.work.dispatch.ListIssues(ctx, q.work.dispatchProject, nil)

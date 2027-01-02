@@ -1,0 +1,13 @@
+Fault: Dispatch counts a taken input whose worker has not reported as ready, so C starts while B still runs
+Expect: C started before B recorded its own result: tester \{ID:c Key:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..11be18192a1d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -619,5 +619,5 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
+ 		}
+ 		a := w.TaskResultAttempt(slot)
+-		if a == nil || !a.PassStands && !a.Delivered {
++		if a == nil {
+ 			return false
+ 		}

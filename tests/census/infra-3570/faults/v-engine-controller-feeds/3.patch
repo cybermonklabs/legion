@@ -1,0 +1,13 @@
+Fault: the relay refuses a comment that explicitly addresses an agent through its role, so the role holder never receives it
+Expect: s-holder-two, who holds the role at delivery, holds \[\], want the mention once under
+diff --git a/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go b/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+index 0bd0050cd5e6..b2c07aa9dd3a 100644
+--- a/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
++++ b/packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
+@@ -145,4 +145,6 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState,
+ 	}
+ 	switch {
++	case strings.HasPrefix(intent.Target, "role:"):
++		state.refuseReason = "the addressed role refuses the message"
+ 	case commentDeleted:
+ 		state.refuseReason = deletedPostDeliveryError

@@ -1,0 +1,13 @@
+Fault: a person's stop after the forced exit does not hold the recovery, so the launcher starts a recovery turn after the stop
+Expect: the program got 3 prompts, want 2: \["Do it\." "A turn of yours was cancelled
+diff --git a/packages/daemon/internal/agentrun/insert.go b/packages/daemon/internal/agentrun/insert.go
+index c1065328b3a9..3c4aef37b01e 100644
+--- a/packages/daemon/internal/agentrun/insert.go
++++ b/packages/daemon/internal/agentrun/insert.go
+@@ -230,5 +230,5 @@ func (r *runner) unsaid(it *item) bool {
+ func (r *runner) cancelledWaits() bool {
+ 	_, failing := r.journal.Retry()
+-	return !r.journal.Halted() && slices.ContainsFunc(r.items, func(it *item) bool {
++	return slices.ContainsFunc(r.items, func(it *item) bool {
+ 		return r.unsaid(it) && (!failing || len(r.journal.Message(it.id).Sent) == 0)
+ 	})

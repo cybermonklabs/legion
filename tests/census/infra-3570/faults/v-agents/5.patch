@@ -1,0 +1,11 @@
+Fault: The owner's acceptance task no longer takes the architect's identity, so its launch is counted under a non-architect agent key
+Expect: launch 2 sends agent key "owner" .*want "architect"
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f8042..2a72b99ad18 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -605,3 +605,3 @@ func taskAttemptOf(snapshot dispatch.WorkflowSnapshot, id string) (dispatch.Work
+ func taskAgentIdentity(key string) string {
+-	if key == "owner" {
++	if false && key == "owner" {
+ 		return string(claim.RoleArchitect)
