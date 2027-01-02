@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 )
+
+var errOutside = errors.New("outside the window")
 
 type block struct {
 	Block json.RawMessage `json:"block"`
@@ -192,6 +195,7 @@ type answer struct {
 		Message string `json:"message"`
 		Stack   string `json:"stack"`
 	} `json:"error"`
+	Outside string            `json:"outside"`
 	Version int               `json:"version"`
 	Steps   []commit          `json:"steps"`
 	Blocks  []json.RawMessage `json:"blocks"`
@@ -210,6 +214,9 @@ func readAnswer(text string) (answer, error) {
 	}
 	if out.Error != nil {
 		return out, fmt.Errorf("the editor's code: %s\n%s", out.Error.Message, out.Error.Stack)
+	}
+	if out.Outside != "" {
+		return out, fmt.Errorf("%w: %s", errOutside, out.Outside)
 	}
 	return out, nil
 }

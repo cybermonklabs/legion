@@ -1,6 +1,6 @@
 import type { Node as PmNode } from "@milkdown/kit/prose/model";
 import type { StepMap } from "@milkdown/kit/prose/transform";
-import { mapOf, runs, unrun, type Went } from "./steps/carry";
+import { mapOf, runs, Text, unrun, type Went } from "./steps/carry";
 import type { Commit, Waiting, Wire } from "./steps/side";
 
 export interface Gap {
@@ -15,11 +15,13 @@ interface Place {
 const INNER = 2;
 const PLACES = ["from", "to", "gapFrom", "gapTo", "target", "pos"] as const;
 
+export class Outside extends Error {}
+
 const shrink = (gaps: readonly Place[], pos: number): number => {
   let less = 0;
   for (const { at, size } of gaps) {
     if (pos <= at) break;
-    if (pos < at + size) throw new Error(`the place ${pos} is in a part of the text that did not come`);
+    if (pos < at + size) throw new Outside(`the place ${pos} is in a part of the text that did not come`);
     less += size - INNER;
   }
   return pos - less;
@@ -28,7 +30,7 @@ const grow = (gaps: readonly Place[], pos: number): number => {
   let out = pos;
   for (const { at, size } of gaps) {
     if (pos <= at) break;
-    if (pos < at + INNER) throw new Error(`the place ${pos} is in a part of the text that did not come`);
+    if (pos < at + INNER) throw new Outside(`the place ${pos} is in a part of the text that did not come`);
     out += size - INNER;
   }
   return out;
@@ -47,6 +49,7 @@ const through = (gaps: readonly Place[], map: { map(pos: number, assoc?: number)
   gaps.map(({ at, size }) => ({ at: map.map(at, 1), size })).sort((a, b) => a.at - b.at);
 
 export class Shrunk {
+  private readonly left: [number, number][] = [];
   private constructor(
     private readonly first: readonly Place[],
     private readonly last: readonly Place[],
@@ -88,8 +91,12 @@ export class Shrunk {
 
   waiting(given: Waiting): Waiting {
     const names: [number, number][] = [];
+    this.left.length = 0;
     let at = 0;
     let next = 0;
+    const leave = (from: number, n: number) => {
+      if (n > 0) this.left.push([from, n]);
+    };
     const put = (from: number, n: number) => {
       if (n <= 0) return;
       const last = names.at(-1);
@@ -111,14 +118,36 @@ export class Shrunk {
           done = start + 1;
         }
         if (end <= n) {
+          leave(from + done, end - 1 - done);
           put(from + end - 1, 1);
           done = end;
           next++;
-        } else done = n;
+        } else {
+          leave(from + done, n - done);
+          done = n;
+        }
       }
       at += n;
     }
     return { ...given, side: { ...given.side, names } };
+  }
+
+  within<T>(run: () => T): T {
+    const { find } = Text.prototype;
+    const { left } = this;
+    let missed: number | undefined;
+    Text.prototype.find = function (id) {
+      const at = find.call(this, id);
+      if (at < 0 && missed === undefined && left.some(([from, n]) => id >= from && id < from + n)) missed = id;
+      return at;
+    };
+    try {
+      const out = run();
+      if (missed !== undefined) throw new Outside(`the rules asked for ${missed}, in a part of the text that did not come`);
+      return out;
+    } finally {
+      Text.prototype.find = find;
+    }
   }
 
   grown<T extends Wire & { map: Went }>(steps: readonly T[]): T[] {

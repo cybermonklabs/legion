@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import type { Node as PmNode, Schema } from "@milkdown/kit/prose/model";
 import { Step } from "@milkdown/kit/prose/transform";
 import { type StepsAnswer, type StepsRequest, stepsOp } from "../src/engine-steps";
-import { type Gap, nearest, Shrunk, touchedBy, windowOf } from "../src/engine-window";
+import { type Gap, nearest, touchedBy, windowOf } from "../src/engine-window";
 import type { Verdict } from "../src/steps/server";
 import type { Commit } from "../src/steps/side";
 
@@ -154,6 +154,10 @@ export function compare(late: Late): void {
     let got: unknown;
     try {
       const answer = run(JSON.parse(JSON.stringify(request)) as StepsRequest, 0);
+      if ("outside" in answer) {
+        count(`${name}: outside the window, so Go asks again with the whole text`);
+        continue;
+      }
       got = { steps: plain(answer.steps), results: plain(answer.results) };
       const { steps, results } = got as { steps: unknown; results: unknown };
       const now = textAfter(doc, answer, small ? windowBlocks : wholeBlocks);
@@ -176,4 +180,3 @@ export function compare(late: Late): void {
 }
 
 export const compared = (): void => console.log("WINDOWS", JSON.stringify({ counts, kinds }));
-export { Shrunk };

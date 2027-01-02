@@ -73,6 +73,7 @@ type crowdRun struct {
 	samples []written
 	uploads []uploaded
 	failed  []string
+	outside int
 }
 
 func (r *crowdRun) fail(err error) {
@@ -92,10 +93,20 @@ type put struct {
 
 func (r *crowdRun) put(w write, blocks []block, log []commit) (put, error) {
 	since := log[w.Version:]
-	entries := whole(blocks)
 	if r.form == "window" {
-		entries = window(blocks, since, w.At)
+		made, err := r.ask(w, blocks, log, window(blocks, since, w.At))
+		if !errors.Is(err, errOutside) {
+			return made, err
+		}
+		r.mu.Lock()
+		r.outside++
+		r.mu.Unlock()
 	}
+	return r.ask(w, blocks, log, whole(blocks))
+}
+
+func (r *crowdRun) ask(w write, blocks []block, log []commit, entries []entry) (put, error) {
+	since := log[w.Version:]
 	sinceText, err := json.Marshal(since)
 	if err != nil {
 		return put{}, err
@@ -338,7 +349,7 @@ func (r *crowdRun) report(name, out, pages string, length time.Duration) error {
 	for _, one := range r.samples {
 		again += one.Again
 	}
-	fmt.Printf("\n== %s: %d writes in %s (%.0f a second), %d called again under the lock, %d failed\n", name, len(r.samples), length, float64(len(r.samples))/length.Seconds(), again, len(r.failed))
+	fmt.Printf("\n== %s: %d writes in %s (%.0f a second), %d called again under the lock, %d asked again with the whole text, %d failed\n", name, len(r.samples), length, float64(len(r.samples))/length.Seconds(), again, r.outside, len(r.failed))
 	for _, failed := range r.failed[:min(3, len(r.failed))] {
 		fmt.Println("   failed:", failed)
 	}

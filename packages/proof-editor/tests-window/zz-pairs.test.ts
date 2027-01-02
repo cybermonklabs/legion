@@ -116,7 +116,7 @@ const bare = (doc: PmNode) => JSON.stringify(doc.toJSON(), (key, value) => (["bl
 test("pairs", async () => {
   const H = await createHeadlessProof({ blockSchema: serverBlockSchema }), env = process.env, PAGES = env.TRIPLES ? 3 : 2, off = env.STOCK ? STOCK : new Set(JSON.parse(env.OFF ?? "[]") as Rule[]), Kind = env.STOCK ? StockPage : Page;
   let start = H.parseMarkdown(START) as PmNode; const { schema } = start.type; relaxTableContentCheck(schema);
-  { const tr = new Transform(start); start.descendants((n, pos) => { if (n.type.spec.attrs && "blockId" in n.type.spec.attrs) tr.setNodeAttribute(pos, "blockId", `${n.type.name}-${n.textContent}`); return !n.isTextblock; }); start = tr.doc; } { const chars = new Chars(); start = padded(start, chars, Number(env.PADS ?? 0)); }
+  { const tr = new Transform(start); start.descendants((n, pos) => { if (n.type.spec.attrs && "blockId" in n.type.spec.attrs) tr.setNodeAttribute(pos, "blockId", `${n.type.name}-${n.textContent}`); return !n.isTextblock; }); start = tr.doc; } start = padded(start, new Chars(), Number(env.PADS ?? 0));
   const empty = schema.node("doc", null, [schema.nodes.paragraph!.create()]);
   await withDomWindow(async (window) => {
     const handles: ProofEditorHandle[] = [];

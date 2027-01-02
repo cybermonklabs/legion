@@ -15,7 +15,12 @@ const [, , wholePath, windowPath] = process.argv;
 const [head, ...whole] = await read(wholePath as string);
 const [, ...part] = await read(windowPath as string);
 const blocks = JSON.parse(head.text) as object[];
-const run = stepsOp(schema);
+const answers = stepsOp(schema);
+const run = (request: StepsRequest): StepsAnswer => {
+  const answer = answers(request, 0);
+  if ("outside" in answer) throw new Error(answer.outside);
+  return answer;
+};
 const counts: Record<string, number> = {};
 const count = (name: string) => {
   counts[name] = (counts[name] ?? 0) + 1;
@@ -49,14 +54,14 @@ whole.forEach((one, i) => {
   const chosen = windowOf(sizes, sent.since.map(({ map }) => map), part[i].at).map(({ from, to, size }) => [from, to, size]);
   count(JSON.stringify(chosen) === JSON.stringify(part[i].entries) ? "Go and the proof choose the same window" : "GO CHOOSES ANOTHER WINDOW");
   const name = `${one.between} ${one.edit} ${one.near ? "near" : "far"}`;
-  const full = run({ ...JSON.parse(`${one.request.slice(0, -1)}[]}`), blocks } as StepsRequest, 0);
+  const full = run({ ...JSON.parse(`${one.request.slice(0, -1)}[]}`), blocks } as StepsRequest);
   const all = applied(full);
   if (!sound(all)) count("whole: the text breaks the schema");
   if (!rebuilt(full, one.entries).eq(all)) count("whole: the blocks are not what the steps give");
   const ways = full.results.map(({ way, why }) => `${way ?? "-"}${why ? ` ${why}` : ""}`).join("+");
   count(`result ${one.edit} ${one.between ? (one.near ? "near" : "far") : "newest"}: ${ways || "as sent"}, ${full.steps.length} steps`);
   try {
-    const less = run(JSON.parse(part[i].request) as StepsRequest, 0);
+    const less = run(JSON.parse(part[i].request) as StepsRequest);
     const text = applied(less);
     if (!text.eq(all)) {
       count("WINDOW: another text");

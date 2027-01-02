@@ -7,7 +7,7 @@ import { createHeadlessProof } from "./lib-headless.js";
 import { sound, type Went, wentBy } from "./steps/carry";
 import { mergeLate, type Verdict } from "./steps/server";
 import type { Commit, Waiting, Wire } from "./steps/side";
-import { type Gap, Shrunk } from "./engine-window";
+import { type Gap, Outside, Shrunk } from "./engine-window";
 
 export const speedClock = (): number => {
   const scope = globalThis as { speedClock?: () => number; performance?: { now(): number } };
@@ -90,6 +90,18 @@ export function entriesOf(was: PmNode, is: PmNode): Entry[] {
 }
 
 export function stepsOp(schema: Schema) {
+  const run = stepsIn(schema);
+  return (request: StepsRequest, began: number): StepsAnswer | { readonly outside: string } => {
+    try {
+      return run(request, began);
+    } catch (error) {
+      if (error instanceof Outside) return { outside: error.message };
+      throw error;
+    }
+  };
+}
+
+function stepsIn(schema: Schema) {
   return (request: StepsRequest, began: number): StepsAnswer => {
     const times: Record<string, number> = {};
     let at = began;
@@ -118,17 +130,20 @@ export function stepsOp(schema: Schema) {
     if (batch.version !== version) {
       const told = new Map(known?.map((one) => [one.key, one]));
       let next = 0;
-      const merged = mergeLate(
-        shrunk ? shrunk.waiting(batch.waiting) : batch.waiting,
-        since,
-        doc,
-        (key) => told.get(key),
-        () => {
-          const id = request.ids[next++];
-          if (id === undefined) throw new Error("the request brings too few block ids");
-          return id;
-        }
-      );
+      const waiting = shrunk ? shrunk.waiting(batch.waiting) : batch.waiting;
+      const merge = () =>
+        mergeLate(
+          waiting,
+          since,
+          doc,
+          (key) => told.get(key),
+          () => {
+            const id = request.ids[next++];
+            if (id === undefined) throw new Error("the request brings too few block ids");
+            return id;
+          }
+        );
+      const merged = shrunk ? shrunk.within(merge) : merge();
       wires = merged.wire;
       results = merged.verdicts;
     }
