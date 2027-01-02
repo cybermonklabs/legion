@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // Not parallel: the credential uses the shared HTTP client transport.
@@ -228,7 +229,7 @@ func TestSessionCacheAuditFailedUnlinkCannotResurrectRefusedToken(t *testing.T) 
 	if err != nil {
 		t.Fatal("construct session credential")
 	}
-	rt := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	rt := c.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		if r.Header.Get("Authorization") != rejected {
 			t.Error("the refusing service did not receive the seeded cached token")
@@ -292,7 +293,7 @@ func cacheAuditRequest(t *testing.T, cfg SessionCredentialConfig) string {
 		t.Fatal("construct session credential")
 	}
 	var seen string
-	base := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	base := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		seen = r.Header.Get("Authorization")
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})

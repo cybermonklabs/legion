@@ -489,7 +489,7 @@ func TestBothTransportsAgreeWhetherATokenIsNotActive(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			answers := func() http.RoundTripper {
 				sent := 0
-				return roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return roundtrip.Func(func(*http.Request) (*http.Response, error) {
 					if sent++; sent > 1 {
 						return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 					}
@@ -617,7 +617,7 @@ func TestTheTokenFilesTransportRefusesItsSettingsAtConstruction(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var sent atomic.Int64
-			transport, err := NewTokenFilesTransport(row.files, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			transport, err := NewTokenFilesTransport(row.files, roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				sent.Add(1)
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}))

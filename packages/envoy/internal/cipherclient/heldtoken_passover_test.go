@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // Not parallel: sets the process-wide metadata host.
@@ -48,7 +49,7 @@ func TestHeldTokenServesOnlyWhenTheIdentityReadMayRecover(t *testing.T) {
 			const origin = "https://example.test"
 			credential := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
 			var sent []string
-			transport := credential.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			transport := credential.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				sent = append(sent, r.Header.Get("Authorization"))
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}))
@@ -105,7 +106,7 @@ func TestARefusedHeldTokenIsNotServedAgain(t *testing.T) {
 			cfg := cacheAuditConfig(t, metadataSessionEnv(t, broker, m))
 			var refused string
 			var sent []string
-			service := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			service := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				presented := r.Header.Get("Authorization")
 				sent = append(sent, presented)
 				if presented == refused {
@@ -181,7 +182,7 @@ func TestHeldTokenIsNotServedForAMissingOrEndedDeviceLogin(t *testing.T) {
 			env := map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: path}
 			credential := mustSessionCredential(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
 			sent := 0
-			transport := credential.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			transport := credential.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				sent++
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}))
@@ -311,7 +312,7 @@ func TestHeldTokenSkipsEnrollmentChecksUntilRefill(t *testing.T) {
 		t.Fatal("construct session credential")
 	}
 	var sent []string
-	transport := credential.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	transport := credential.Transport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		sent = append(sent, r.Header.Get("Authorization"))
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}))
@@ -401,7 +402,7 @@ func TestEnrollmentCheckRequiresTheBrokersExact401(t *testing.T) {
 				t.Fatal("construct session credential")
 			}
 			sent := 0
-			transport := credential.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			transport := credential.Transport(roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				sent++
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}))
@@ -553,7 +554,7 @@ func (w *heldWorld) posts() int {
 }
 
 func (w *heldWorld) request(t *testing.T) (int, error) {
-	return credentialCall(watchdogContext(t, 10*time.Second, "the request"), w.credential.Transport(roundTripFunc(w.serve)), heldOrigin+"/service")
+	return credentialCall(watchdogContext(t, 10*time.Second, "the request"), w.credential.Transport(roundtrip.Func(w.serve)), heldOrigin+"/service")
 }
 
 func (w *heldWorld) start(t *testing.T) {

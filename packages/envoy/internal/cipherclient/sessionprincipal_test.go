@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // Not parallel: the metadata and federation fixtures set process-wide transport inputs.
@@ -143,7 +144,7 @@ func stubPoolPrincipalEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	base, previous := ownTransport(t), clientTransport.Load()
-	SetTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	SetTransport(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "sts.googleapis.com" || r.URL.Host == "iamcredentials.googleapis.com" {
 			r = r.Clone(r.Context())
 			r.URL.Scheme, r.URL.Host = peer.Scheme, peer.Host
@@ -172,7 +173,7 @@ func TestDeviceLoginWithAnotherBrokerCannotReadTheSessionCache(t *testing.T) {
 			t.Fatal(err)
 		}
 		sent := 0
-		base := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		base := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			sent++
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 		})
