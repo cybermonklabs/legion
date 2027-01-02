@@ -32,6 +32,16 @@ func ComposedModules(hooks bool) []app.ComposedRoute {
 	return composition.Routes
 }
 
+// Composed is ComposedModules without the modules.
+func Composed(hooks bool) []core.Route {
+	composed := ComposedModules(hooks)
+	routes := make([]core.Route, len(composed))
+	for index, route := range composed {
+		routes[index] = route.Route
+	}
+	return routes
+}
+
 // Table binds its routes to no server: a walk that runs a route's own handler takes
 // testserver.ServedRoutes in its place.
 func Table(hooks bool) []core.ApiRouteForTest {

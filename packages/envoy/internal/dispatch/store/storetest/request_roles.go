@@ -76,6 +76,16 @@ func (roles *RequestRoles) faults(role string) []string {
 	return faults
 }
 
+// Login is the role that database's own pool works as, which owns the tables.
+func Login(t testing.TB, database *store.Store) string {
+	t.Helper()
+	var login string
+	if err := database.Pool.QueryRow(context.Background(), `select current_user::text`).Scan(&login); err != nil {
+		t.Fatalf("read the role of the test's own pool: %v", err)
+	}
+	return login
+}
+
 // RequireRoleOf sends one read of a full member through requests and fails t unless it runs as role. A test that cannot
 // put its own requests under RequestRoles.Watch, such as one of a socket, asks before and after them.
 func RequireRoleOf(t testing.TB, requests *store.Store, when, role string) {
