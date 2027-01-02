@@ -8,7 +8,7 @@
  	defer login.Close()
  	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
 -	if cfg.NATS.Enabled() {
--		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
+-		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, natslogin.PrepareSignIn(login.Schema))
 -		fatal(err)
 -		defer pathPool.Close()
 -	}
@@ -20,7 +20,7 @@
  	}
  	fatal(login.Start(ctx))
 +	if cfg.NATS.Enabled() {
-+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
++		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, natslogin.PrepareSignIn(login.Schema))
 +		fatal(err)
 +		defer pathPool.Close()
 +	}

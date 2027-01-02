@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/natslogin"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 )
 
 func operatorEntry(services []config.NATSService) (config.NATSService, bool) {
@@ -52,4 +53,23 @@ func holdRoutes(cfg config.Config, login *natslogin.Database, services []config.
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
+}
+
+func pathsInTokens(paths natslogin.Paths) oauth.PathSettings {
+	return oauth.PathSettings{
+		Tell:        paths.Tell,
+		Stored:      paths.Standing(paths.Store.Stored),
+		Serves:      paths.Standing(paths.Store.Serves),
+		Hub:         config.NATSAuthReader(),
+		ListDiffers: paths.ListDiffers,
+		Install:     paths.Install,
+	}
+}
+
+func pathRoutes(cfg config.Config, paths natslogin.Paths, tokens natscallout.PlatformTokens) api.SessionPaths {
+	routes := api.SessionPaths{Store: paths.Store, Rules: paths.Rules, Movers: cfg.NATS.SessionMovers()}
+	if len(tokens.Verifiers) > 0 {
+		routes.Token = tokens.Verify
+	}
+	return routes
 }
