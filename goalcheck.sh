@@ -7,7 +7,8 @@ git config --global --add safe.directory '*'
 for sha in $(grep -E 'Pinned(Grants)?Revision +=' packages/daemon/internal/testenvoy/pinned.go | grep -oE '[0-9a-f]{40}'); do
   git fetch -q --depth=1 origin "$sha" && git worktree add -q --detach "$TMPDIR/pin-$sha" "$sha" && git worktree remove --force "$TMPDIR/pin-$sha" && echo "pinned $sha is whole"
 done
-for g in /usr/local/libexec/gh-real "$(readlink -f "$(command -v gh)")"; do [ "$(head -c4 "$g" 2>/dev/null | od -An -tx1 | tr -d " ")" = 7f454c46 ] && { export LEGION_E2E_GH_HELP_PATH="$g"; break; }; done; echo "gh help path: ${LEGION_E2E_GH_HELP_PATH:-none}"; [ -n "${LEGION_E2E_GH_HELP_PATH:-}" ] || { ls -l /usr/local/libexec /usr/local/bin/gh; exit 8; }
+ghd=$(mktemp -d) && curl -fsSL --retry 3 --max-time 120 -o "$ghd/gh.tar.gz" https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz && echo "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033  $ghd/gh.tar.gz" | sha256sum -c - && tar -xzf "$ghd/gh.tar.gz" -C "$ghd" --no-same-owner gh_2.106.0_linux_amd64/bin/gh || { echo "no native gh"; exit 8; }
+export LEGION_E2E_GH_HELP_PATH="$ghd/gh_2.106.0_linux_amd64/bin/gh"; echo "gh help path: $LEGION_E2E_GH_HELP_PATH $("$LEGION_E2E_GH_HELP_PATH" --version | head -1)"
 fails=0
 while read -r line; do
   [ -n "$line" ] || continue
