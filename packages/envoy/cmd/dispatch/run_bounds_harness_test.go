@@ -33,10 +33,13 @@ import (
 	"github.com/google/pprof/profile"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -474,10 +477,58 @@ func (s *runServer) settle(t *testing.T) {
 	if _, err := s.memory.database.DrainSearchItemsQueue(testwait.Context(t), dispatchversions.HeadForm); err != nil {
 		t.Fatalf("index the queued search items: %v", err)
 	}
+	s.indexOwed(t)
 	testwait.Until(t, "the database to owe the server nothing", func() (owedBeforeStart, bool) {
 		owed := s.memory.readOwed(t)
 		return owed, owed == owedBeforeStart{}
 	})
+}
+
+// indexOwed writes the block index the database owes, with the code and the lease of the server's
+// own block-index pass (docs.Service.ReconcileBlockIndex under docs.BlockIndexLease and
+// docs.ObjectNodesLease), so that settle does not wait out the half minute (docs.
+// BlockIndexReconcileInterval) to the server's next pass. The harness writes it in this process as
+// drainBeforeStart writes it before a server starts and as settle indexes the search items. It
+// settles no document: while a settlement is owed, or a pass finds a document's stored text ahead
+// of its latest version, it leaves the rest to the server's pass, which settle then waits for.
+func (s *runServer) indexOwed(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the server to settle the documents owed a settlement", func() (owedBeforeStart, bool) {
+		owed := s.memory.readOwed(t)
+		return owed, owed.settlements == 0
+	})
+	if owed := s.memory.readOwed(t); owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
+		return
+	}
+	release, err := s.holdPassLeases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	service := docs.New(docs.Deps{
+		Store: s.memory.database, Events: events.NewBroker(), Origins: text.NewOrigins(s.base),
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+		IssueSettleBudget:     testwait.UntilGiveUp(t),
+	})
+	defer service.Shutdown(context.Background())
+	reading := testwait.ReadingContext(t)
+	var cursors docs.BlockIndexCursors
+	for {
+		tick, err := service.ReconcileBlockIndex(reading, cursors, nil)
+		if err != nil {
+			t.Logf("write the block index the server's pass would write: %v; the server's own pass writes it", err)
+			return
+		}
+		cursors = tick.Cursor
+		if tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks+tick.OwedTexts == 0 ||
+			tick.Documents+tick.Items+tick.ItemBlocks+tick.Texts == 0 {
+			return
+		}
+	}
 }
 
 func (s *runServer) queue(login, key string) error {
