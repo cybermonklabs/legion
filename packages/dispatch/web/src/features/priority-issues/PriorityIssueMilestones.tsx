@@ -295,6 +295,7 @@ export function MilestoneRows({
         const pinned = cell.column.getIsPinned() === "left";
         return (
           <td
+            // biome-ignore lint/plugin/literal-style: as in DataTableRow, a pinned cell lies over the cells that scroll under it
             className={`overflow-hidden border-b px-2 py-2 ${borderDefault} ${pinned ? `sticky z-10 ${surfaceBg}` : ""} ${drawsPinnedDivider(cell.column, false) ? "border-r" : ""}`}
             data-pinned={pinned || undefined}
             key={cell.id}
