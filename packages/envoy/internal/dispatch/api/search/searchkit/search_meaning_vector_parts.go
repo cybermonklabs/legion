@@ -227,10 +227,6 @@ type meaningItemFormKey struct {
 
 var meaningItemForms sync.Map
 
-func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope) meaningItemStatement {
-	return meaningItemSQLOf(meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects})
-}
-
 func meaningItemSQLOf(key meaningItemFormKey) meaningItemStatement {
 	if built, ok := meaningItemForms.Load(key); ok {
 		return built.(meaningItemStatement)

@@ -279,10 +279,6 @@ type meaningFilteredFormKey struct {
 
 var meaningFilteredForms sync.Map
 
-func meaningFilteredSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope, filters meaningFilters) meaningItemStatement {
-	return meaningFilteredSQLOf(meaningFilteredFormKey{arm: arm, kind: kind, window: window, projects: projects, filters: filters})
-}
-
 func meaningFilteredSQLOf(key meaningFilteredFormKey) meaningItemStatement {
 	if key.kind == meaningCodeItem {
 		key.filters = 0
