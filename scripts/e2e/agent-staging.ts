@@ -1360,7 +1360,7 @@ type Entry = {
   timestamp?: string;
   isSidechain?: boolean;
   message?: { content?: string | Part[] };
-  attachment?: { prompt?: string | Part[] };
+  attachment?: { prompt?: string | Part[]; type?: string; plugin?: string; content?: unknown };
 };
 function entryOf(line: string): Entry | undefined {
   try {
@@ -1368,6 +1368,13 @@ function entryOf(line: string): Entry | undefined {
   } catch {
     return undefined;
   }
+}
+
+// Claude Code keeps a message of Envoy that came in the middle of a turn as a note of the plugin.
+function notesOf({ attachment }: Entry): Part[] {
+  const { type, plugin, content } = attachment ?? {};
+  if (type !== "plugin_note" || plugin !== "claude-envoy" || !Array.isArray(content)) return [];
+  return content.map((text) => ({ text: String(text) }));
 }
 
 type Line = {
@@ -1385,7 +1392,7 @@ function conversationIn(files: [string, string][]): Line[] {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
-    const content = entry.message?.content ?? entry.attachment?.prompt ?? [];
+    const content = entry.message?.content ?? entry.attachment?.prompt ?? notesOf(entry);
     for (const part of typeof content === "string" ? [{ text: content }] : (content as Part[])) {
       if (part.type === "tool_use") {
         const id = part.id ?? "";
@@ -2935,6 +2942,21 @@ async function selfTest() {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, `${session}.jsonl`), "");
   }
+  const notes = [
+    { type: "plugin_note", plugin: "claude-envoy", content: ["stop"] },
+    { type: "plugin_note", plugin: "claude-envoy", content: [], heldContent: ["later"] },
+    { type: "plugin_note", plugin: "other", content: ["no"] },
+    { type: "other", plugin: "claude-envoy", content: ["no"] },
+  ].map((attachment, index) =>
+    JSON.stringify({ type: "attachment", uuid: `n${index}`, attachment })
+  );
+  same(
+    "the messages that Claude Code got in the middle of a turn",
+    conversationIn([["./one/claude/projects/p/1.jsonl", notes.join("\n")]]).map(
+      ({ kind, text }) => `${kind} ${text}`
+    ),
+    ["message stop"]
+  );
   const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
   same(
     "the files with the conversation of an agent",
