@@ -10,11 +10,20 @@
 - The command and the auth service read one list of the moved stores (`natslayout.LogMoveStores`).
 - No other login gains a right. The rules that check the layout of the new servers still refuse an emptying of the log by anyone else.
 
+**Three rules and one promise make an exception for this login.** On the new servers, and only in an account that gets a store of the move:
+
+- `storeOccupant` takes it in an account with stores, which otherwise holds the operator's login and the backup's alone.
+- `creators`, the list of who can make a reader on a stream, leaves it out.
+- `fiveTokenCreate` lets it make a reader by the short subject, which doesn't name the reader.
+- The login level (`natslevel`) says which calls on readers each kind of login can make. It doesn't cover this login, and its text says so. An operator takes no answer of `barrier-read` about such a call as proof while the entry stands.
+
 **Proven by:** @@PROOF@@
 
 **Not proven:** No stack has the entry yet, and no log on staging or production has moved. The Kubernetes Job that holds the service account is INFRA-5865's.
 
 ## Before you list the entry
+
+CIPHER looks at the full list of rights before production lists the entry. INFRA-7055's architect decided that the merge doesn't wait for that look, as with the login `backup`.
 
 Every program that reads the list, the broker and `envoy-login`, must run a release that knows `log-move`: an older one refuses the whole list and doesn't start. Take the entry out after the move, or when the move is given up.
 
