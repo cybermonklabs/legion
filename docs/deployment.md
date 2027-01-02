@@ -1147,8 +1147,10 @@ The retro that Dispatch adds follows the implementer.
 A retro that a plan defines follows the role of its type.
 A role of a type that the deployment defines runs on Oh My Pi.
 
-On Kubernetes, the architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
-Its agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
+On Kubernetes, every role in `acp_roles` but the controller needs `runtime.kubernetes.agent_secrets.exchange_audience`.
+The daemon registers the key of each agent process with the secrets broker, and Dispatch then gives the task only to the process with that key.
+Until the broker has confirmed the key, the agent hears of no task. The daemon tries the registration again by itself.
+The architect's agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
 `dispatch read --issue` shows it why an issue does not start.
 Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
 Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.

@@ -26,7 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-const unknownSession = "ACP session not found"
+const (
+	unknownSession = "ACP session not found"
+	closedSession  = -32002
+)
 
 var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn")
 
@@ -261,6 +264,9 @@ func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 // know whether a new try can help.
 //
 // A turn that Oh My Pi started itself ends as its own line says, and nobody waited for its rows.
+//
+// When a tool goes on after a cancel, Oh My Pi closes its conversation after some seconds and lives on. It then says of
+// each prompt that it knows no such conversation. Only a new start can go on with it, so that turn was interrupted.
 func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Ending {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -282,6 +288,8 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 	}
 	ending := journal.Ending{Reason: launcherwire.EndReasonCompleted, Model: work.model, CostUSD: work.cost}
 	switch {
+	case failure != nil && closed(failure):
+		ending.Reason = launcherwire.EndReasonInterrupted
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure, work)
 	case response.StopReason == acp.StopReasonCancelled:
@@ -305,6 +313,11 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 		}
 	}
 	return ending
+}
+
+func closed(failure error) bool {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	return answered && refused.Code == closedSession
 }
 
 // turnError reads the error with which Oh My Pi 19 answers a prompt. What it says of a new try goes before what the

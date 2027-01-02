@@ -53,11 +53,11 @@ import { ALL_GROUP_KEY } from "../inbox/grouping";
 import { HeadActsContext } from "../inbox/head-acts";
 import {
   InboxAskWrites,
-  inboxRowFacts,
   useAskWritesOut,
   useListSendHold,
   useOpenAskClosed,
-} from "../inbox/Inbox";
+} from "../inbox/InboxAskWrites";
+import { inboxRowFacts } from "../inbox/inbox-list-pane";
 import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { type InboxSection, sectionOf } from "../inbox/sections";
