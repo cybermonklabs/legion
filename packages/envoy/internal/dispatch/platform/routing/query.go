@@ -519,6 +519,13 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	return nil
 }
 
+// JSONHoldsTime says whether the year of at in UTC lies in 0 to 9999. encoding/json writes no other
+// time, so an answer that gives such a time of its request back would have no body.
+func JSONHoldsTime(at time.Time) bool {
+	year := at.UTC().Year()
+	return year >= 0 && year <= 9999
+}
+
 func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 	switch {
 	case into.Type() == querySortType():
@@ -532,7 +539,7 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 		if err != nil {
 			return queryRefusalf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.Key)
 		}
-		if at = at.UTC(); at.Year() < 0 || at.Year() > 9999 {
+		if at = at.UTC(); !JSONHoldsTime(at) {
 			return queryRefusalf(apicode.InvalidQuery, "%s must lie in the years 0 to 9999 in UTC", field.Key)
 		}
 		into.Set(reflect.ValueOf(at))

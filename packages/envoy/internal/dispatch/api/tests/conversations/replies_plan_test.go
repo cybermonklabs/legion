@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -135,7 +136,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	})
 
 	t.Run("forward Dismissed pages and filtered Inbox actions", func(t *testing.T) {
-		after := inbox.NewMyRepliesCursorForTest(inbox.MyRepliesCursorFieldsForTest{At: cursorAt, Thread: cursorThread})
+		after := inbox.NewMyRepliesCursorForTest(inbox.MyRepliesCursorFieldsForTest{At: time.Date(2026, time.November, 5, 9, 0, 0, 0, time.UTC), Thread: cursorThread})
 		credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
 		if err != nil {
 			t.Fatal(err)

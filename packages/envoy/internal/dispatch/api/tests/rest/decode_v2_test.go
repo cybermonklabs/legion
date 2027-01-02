@@ -232,6 +232,9 @@ func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 	for _, value := range []string{"2026-11-17", "1763370000", "yesterday", "2026-11-17T09:00:00"} {
 		assertQueryRefused(t, route, "/api/v2/widgets?from="+value, apicode.InvalidQuery, "from", "RFC3339")
 	}
+	for _, value := range []string{"9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00%2B01:00"} {
+		assertQueryRefused(t, route, "/api/v2/widgets?from="+value, apicode.InvalidQuery, "from", "9999")
+	}
 	for _, edge := range []time.Time{time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)} {
 		query, err := decodeQuery(t, route, "/api/v2/widgets?from="+edge.Format(time.RFC3339))
 		if err != nil || query.From == nil || !query.From.Equal(edge) {

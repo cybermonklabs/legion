@@ -117,6 +117,37 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	}
 }
 
+func TestAPositionInAPostsCorrectionsIsNoTimeThatJSONCannotHold(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A comment", "before")
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the body"}, "alice")
+	if edited := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{"body": "the new body"}, "alice"); edited.Code != http.StatusOK {
+		t.Fatalf("edit the comment: %d %s", edited.Code, edited.Body)
+	}
+	for _, read := range []struct {
+		position string
+		refused  bool
+	}{
+		{"before=9999-12-31T23:59:59-01:00,1", true},
+		{"before=0000-01-01T00:00:00%2B01:00,1", true},
+		{"after=9999-12-31T23:59:59-01:00,1", true},
+		{"after=0000-01-01T00:00:00%2B01:00,1", true},
+		{"before=9999-12-31T23:59:59Z,1", false},
+		{"before=0000-01-01T00:00:00Z,1", false},
+		{"after=0000-01-01T00:00:00Z,1", false},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"/corrections?"+read.position, nil, "alice")
+		code, said := http.StatusOK, ""
+		if read.refused {
+			code, said = http.StatusBadRequest, "the years 0 to 9999 in UTC"
+		}
+		if response.Code != code || !strings.Contains(response.Body.String(), said) || read.refused && !strings.Contains(response.Body.String(), apicode.PositionInvalid.Name()) {
+			t.Errorf("%s answered %d %s, want %d that says %q", read.position, response.Code, response.Body, code, said)
+		}
+	}
+}
+
 // One answer holds the newest contracts.PostHistoryPageLimit rows, the page `dispatch read
 // --history` takes as full (POST_HISTORY_PAGE_LIMIT, the declaration this constant is generated
 // from); the one row past it is the page after, ?before= the oldest row the first page gave.

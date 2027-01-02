@@ -120,18 +120,19 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {
 	at, thread, found := strings.Cut(raw, ",")
 	refusal := core.Errorf(apicode.PositionInvalid,
-		"%s reads the dismissed threads' %s, an RFC3339 time and a thread id joined by a comma; %q is none", name, dismissedPosition.Field, raw)
+		"%s reads the dismissed threads' %s, an RFC3339 time in the years 0 to 9999 in UTC and a thread id joined by a comma; %q is none", name, dismissedPosition.Field, raw)
 	if !found {
 		return nil, refusal
 	}
-	if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
+	when, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil || !routing.JSONHoldsTime(when) {
 		return nil, refusal
 	}
 	parsed, err := uuid.Parse(thread)
 	if err != nil {
 		return nil, refusal
 	}
-	return &myRepliesCursor{at: at, thread: parsed.String()}, nil
+	return &myRepliesCursor{at: when, thread: parsed.String()}, nil
 }
 
 func dismissedAfterWritten(ctx context.Context, tx pgx.Tx, login, raw string, after *myRepliesCursor, visibility []byte) error {
