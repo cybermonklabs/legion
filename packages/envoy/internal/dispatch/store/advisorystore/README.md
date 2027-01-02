@@ -1,6 +1,6 @@
 # Advisory lock registry
 
-`advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
+`advisorystore` holds one row for each advisory lock that Dispatch takes (`families.go`, with the row's model in `rows.go` and its keys and statements in `statements.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
 This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder_testhooks.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
@@ -84,6 +84,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 <!-- advisory lock order -->
 - `duty-lease`
 - `migration`
+- `key-fill-batch-turn`
 - `workflow-task-attempt-keys-fill`
 - `event-ids-raise`
 - `lens-kind`
@@ -93,6 +94,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `deploy-program-set`
 - `deploy-program`
 - `proven-sessions`
+- `issue-create-external`
 - `external-link`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
@@ -117,6 +119,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `slack-channels`
 - `session-owner`
 - `session-tie`
+- `session-first-use`
 - `test-hook`
 - `storetest-template-hold`
 - `storetest-template-build`
@@ -126,9 +129,11 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `delivery-change-log`
 - `legion-observations`
 - `search-items`
+- `recipients-catch-up`
 - `github-snippet-cache`
 - `search-index-build`
 - `meaning-vector-index-build`
+- `meaning-graph-builds`
 - `index-retirement`
 - `owed-index-build`
 - `meaning-vector-partition`
@@ -138,17 +143,22 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `session-moves`
 - `ci-lane-controls`
 - `ci-loss`
+- `github-send-allowances`
 - `merge-window-base`
 - `merge-window-readiness-check`
 - `push-waits`
 - `backlink-counts-expansion`
 - `backlink-counts-ask`
+- `search-upkeep-recount`
 - `search-coverage-counts`
 - `files-backfill`
 - `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`
+- `search-coverage-issue`
+- `legion-fence-activation`
+- `legion-fence-gate`
 - `priority-members`
 - `command-bar-item`
 - `person-nodes-session`
@@ -165,6 +175,7 @@ So each of these takes waits past the default: those of `access` (`access-group-
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).
+A write of a project's proven-sessions setting takes `proven-sessions` exclusive the same way, through `store.LockAdvisory` in its turn's opening (access's `lockProvenSessions`); an issue's status or parent write takes it shared through `store.ExecLockWait` (sightkit's `lockProvenSessionsShared`).
 The registry times no take that goes through `store`, but for the locks of the dependency graph, the deploy locks of a close, and the tries of `issue-rank` that a create and a board move make (`Granted`, below).
 The lift of each of these waits, those that go through `store` included, also sets a `client_connection_check_interval` of 1 s where none is in force, for the wait alone (`LiftDefaultStatementTimeout`), so a wait whose client is gone and whose cancel is lost ends within a second of the close and gives back the locks its transaction took.
 
@@ -178,7 +189,7 @@ The lift of each of these waits, those that go through `store` included, also se
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
   The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
   The three owner rows share those texts: each row's key hashes the owner's kind and key (`issue:ACME-1`) under one namespace, so one statement binds and hashes that whole key, and takes an issue's, an artifact's and a project's keys together, as `owner_lock` does.
-  A try takes its keys in the order given, in one mode, and goes on past a busy key; a row's exclusive try is the try its statements make, and the owner rows also try shared.
+  A try takes its keys in the order given, in one mode, and goes on past a busy key; a row's exclusive try is the try its statements make, and its shared try a try of its statements that takes its key shared, as each row that lists one does.
   A wait sorts its keys by their numbers, the owner keys of the three rows together, exclusive before shared on equal numbers, in a materialized common table expression, which Postgres neither flattens nor reorders, and takes them in that order, exclusive and shared mixed.
   That is the order in which each of the row's own statements over several keys takes them (`owner_lock`, the link reads, repository-default-branch's shared take), so a wait and such a statement over the same keys take them in one order.
   repository-default-branch's statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.

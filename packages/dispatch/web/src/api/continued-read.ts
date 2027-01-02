@@ -10,6 +10,8 @@ export function continuingRead<T>(client: QueryClient, queryKey: QueryKey, run: 
   return last === undefined ? run() : readingAs(last, run);
 }
 
-export function pageFailure(error: unknown): "failed" | "refused" {
+export type PageFailure = "failed" | "refused";
+
+export function pageFailure(error: unknown): PageFailure {
   return canReadAgain(error) ? "failed" : "refused";
 }

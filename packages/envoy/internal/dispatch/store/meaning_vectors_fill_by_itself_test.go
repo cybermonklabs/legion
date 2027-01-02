@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const meaningVectorsFillByItselfVersion = 20270102020000
+const meaningVectorsFillByItselfVersion = 20270102052241
 
 // TestEachUnfinishedMeaningVectorsFillGoesOnByItself: before the migration a fill that is paused copies nothing,
 // whatever paused it. After it each fill that is not done copies every vector with no more than its batches, one that
