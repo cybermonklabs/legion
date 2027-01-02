@@ -156,6 +156,7 @@ go_test(
         "request_indexes_test.go",
         "request_rows_test.go",
         "row_security_on_test.go",
+        "search_value_test.go",
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",

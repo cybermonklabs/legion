@@ -119,7 +119,7 @@ func PointerKinds() []string {
 
 func InvokedSeqSQL(idExpr string) string {
 	return `(select min(invoked.seq) from graph_tuples invoked
-		where invoked.from_kind = '` + KindLens + `' and invoked.from_id = ` + idExpr + `
+		where invoked.from_kind = '` + KindLens + `' and invoked.from_id = ` + store.SearchValue(idExpr) + `
 			and invoked.kind = '` + TuplePartOf + `' and invoked.to_kind <> '` + KindValue + `')`
 }
 
