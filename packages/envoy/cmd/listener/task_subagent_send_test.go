@@ -263,6 +263,12 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		}
 		return message, stored
 	}
+	handleLastTry := func(message nats.RawStreamMsg) {
+		t.Helper()
+		copied := ackedDelivery(acks, "listener-box", message.Sequence, consumerMaxDeliver)
+		copied.Subject, copied.Header, copied.Data = message.Subject, message.Header, message.Data
+		handle(copied)
+	}
 	requireStored := func(when, parent, state string, recipientState session.State, woken string, want int) {
 		t.Helper()
 		child := taskSubagentOf(parent)
@@ -273,9 +279,7 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 		if got := wakes(woken); got != want {
 			t.Errorf("%s, the message to a subagent of %s wakes %s %d times after the send, want %d", when, parent, woken, got, want)
 		}
-		copied := ackedDelivery(acks, "listener-box", message.Sequence, consumerMaxDeliver)
-		copied.Subject, copied.Header, copied.Data = message.Subject, message.Header, message.Data
-		handle(copied)
+		handleLastTry(message)
 		if got, unknown := wakes(woken), wakes(child); got != want || unknown != 0 {
 			t.Errorf("%s, once the listener has handled the message to a subagent of %s, it has woken %s %d times and the subagent's own name %d times, want %d and 0", when, parent, woken, got, unknown, want)
 		}
@@ -310,7 +314,12 @@ func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
 
 	const moves = "while the agent moves"
 	for _, parent := range onTheirWay {
-		requireAnswered(moves, parent, sessionStateConnected, session.Live)
+		if message, stored := requireAnswered(moves, parent, sessionStateConnected, session.Live); stored {
+			handleLastTry(message)
+			if got, own := wakes(parent), wakes(taskSubagentOf(parent)); got != 0 || own != 1 {
+				t.Errorf("%s, once the listener has handled the message to a subagent of %s, it has woken the agent %d times and the subagent's own name %d times, want 0 and 1, as on the old path", moves, parent, got, own)
+			}
+		}
 		another := taskSubagentOf(parent) + "2"
 		requireRefused(moves, parent, another, peer, http.StatusForbidden)
 		requireSends(moves, parent)
