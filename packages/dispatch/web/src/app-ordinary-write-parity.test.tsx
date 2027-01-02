@@ -53,14 +53,14 @@ const issuePatch = {
 } satisfies WireRequest;
 const priorityArrayPatch = {
   origin: TEST_ORIGIN,
-  path: "/api/v1/priorities/p1",
+  path: "/api/v2/priorities/p1",
   method: "PATCH",
   login: "alice",
   body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
 } satisfies WireRequest;
 const priorityScalarPatch = {
   origin: TEST_ORIGIN,
-  path: "/api/v1/priorities/p1",
+  path: "/api/v2/priorities/p1",
   method: "PATCH",
   login: "alice",
   body: { expected: { title: "Old" }, title: "Mine, more" },
