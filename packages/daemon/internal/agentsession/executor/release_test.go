@@ -184,11 +184,11 @@ func (r *idleRig) closeRight(t *testing.T, sid uuid.UUID, gen *generation, kind,
 	if err != nil {
 		t.Fatal(err)
 	}
-	open, err := r.log.OpenGenerationTickets(ctx, sid, reporter.Incarnation, gen.number)
+	open, err := r.log.OpenLaunchTickets(ctx, sid, reporter.ExecutorID, reporter.Incarnation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if open == 0 {
+	if !slices.ContainsFunc(open, func(o sessionlog.OpenTicket) bool { return o.Generation == gen.number }) {
 		return
 	}
 	scope := launchScope{session: sid, incarnation: reporter.Incarnation, generation: gen.number, kind: kind, instance: gen.cgroupID, call: call}

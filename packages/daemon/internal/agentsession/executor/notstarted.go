@@ -90,7 +90,12 @@ func attemptPath(dir string, session uuid.UUID, call string) string {
 	return filepath.Join(sessionDir(dir, session), call+".attempt")
 }
 
+// keepAttempt keeps a, only in this executor's own record directory: once that directory was
+// replaced, the path may name a successor's, whose kept attempt this would replace.
 func (e *Executor) keepAttempt(session uuid.UUID, call string, a callAttempt) error {
+	if err := e.checkIdentity(); err != nil {
+		return fmt.Errorf("executor: keep the attempt of %s: %w", call, err)
+	}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return err
@@ -130,8 +135,13 @@ func (e *Executor) keptAttempt(session uuid.UUID, call string) (callAttempt, boo
 	return a, true
 }
 
-// dropAttempt forgets the call's kept attempt once its result is durable.
+// dropAttempt forgets the call's kept attempt once its result is durable, only in this executor's
+// own record directory, as keepAttempt keeps it.
 func (e *Executor) dropAttempt(session uuid.UUID, call string) {
+	if err := e.checkIdentity(); err != nil {
+		e.cfg.Logf("executor: leave the kept attempt of %s: %v", call, err)
+		return
+	}
 	if err := toolwrap.RemoveFile(attemptPath(e.cfg.Dir, session, call)); err != nil {
 		e.cfg.Logf("executor: %v", err)
 	}
@@ -157,16 +167,15 @@ func (e *Executor) forgetUnproven(session uuid.UUID, call string) {
 
 // keepUnrecorded keeps the proof of a definitive refusal whose not_started could not be written,
 // so reconciliation, the stop path or a restart can still end the call with it and close the
-// attempt's right. With no attempt there is no right to close, and nothing new is kept.
-func (e *Executor) keepUnrecorded(r command.Run, attempt *sessionlog.NotStartedAttempt) {
+// attempt's right. With no attempt there is no right to close, and nothing new is kept. It answers
+// a keep that failed, so the caller does not remove the record the proof would have replaced.
+func (e *Executor) keepUnrecorded(r command.Run, attempt *sessionlog.NotStartedAttempt) error {
 	if attempt == nil || attempt.AttemptID == uuid.Nil || attempt.Proof == "" {
 		e.forgetUnproven(r.Session, r.Call)
-		return
+		return nil
 	}
-	if err := e.keepAttempt(r.Session, r.Call, callAttempt{Dir: r.Dir, Attempt: attempt.AttemptID,
-		Launcher: attempt.LauncherID, Proof: attempt.Proof}); err != nil {
-		e.cfg.Logf("executor: %v", err)
-	}
+	return e.keepAttempt(r.Session, r.Call, callAttempt{Dir: r.Dir, Attempt: attempt.AttemptID,
+		Launcher: attempt.LauncherID, Proof: attempt.Proof})
 }
 
 // keepGateProof keeps the proof that the call's kept attempt never opened its gate, read from the
@@ -496,17 +505,35 @@ func missingWorkspace(dir string) error {
 // keeps its proof before the record goes, so a crash, a Close or a failed write before the result
 // still leaves the proof for reconciliation, the stop path or a restart to end the call with.
 func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string, attempt *sessionlog.NotStartedAttempt, cause error) error {
+	definitive := definitiveRefusal(cause)
+	keep := definitive && !errors.Is(cause, sessionlog.ErrFenced) && !errors.Is(cause, sessionlog.ErrWorkspaceChanged)
 	if closed := e.closed(); closed != nil {
 		// The executor closed while the Run was admitted. Nothing forked, and the Run leaves its
-		// record and kept attempt as a process that stopped here would: the next executor drops
-		// the starting record it finds with no toolwrap.
-		return fmt.Errorf("%w: %s: %w", closed, r.Call, cause)
+		// record as a process that stopped here would: the next executor drops the starting record
+		// it finds with no toolwrap. On an orderly Close, a proof this Run already holds is kept
+		// first, while Close still waits for the Run and the directory and this incarnation are
+		// intact, so the next executor ends the call with it and closes a right this Run consumed.
+		// An executor that lost its record directory changes nothing there: the path may now name
+		// a successor's directory, which the old directory's lock does not cover, and a kept or
+		// forgotten attempt would replace or delete the successor's.
+		if keep && e.checkIdentity() == nil {
+			if err := e.keepUnrecorded(r, attempt); err != nil {
+				return fmt.Errorf("%w: %s: %w", closed, r.Call, errors.Join(cause, err))
+			}
+		}
+		return fmt.Errorf("%w: %s: %w", e.closed(), r.Call, cause)
 	}
-	definitive := definitiveRefusal(cause)
-	if definitive && !errors.Is(cause, sessionlog.ErrFenced) && !errors.Is(cause, sessionlog.ErrWorkspaceChanged) {
-		e.keepUnrecorded(r, attempt)
+	var keepErr error
+	if keep {
+		keepErr = e.keepUnrecorded(r, attempt)
 	}
-	e.removeCall(r.Session, r.Call, output)
+	if keepErr != nil {
+		// The proof is not kept, so the record stays until the not_started is durable: removed
+		// now, a failed write below would leave nothing that could end the call.
+		e.cfg.Logf("executor: keep the proof that %s did not start: %v", r.Call, keepErr)
+	} else {
+		e.removeCall(r.Session, r.Call, output)
+	}
 	if attempt == nil && errors.Is(cause, sessionlog.ErrCancelled) {
 		// The log refused to reserve this attempt because the call's turn was cancelled, so
 		// nothing forked for it. The log checks the cancel before it looks for an earlier
@@ -536,7 +563,12 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 	}
 	if err := e.writeNotStarted(ctx, r, attempt, cause); err != nil {
 		if closed := e.closed(); closed != nil {
-			return fmt.Errorf("%w: record that %s did not start: %w", closed, r.Call, errors.Join(cause, err))
+			return fmt.Errorf("%w: record that %s did not start: %w", closed, r.Call, errors.Join(cause, keepErr, err))
+		}
+		if keepErr != nil {
+			// Neither the proof nor the result is durable, so the record stays, and the driver
+			// must reconcile rather than settle.
+			return fmt.Errorf("executor: %s was refused, but neither its proof nor its result could be kept: %w", r.Call, errors.Join(cause, keepErr, err))
 		}
 		// The proof was kept before the record went, so it stays for the next settle.
 		if errors.Is(err, sessionlog.ErrFenced) {
@@ -548,6 +580,9 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 		// durable half would leave a driver settling a call the log does not hold as settled.
 		e.cfg.Logf("executor: record that %s did not start: %v", r.Call, err)
 		return fmt.Errorf("executor: %s was refused but its result could not be recorded: %w", r.Call, errors.Join(cause, err))
+	}
+	if keepErr != nil {
+		e.removeCall(r.Session, r.Call, output)
 	}
 	e.dropAttempt(r.Session, r.Call)
 	return fmt.Errorf("%w: %s was refused before anything forked: %w", command.ErrNotStarted, r.Call, cause)

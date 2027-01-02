@@ -287,6 +287,11 @@ func forkerOf(child reaper.Child) sessionlog.Forker {
 // and fence rules and against the session's workspace directory, which must be dir, and the
 // right is consumed exactly once, recording the identity of the process that will do the forking
 // so a later reconciliation can prove that exact process is gone.
+//
+// The reaper claims the attempt before the log's right is consumed, and keeps the claim on disk.
+// A consumed right then always has a claim behind it, so whatever happens to this process after
+// the consume, the reaper can prove what became of the right: a clone it recorded, or an abort
+// that proves none was made.
 func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int64, call, dir string, gen *generation) (uuid.UUID, uuid.UUID, error) {
 	reporter, err := e.credential()
 	if err != nil {
@@ -312,11 +317,21 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 		}
 		return uuid.Nil, uuid.Nil, err
 	}
+	// A claim already held is this attempt's own, taken by an earlier Run of it.
+	if err := gen.launcher.Claim(attempt); err != nil && !errors.Is(err, reaper.ErrClaimed) {
+		// The right stands reserved and unconsumed, so the caller names the attempt in whatever
+		// it writes for the call, and nothing of it was cloned.
+		return attempt, launcher, fmt.Errorf("executor: the reaper did not claim the fork right for %s: %w", call, err)
+	}
 	// The reaper is the process that will fork this tool, so the right is consumed with the
 	// reaper's identity. Passing this executor's own would be refused, and rightly: it is not
 	// the process the record would then be describing.
 	granted, err := e.cfg.Log.ConsumeLaunchTicket(ctx, session, reporter, attempt, launcher, gen.forker)
 	if err != nil {
+		// The consume may have committed with its answer lost, so the right is closed here
+		// against the claim, which nothing launched: the reaper aborts it and proves no clone.
+		e.closeLaunch(ctx, ticketClose{session: session, gen: gen, attempt: attempt, launcher: launcher,
+			what: "call " + call, refused: fmt.Errorf("the consume of its right failed: %w", err)})
 		// The attempt stands reserved, so the caller names it in whatever it writes for the call.
 		return attempt, launcher, err
 	}

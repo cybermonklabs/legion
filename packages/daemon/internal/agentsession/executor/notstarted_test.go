@@ -437,7 +437,7 @@ func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
 	if !slices.Equal(out.Exited, []string{call}) || len(out.Missing) != 0 || len(out.Live) != 0 {
 		t.Fatalf("Reconcile answered %+v; want the call it ended exited", out)
 	}
-	settledOnce(t, r, call, event.StatusNotStarted)
+	settledOnce(t, r, call, event.StatusNotStarted, "closed/handoff")
 }
 
 // A driver that recorded may_have_run for the call, as it does for a call Reconcile answered
@@ -464,7 +464,7 @@ func TestEndProcessesClosesARightLeftOpenUnderADriverResult(t *testing.T) {
 	if _, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request}); !errors.Is(err, command.ErrNoEvidence) {
 		t.Fatalf("EndProcesses answered %v; want ErrNoEvidence from a rig with no delegated cgroup", err)
 	}
-	settledOnce(t, r, call, event.StatusMayHaveRun)
+	settledOnce(t, r, call, event.StatusMayHaveRun, "closed/handoff")
 }
 
 // A toolwrap that ends after the call's tool_started but before it confirms the release leaves a
@@ -505,7 +505,7 @@ func TestAToolwrapThatEndsBeforeItsReleaseEndsTheCallNotStarted(t *testing.T) {
 	if rec := r.record(call); rec != nil {
 		t.Fatalf("the Run left the record %+v", rec)
 	}
-	settledOnce(t, r, call, event.StatusNotStarted)
+	settledOnce(t, r, call, event.StatusNotStarted, "closed/handoff")
 }
 
 // An executor that closes while a call's toolwrap is held at its gate writes nothing more to the
@@ -554,6 +554,141 @@ func TestARestartEndsADeadStartingCallWithItsGateProof(t *testing.T) {
 
 	r.reopenWith(r.log)
 	restartSettles(t, r, call)
+}
+
+// A Close that begins while a Run's consumed attempt is about to get a proven no-fork answer
+// keeps that proof before the Run ends, while Close still waits for the Run and the directory is
+// intact. The Run leaves its starting record, which names no toolwrap, as a process that stopped
+// there would, and the next executor ends the call with the kept proof: one not_started. The
+// right itself is closed as an abort before the Run ends: the launch's close is detached from the
+// closing Run, and the reaper proves that nothing was cloned. Without the proof kept at Close, the
+// restart could only drop that record and leave the call with no result. The no-fork answer comes
+// from a directory put where the call's log is opened, once the call's right is consumed.
+func TestACloseKeepsTheNoForkProofOfAConsumedAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "closed-no-fork"
+	closing := r.e
+	closed := make(chan struct{})
+	blocked := logPath(r.dir, r.sid, call)
+	hooked := false
+	var hookErr error
+	r.log.mu.Lock()
+	r.log.afterConsume = func(sid uuid.UUID) {
+		// The reaper's own right is consumed before the call's is reserved, so the first consume
+		// that finds a right of the call is the call's.
+		if sid != r.sid || hooked || len(r.log.LaunchTicketsForTest(t, ctx, r.sid, call)) == 0 {
+			return
+		}
+		hooked = true
+		if err := os.Remove(blocked); err != nil && !os.IsNotExist(err) {
+			hookErr = err
+		} else {
+			hookErr = os.MkdirAll(filepath.Join(blocked, "not-a-log"), 0o700)
+		}
+		go func() {
+			_ = closing.Close()
+			close(closed)
+		}()
+		testwait.Eventually(t, "the executor to begin closing", func() bool { return closing.closed() != nil })
+	}
+	r.log.mu.Unlock()
+	err := closing.Run(ctx, r.command(call, shellArgs{Command: `echo ran >> ran`}))
+	r.log.mu.Lock()
+	r.log.afterConsume = nil
+	r.log.mu.Unlock()
+	if !hooked || hookErr != nil || !errors.Is(err, errClosed) || !errors.Is(err, ErrNoFork) {
+		t.Fatalf("the Run answered %v (closed after the consume: %v, %v); want errClosed with its no-fork cause", err, hooked, hookErr)
+	}
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("Close did not return after the Run ended")
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the closed Run wrote %d results (%+v)", n, res)
+	}
+	if kept, ok := closing.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
+		t.Fatalf("the closed Run kept %+v, %v; want its consumed attempt with the no-fork proof", kept, ok)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
+		t.Fatalf("call %s's rights are %v after the closed Run; want its one right closed as an abort on the reaper's proof", call, rights)
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+
+	r.reopenWith(r.log)
+	restartSettles(t, r, call)
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
+		t.Fatalf("call %s's rights are %v after the restart; want its one right, closed as an abort", call, rights)
+	}
+}
+
+// An executor that lost its record directory changes nothing at the directory's path: the path
+// may now name a successor's directory, which the old directory's lock does not cover. Here the
+// directory is replaced, and the loss found, once a Run's right is consumed; the successor's
+// directory holds a kept attempt of the same call. The Run answers errClosed with the loss and a
+// no-fork cause, writes no result, and leaves the successor's kept attempt byte for byte: it
+// neither keeps its own attempt or proof over it nor forgets it. The right the Run consumed stays
+// consumed. TestACloseKeepsTheNoForkProofOfAConsumedAttempt is the orderly Close that keeps it.
+func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const call = "lost-no-fork"
+	lost := r.e
+	successor, err := json.Marshal(callAttempt{Dir: r.work, Attempt: uuid.New(), Launcher: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooked := false
+	var hookErr error
+	r.log.mu.Lock()
+	r.log.afterConsume = func(sid uuid.UUID) {
+		if sid != r.sid || hooked || len(r.log.LaunchTicketsForTest(t, ctx, r.sid, call)) == 0 {
+			return
+		}
+		hooked = true
+		if hookErr = replaceRecordDir(r.dir, r.sid, call, successor); hookErr != nil {
+			return
+		}
+		// The executor finds its identity gone, as its own checks would.
+		if err := lost.checkIdentity(); !errors.Is(err, command.ErrRecordDirLost) {
+			hookErr = fmt.Errorf("the identity check after the replacement answered %v; want the loss", err)
+		}
+	}
+	r.log.mu.Unlock()
+	err = lost.Run(ctx, r.command(call, shellArgs{Command: `echo ran >> ran`}))
+	r.log.mu.Lock()
+	r.log.afterConsume = nil
+	r.log.mu.Unlock()
+	if !hooked || hookErr != nil || !errors.Is(err, errClosed) || !errors.Is(err, command.ErrRecordDirLost) || !errors.Is(err, ErrNoFork) {
+		t.Fatalf("the Run answered %v (directory replaced after the consume: %v, %v); want errClosed with the loss and a no-fork cause", err, hooked, hookErr)
+	}
+	if res, n, _ := r.log.result(t, r.sid, call); n != 0 {
+		t.Fatalf("the lost Run wrote %d results (%+v)", n, res)
+	}
+	if got, err := os.ReadFile(attemptPath(r.dir, r.sid, call)); err != nil || string(got) != string(successor) {
+		t.Fatalf("the successor's kept attempt reads %q (%v) after the lost Run; want %q, unchanged", got, err, successor)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
+		t.Fatalf("call %s's rights are %v after the lost Run; want its one right, consumed", call, rights)
+	}
+}
+
+// replaceRecordDir moves the record directory dir away and puts a successor's in its place. The
+// successor's holds attempt as call's kept attempt, and a directory where call's log is opened, so
+// a start of call through the old executor fails before anything is cloned.
+func replaceRecordDir(dir string, session uuid.UUID, call string, attempt []byte) error {
+	if err := os.Rename(dir, dir+".lost"); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(logPath(dir, session, call), "not-a-log"), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(attemptPath(dir, session, call), attempt, 0o600)
 }
 
 // closeAtToolStarted runs call and closes the executor while the call's tool_started is in
@@ -627,7 +762,7 @@ func restartSettles(t *testing.T, r *rig, call string) {
 		_, kept := r.e.keptAttempt(r.sid, call)
 		return n > 0 && !kept && r.record(call) == nil
 	})
-	settledOnce(t, r, call, event.StatusNotStarted)
+	settledOnce(t, r, call, event.StatusNotStarted, "closed/abort")
 }
 
 // A Run that names a directory other than the session's workspace is refused when the log is
@@ -673,7 +808,8 @@ func TestARunInAnotherDirectoryReservesNothing(t *testing.T) {
 
 // failNotStartedOnce runs call on an executor whose first not_started write fails, and checks
 // the state that leaves: no result, no record, the kept attempt with the proof that its gate
-// stayed shut, and the attempt's right still open.
+// stayed shut, and the attempt's right handed off to the helper the reaper made, which the Run
+// aborted. The log never closes a consumed right on the gate's proof.
 func failNotStartedOnce(t *testing.T, r *rig, call string) {
 	t.Helper()
 	log := &failingNotStarted{Log: r.log}
@@ -691,14 +827,16 @@ func failNotStartedOnce(t *testing.T, r *rig, call string) {
 	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
 		t.Fatalf("the Run kept %+v, %v; want the attempt with the proof that its gate stayed shut", kept, ok)
 	}
-	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); len(rights) != 1 || strings.HasPrefix(rights[0], "closed") {
-		t.Fatalf("the call's rights are %v; want its one right still open", rights)
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v; want its one right handed off to the aborted helper", rights)
 	}
 }
 
-// settledOnce checks that the call ended once, with the status given, that its one consumed right
-// closed as an abort, that no tool ran, and that no attempt is still kept for it.
-func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
+// settledOnce checks that the call ended once, with the status given, that its one right reads
+// right, that no tool ran, and that no attempt is still kept for it. A Run that aborted the helper
+// handed the right off ("closed/handoff"); a right left consumed by a Run that stopped first is
+// closed by the settle.
+func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus, right string) {
 	t.Helper()
 	if fileExists(r.file("ran")) {
 		t.Fatal("the tool ran")
@@ -706,8 +844,8 @@ func settledOnce(t *testing.T, r *rig, call string, status event.ResultStatus) {
 	if res, n, _ := r.log.result(t, r.sid, call); n != 1 || res.Status != status {
 		t.Fatalf("the log holds %d results for the call (%+v); want one %s", n, res, status)
 	}
-	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
-		t.Fatalf("the call's rights are %v; want its one consumed right closed as an abort", rights)
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), r.sid, call); !slices.Equal(rights, []string{right}) {
+		t.Fatalf("the call's rights are %v; want its one right %s", rights, right)
 	}
 	if kept, ok := r.e.keptAttempt(r.sid, call); ok {
 		t.Fatalf("the settled call still keeps its attempt %+v", kept)

@@ -57,6 +57,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "actors_test.go",
+        "closeticket_test.go",
         "compaction_test.go",
         "contract_test.go",
         "directory_test.go",
@@ -64,6 +65,7 @@ go_test(
         "holds_test.go",
         "launch_test.go",
         "log_test.go",
+        "lostticket_test.go",
         "mcpuse_test.go",
         "notstarted_test.go",
         "quarantine_test.go",

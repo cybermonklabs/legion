@@ -493,6 +493,30 @@ func (l *execLog) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, report
 	return l.log.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
 }
 
+func (l *execLog) ExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, leaf uint64) error {
+	return l.log.ExecFailedLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, leaf)
+}
+
+func (l *execLog) AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child sessionlog.Forker) error {
+	return l.log.AdoptLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, detail, reaper, child)
+}
+
+func (l *execLog) AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper sessionlog.Forker) error {
+	return l.log.AdoptAbortLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, proof, reaper)
+}
+
+func (l *execLog) AdoptExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper sessionlog.Forker, leaf uint64) error {
+	return l.log.AdoptExecFailedLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, detail, reaper, leaf)
+}
+
+func (l *execLog) OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID string, incarnation uuid.UUID) ([]sessionlog.OpenTicket, error) {
+	return l.log.OpenLaunchTickets(ctx, sid, executorID, incarnation)
+}
+
+func (l *execLog) LaunchRight(ctx context.Context, sid, attempt uuid.UUID) (sessionlog.LaunchRight, error) {
+	return l.log.LaunchRight(ctx, sid, attempt)
+}
+
 // The stop path goes to the executor's own login too, unanswered by the wrapper: a pending stop,
 // a drain challenge and each evidence row are the log's to accept or refuse.
 func (l *execLog) StopStatus(ctx context.Context, sid uuid.UUID) (sessionlog.StopStatus, error) {

@@ -1384,8 +1384,11 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 		t.Fatalf("turn 1 ended %+v, want done by m1", b)
 	}
 	evs := r.events(sid)
+	// The executor reserves a right for the generation's reaper and one for the call before the
+	// fenced tool_started; on the base branch the rig's Run failed before either, at the cgroup pin.
 	want := []event.Kind{event.KindInput, event.KindCheckpoint, event.KindTurnStarted, event.KindModelReply, event.KindToolPlanned,
-		event.KindToolStarted, event.KindToolResult, event.KindModelReply, event.KindTurnEnded}
+		event.KindLaunchReserved, event.KindLaunchReserved, event.KindToolStarted, event.KindToolResult, event.KindModelReply,
+		event.KindTurnEnded}
 	if got := kinds(evs); !slices.Equal(got, want) {
 		t.Fatalf("the log holds %v, want %v", got, want)
 	}
@@ -1394,7 +1397,7 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 			t.Errorf("seq %d (%s by %s) has epoch %d, want the one lease's %d", ev.Seq, ev.Kind, ev.Author, ev.Epoch, end.Epoch)
 		}
 	}
-	if res := decode[event.ToolResult](t, evs[6]); res.Status != event.StatusOK || res.Result.Content[0].Text != "hello" {
+	if res := decode[event.ToolResult](t, evs[8]); res.Status != event.StatusOK || res.Result.Content[0].Text != "hello" {
 		t.Fatalf("the result is %+v, want ok with hello", res)
 	}
 	seen := r.model.seen()

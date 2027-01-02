@@ -1083,10 +1083,10 @@ func TestCancelStopsEveryRunningGroup(t *testing.T) {
 		got := ofKind(r.events(sid), event.KindToolStarted)
 		return got, len(got) == 2
 	})
-	var members []struct {
-		pid   int
-		start uint64
-	}
+	// Each member of each running group is named by its host pid and start time. A tool in a PID
+	// namespace writes the pids it sees there, which name other processes on the host, so those
+	// are mapped to host processes through the namespace's init, the call's recorded toolwrap.
+	var members []auditMember
 	for i, ev := range starts {
 		started := decode[event.ToolStarted](t, ev)
 		path := filepath.Join(r.workDir, fmt.Sprintf("audit-pids-%d", i+1))
@@ -1100,19 +1100,22 @@ func TestCancelStopsEveryRunningGroup(t *testing.T) {
 			return n == 2
 		})
 		rec, ok := r.record(sid, started.CallID)
-		if !ok || rec.State != toolwrap.StateRunning || rec.PGID != shell || shell == child {
+		if !ok || rec.State != toolwrap.StateRunning || shell == child || (!started.Namespace && rec.PGID != shell) {
 			t.Fatalf("call %s has record %+v, shell %d and child %d", started.CallID, rec, shell, child)
 		}
+		nsInit := 0
+		if started.Namespace {
+			nsInit = rec.PID
+		}
+		leader := auditHostMember(t, nsInit, shell)
 		for _, pid := range []int{shell, child} {
-			_, group := auditProcessRelation(t, pid)
-			since, live := toolwrap.StartTime(pid)
-			if !live || group != rec.PGID {
-				t.Fatalf("pid %d is not alive in group %d before the cancel (group %d)", pid, rec.PGID, group)
+			m := auditHostMember(t, nsInit, pid)
+			_, group := auditProcessRelation(t, m.pid)
+			if !toolwrap.Alive(m.pid, m.start) || group != leader.pid {
+				t.Fatalf("pid %d (host %+v) is not alive in the group of its shell, host pid %d, before the cancel (group %d)",
+					pid, m, leader.pid, group)
 			}
-			members = append(members, struct {
-				pid   int
-				start uint64
-			}{pid, since})
+			members = append(members, m)
 		}
 	}
 	if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: acp.SessionId(sid.String())}); err != nil {
@@ -1147,6 +1150,87 @@ func auditProcessRelation(t *testing.T, pid int) (parent, group int) {
 		t.Fatalf("cannot read parent and group for pid %d: %v", pid, err)
 	}
 	return parent, group
+}
+
+// auditMember is one process on the host, named by its pid and its start time, so that a reused
+// pid is never taken for it.
+type auditMember struct {
+	pid   int
+	start uint64
+}
+
+// auditHostMember names the host process that is pid in the PID namespace whose init is the
+// host process nsInit, or the host process pid itself when nsInit is 0. In a namespace it reads
+// pid's start time through the init's own procfs, finds the one host process in the init's
+// namespace whose innermost pid is pid and whose start time is the same, and names it.
+func auditHostMember(t *testing.T, nsInit, pid int) auditMember {
+	t.Helper()
+	if nsInit == 0 {
+		start, live := toolwrap.StartTime(pid)
+		if !live {
+			t.Fatalf("pid %d is not alive", pid)
+		}
+		return auditMember{pid, start}
+	}
+	ns, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/pid", nsInit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inside, err := auditStartTime(fmt.Sprintf("/proc/%d/root/proc/%d/stat", nsInit, pid))
+	if err != nil {
+		t.Fatalf("read pid %d through the namespace's init %d: %v", pid, nsInit, err)
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []auditMember
+	for _, entry := range entries {
+		host, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if link, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/pid", host)); err != nil || link != ns {
+			continue
+		}
+		status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", host))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(status), "\n") {
+			ids, ok := strings.CutPrefix(line, "NSpid:")
+			fields := strings.Fields(ids)
+			if !ok || len(fields) == 0 || fields[len(fields)-1] != strconv.Itoa(pid) {
+				continue
+			}
+			if start, err := auditStartTime(fmt.Sprintf("/proc/%d/stat", host)); err != nil || start != inside {
+				continue
+			}
+			// toolwrap.StartTime reads the same stat field, in the same clock ticks after boot, so the
+			// live reading must still be that start: a pid reused between the reads is refused.
+			if start, live := toolwrap.StartTime(host); live && start == inside {
+				found = append(found, auditMember{host, start})
+			}
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("pid %d in the namespace of init %d (start %d) names the host processes %+v; want exactly one",
+			pid, nsInit, inside, found)
+	}
+	return found[0]
+}
+
+// auditStartTime reads a process's start time, in clock ticks after boot, from a stat file.
+func auditStartTime(path string) (uint64, error) {
+	stat, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	if len(fields) < 20 {
+		return 0, fmt.Errorf("%s has %d fields after the name", path, len(fields))
+	}
+	return strconv.ParseUint(fields[19], 10, 64)
 }
 
 // auditProcessName is the kernel's name for pid, its comm, which holds the first 15 bytes of the
