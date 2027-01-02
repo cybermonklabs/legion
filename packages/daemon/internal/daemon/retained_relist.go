@@ -93,7 +93,7 @@ func (w *workflowRuntime) relistDroppedListings(ctx context.Context) {
 			}
 			w.log.Info(retainedRelistLine, "issues", keys, "after", r.after)
 			for _, key := range keys {
-				w.wakeIssueReconcile(key)
+				w.wakeIssueReconcileFor(key, false)
 			}
 		}
 	}

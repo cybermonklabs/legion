@@ -1,12 +1,12 @@
 import type { RefObject } from "react";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import {
   KEYBOARD_MIN_HEIGHT,
   type KeyboardWrites,
   unmagnifiedHeight,
   useKeyboardFrame,
 } from "../../hooks/useKeyboardFit";
-import { putTheBoxAt } from "../doc/readers-place";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
 
 export const KEYBOARD_VIEW_CLASSES =
