@@ -1,4 +1,4 @@
-//go:build !cipher_no_aws
+//go:build !cipher_no_aws_roles
 
 package boot_test
 

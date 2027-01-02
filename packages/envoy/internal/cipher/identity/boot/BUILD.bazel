@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# gazelle:build_tags cipher_no_aws
+# gazelle:build_tags cipher_no_aws_roles
 
 go_library(
     name = "boot",
@@ -58,6 +58,7 @@ go_test(
         "//packages/envoy/internal/cipher/enroll/enrolltest",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/aws",
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
@@ -83,6 +84,6 @@ go_test_part(
         ]),
     ],
     env = {"CIPHER_BOOT_EXPECT_NO_AWS": "1"},
-    gotags = ["cipher_no_aws"],
+    gotags = ["cipher_no_aws_roles"],
     services = [],
 )

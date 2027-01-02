@@ -22,10 +22,13 @@ import (
 
 var (
 	ErrRoleNotListed = errors.New("aws oidc: the role is not listed")
-	rolePartition    = regexp.MustCompile(`^aws(?:-[a-z0-9-]+)?$`)
-	roleAccount      = regexp.MustCompile(`^[0-9]{12}$`)
-	roleName         = regexp.MustCompile(`^[A-Za-z0-9_+=,.@-]{1,64}$`)
-	rolePath         = regexp.MustCompile(`^[!-~]{0,512}$`)
+	// ErrNoRole refuses a verified token whose subject is not the role that asked for it, in the account
+	// that the token names.
+	ErrNoRole     = errors.New("aws oidc: the AWSIdentity subject must equal the requesting IAM role ARN")
+	rolePartition = regexp.MustCompile(`^aws(?:-[a-z0-9-]+)?$`)
+	roleAccount   = regexp.MustCompile(`^[0-9]{12}$`)
+	roleName      = regexp.MustCompile(`^[A-Za-z0-9_+=,.@-]{1,64}$`)
+	rolePath      = regexp.MustCompile(`^[!-~]{0,512}$`)
 )
 
 // ValidRoleARN accepts an exact IAM role identifier, including its path and original casing.
@@ -71,6 +74,7 @@ type roleClaims struct {
 	Expiry      *jwt.NumericDate `json:"exp"`
 	SubjectMode string           `json:"subject_mode"`
 	AWS         struct {
+		Account     string `json:"aws_account"`
 		PrincipalID string `json:"principal_id"`
 		SubjectMode string `json:"subject_mode"`
 	} `json:"https://sts.amazonaws.com/"`
@@ -92,8 +96,9 @@ func readRole(raw []byte) (Role, error) {
 	}
 	if !ValidRoleARN(claims.Subject) || claims.Subject != claims.AWS.PrincipalID ||
 		(claims.SubjectMode != "" && claims.SubjectMode != "AWSIdentity") ||
-		(claims.AWS.SubjectMode != "" && claims.AWS.SubjectMode != "AWSIdentity") {
-		return Role{}, errors.New("aws oidc: the AWSIdentity subject must equal the requesting IAM role ARN")
+		(claims.AWS.SubjectMode != "" && claims.AWS.SubjectMode != "AWSIdentity") ||
+		(claims.AWS.Account != "" && !strings.Contains(claims.Subject, ":iam::"+claims.AWS.Account+":role/")) {
+		return Role{}, ErrNoRole
 	}
 	issued, expiry := claims.IssuedAt.Time(), claims.Expiry.Time()
 	now := time.Now()

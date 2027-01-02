@@ -1215,7 +1215,7 @@ type Config struct {
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
-	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_AWS_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
@@ -1312,13 +1312,15 @@ type Config struct {
 	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
 	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
-	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
+	// * and either a Kubernetes ServiceAccount or an AWS role that only the tasks of the read service
+	// can take on, and a release from before them refuses to start on either;
 	// fanout and fanout-answer, the two logins of fan-out, whose one account has an entry of each: the
 	// first reads the stores and writes the copies (natsgrant.Fanout) and the second tells Dispatch who
 	// follows a topic (natsgrant.FanoutAnswer), each asked for by the CONNECT user of its kind's name
 	// (natscred.FanoutUser, natscred.FanoutAnswerUser). They take no machine id, no second entry of
-	// their kind and no other account than each other's, and require * and a Kubernetes ServiceAccount,
-	// and a release from before them refuses to start on either;
+	// their kind and no other account than each other's, and require * and either a Kubernetes
+	// ServiceAccount or an AWS role that only the tasks of fan-out can take on, and a release from
+	// before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
@@ -1360,7 +1362,8 @@ type Config struct {
 	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
+	// each account written as BROKER_API_ACCOUNTS writes one, or as the whole ARN of an AWS role
+	// where BROKER_NATS_AWS_AUDIENCE is set, and, for a Kubernetes account, the
 	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
@@ -1384,7 +1387,9 @@ type Config struct {
 	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
 	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
 	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER, and
+	// BROKER_NATS_AWS_AUDIENCE the audience an AWS role's token must carry, verified against
+	// BROKER_AWS_OIDC_ISSUER; while the auth
 	// service runs, a service entry, an edge listener's included, whose kind of token has no
 	// audience is refused at start naming it. A session presents its broker access token and
 	// needs neither.
@@ -1414,7 +1419,7 @@ type Config struct {
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
 	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
 	// natscallout Start); unset, no JWT is admitted. Without BROKER_NATS_URLS the broker runs no
-	// auth service, and it refuses to start where a seed file, one of the two audiences,
+	// auth service, and it refuses to start where a seed file, one of the three audiences,
 	// BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER or an entry of BROKER_NATS_SERVICES that is
 	// no edge listener's is set. BROKER_NATS_HOLD_READ, true or
 	// false, default false, is whether the auth service reads the writer hold's row from the
@@ -1967,10 +1972,10 @@ func (cfg *Config) readRestrictedPodServices(value string) error {
 // as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
 // account of no form this build reads. An account given twice is listed once, in the place it was
 // first given. No entries answer nil, as an unset setting does.
-func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
+func parsePaneRegistrars(setting, value string, identities boot.Settings) ([]identity.Account, error) {
 	var registrars []identity.Account
 	for _, text := range strings.Fields(value) {
-		account, err := boot.ParseAccount(setting, text, text)
+		account, err := identities.ParseAccountFor(identity.UseAPI, setting, text, text)
 		if errors.Is(err, boot.ErrAccountForm) {
 			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
 		}
@@ -3781,7 +3786,7 @@ func load(getenv func(string) string, options loadOptions) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
+	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS"), cfg.Identity); err != nil {
 		return Config{}, err
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {

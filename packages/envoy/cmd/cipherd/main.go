@@ -656,7 +656,7 @@ func main() {
 			}
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
-		NATSEnds:     endRoutes(cfg.NATS, login),
+		NATSEnds:     endRoutes(cfg.NATS, cfg.Identity, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	gradeCfg := gradeGeneration.cfg

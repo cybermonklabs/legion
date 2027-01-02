@@ -17,16 +17,21 @@ go_library(
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
     ],
 )
 
 go_test(
     name = "aws_test",
-    srcs = ["contract_test.go"],
+    srcs = [
+        "aws_test.go",
+        "contract_test.go",
+    ],
     deps = [
         ":aws",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
     ],
 )

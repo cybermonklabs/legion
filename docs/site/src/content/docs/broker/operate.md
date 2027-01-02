@@ -159,6 +159,7 @@ Set `BROKER_AWS_OIDC_ISSUER` and `BROKER_AWS_OIDC_AUDIENCE` for Security Token S
 Add the exact IAM role ARN to `BROKER_API_ACCOUNTS` for an HTTP caller or bind it to a service
 in `BROKER_AWS_MACHINE_ROLES` for a machine exchange. A role that connects to NATS needs its own
 `BROKER_NATS_SERVICES` entry and a separate `BROKER_NATS_AWS_AUDIENCE`.
+For a broker that takes roles at the hub alone, leave `BROKER_AWS_OIDC_AUDIENCE` out.
 Follow the [AWS broker installation guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/aws-secrets-broker.md).
 
 The token exchange takes the tokens of the issuers that `BROKER_EXCHANGE_K8S_ISSUER` names, by

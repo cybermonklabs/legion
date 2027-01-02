@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"crypto"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,6 +20,11 @@ import (
 const SubjectTokenType = oauthwire.SubjectTokenTypeAWS
 
 const principalPrefix = "aws:"
+
+const (
+	noRole      = "the AWS token names no role of the account that issued it, so it names no caller (ask sts:GetWebIdentityToken for it with the SubjectMode AWSIdentity, as the role itself)"
+	noRoleBrief = "the AWS token names no role of its account"
+)
 
 type Provider struct {
 	config Config
@@ -107,6 +113,9 @@ func (v callerVerifier) TakesIssuer(iss string) bool { return iss == v.issuer }
 
 func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
 	role, err := v.verifier.Verify(ctx, raw)
+	if errors.Is(err, awsoidc.ErrNoRole) {
+		return identity.Caller{}, &identity.NoAccountError{Reason: noRole, Brief: noRoleBrief}
+	}
 	if err != nil {
 		return identity.Caller{}, err
 	}

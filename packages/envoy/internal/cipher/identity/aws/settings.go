@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -14,19 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // BROKER_AWS_OIDC_ISSUER: the exact HTTPS issuer URL in the account's AWS STS role tokens.
-// Set it with BROKER_AWS_OIDC_AUDIENCE. Audience and role bindings select which of the account's
-// tokens each broker service accepts.
+// Set it with BROKER_AWS_OIDC_AUDIENCE, with BROKER_NATS_AWS_AUDIENCE or with both. Audience and
+// role bindings select which of the account's tokens each broker service accepts.
 
 // BROKER_AWS_OIDC_AUDIENCE: the audience that Regional AWS STS must put in tokens for
 // broker HTTP requests and machine token exchanges. Set it with BROKER_AWS_OIDC_ISSUER
 // and list an IAM role in BROKER_API_ACCOUNTS, BROKER_AWS_MACHINE_ROLES or BROKER_NATS_SERVICES.
 
 // BROKER_NATS_AWS_AUDIENCE: the audience that Regional AWS STS must put in tokens for
-// NATS login. Set it with BROKER_AWS_OIDC_ISSUER and BROKER_AWS_OIDC_AUDIENCE when
-// BROKER_NATS_SERVICES lists an IAM role.
+// NATS login. Set it with BROKER_AWS_OIDC_ISSUER when BROKER_NATS_SERVICES lists an IAM role. A
+// broker with these two alone takes a role at the hub and refuses one in every other setting.
 
 // BROKER_AWS_MACHINE_ROLES: whitespace-separated <service>=<IAM role ARN> entries
 // that admit those roles to machine token exchange. Give each role once, with its full path
@@ -52,6 +54,7 @@ var (
 	_ identity.IssuerNamingConfig = Config{}
 	_ identity.ServicingConfig    = Config{}
 	_ identity.NATSAudienceConfig = Config{}
+	_ identity.LoggingConfig      = Config{}
 )
 
 type ServiceBindings struct {
@@ -82,6 +85,7 @@ type Config struct {
 	ServiceBindings
 	namedAsCaller   bool
 	namedForNATS    bool
+	natsEntry       string
 	allowUnusedOIDC bool
 	arm             oidc.WaitArm
 }
@@ -95,21 +99,23 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 }
 
 func LoadConfigWithBindings(getenv func(string) string, bindings ServiceBindings) (Config, error) {
-	issuer, audience, err := oidc.PairFromEnv(getenv, IssuerVariable, AudienceVariable)
-	if err != nil {
-		return Config{}, err
+	issuer := strings.TrimSpace(getenv(IssuerVariable))
+	audience := strings.TrimSpace(getenv(AudienceVariable))
+	natsAudience := strings.TrimSpace(getenv(NATSAudienceVariable))
+	switch {
+	case len(bindings.byRole) != 0 && (issuer == "" || audience == ""):
+		return Config{}, fmt.Errorf("%s requires %s and %s", MachineRolesVariable, IssuerVariable, AudienceVariable)
+	case issuer == "" && audience != "":
+		return Config{}, fmt.Errorf("%s is required when %s is set", IssuerVariable, AudienceVariable)
+	case issuer == "" && natsAudience != "":
+		return Config{}, fmt.Errorf("%s is required when %s is set", IssuerVariable, NATSAudienceVariable)
+	case issuer != "" && audience == "" && natsAudience == "":
+		return Config{}, fmt.Errorf("%s or %s is required when %s is set", AudienceVariable, NATSAudienceVariable, IssuerVariable)
 	}
 	if issuer != "" {
 		if err := awsoidc.IssuerRefusal(IssuerVariable, issuer); err != nil {
 			return Config{}, err
 		}
-	}
-	natsAudience := strings.TrimSpace(getenv(NATSAudienceVariable))
-	if issuer == "" && len(bindings.byRole) != 0 {
-		return Config{}, fmt.Errorf("%s requires %s and %s", MachineRolesVariable, IssuerVariable, AudienceVariable)
-	}
-	if issuer == "" && natsAudience != "" {
-		return Config{}, fmt.Errorf("%s requires %s and %s", NATSAudienceVariable, IssuerVariable, AudienceVariable)
 	}
 	return Config{Issuer: issuer, Audience: audience, NATSAudience: natsAudience, ServiceBindings: bindings}, nil
 }
@@ -132,18 +138,28 @@ func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
 }
 
 func (c Config) Serves(use identity.Use, site identity.Site) error {
-	if c.Issuer == "" {
-		return fmt.Errorf("%s lists an IAM role, which requires %s and %s", site.Setting, IssuerVariable, AudienceVariable)
+	audience, variable := c.Audience, AudienceVariable
+	if use == identity.UseNATS {
+		audience, variable = c.NATSAudience, NATSAudienceVariable
 	}
-	if use == identity.UseNATS && c.NATSAudience == "" {
-		return fmt.Errorf("%s lists an IAM role for NATS, which requires %s", site.Setting, NATSAudienceVariable)
+	if c.Issuer != "" && audience != "" {
+		return nil
 	}
-	return nil
+	role := "an IAM role"
+	switch {
+	case site.Edge:
+		role = fmt.Sprintf("%q, an edge listener with an IAM role, which also calls the broker's API", site.Entry)
+	case site.Entry != "":
+		role = fmt.Sprintf("%q, an IAM role", site.Entry)
+	}
+	return fmt.Errorf("%s lists %s, and needs %s and %s", site.Setting, role, IssuerVariable, variable)
 }
 
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.namedAsCaller = shared.Callers[Kind]
-	c.namedForNATS = slices.ContainsFunc(shared.NATSServices, func(entry identity.NATSService) bool { return entry.Kind == Kind })
+	if i := slices.IndexFunc(shared.NATSServices, func(entry identity.NATSService) bool { return entry.Kind == Kind }); i >= 0 {
+		c.namedForNATS, c.natsEntry = true, shared.NATSServices[i].Name
+	}
 	c.allowUnusedOIDC = shared.AllowUnusedAWSOIDC
 	return c
 }
@@ -155,12 +171,9 @@ func (c Config) WithWaitArm(arm oidc.WaitArm) identity.ProviderConfig {
 
 func (c Config) Check() error {
 	if c.namedForNATS {
-		if err := c.Serves(identity.UseNATS, identity.Site{Setting: "BROKER_NATS_SERVICES"}); err != nil {
+		if err := c.Serves(identity.UseNATS, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: c.natsEntry}); err != nil {
 			return err
 		}
-	}
-	if c.NATSAudience != "" && !c.namedForNATS {
-		return fmt.Errorf("%s needs an IAM role in BROKER_NATS_SERVICES", NATSAudienceVariable)
 	}
 	if !c.allowUnusedOIDC && c.Audience != "" && !c.namedAsCaller && !c.namedForNATS && !c.Exchanges() {
 		return fmt.Errorf("%s needs an IAM role in BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES or %s", AudienceVariable, MachineRolesVariable)
@@ -169,6 +182,13 @@ func (c Config) Check() error {
 }
 
 func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }
+
+// LogSettings logs the issuer and the audience of the roles that sign in to the hub, where they are set.
+func (c Config) LogSettings() {
+	if c.NATSAudience != "" {
+		slog.Info("aws role identity at the hub", "issuer", redact.URL(c.Issuer), "audience", c.NATSAudience)
+	}
+}
 
 func (c Config) Exchanges() bool { return len(c.byRole) != 0 }
 
@@ -218,15 +238,15 @@ func (c Config) Open(ctx context.Context, _ identity.Keys) (identity.Opened, err
 		use      identity.Use
 		enabled  bool
 		audience string
-		setting  string
+		site     identity.Site
 	}{
-		{identity.UseAPI, c.namedAsCaller, c.Audience, "BROKER_API_ACCOUNTS"},
-		{identity.UseNATS, c.namedForNATS, c.NATSAudience, "BROKER_NATS_SERVICES"},
+		{identity.UseAPI, c.namedAsCaller, c.Audience, identity.Site{Setting: "BROKER_API_ACCOUNTS"}},
+		{identity.UseNATS, c.namedForNATS, c.NATSAudience, identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: c.natsEntry}},
 	} {
 		if !entry.enabled {
 			continue
 		}
-		if err := c.Serves(entry.use, identity.Site{Setting: entry.setting}); err != nil {
+		if err := c.Serves(entry.use, entry.site); err != nil {
 			return identity.Opened{}, err
 		}
 		verifier, err := awsoidc.NewVerifier(c.Issuer, entry.audience, options...)

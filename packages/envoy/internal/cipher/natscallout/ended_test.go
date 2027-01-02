@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -12,7 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -97,4 +101,42 @@ func TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut(
 			require.Equal(t, row.counted, countedReads(t, registry))
 		})
 	}
+}
+
+func TestAnEndOfARoleRefusesItsTokensFromBeforeAndLetsInANewerOne(t *testing.T) {
+	t.Parallel()
+	const role, audience = "arn:aws:iam::111122223333:role/example-fanout", "envoy-nats-aws"
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "sts-key")
+	getenv := func(name string) string {
+		return map[string]string{"BROKER_AWS_OIDC_ISSUER": issuer.URL(), "BROKER_NATS_AWS_AUDIENCE": audience}[name]
+	}
+	settings, err := boot.Load(getenv)
+	require.NoError(t, err)
+	roles, err := aws.LoadConfig(getenv)
+	require.NoError(t, err)
+	opened, err := roles.WithShared(identity.Shared{NATSServices: []identity.NATSService{{Kind: aws.Kind}}}).Open(t.Context(), nil)
+	require.NoError(t, err)
+	services, err := config.ParseNATSServices("fanout/-/*="+role, settings)
+	require.NoError(t, err)
+	end := time.Now().Add(-time.Minute)
+	deps := Deps{
+		ServiceToken: opened.Callers[identity.UseNATS].VerifyCaller,
+		Ended: func(_ context.Context, pod, account string, issued time.Time) (bool, error) {
+			return pod == "" && account == role && !issued.After(end), nil
+		},
+	}
+	signIn := func(issued time.Time) (Decision, error) {
+		claims := maps.Clone(issuer.Claims(role, audience))
+		claims["iat"], claims["exp"] = issued.Unix(), issued.Add(10*time.Minute).Unix()
+		claims["https://sts.amazonaws.com/"] = map[string]any{"aws_account": "111122223333", "principal_id": role}
+		return Decide(t.Context(), deps, services, requestAs("fanout", issuer.Mint(t, key, claims)))
+	}
+	decision, err := signIn(end.Add(30 * time.Second))
+	require.NoError(t, err)
+	require.Equal(t, "fanout/"+role, decision.Name)
+	_, err = signIn(end.Add(-30 * time.Second))
+	var refused *Refusal
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "service_ended", refused.Label)
 }
