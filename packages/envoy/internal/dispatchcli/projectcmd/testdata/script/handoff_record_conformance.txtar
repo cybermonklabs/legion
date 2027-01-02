@@ -39,6 +39,15 @@ dispatch-exit 0 handoff record --issue DSP-1 --phase implement --body '{"head":"
 stdout '"phase": "implement"'
 fake-idle dispatch
 
+# a dry run resolves the session and its actor first, so an unknown host is refused and nothing is sent
+fake-mark dispatch
+env DISPATCH_HOST=bogus
+dispatch-exit 1 handoff record --issue DSP-1 --phase implement --body '{"head":"abc"}' --dry-run
+! stdout .
+stderr 'UNKNOWN_DISPATCH_HOST'
+env DISPATCH_HOST=
+fake-idle dispatch
+
 # leaf: handoff record output,whole
 fake-mark dispatch
 dispatch-exit 0 handoff record --issue DSP-1 --phase implement --body-file body.json
