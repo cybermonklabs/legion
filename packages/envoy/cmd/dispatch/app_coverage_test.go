@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-var unconfiguredReconcileLine = logLineStarting("dispatch delivery: delivery is not configured")
+var deliveryReconcilePassLine = logLine("dispatch duty: leased pass ran", "lease", deliveryReconcileLeaseName)
 
 func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T) {
 	t.Parallel()
@@ -51,7 +51,8 @@ func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T
 		}
 		return ""
 	})
-	if passes := process.linesMatching(unconfiguredReconcileLine); len(passes) != 1 {
+	process.awaitLoggedLine(t, deliveryReconcilePassLine)
+	if passes := process.linesMatching(deliveryReconcilePassLine); len(passes) != 1 {
 		t.Fatalf("the server ran %d delivery reconcile passes, want the first alone: %s", len(passes), rawLines(passes))
 	}
 	entry := answer.reads[string(githubreads.DeliveryReconcile)]

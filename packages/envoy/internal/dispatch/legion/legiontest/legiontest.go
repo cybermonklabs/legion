@@ -96,9 +96,6 @@ type Spec struct {
 	// `held` over each, then the phase the child goes to next: testing for the implemented child,
 	// implementing again for the reviewed one.
 	InBacklogOrIcebox bool
-	// Merged gives each issue the merger closes (each root and its implemented and reviewed
-	// children) a merged pull request naming it, merged an hour before its close.
-	Merged bool
 	// Filings has each tree's Legion sessions file three issues besides the architect's own: the
 	// implemented child's implementer one into the tree after its first implementer event, the
 	// reviewed child's reviewer one with no parent, and the project's controller one. A person
@@ -195,9 +192,8 @@ type seeding struct {
 	observed bool
 }
 
-// rows is the five tables one seed writes beside its project's row (issues, the pull requests,
-// events, handoffs and observations), each held as the columns of one batched insert (the events'
-// as eventRows).
+// rows is the four tables one seed writes beside its project's row (issues, events, handoffs and
+// observations), each held as the columns of one batched insert (the events' as eventRows).
 type rows struct {
 	issueKeys       []string
 	issueNumbers    []int32
@@ -220,14 +216,6 @@ type rows struct {
 	observeFields []string
 	observeValues []string
 	observeAt     []time.Time
-
-	prRepos   []string
-	prNumbers []int32
-	prTitles  []string
-	prURLs    []string
-	prIssues  []string
-	prCreated []time.Time
-	prMerged  []time.Time
 }
 
 // eventRows is the events one insert writes (insertEvents), each held as a column of it.
@@ -287,9 +275,6 @@ func (s *seeding) tree(index int) {
 	s.handoff(root, "plan", "planner", at(8))
 	s.ask(root, "architect", at(30), at(34))
 	s.roleEvent(root, "merger", "issue.closed", `{"status":"done"}`, at(56))
-	if s.spec.Merged {
-		s.pullRequest(root, number, at(1), at(55))
-	}
 	admitted := 1.0
 	if s.spec.Queued {
 		admitted = 0
@@ -339,9 +324,6 @@ func (s *seeding) tree(index int) {
 	s.roleEvent(implemented, "tester", "comment.created", `{}`, at(14))
 	s.handoff(implemented, "test", "tester", at(15))
 	s.roleEvent(implemented, "merger", "issue.closed", `{"status":"done"}`, at(24))
-	if s.spec.Merged {
-		s.pullRequest(implemented, number+1, at(4), at(23))
-	}
 	s.slot(implemented, slotCap+index%slotCap, at(4), at(24))
 	s.claim(implemented, "implementer", at(4), at(12))
 	s.claim(implemented, "tester", at(14), at(15))
@@ -376,9 +358,6 @@ func (s *seeding) tree(index int) {
 	s.handoff(reviewed, "review", "reviewer", at(33))
 	s.roleEvent(reviewed, "merger", "comment.created", `{}`, at(34))
 	s.event(reviewed, "issue.closed", SessionActor("merger", reviewed), `{"status":"done"}`, at(40))
-	if s.spec.Merged {
-		s.pullRequest(reviewed, number+2, at(10), at(39))
-	}
 	s.claim(reviewed, "implementer", at(10), at(26))
 	s.claim(reviewed, "reviewer", at(26), at(33))
 	s.claim(reviewed, "merger", at(34), at(38))
@@ -463,19 +442,6 @@ func (s *seeding) numbers(index int) (tree, filed int) {
 // (`Legion controller · <PROJECT>`).
 func controller(project string) string {
 	return fmt.Sprintf(`{"kind":"session","id":"s-controller-%s","origin":{"session_title":%q}}`, project, "Legion controller · "+project)
-}
-
-// pullRequest records the merged pull request of issue, numbered as the issue is, in the project's
-// own repository: opened at its first worker event and merged at merged.
-func (s *seeding) pullRequest(issue string, number int, opened, merged time.Time) {
-	repo := "acme/" + strings.ToLower(s.spec.Project)
-	s.rows.prRepos = append(s.rows.prRepos, repo)
-	s.rows.prNumbers = append(s.rows.prNumbers, int32(number))
-	s.rows.prTitles = append(s.rows.prTitles, "The work of "+issue)
-	s.rows.prURLs = append(s.rows.prURLs, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number))
-	s.rows.prIssues = append(s.rows.prIssues, issue)
-	s.rows.prCreated = append(s.rows.prCreated, opened)
-	s.rows.prMerged = append(s.rows.prMerged, merged)
 }
 
 // filing is what this history's readers read of the `issue.created` event a root's architect
@@ -699,22 +665,6 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		s.rows.issueStatuses, s.rows.issueRanks, s.rows.issuePriorities, s.rows.issueParents,
 		s.rows.issueOpened, s.rows.issueClosed, lastSeqs); err != nil {
 		return err
-	}
-	// The pull requests of Spec.Merged, each naming its issue as the attribution read would (its
-	// title's key) and naming no trailer, so nothing later reads it again. A history with none
-	// writes no row.
-	if len(s.rows.prRepos) > 0 {
-		if err := exec("pull requests", `
-			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key,
-				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-				attribution_body_trailer_keys, attribution_commit_trailer_keys)
-			select repo, number, title, url, 'legion-bot', opened, merged, issue, array[issue], '{}', '{}', '{}', '{}', '{}'
-			from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[])
-				as seeded(repo, number, title, url, issue, opened, merged)`,
-			s.rows.prRepos, s.rows.prNumbers, s.rows.prTitles, s.rows.prURLs, s.rows.prIssues,
-			s.rows.prCreated, s.rows.prMerged); err != nil {
-			return err
-		}
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return insertEvents(ctx, tx, s.rows.eventRows)

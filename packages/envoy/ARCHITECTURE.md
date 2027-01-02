@@ -2751,6 +2751,11 @@ The six share one module, which pins their dependency versions, and one image; t
   An edit that only an open room holds can still be lost, so a pass counted for it could leave the issue closed on other words.
   A `PUT /api/v2/issues/{key}/state` that writes the document in its own transaction compares the words that it writes.
 
+- Dispatch records each fact of GitHub and of a deploy in one place.
+  `pull_request_heads` holds a pull request: its head, state, merge, author and credited issue.
+  The CI record, which the CI intake writes, holds the runs, jobs and checks of a commit.
+  `deploys` holds a deploy, and only a caller of the deploys routes writes one: a workflow run that the intake sees makes no deploy.
+
 - A write that Postgres ends with a serialization failure or a deadlock runs again from the request as it arrived, for at most three runs in all, and is then answered `503 WRITE_CONFLICT`.
   The server gives that answer earlier if the time for the request ends first, a document room that an attempt failed does not come back, the request's body could not be kept, or the client leaves.
   The whole handler runs again, not one transaction, because what a handler read before its transaction can be stale too.
@@ -4356,12 +4361,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A subscriber who no longer sees the project of the view gets the refusal of the matching route, and its subscription ends.
   A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
-  The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
   For a reader who does not see every row, the build of a view reads its cards, titles and waits on the request pool, as that reader (`contentPool`).
   Which issue keys a view may name, what places a card, how many facts an issue's runs have and the priority of an issue, which can come from a hidden one, are read as the tables' owner, because a hidden row would change these answers for a row that the reader sees.
   A view of a reader who sees every row takes no connection of the request pool.
-
-- The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   That question alone decides, so a limited member gets the history of an agent of their own, as they get its live view.
@@ -4854,8 +4856,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
 - The parts of a GitHub event fail each on its own.
-  A head that is not stored does not stop the write of its merge's timeline row.
-  Only a whole list of ended jobs uses up a delivery's one write of a deploy run's jobs, so that the same delivery can write the rest.
+  A head that is not stored does not stop the merge window's work of the same event.
 
 - Dispatch parks an event that the merge window cannot apply only after the delivery's other work has its final answer.
   A handback required by that other work is decided before any park is attempted.
@@ -6048,8 +6049,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
 
-- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), and the delivery reconciler (`RecordProductionDeploys`).
-  `linearhistory.ShipLinearly`, which makes the deploys of a test's or a benchmark's repository, inserts them first and marks the newest of each pair in a second transaction (`SwitchDeployPointer`).
+- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`).
   A receipt is stored in the receipt columns of its own `deploys` row, and `deploys_receipt_key` holds one row to each durable key.
   Until an operator runs `envoy-dispatch deploy-pointer switch`, every read of current takes the greatest `(deployed_at, id)` of a pair and receipts are refused; the switch, the row of `release_pass_receipts` under the pass `deploy-pointer-switch` that names the build that threw it, turns on reads of `deploys.current` and receipts together, for every server at once.
   Each read of current tests the switch as a one-time condition of its statement, so PostgreSQL runs only the branch it selects: the list of a repository (`currentDeploysOfRepository`) reads `deploys_current_pair` after the switch and the `distinct on` of today's read before it, where a test of the switch inside a per-row `case` would cost one lookup for each stored row.

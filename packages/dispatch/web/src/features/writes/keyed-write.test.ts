@@ -49,7 +49,7 @@ test("a key is spent for what went out under it, never for a key that carried no
     { method: "DELETE", path: "/api/v1/me/asks/ask-1/snooze" },
     { method: "PUT", path: "/api/v2/members/bob%40example.com" },
     { method: "DELETE", path: "/api/v2/me/github-account" },
-    { method: "PUT", path: "/api/v2/settings/delivery" },
+    { method: "PUT", path: "/api/v2/projects/CORE/legion/daemon" },
   ];
   expect(sent.filter((request) => keySpent(request, spent, now))).toEqual([
     { method: "POST", path: "/api/v2/issues" },
@@ -105,7 +105,7 @@ test("a key spent before the write began carries its first attempt and stops the
   expect(refusal).toBeInstanceOf(SendExpiredError);
 });
 
-const UNKEYED_PUT: SentRequest = { method: "PUT", path: "/api/v2/settings/delivery" };
+const UNKEYED_PUT: SentRequest = { method: "PUT", path: "/api/v2/projects/CORE/legion/daemon" };
 
 async function verdictAfter(
   failures: readonly Error[],
@@ -473,7 +473,10 @@ test("a stopped PUT or DELETE promises one change only where it went under its k
     "second time, so check first that nobody has made a newer change.";
   expect({
     "a deletion": await noteOf("DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"),
-    "a setting whose route reads no key": await noteOf("PUT", "/api/v2/settings/delivery"),
+    "a setting whose route reads no key": await noteOf(
+      "PUT",
+      "/api/v2/projects/CORE/legion/daemon"
+    ),
     "a v1 setting": await noteOf("PUT", "/api/v1/me/state/CORE-1"),
     "an access row": await noteOf("PUT", "/api/v2/projects/CORE/access"),
     "an access row that also went under an earlier key": await noteOf(
@@ -492,7 +495,7 @@ test("a stopped PUT or DELETE promises one change only where it went under its k
   const ownWords = async (path: string) =>
     (await stoppedAfterALostAnswer({ method: "PUT", path })).message;
   expect({
-    "a setting whose route reads no key": await ownWords("/api/v2/settings/delivery"),
+    "a setting whose route reads no key": await ownWords("/api/v2/projects/CORE/legion/daemon"),
     "an access row": await ownWords("/api/v2/projects/CORE/access"),
   }).toEqual({
     "a setting whose route reads no key": noPromise.replace("the change", "this change"),

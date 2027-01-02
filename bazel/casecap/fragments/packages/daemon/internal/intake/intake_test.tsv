@@ -22,12 +22,12 @@
 ["TestADispatchEventAlreadyAppliedIsNotReadAgain"]	300
 ["TestADispatchEventThatNamesNoTypeIsRefusedInAFrameAsBare"]	300
 ["TestADispatchFactWhoseEventIsNotStoredYetAppliesWhenItsRealEnvelopeComes"]	300
-["TestADispatchIssueDeployedEventIsNoFact"]	300
 ["TestADispatchIssueEventCarriesItsClaimHolder"]	300
 ["TestADispatchIssueEventCarriesItsOwnPriority"]	300
 ["TestADispatchIssueEventCarriesTheKeysItIsBlockedBy"]	300
 ["TestADispatchIssueEventResolvesHandedOverFromItsLabels"]	300
 ["TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing"]	300
+["TestADispatchIssuePullRequestClosedEventIsNoFact"]	300
 ["TestADispatchIssueSaysWhetherItsEventChangedTheStatus"]	300
 ["TestADispatchServerStartedMessageIsNoFact"]	300
 ["TestAFactCancelledAfterItsIDReadDoesNotCommit"]	300

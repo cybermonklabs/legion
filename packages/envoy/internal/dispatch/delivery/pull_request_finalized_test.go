@@ -355,7 +355,7 @@ func TestAPullRequestFinalizedEventStaysProtectedWithAMatchingHead(t *testing.T)
 	}
 }
 
-func TestAPullRequestFinalizedEventReachesTheIssueAStoredPassMovesAMergedRowTo(t *testing.T) {
+func TestAPullRequestFinalizedEventReachesTheIssueAHeadPassMovesAMergedRowTo(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
 	const number = 2190
@@ -368,16 +368,15 @@ func TestAPullRequestFinalizedEventReachesTheIssueAStoredPassMovesAMergedRowTo(t
 	}
 
 	m.link(m.issues.own, firstSourceURL(number))
-	m.stored()
-	m.credited(number, "the link added and the stored pass", m.issues.own)
+	m.heads()
+	m.credited(number, "the link added and the head pass", m.issues.own)
 	found := finalizedPayloads(t, m.ctx, m.pool, m.issues.own)
 	if len(found) != 1 || found[0].Number != number || found[0].State != "merged" || !strings.EqualFold(found[0].Repository, "acme/gadgets") {
-		t.Fatalf("the stored pass left %s %+v, want one merged #%d of acme/gadgets", m.issues.own, found, number)
+		t.Fatalf("the head pass left %s %+v, want one merged #%d of acme/gadgets", m.issues.own, found, number)
 	}
-	m.stored()
 	m.heads()
 	if again := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(again) != 1 {
-		t.Fatalf("a second stored pass and a head pass left %s %d finalized events, want 1", m.issues.own, len(again))
+		t.Fatalf("a second head pass left %s %d finalized events, want 1", m.issues.own, len(again))
 	}
 	if bystander := finalizedPayloads(t, m.ctx, m.pool, m.issues.bystander); len(bystander) != 1 {
 		t.Fatalf("%s, which held the merge first, holds %d finalized events, want its 1", m.issues.bystander, len(bystander))

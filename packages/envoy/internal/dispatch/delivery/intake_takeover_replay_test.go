@@ -17,8 +17,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	t.Parallel()
 	tuningFor(t).stopBudget = 3 * time.Second
 	stopClock := fakeIntakeClock()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
@@ -102,7 +101,6 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 

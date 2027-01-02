@@ -175,25 +175,25 @@ type startupState struct {
 }
 
 type startupWakes struct {
-	upkeep                                            <-chan struct{}
-	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
-	ciServing                                         <-chan struct{}
-	gitHubAuthority                                   <-chan struct{}
-	excerpts, editNotices, events, checkStates        <-chan struct{}
-	leftBlockIndexes                                  *docs.LeftBlockIndexes
-	blockIndexTest                                    blockIndexTestWake
-	schema                                            <-chan struct{}
-	windowRefresh                                     <-chan struct{}
-	mergeWindow                                       []<-chan struct{}
-	mergeGroupCancel                                  <-chan struct{}
-	deployFanOut                                      <-chan struct{}
-	textVersionsEvents, textVersionsReleased          <-chan struct{}
-	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsQueue, outboxEvents                    <-chan struct{}
-	fileText                                          documents.FileTextWakes
-	versionWords                                      [search.VersionWordsBuilders]<-chan struct{}
-	taskProgressOwed, taskProgressMembership          <-chan struct{}
-	announcerMembership, announcerAnnounced           <-chan struct{}
-	privateProjects, eventStore                       <-chan struct{}
-	keptCounts                                        <-chan struct{}
+	upkeep                                     <-chan struct{}
+	embeddings, legionSettings, gitHubReads    <-chan struct{}
+	ciServing                                  <-chan struct{}
+	gitHubAuthority                            <-chan struct{}
+	excerpts, editNotices, events, checkStates <-chan struct{}
+	leftBlockIndexes                           *docs.LeftBlockIndexes
+	blockIndexTest                             blockIndexTestWake
+	schema                                     <-chan struct{}
+	windowRefresh                              <-chan struct{}
+	mergeWindow                                []<-chan struct{}
+	mergeGroupCancel                           <-chan struct{}
+	deployFanOut                               <-chan struct{}
+	textVersionsEvents, textVersionsReleased   <-chan struct{}
+	pushEvents, pushReleased                   <-chan struct{}
+	searchItemsQueue, outboxEvents             <-chan struct{}
+	fileText                                   documents.FileTextWakes
+	versionWords                               [search.VersionWordsBuilders]<-chan struct{}
+	taskProgressOwed, taskProgressMembership   <-chan struct{}
+	announcerMembership, announcerAnnounced    <-chan struct{}
+	privateProjects, eventStore                <-chan struct{}
+	keptCounts                                 <-chan struct{}
 }

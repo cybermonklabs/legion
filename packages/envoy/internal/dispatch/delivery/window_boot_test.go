@@ -79,7 +79,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			github := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP, Record: func(*http.Request) { requested.Add(1) }},
 				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			start := func() func() {
-				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 				in.windowRepos = []string{"acme/widgets"}
 				return runIntake(t, in)
 			}
@@ -134,7 +134,7 @@ func TestAQuietRepositorysFirstEventLostWithTheDurableIsFoundByACompleteRead(t *
 	observer := intakeTestClient(t)
 	r.WithEventFeed(NewWindowEventFeed(observer))
 	start := func() func() {
-		in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
+		in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), NewAttributor())
 		in.windowRepos = []string{"acme/widgets"}
 		return runIntake(t, in)
 	}
@@ -200,7 +200,7 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	github := newFakeGitHub(t).newTestClient()
 	start := func() func() {
-		in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+		in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), NewAttributor())
 		in.windowRepos = []string{"acme/widgets"}
 		return runIntake(t, in)
 	}
@@ -264,7 +264,7 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 	fake.mu.Lock()
 	fake.direct[7] = windowTestPull(7, "main")
 	fake.mu.Unlock()
-	in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
+	in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), NewAttributor())
 	in.windowRepos = []string{"acme/widgets"}
 	stop := runIntake(t, in)
 	defer stop()

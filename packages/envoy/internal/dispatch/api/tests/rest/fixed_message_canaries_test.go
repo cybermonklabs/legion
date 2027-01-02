@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -213,65 +212,5 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	}
 	if strings.Contains(logs.String(), canary) {
 		t.Errorf("the API's log holds the upstream's text:\n%s", logs.String())
-	}
-}
-
-// A delivery settings write whose workflow read GitHub refuses with words of its own answers in
-// Dispatch's words, 502 GITHUB_UNREADABLE for a 503 and 409 DELIVERY_SETTINGS_ACCESS for a 403. The
-// GitHub client's error carries those words, and they reach neither the answer nor the API's own
-// log, whose line of the conversion names the code, the operation and the error's structured
-// fields.
-func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheAPILog(t *testing.T) {
-	t.Parallel()
-	canary := apitest.PlantedCanary()
-	for _, row := range []struct {
-		upstream int
-		status   int
-		code     string
-		message  string
-		logged   string
-	}{
-		{http.StatusServiceUnavailable, http.StatusBadGateway, "GITHUB_UNREADABLE",
-			`GitHub did not answer the read of deploy_workflow_path ".github/workflows/deploy.yml". Nothing was saved`,
-			"dispatch: GitHub did not answer the read of a delivery workflow"},
-		{http.StatusForbidden, http.StatusConflict, "DELIVERY_SETTINGS_ACCESS", "the GitHub App cannot read the workflows of acme/widgets",
-			"dispatch: the GitHub App cannot read a delivery workflow"},
-	} {
-		t.Run(http.StatusText(row.upstream), func(t *testing.T) {
-			t.Parallel()
-			fake := apitest.DeliverySettingsGitHub()
-			answer := fake.Handler(t)
-			options := testserver.ArchitectureAppOptions(t, fake)
-			options.GithubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/workflows/") {
-					http.Error(w, `{"message":"`+canary+`"}`, row.upstream)
-					return
-				}
-				answer.ServeHTTP(w, r)
-			}})
-			var logs logtest.Buffer
-			options.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
-			source, err := api.ServerDepsForTest(served).GitHub.CheckSource(t.Context(), "acme", "widgets")
-			if err != nil {
-				t.Fatalf("check the deploy repository: %v", err)
-			}
-			installation, err := api.ServerDepsForTest(served).GitHub.Token(t.Context(), source.InstallationID)
-			if err != nil {
-				t.Fatalf("mint the installation's access: %v", err)
-			}
-			_, err = api.ServerDepsForTest(served).GitHub.WorkflowPath(t.Context(), installation, "acme", "widgets", ".github/workflows/deploy.yml")
-			apitest.RequireCarries(t, "the GitHub client's workflow read", err, canary)
-
-			const route = "/api/v2/settings/delivery"
-			requireFixedRefusal(t, "PUT "+route, apitest.DispatchRequest(t, handler, http.MethodPut, route, map[string]any{
-				"deploy_repo":             "acme/widgets",
-				"deploy_workflow_path":    ".github/workflows/deploy.yml",
-				"production_job_names":    []string{"widgets-release / widgets-release"},
-				"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-				"population_authors":      []string{"octocat"},
-			}, "alice"), row.status, row.code, row.message, canary)
-			apitest.RequireConversionLog(t, logs.String(), canary, row.logged, row.code, []string{"PUT " + route})
-		})
 	}
 }

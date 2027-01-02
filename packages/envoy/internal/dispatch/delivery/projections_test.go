@@ -80,12 +80,11 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
 	registry := metrics.New()
 	failing := &failingCalls{}
-	intake := newIntake(tuningFor(t), nil, storetest.Traced(t, pool, failing, nil), deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	intake := newIntake(tuningFor(t), nil, storetest.Traced(t, pool, failing, nil), deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
 	timer := NewProjectionTimer(registry)
 	head := func(sha, updatedAt string) map[string]string {
 		return map[string]string{
@@ -111,7 +110,7 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 		if row.unknown {
 			hook.stored = time.Time{}
 		}
-		if _, err := intake.route(withWebhook(ctx, hook), &settings, encodedEnvelope(t, row.payload)); err != nil {
+		if err := intake.route(withWebhook(ctx, hook), encodedEnvelope(t, row.payload)); err != nil {
 			t.Fatalf("%s: route = %v", row.name, err)
 		}
 		after, summed := projectionSeries(t, registry)
@@ -137,14 +136,14 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	failing.failMatching(settled.SourceEventID, writesOwedMark)
 	marked := projectionSample{"checks", projectionCheckStatesOwed}
 	before, _ := projectionSeries(t, registry)
-	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); len(err) != 1 {
+	if err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), settled); len(err) != 1 {
 		t.Fatalf("a settlement whose mark is not written: route = %v, want its one failure", err)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
 		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
 	}
 	failing.release()
-	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); err != nil {
+	if err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), settled); err != nil {
 		t.Fatalf("the settlement's redelivery: route = %v", err)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked]+1 {
@@ -155,7 +154,6 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 	fake := newFakeGitHub(t)
 	beforeCommit := make(chan time.Time, 1)

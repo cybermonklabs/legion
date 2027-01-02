@@ -51,7 +51,7 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // ReadParentPullRequests is runOnce's step, exported for the caller census
 // (cmd/dispatch/github_callers_test.go). It moves the parent rows stored under a fork
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
-// freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
+// freshPullRequestHead on the pass's clock, at most reconcileHeadConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
 // returned wrapped. Any other row's failure is logged at WARN, noted on the attempt
 // (githubreads.NoteFailuref) and counted, and it stamps the row read at now, so that the row falls
@@ -84,7 +84,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 		return errors.Join(moveErr, err)
 	}
 	var counts parentReadCounts
-	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
+	fanErr := boundedFanOut(ctx, reconcileHeadConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
 		var read headRefresh
 		var err error
 		if row.taskBaseDue {

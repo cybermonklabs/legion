@@ -229,7 +229,6 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/attributiontext",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",

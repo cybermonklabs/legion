@@ -26,10 +26,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_DEPLOY_RECORDER_ROWS": func(t *testing.T) {
 		const name = "DISPATCH_DEPLOY_RECORDER_ROWS"
-		boot := resolveWith(t, map[string]string{name: "workflow=session=acme/widgets=worker"})
-		if owner, found := boot.DeployRecorderRows[core.DeployRecorderRow{Repo: "acme/widgets", Program: "worker"}]; !found || len(boot.DeployRecorderRows) != 1 || owner != (core.DeployRecorderOwner{Service: "workflow", Session: "session"}) {
-			t.Errorf("%s names one row of the program worker: DeployRecorderRows = %v, want that row alone", name, boot.DeployRecorderRows)
+		boot := resolveWith(t, map[string]string{name: "workflow=session=acme/widgets=delivery"})
+		if owner, found := boot.DeployRecorderRows[core.DeployRecorderRow{Repo: "acme/widgets", Program: "delivery"}]; !found || len(boot.DeployRecorderRows) != 1 || owner != (core.DeployRecorderOwner{Service: "workflow", Session: "session"}) {
+			t.Errorf("%s names one row of the program delivery: DeployRecorderRows = %v, want that row alone", name, boot.DeployRecorderRows)
 		}
-		refusedWith(t, map[string]string{name: "workflow=session=acme/widgets=delivery"}, "program delivery")
+		refusedWith(t, map[string]string{name: "workflow=session=acme/widgets=delivery workflow=session=Acme/Widgets=delivery"}, "entry 2 repeats a deploy row")
 	},
 })

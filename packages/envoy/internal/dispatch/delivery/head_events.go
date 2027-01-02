@@ -33,17 +33,17 @@ func (h PullRequestHead) deliveryEffect() string {
 	return effectPullRequestHead
 }
 
-func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) error {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errMalformedPayload, err)
+		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
 	headEvent := PullRequestHead{eventOnly: w.github == nil}
 	if written, err := effectClaimed(ctx, w.pool, headEvent.deliveryEffect()); err != nil {
-		return nil, fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err)
+		return fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err)
 	} else if written {
-		return nil, nil
+		return nil
 	}
 	facts := attributionFacts{
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
@@ -65,14 +65,14 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	switch {
 	case deleted:
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, ""); err != nil {
-			return nil, err
+			return err
 		}
 		attributed.complete = true
 	case !read:
 		if headRepo != "" && !headInOwnRepository(repoFull, headRepo) {
 			attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 	case state == "merged" && facts.ids.heldID() <= 0:
@@ -81,7 +81,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		// the row the issue it holds (keepUnidentified), and leaves the row's identity refresh
 		// due (upsertHeadEnvelopeIdentityDue), whose read of GitHub brings the ids.
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo); err != nil {
-			return nil, err
+			return err
 		}
 	default:
 		commits := headCommitRead{
@@ -106,7 +106,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			attributed, err = headAttributionResult{source: string(sourceNone)}, nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	var checkedAt *time.Time
@@ -126,7 +126,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		claim = dispatchClaimKeyOf(slices.Values(facts.bodyTrailerLines()))
 	}
 	ids := facts.ids
-	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
+	return UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		VerifiedHeadRepository: headRepo,
 		headRepositoryDeleted:  deleted,

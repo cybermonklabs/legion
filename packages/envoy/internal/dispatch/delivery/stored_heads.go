@@ -24,8 +24,8 @@ import (
 // HeldRepositoryID is GitHub's id of the head repository a pull request held to its head
 // repository is attributed by (pullIdentity.storedHeldID: a parent's pull request read through the
 // fork its head is in), and 0 for every other pull request and where the read named no id of the
-// head. The write stores it as held_repository_id, null for 0, and the pass over stored rows holds
-// the pull request by it in place of PullRepositoryID (attributionRowColumns).
+// head. The write stores it as held_repository_id, null for 0, and it holds the pull request in
+// place of PullRepositoryID.
 type PullRequestHead struct {
 	Repo                     string
 	Number                   int
@@ -603,6 +603,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		(head.headRepositoryDeleted && head.PullRepositoryID > 0 && head.PullRequestID > 0 && head.EventAt != nil && head.HeadSHA != "") {
 		repositoryObservation = &head.VerifiedHeadRepository
 	}
+	// arch: sends id=dispatch-pg-delivery in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Pull requests, check results and merge reconciliation state" direction="two-way"
 	err = db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,

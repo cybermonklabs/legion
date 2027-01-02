@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
+func TestTheDaemonWritesTakeNoRequestKey(t *testing.T) {
 	t.Parallel()
 	var writes []string
 	for _, route := range apptest.Table(false) {
@@ -26,7 +26,7 @@ func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		if usecases.KeyedMethodForTest(route) {
-			t.Errorf("%s is a daemon or delivery write, and the keyed layer keys it", name)
+			t.Errorf("%s is a daemon write, and the keyed layer keys it", name)
 		}
 		if route.Version == core.ApiV2ForTest {
 			writes = append(writes, name)
@@ -34,9 +34,9 @@ func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
 	}
 	slices.Sort(writes)
 	if want := []string{
-		"DELETE /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/settings/delivery",
+		"DELETE /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/projects/{key}/legion/daemon",
 	}; !slices.Equal(writes, want) {
-		t.Errorf("the daemon and delivery writes at /api/v2 are %v, want %v", writes, want)
+		t.Errorf("the daemon writes at /api/v2 are %v, want %v", writes, want)
 	}
 }
 

@@ -11,7 +11,6 @@ go_library(
         "module_asks.go",
         "module_checkins.go",
         "module_checks.go",
-        "module_delivery.go",
         "module_documents.go",
         "module_github.go",
         "module_going.go",

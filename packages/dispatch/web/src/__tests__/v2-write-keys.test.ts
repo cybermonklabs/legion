@@ -235,8 +235,7 @@ test("the calls above are every DELETE, and every PUT to /api/v2, in the web app
   );
 });
 
-test("each PUT and DELETE to /api/v2 carries its press's key exactly where the server reads one", async () => {
-  const withoutKey: string[] = [];
+test("each PUT and DELETE to /api/v2 carries its press's key, and the server reads it", async () => {
   const toV2 = Object.entries(CHANGES).filter(([change]) => change.includes(" /api/v2/"));
   for (const [change, send] of toV2) {
     const sent: { key: string | null; method: string; path: string }[] = [];
@@ -255,11 +254,9 @@ test("each PUT and DELETE to /api/v2 carries its press's key exactly where the s
       method,
       spelled: true,
     });
-    const reads = declaresKey(request.method, request.path);
-    expect(request.key, change).toBe(reads ? `press of ${change}` : null);
-    if (!reads) withoutKey.push(change);
+    expect(declaresKey(request.method, request.path), change).toBe(true);
+    expect(request.key, change).toBe(`press of ${change}`);
   }
-  expect(withoutKey).toEqual([]);
 });
 
 test.each([

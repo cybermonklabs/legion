@@ -2771,7 +2771,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `deploy_program` | `LowCardinality(String)` | A `deploy.recorded`'s program. |
 | `deploy_commit` | `String` | A `deploy.recorded`'s deployed commit. |
 | `deploy_at` | `Nullable(DateTime64(3, 'UTC'))` | A `deploy.recorded`'s deployment time, or an `issue.deployed`'s production job completion; NULL otherwise. |
-| `deploy_source` | `LowCardinality(String)` | A `deploy.recorded`'s source: `route` (`dispatch deploy`) or `delivery_run` (the delivery timeline's production run). |
+| `deploy_source` | `LowCardinality(String)` | A `deploy.recorded`'s source: `route` (`dispatch deploy`) or `delivery_run` (a production run that an earlier Dispatch release recorded). |
 | `deploy_pull_request` | `UInt64` | An `issue.deployed`'s pull request number; 0 otherwise. |
 | `deploy_run_id` | `UInt64` | An `issue.deployed`'s production run id; 0 otherwise. |
 
@@ -3959,7 +3959,7 @@ Each result recorded against a check of the issue's Verification document, from 
 
 ### events.issue_deploys
 
-Each deploy Dispatch announced on the issue (`deploy.recorded`: a deploy of a program the open issue holds a live production or graph result of), and each production run that shipped one of its pull requests (`issue.deployed`, from the delivery timeline). A deploy of a program the issue holds no live result of, or recorded while the issue was closed, is announced nowhere on it (see above).
+Each deploy Dispatch announced on the issue (`deploy.recorded`: a deploy of a program the open issue holds a live production or graph result of), and each production run that shipped one of its pull requests (`issue.deployed`, which earlier Dispatch releases wrote from their delivery timeline; this one writes none). A deploy of a program the issue holds no live result of, or recorded while the issue was closed, is announced nowhere on it (see above).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4205,13 +4205,13 @@ Each wait of a pull request for another, from the first record that holds it to 
 
 ## Every deploy of a project's repositories
 
-Migration `20261222073103_project_deploys` makes the views below: every deploy Dispatch records, as each project that names its repository holds it. Dispatch appends a `deploy.written` in the transaction of each write of a deploy row (`delivery/deploys.go`, `RecordDeploy` and `RecordProductionDeploys`): a deploy `dispatch deploy` records, and each row the delivery timeline writes for a production run or moves for its rerun. It appends one on each project that names the deploy's repository as its default (`projects.default_repo`) or as one of its issues' own (`issues.repo`), the projects whose repositories `events.private_repositories` lists too, and none on any other project; a repeat of a stored deploy records nothing and appends nothing. The event's payload is the row as the write left it, the shape `GET /api/v1/deploys` answers, so for a project that names a repository, the rows marked `current` are the lines `dispatch deploys --repo` prints. `events.project_deploys` is a plain view, as the timeline's are: name the projects in the query's `WHERE` by `project`, and ClickHouse moves that filter into `events.dispatch_events`, which the view reads by its sort key. It reads the live table alone: `deploy.written` is newer than the history load, so `events.dispatch_events_history` holds none. `legion_dispatch_reader` reads the view; `legion_reader` reads it through `events.project_deploys_public`, which keeps the rows of projects marked public.
+Migration `20261222073103_project_deploys` makes the views below: every deploy Dispatch records, as each project that names its repository holds it. Dispatch appends a `deploy.written` in the transaction of each write of a deploy row (`delivery/deploys.go`, `RecordDeploy`, and `RecordReceiptDeploy` for a deploy with a receipt): a deploy `dispatch deploy` records. An earlier Dispatch release also appended one for each row that its delivery timeline wrote for a production run or moved for its rerun. It appends one on each project that names the deploy's repository as its default (`projects.default_repo`) or as one of its issues' own (`issues.repo`), the projects whose repositories `events.private_repositories` lists too, and none on any other project; a repeat of a stored deploy records nothing and appends nothing. The event's payload is the row as the write left it, the shape `GET /api/v1/deploys` answers, so for a project that names a repository, the rows marked `current` are the lines `dispatch deploys --repo` prints. `events.project_deploys` is a plain view, as the timeline's are: name the projects in the query's `WHERE` by `project`, and ClickHouse moves that filter into `events.dispatch_events`, which the view reads by its sort key. It reads the live table alone: `deploy.written` is newer than the history load, so `events.dispatch_events_history` holds none. `legion_dispatch_reader` reads the view; `legion_reader` reads it through `events.project_deploys_public`, which keeps the rows of projects marked public.
 
 A deploy recorded before the Dispatch release that appends `deploy.written` has no event, so no row, until its program deploys again.
 
-One write appends one more `deploy.written` than it stores rows when the pass leaves the pair's current build on a row it did not write.
-The reconciler's rerun can move a row to an earlier completion and so behind a runner-up (`delivery/deploys.go`, `RecordProductionDeploys`).
-The pass then appends an event for the row that is now current, which it did not write, with `current` true.
+An earlier release's write could append one more `deploy.written` than it stored rows.
+Its rerun of a production run could move a row to an earlier completion and so behind a runner-up.
+The pass then appended an event for the row that became current, which it did not write, with `current` true.
 Without it the runner-up's newest event would still say `current` false, the selection this view reads, and the project would show no current deploy.
 The extra event names a deploy id the view already holds, so it adds no row; it only moves the selection.
 
@@ -4231,7 +4231,7 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `program` | `String` | The deployed program. |
 | `commit_sha` | `String` | The deployed build's commit. |
 | `deployed_at` | `DateTime64(6, 'UTC')` | The deployment time; for a production run, its production job's completion. |
-| `source` | `String` | `route` (a deploy `dispatch deploy` recorded) or `delivery_run` (a production run the delivery timeline recorded). |
+| `source` | `String` | `route` (a deploy `dispatch deploy` recorded) or `delivery_run` (a production run that an earlier Dispatch release recorded). |
 | `run_id` | `Nullable(UInt64)` | The production run; NULL for a route's deploy. |
 | `run_attempt` | `Nullable(UInt32)` | The run's attempt; NULL where GitHub has not supplied one, and for a route's deploy. |
 | `url` | `String` | The deploy's URL; empty where its writer gave none. |

@@ -205,7 +205,7 @@ test("a change to /api/v2 that an earlier page sent without a key comes back as 
       keyed: true,
       request: { method: "DELETE", path: "/api/v2/me/agent-tokens/token-1", underKey: true },
     });
-    entry("reads-no-key", { request: { ...access, path: "/api/v2/settings/delivery" } });
+    entry("reads-no-key", { request: { ...access, path: "/api/v2/projects/CORE/legion/daemon" } });
     entry("v1", { request: { ...access, path: "/api/v1/me/state/CORE-1" } });
 
     const loaded = tab.page().load("alice");
@@ -382,7 +382,7 @@ test("a kept refusal of a write that sends no key never comes back expired", () 
   const unkeyed: (SentRequest | null)[] = [
     { method: "PUT", path: "/api/v1/me/state/CORE-1" },
     { method: "DELETE", path: "/api/v1/me/asks/ask-1/snooze" },
-    { method: "PUT", path: "/api/v2/settings/delivery" },
+    { method: "PUT", path: "/api/v2/projects/CORE/legion/daemon" },
     null,
   ];
   for (const carried of unkeyed) {

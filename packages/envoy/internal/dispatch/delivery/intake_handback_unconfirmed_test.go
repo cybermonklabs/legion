@@ -38,8 +38,7 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			seedDeliverySettings(t, ctx, pool)
+			pool, _ := deliveryTestPool(t)
 			var creates atomic.Int32
 			tuning := tuningFor(t)
 			create := tuning.createDurable
@@ -111,9 +110,8 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...envoybustest.Connect
 	row.logs = captureIntakeLogs(t)
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	row.pool = pool
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	row.relay = testnats.StartStallRelay(t, natsURL)
 	row.publisher = intakeTestClient(t)
@@ -284,7 +282,6 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
@@ -395,7 +392,6 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	client := intakeTestClient(t)
 	recorded := watchDurableEvents(t, natsURL)
@@ -515,7 +511,6 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)

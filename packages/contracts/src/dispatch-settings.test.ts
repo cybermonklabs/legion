@@ -4,10 +4,6 @@ import { resolve } from "node:path";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
-  "GET /api/v2/settings/delivery":
-    "No command and no page reads these settings; the route answers those of an earlier release.",
-  "PUT /api/v2/settings/delivery":
-    "No command and no page writes these settings; the route answers those of an earlier release.",
   "GET /api/v2/settings/text-model":
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v2/settings/credential-broker":
@@ -66,9 +62,7 @@ function readPaths(file: string): OpenApiPaths {
   return document.paths as OpenApiPaths;
 }
 
-test("setting declarations hold their validation constraints", () => {
-  const issue = DISPATCH_SETTINGS["new-issue"] as Record<string, unknown>;
-  expect(issue.requiredStringFields).toEqual(["label", "session"]);
+test("the delivery rank order is no setting", () => {
   expect(Object.keys(DISPATCH_SETTINGS)).not.toContain("delivery-rank-order");
 });
 

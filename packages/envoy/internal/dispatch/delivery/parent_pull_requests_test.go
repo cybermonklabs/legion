@@ -988,68 +988,6 @@ func TestAParentPullRequestIsHeldByItsHeadRepositorysID(t *testing.T) {
 	}
 }
 
-// TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID shows the pass over stored rows
-// (AttributePullRequests) holding a parent's pull request by the head repository id its head row
-// stores (held_repository_id), not by the pull request's own repository id (pull_repository_id,
-// the parent's). The row is the one a read-through keys under the fork where the App is installed
-// on the parent (readThroughRowKey): its head is in the fork, its pull request is the parent's.
-// Where the stored id is the one the fork's project recorded, the pass keeps the head's issue and
-// gives it to the stored row; where it is another repository's, or the head named none, the pass
-// holds nothing and moves the head's issue off.
-func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T) {
-	t.Parallel()
-	for _, tc := range parentHeadCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			issue := seedHeadIssue(t, ctx, pool, 3)
-			const number = 74
-			merged := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
-			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-				Repo: forkRepo, Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/" + issue, BaseRef: "main",
-				State: "merged", IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-				URL: parentURL(number), MergeCommitSHA: fmt.Sprintf("%040x", 0xa000+number), MergedAt: &merged,
-				EventAt: &merged, CheckedAt: &merged,
-				PullRepositoryID: testRepositoryID(parentRepo), PullRequestID: testPullRequestID(parentRepo, number),
-				HeldRepositoryID: tc.headID,
-			}); err != nil {
-				t.Fatalf("store (%s, %d): %v", forkRepo, number, err)
-			}
-			if got := heldRepositoryIDOf(t, ctx, pool, forkRepo, number); got != tc.headID {
-				t.Fatalf("premise: (%s, %d) stores held_repository_id %d, want %d", forkRepo, number, got, tc.headID)
-			}
-			headRepo := forkRepo
-			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-				Repo: forkRepo, Number: number, Title: "the work", URL: parentURL(number), Author: "octocat",
-				CreatedAt: &merged, MergedAt: &merged,
-				Attribution: &AttributionInputs{BranchKeys: []string{issue}, HeadRepo: &headRepo},
-			}); err != nil {
-				t.Fatalf("store the delivery row of (%s, %d): %v", forkRepo, number, err)
-			}
-
-			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
-				t.Fatalf("attribute the stored rows: %v", err)
-			}
-			want := ""
-			if tc.credited {
-				want = issue
-			}
-			if row, _ := readParentRow(t, ctx, pool, forkRepo, number); creditedTo(row.issueKey) != want {
-				t.Fatalf("after the stored pass the head of (%s, %d) credits %q, want %q: its held repository id is %d, the fork's project recorded %d",
-					forkRepo, number, creditedTo(row.issueKey), want, tc.headID, testRepositoryID(forkRepo))
-			}
-			var stored *string
-			if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where repo = $1 and number = $2`,
-				forkRepo, number).Scan(&stored); err != nil {
-				t.Fatalf("read the delivery row of (%s, %d): %v", forkRepo, number, err)
-			}
-			if creditedTo(stored) != want {
-				t.Fatalf("after the stored pass the delivery row of (%s, %d) credits %q, want %q", forkRepo, number, creditedTo(stored), want)
-			}
-		})
-	}
-}
-
 // TestAParentPullRequestReadThroughTheForkIsJudgedByTheParentsCheck shows the privacy gate of the
 // project hold reading the repository whose merge window check shows a parent's pull request read
 // through its fork: the parent, whose row it is, not the fork, which the read names the pull

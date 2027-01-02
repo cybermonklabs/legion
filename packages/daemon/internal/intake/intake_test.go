@@ -647,16 +647,14 @@ func TestADispatchServerStartedMessageIsNoFact(t *testing.T) {
 	}
 }
 
-func deployedEvent(issue, payload string) string {
-	return `{"id":31,"issue_key":"` + issue + `","seq":7,"type":"issue.deployed","actor":{"kind":"system","id":"delivery-timeline"},"notify":true,"payload":` + payload + `}`
-}
-
-func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
+func TestADispatchIssuePullRequestClosedEventIsNoFact(t *testing.T) {
 	t.Parallel()
-	const payload = `{"repo":"sjawhar/legion","number":1300,"run_id":38230245571,"completed_at":"2026-10-19T06:12:00Z"}`
-	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.deployed", "CAPTURE", envelopeJSON(t, "dispatch-31", "dispatch", deployedEvent("CAPTURE-4", payload)), nil)
+	const event = `{"id":31,"issue_key":"CAPTURE-4","seq":7,"type":"issue.pull_request_closed","actor":{"kind":"system","id":"pull-request-close"},"notify":false,` +
+		`"payload":{"repo":"sjawhar/legion","number":1300,"url":"https://github.com/sjawhar/legion/pull/1300","rule":"done","status":"done","since":"2026-10-19T06:12:00Z",` +
+		`"comment_id":9,"comment_url":"https://github.com/sjawhar/legion/pull/1300#issuecomment-9"}}`
+	decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-4.issue.pull_request_closed", "CAPTURE", envelopeJSON(t, "dispatch-31", "dispatch", event), nil)
 	if err != nil {
-		t.Fatalf("decode issue.deployed: %v, want no poison", err)
+		t.Fatalf("decode issue.pull_request_closed: %v, want no poison", err)
 	}
 	if decoded.Fact != nil {
 		t.Fatalf("fact = %#v, want none", decoded.Fact)
