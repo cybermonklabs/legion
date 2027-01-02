@@ -2301,6 +2301,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - A route moves to the request pool in its own declaration: it sets `OnRequestPool` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
   Its handler asks `StoreOf` for the store of the request's context and so gets the request pool's (`internal/dispatch/api/core/request_store.go`).
   A shared function that the handler calls takes that store from it, or asks `StoreOf` itself.
+  Two reads stay on the system pool, because Postgres searches no index by a member of a JSON column under a row policy.
+  One is a read at a past time, which finds what stood then by the payloads of events: `StoreOf` gives it the system pool, where the server's own access checks decide, as they do everywhere while row security is off.
+  The other is what a row tells of a document's text: the text, which the document service reads as the owner because all readers of a document share it, its version, the counts of each block's comments and asks and the state of its embedding, and the questions in the text until the route of one document moves.
+  A handler gives it only the ids that its own read gave, after the transaction of that read has ended.
   A transaction that the handler begins with the server's `Begin` or `BeginWith` is one of that store, unless its context says that the server works for itself (`store.WithSystemWork`).
   `BeginInTurn`, `BeginInTurnLoading`, `BeginInTurnAt`, `BeginProjectWrite`, `ReadyPool` and `Database` stay on the system pool for every route, so what a handler writes through them passes the row policies by.
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
