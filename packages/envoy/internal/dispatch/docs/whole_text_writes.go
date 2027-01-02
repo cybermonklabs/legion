@@ -171,9 +171,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
 		current := valid.Node()
+		var was *pmdoc.RenderedDocument
 		var currentMarkdown string
 		if err == nil {
-			var was *pmdoc.RenderedDocument
 			if was, err = before(); err == nil {
 				currentMarkdown = was.Markdown
 			}

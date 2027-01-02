@@ -119,7 +119,7 @@ func (c *bunCodec) writeBlocks(blocks []*pmdoc.Node) (string, []int) {
 func startsOf(text string, lines []int) []int {
 	starts := []int{0}
 	for at, letter := range []byte(text) {
-		if letter == '\n' {
+		if letter == '\n' || letter == '\r' && !strings.HasPrefix(text[at+1:], "\n") {
 			starts = append(starts, at+1)
 		}
 	}

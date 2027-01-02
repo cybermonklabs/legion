@@ -689,6 +689,12 @@ The six share one module, which pins their dependency versions, and one image; t
   The codec decides what a text holds, and `pmdoc` keeps the schema, the ids and the checks that need the live document.
   `internal/dispatch/text` stands below it and imports no codec: a function there that needs the places of a document's blocks is given them.
 
+- `internal/dispatch/docupload` reads an upload through the document editor's own code, and hands it only the parts of the text that differ from the stored text, so the time of an upload follows its change and not its document.
+  A part is read between its unchanged neighbours, and it stands only where they read as they are stored: Markdown that changes can reach past its own lines.
+  A change inside one block is read there first, and where that does not stand, the block is read, and then the whole text.
+  A refusal always comes from a reading of the whole text, so its words do not depend on the parts.
+  `internal/dispatch/textparts` finds the parts without a parser, and the package holds no document and stores nothing: `docs` does.
+
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
