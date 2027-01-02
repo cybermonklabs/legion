@@ -250,7 +250,7 @@ func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
 		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"data":"hi\n","terminal_id":"c1"},"terminal_exit":{"exit_code":0,"signal":null,"terminal_id":"c1"}}}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-assistant (streaming)
+assistant
   exec_command { "command": "echo hi" } "echo hi"
 result c1 ok: hi⏎`)
 }
@@ -406,7 +406,7 @@ func TestPictures(t *testing.T) {
 	)
 	source := newSource(t, l, agentstream.NewMemory())
 	shown := newScreen(t).apply(watch(t, source).replay().Frames)
-	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant\n  text: I see it.")
 	var cursor string
 	for _, row := range shown.rows {
 		for _, image := range row.Message.Images {
