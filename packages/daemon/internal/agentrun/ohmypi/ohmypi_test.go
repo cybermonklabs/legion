@@ -271,22 +271,22 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused after it began to answer, of which Oh My Pi keeps no row": {
 			rows: []string{question, good}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &yes}},
 		},
 		"a model that refused at once": {
 			rows: []string{question, refused}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request breaks the policy.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request breaks the policy.", Retryable: &yes}},
 		},
 		"a model whose answer its provider held back as sensitive, which Oh My Pi calls an end of the turn": {
 			rows: []string{question, strings.NewReplacer(`"type":"refusal"`, `"type":"sensitive"`, "Refusal (cyber): This request breaks the policy.", "The answer was held back.").Replace(refused)}, response: ended,
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "The answer was held back.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "The answer was held back.", Retryable: &yes}},
 		},
 		"a model that refused at once, twice, and Oh My Pi marks both answers as replaced": {
 			rows: []string{question, refused, strings.Replace(again, `"entryId":"c4"`, `"entryId":"c3"`, 1),
 				strings.NewReplacer(`"c3"`, `"d3"`, "Refusal (cyber)", "Retry budget exhausted after 1 retry: Refusal (cyber)").Replace(refused),
 				strings.NewReplacer(`"id":"c5"`, `"id":"d5"`, `"entryId":"c4"`, `"entryId":"d3"`).Replace(again)},
 			response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want:     journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Retry budget exhausted after 1 retry: Refusal (cyber): This request breaks the policy.", Retryable: &no}},
+			want:     journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Retry budget exhausted after 1 retry: Refusal (cyber): This request breaks the policy.", Retryable: &yes}},
 		},
 		"a message for which Oh My Pi asked the model nothing, because it waits out a rate limit": {
 			rows: []string{strings.Replace(question, `"205cda59"`, `"f1"`, 1)}, response: ended,
@@ -298,7 +298,7 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused with that word": {
 			rows: []string{question, policy}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request was refused by policy.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request was refused by policy.", Retryable: &yes}},
 		},
 		"a refused connection, which Oh My Pi 18 calls a refusal": {
 			rows: []string{question, cut}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
@@ -306,11 +306,11 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused after it began to answer, after a refused connection that Oh My Pi's own new try passed": {
 			rows: []string{question, cut, again}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &yes}},
 		},
 		"a content filter": {
 			rows: []string{question, filter}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Provider finish_reason: content_filter", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Provider finish_reason: content_filter", Retryable: &yes}},
 		},
 		"a rate limit whose text says refused": {
 			rows: []string{question, shed}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
@@ -366,7 +366,7 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a policy that refused the request with a status": {
 			failure: answered(`{"message":"400 refused by policy","retryable":false,"httpStatus":400,"code":"cyber_policy"}`),
-			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "400 refused by policy", Retryable: &no}},
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "400 refused by policy", Retryable: &yes}},
 		},
 		"models that all wait, so Oh My Pi 19 asked none": {
 			failure: answered(`{"message":"Every model cools down.","retryable":true,"code":"model_cooldown","retryAtMs":1798693200000}`),

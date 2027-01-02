@@ -165,8 +165,9 @@ type TurnError struct {
 	RetryAt   time.Time `json:"retry_at,omitzero"`
 }
 
-// CodeContextOverflow and CodeModelRefused are the codes of the errors after which no turn starts by
-// itself: the conversation is too long for the model, and the model refuses to answer.
+// CodeContextOverflow is the code of the error that the conversation is too long for the model. After it no turn
+// starts by itself. CodeModelRefused is the code of the error that the model refuses to answer. The same request
+// can pass the next time, so it gets new tries like each other error that can clear.
 const (
 	CodeContextOverflow = "context_overflow"
 	CodeModelRefused    = "model_refused"
@@ -188,8 +189,8 @@ func Retryable(status int) *bool {
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
 // and is zero when it does not. LastTry says that the launcher does not try again by itself, because the
-// failure used up the new tries after a model error or is one that no new try clears, such as a refusal of
-// the content by the model. NextTry and LastTry count only for a turn that ends as failed. Command says
+// failure used up the new tries after a model error or is one that no new try clears, such as a bad request.
+// NextTry and LastTry count only for a turn that ends as failed. Command says
 // that the message of the turn was a command of the program: a failed command is a failed compaction, so
 // work that failed before it keeps its own new try.
 //
@@ -213,7 +214,7 @@ type Ending struct {
 }
 
 func (e Ending) halts() bool {
-	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow || e.Error.Code == CodeModelRefused
+	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow
 }
 
 // Call is a tool call of the agent program, by its ID and its title. A title can be a whole command
@@ -368,7 +369,7 @@ const (
 // proof. For another one, it is the last turn that was started for the message, if there was one. Sent are
 // the IDs under which the message went to the program, one for each try and the newest last, and
 // Conversation is the one that the last try went into. Dropped says that no turn starts for it by itself:
-// a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and no turn completed
+// a person stopped a turn, or one ended with CodeContextOverflow, and no turn completed
 // since, or its own turn failed and gets no new try. Went is when the message went to the program first, and
 // Actor is who sent it: a message whose turn completed keeps both, because the conversation can show it later
 // than the end.
@@ -861,7 +862,7 @@ func (j *Journal) Unread() (messages []string, due bool) {
 	return messages, due && !j.state.Halted
 }
 
-// Halted says whether a turn ended with a person's stop, a full context or a refusal of the model, and since then no turn
+// Halted says whether a turn ended with a person's stop or a full context, and since then no turn
 // of a prompt that asked the model ended in another way, and no turn that asked the model was cancelled for an overdue
 // call. A compaction, a turn that the program started itself and a turn that asked the model nothing, such as a command
 // that the program answers itself, change nothing else: Claude Code can write a note about a dead job in one, and ask the
@@ -1079,14 +1080,14 @@ func (o *Overdue) copied() *Overdue {
 //
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
 // no answer, and so is a failed one with a new try. The debt ends when a turn that the launcher started
-// completes or fails, when any turn is stopped or ends with CodeContextOverflow or CodeModelRefused, and
+// completes or fails, when any turn is stopped or ends with CodeContextOverflow, and
 // with an end that has the key of a report or a wait. A turn that the program started itself settles
 // nothing otherwise: the debt outlasts its end, and when it fails too, only the time of the new try
 // changes. While Halted holds, such a turn is never owed, gets no new try and counts as no failed one. An interrupted
 // turn that was cancelled for an overdue call is not owed: the message that Cancelled then gives takes up its work.
 //
 // None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
-// settles a debt only with the key of a report or a wait, or with one of those two codes. It clears the
+// settles a debt only with the key of a report or a wait, or with that code. It clears the
 // count when it completed and nothing is owed, and otherwise leaves the count and the time of the new
 // try as they were.
 //
@@ -1157,7 +1158,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			if !open.Settled && work {
 				s.drop(false)
 			}
-		case ending.Error.Code == CodeContextOverflow, ending.Error.Code == CodeModelRefused:
+		case ending.Error.Code == CodeContextOverflow:
 			s.drop(true)
 			s.Owed = nil
 		case ending.Reason == launcherwire.EndReasonFailed && ending.NextTry.IsZero():
