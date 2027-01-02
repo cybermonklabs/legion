@@ -59,7 +59,7 @@ func dispatchCLIEntry(t *testing.T) string {
 	t.Helper()
 	runfiles := os.Getenv("TEST_SRCDIR")
 	if runfiles == "" {
-		return testcheckout.In(t, filepath.Join("../../..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
+		return testcheckout.In(t, testcheckout.FromRoot("packages/envoy-client/bin/dispatch.ts"))
 	}
 	bundle := os.Getenv("DISPATCH_TEST_CLI")
 	if bundle == "" {
