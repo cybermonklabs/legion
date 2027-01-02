@@ -6,9 +6,7 @@ import { projectLabelsQuery } from "../../api/queries";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageMutedText } from "../../theme/shell-classes";
 
-const QUIET_TRIGGER = `min-h-11 shrink-0 rounded-md px-1 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${pageMutedText} refused:text-page-quiet`;
 const maxLabelLength = 40;
 const maxLabels = 20;
 
@@ -81,6 +79,7 @@ export interface IssueLabelsProps {
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
   readonly labels: readonly string[];
+  readonly limit?: number;
   readonly onSave: (labels: string[]) => Promise<unknown>;
   readonly project: string;
   readonly removeOnly?: boolean;
@@ -94,6 +93,7 @@ export function IssueLabels({
   externalLinks,
   issueKey,
   labels,
+  limit,
   onSave,
   project,
   removeOnly = false,
@@ -192,7 +192,10 @@ export function IssueLabels({
       }
       data-testid="issue-labels"
     >
-      <EditorLabels chip={chip} labels={displayLabels} />
+      <EditorLabels
+        chip={chip}
+        labels={limit === undefined ? displayLabels : displayLabels.slice(0, limit)}
+      />
       <MultiSelect
         ariaDisabled={saving || (noLabelsToRemove && !open)}
         disabled={disabled}
@@ -211,7 +214,7 @@ export function IssueLabels({
         searchLabel={removeOnly ? "Search labels" : "Search or create label"}
         selected={selected}
         triggerAriaLabel={triggerName}
-        {...(variant === "rail" ? { triggerClassName: QUIET_TRIGGER } : { triggerLook: "compact" })}
+        triggerLook="compact"
       >
         {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
       </MultiSelect>

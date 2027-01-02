@@ -29,8 +29,8 @@ import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
-import { gotoIssue, issuePage, issueRead, marginShell, openDetails } from "./issue-page";
-import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { gotoIssue, issuePage, issueRead, openDetails } from "./issue-page";
+import { detailsRow, liveUpdateTakesTheParentLink, propertyGroup } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
@@ -779,12 +779,12 @@ const keptReviewNote = "Dispatch has not confirmed your review: it may have been
 const keptAnswerNote = "Dispatch has not confirmed your answer: it may have been saved.";
 const keptReason = "Split the statement into one or two sentences.";
 
-function detailsReview(page: Page): Locator {
-  return marginShell(page).getByTestId("issue-review");
+function reviewGroup(page: Page): Locator {
+  return propertyGroup(page, "review");
 }
 
 function reviewRefusal(page: Page): Locator {
-  return detailsReview(page)
+  return reviewGroup(page)
     .getByRole("alert")
     .filter({ hasText: "To send these findings to the author, choose Request changes." });
 }
@@ -849,11 +849,12 @@ test("Details' kept Approve refused after the reader moved: body keeps the focus
     await page.clock.install();
     await gotoIssue(page, `/issues/${tree.header.key}`);
     await openDetails(page);
-    const reviewed = detailsReview(page);
-    const approve = reviewed.getByRole("button", { name: /^Approve\b/ });
+    const approvals = reviewGroup(page);
+    const approve = approvals.getByRole("button", { exact: true, name: "Approve" });
     const { held } = await keptAcrossReload(page, review, () => approve.click());
-    await expect(reviewed).toContainText(keptReviewNote);
-    await pressByKey(reviewed.getByRole("button", { exact: true, name: "Retry" }), "Retry");
+    await expect(approvals).toContainText(keptReviewNote);
+    await openDetails(page);
+    await pressByKey(approvals.getByRole("button", { exact: true, name: "Retry" }), "Retry");
     const route = await held;
     const refused = await route.fetch();
     expect(refused.status(), "Dispatch did not refuse the kept Approve").toBe(409);
@@ -866,7 +867,7 @@ test("Details' kept Approve refused after the reader moved: body keeps the focus
 
     await route.fulfill({ response: refused });
     await expect(reviewRefusal(page)).toContainText(findingLine);
-    const landed = "Details' kept Approve was refused after the reader moved";
+    const landed = "the Review group's kept Approve was refused after the reader moved";
     await expectStillOnBody(page, offsets, before, landed);
   });
 });
@@ -888,11 +889,11 @@ test("Details' kept Approve refused as the reader stays: Approve takes the focus
     await page.clock.install();
     await gotoIssue(page, `/issues/${tree.header.key}`);
     await openDetails(page);
-    const reviewed = detailsReview(page);
-    const approve = reviewed.getByRole("button", { name: /^Approve\b/ });
+    const approvals = reviewGroup(page);
+    const approve = approvals.getByRole("button", { exact: true, name: "Approve" });
     const { held } = await keptAcrossReload(page, review, () => approve.click());
-    await expect(reviewed).toContainText(keptReviewNote);
-    await safariPress(reviewed.getByRole("button", { exact: true, name: "Retry" }));
+    await expect(approvals).toContainText(keptReviewNote);
+    await safariPress(approvals.getByRole("button", { exact: true, name: "Retry" }));
     const route = await held;
     const refused = await route.fetch();
     expect(refused.status(), "Dispatch did not refuse the kept Approve").toBe(409);
@@ -900,7 +901,7 @@ test("Details' kept Approve refused as the reader stays: Approve takes the focus
 
     await route.fulfill({ response: refused });
     await expect(reviewRefusal(page)).toContainText(findingLine);
-    const stayed = "Details' kept Approve was refused while the reader stayed";
+    const stayed = "the Review group's kept Approve was refused while the reader stayed";
     await expect(approve, `the focus is not on Approve as ${stayed}`).toBeFocused();
   });
 });

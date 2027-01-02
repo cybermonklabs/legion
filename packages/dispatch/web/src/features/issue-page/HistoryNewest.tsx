@@ -5,6 +5,7 @@ import { type ReactNode, useMemo, useRef } from "react";
 import { api } from "../../api/client";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
+import { useFailedReadLine } from "../conversation/failed-read-line";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -21,7 +22,7 @@ export const HISTORY_NEWEST = 3;
 
 const NO_CONVERSATIONS: ReadonlySet<string> = new Set();
 
-function historyNewestKey(issueKey: string): readonly unknown[] {
+export function historyNewestKey(issueKey: string): readonly unknown[] {
   return ["events", issueKey, "history-newest"];
 }
 
@@ -50,6 +51,7 @@ export function HistoryNewest({
       }),
   });
   const bodies = useHandoffBodies(issueKey, false);
+  const refreshFailed = useFailedReadLine("activity", historyNewestKey(issueKey), log);
   const issueState = stateForIssue(state, issueKey);
   const dismissed = issueState.dismissed ?? [];
   const today = dateKey(new Date().toISOString());
@@ -107,27 +109,30 @@ export function HistoryNewest({
           {ANSWER_LINES.loading_history}
         </p>
       ) : (
-        <ol
-          aria-label={CONTROL_LABELS.history_list}
-          className="flex min-w-0 flex-col"
-          {...authorText}
-        >
-          {entries.map((entry) => (
-            <Entry
-              addressed={undefined}
-              bodies={bodies.value}
-              drawnId={entry.id}
-              entry={entry}
-              fold={fold}
-              issueKey={issueKey}
-              item={undefined}
-              key={entry.id}
-              onPin={togglePin}
-              pinned={(eventId) => isPinnedEvent(dismissed, eventId)}
-              readableConversations={NO_CONVERSATIONS}
-            />
-          ))}
-        </ol>
+        <>
+          {refreshFailed}
+          <ol
+            aria-label={CONTROL_LABELS.history_list}
+            className="flex min-w-0 flex-col"
+            {...authorText}
+          >
+            {entries.map((entry) => (
+              <Entry
+                addressed={undefined}
+                bodies={bodies.value}
+                drawnId={entry.id}
+                entry={entry}
+                fold={fold}
+                issueKey={issueKey}
+                item={undefined}
+                key={entry.id}
+                onPin={togglePin}
+                pinned={(eventId) => isPinnedEvent(dismissed, eventId)}
+                readableConversations={NO_CONVERSATIONS}
+              />
+            ))}
+          </ol>
+        </>
       )}
       <PaletteScope name="page">
         <TextButton onClick={onShowAll} tone="muted" {...pageChrome}>

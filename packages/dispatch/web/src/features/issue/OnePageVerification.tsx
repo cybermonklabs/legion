@@ -17,6 +17,7 @@ import {
   VerificationTab,
   type WhenProps,
 } from "../verification/VerificationTab";
+import { BelowDocument, useDocumentSettled } from "./below-document";
 
 function WhenWords({ when }: WhenProps): ReactNode {
   return checkWhenWords(when);
@@ -64,8 +65,9 @@ function useLandOnFirstCheck({ active, pending, rows }: ChecksPlace): void {
 
 function ChildChecks({ active, childKey }: { active: boolean; childKey: string }): ReactNode {
   const results = useQuery({ ...standingResultsQuery(childKey, true), enabled: active });
+  const documentSettled = useDocumentSettled();
   const checks = results.data?.checks ?? [];
-  if (checks.length === 0 && !results.isError) return null;
+  if (!documentSettled || (checks.length === 0 && !results.isError)) return null;
   return (
     <div className="space-y-3" data-testid="verification-child">
       <div className="flex flex-wrap items-baseline gap-x-2">
@@ -114,7 +116,7 @@ function ChildrenChecks({ active, issueKey }: { active: boolean; issueKey: strin
 
 export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
   return (
-    <>
+    <BelowDocument settled={props.documentSettled}>
       <VerificationTab
         {...props}
         Run={CopiedRun}
@@ -123,6 +125,6 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
         useLanding={useLandOnFirstCheck}
       />
       <ChildrenChecks active={props.active ?? true} issueKey={props.issueKey} />
-    </>
+    </BelowDocument>
   );
 }

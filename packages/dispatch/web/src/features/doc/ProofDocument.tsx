@@ -273,6 +273,7 @@ export interface ProofDocumentProps {
   onBusy?(): void;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
+  onSettled?(): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
@@ -368,6 +369,7 @@ export function ProofDocument({
   onBusy,
   onEditorConstructed,
   onEditorHandle,
+  onSettled,
   onToolbarChange,
   onUnavailable,
   onVersionChange,
@@ -494,6 +496,8 @@ export function ProofDocument({
   }, []);
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
   const page = surface === "page";
   const leaveTheCursor = useCallback(() => {
     const construction = constructionRef.current;
@@ -560,6 +564,10 @@ export function ProofDocument({
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const awaitsEditor =
     version === undefined && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp;
+  const arriving = awaitsEditor && editorHandle === undefined;
+  useEffect(() => {
+    if (!arriving) onSettledRef.current?.();
+  }, [arriving]);
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
@@ -1323,7 +1331,7 @@ export function ProofDocument({
                 onBatch: () => () => {
                   if (mounted && document === connection) returnTheCursor();
                 },
-                tableFrames: openTableFrames(),
+                tableFrames: { ...openTableFrames(), menus: insertions === "menus" && page },
                 undo,
                 ydoc: connection.doc,
               })
@@ -1371,6 +1379,7 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    insertions,
     leaveTheCursor,
     liveAccess,
     loadTransport,
@@ -1631,7 +1640,7 @@ export function ProofDocument({
         />
       ) : null}
       <article
-        aria-busy={(!page && awaitsEditor && editorHandle === undefined) || undefined}
+        aria-busy={(!page && arriving) || undefined}
         aria-label="Document"
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}

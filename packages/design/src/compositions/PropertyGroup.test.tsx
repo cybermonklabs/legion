@@ -54,6 +54,8 @@ test("a folded group's heading holds its control, which reports the change and s
   expect(control.getAttribute("aria-controls")).toBeNull();
   expect(control.hasAttribute("data-design-focus")).toBe(true);
   expect(list.hidden).toBe(true);
+  const arrow = control.querySelector("svg");
+  expect(arrow?.getAttribute("data-icon")).toBe("chevron-right");
 
   fireEvent.click(control);
   expect(change.mock.calls).toEqual([[true]]);
@@ -64,6 +66,7 @@ test("a folded group's heading holds its control, which reports the change and s
   expect(control.getAttribute("aria-expanded")).toBe("true");
   expect(control.getAttribute("aria-controls")).toBe(list.id);
   expect(list.hidden).toBe(false);
+  expect(arrow?.getAttribute("data-icon")).toBe("chevron-down");
   expect(rowsOf(list)).toEqual([{ tag: "DIV", label: "Repository", value: "legion" }]);
 
   fireEvent.click(control);

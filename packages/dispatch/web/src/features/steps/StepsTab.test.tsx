@@ -14,7 +14,7 @@ function renderTab(read: () => Promise<IssueSteps>) {
   const listSteps = spyOn(api, "listSteps").mockImplementation(read);
   const view = renderWithQueries(
     <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
-      <PlanTab artifact={undefined} issueKey="CORE-1" />
+      <PlanTab artifact={undefined} documentSettled={false} issueKey="CORE-1" />
     </MemoryRouter>
   );
   return {

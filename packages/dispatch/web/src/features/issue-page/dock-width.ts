@@ -1,5 +1,6 @@
 import { clampMarginWidth, useMarginWidth } from "../margin/margin-width";
-import { useDetailsShutBeside, useMarginDrawer } from "./margin-slot";
+import { useDetailsShutBeside } from "./margin-drawer-state";
+import { useMarginDrawer } from "./margin-slot";
 
 interface DockWidth {
   readonly width: string;

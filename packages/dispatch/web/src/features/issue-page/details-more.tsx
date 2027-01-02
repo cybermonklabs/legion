@@ -240,27 +240,25 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       {named === undefined ? null : (
         <AddressedHistoryTurn issue={issue} item={named} onTurn={setTurn} />
       )}
+      {drawsHistory && open ? (
+        <>
+          <LegionBlock issueKey={issue.key} />
+          <LegionRunsFollower issueKey={issue.key} />
+        </>
+      ) : null}
       {drawsHistory && !showAll ? (
         <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
       ) : drawsHistory ? (
-        <>
-          {open ? (
-            <>
-              <LegionBlock issueKey={issue.key} />
-              <LegionRunsFollower issueKey={issue.key} />
-            </>
-          ) : null}
-          <IssueHistory
-            activityFollowing={route?.kind === "activity" ? following : undefined}
-            addressed={handoff}
-            fold={fold}
-            issue={issue}
-            item={item}
-            open={open}
-            state={state}
-            visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
-          />
-        </>
+        <IssueHistory
+          activityFollowing={route?.kind === "activity" ? following : undefined}
+          addressed={handoff}
+          fold={fold}
+          issue={issue}
+          item={item}
+          open={open}
+          state={state}
+          visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
+        />
       ) : null}
     </>
   );
