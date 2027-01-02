@@ -55,27 +55,34 @@ type textEditionsMatch struct {
 	gaveUp int
 }
 
-func matchTextEditions(wordings []*wordingCut, editions [][]editionPart, created *wordingCut, deleted, moved bool, awake func() error) (textEditionsMatch, error) {
-	m := editionMatcher{wordings: wordings, deleted: deleted, moved: moved, awake: awake, gaveUp: map[*wordingCut]bool{}}
+type storedWordings struct {
+	wordings []*wordingCut
+	created  *wordingCut
+	deleted  bool
+	// ofTheMessage is how many of the oldest wordings were replaced while the comment still was a message. Its
+	// editions begin with the words that the message had last.
+	ofTheMessage int
+}
+
+func matchTextEditions(stored storedWordings, editions [][]editionPart, awake func() error) (textEditionsMatch, error) {
+	m := editionMatcher{storedWordings: stored, awake: awake, gaveUp: map[*wordingCut]bool{}}
 	for _, parts := range editions {
 		m.editions = append(m.editions, newEditionTexts(parts))
 	}
 	var numbers []int
-	if deleted {
+	if m.deleted {
 		numbers = m.numbersByOrder()
 	} else {
 		numbers = m.numbersByParts()
 	}
-	m.build(numbers, created)
+	m.build(numbers)
 	m.match.gaveUp = len(m.gaveUp)
 	return m.match, m.err
 }
 
 type editionMatcher struct {
-	wordings []*wordingCut
+	storedWordings
 	editions []editionTexts
-	deleted  bool
-	moved    bool
 	awake    func() error
 	gaveUp   map[*wordingCut]bool
 	match    textEditionsMatch
@@ -90,12 +97,9 @@ func (m *editionMatcher) numbersByOrder() []int {
 	numbers := make([]int, len(m.wordings))
 	var earlier []int
 	for index := range len(m.wordings) - 1 {
-		if !m.repeated(index) {
+		if index >= m.ofTheMessage && !m.repeated(index) {
 			earlier = append(earlier, index)
 		}
-	}
-	if m.moved {
-		earlier = earlier[max(len(earlier)-(len(m.editions)-1), 0):]
 	}
 	without := max(len(m.editions)-1-len(earlier), 0)
 	for order, index := range earlier {
@@ -117,7 +121,7 @@ func (m *editionMatcher) numbersByParts() []int {
 		fits[index], most[index+1] = make([]bool, earlier), make([]int, earlier+1)
 		for number := 1; number <= earlier; number++ {
 			most[index+1][number] = max(most[index][number], most[index+1][number-1])
-			if m.repeated(index) {
+			if m.repeated(index) || index < m.ofTheMessage && m.editions[number-1].unheard > 0 {
 				continue
 			}
 			if _, fit := m.place(m.wordings[index], number); fit {
@@ -140,7 +144,7 @@ func (m *editionMatcher) numbersByParts() []int {
 	return numbers
 }
 
-func (m *editionMatcher) build(numbers []int, created *wordingCut) {
+func (m *editionMatcher) build(numbers []int) {
 	rows := make([]textEditionRow, 0, len(numbers)+len(m.editions))
 	var after *wordingCut
 	for index := len(numbers) - 1; index >= 0; index-- {
@@ -166,7 +170,7 @@ func (m *editionMatcher) build(numbers []int, created *wordingCut) {
 		}
 		for number := row.number - 1; number > older; number-- {
 			var unkept textEditionRow
-			unkept, after = m.unkept(number, after, created)
+			unkept, after = m.unkept(number, after)
 			rows = append(rows, unkept)
 		}
 	}
@@ -174,8 +178,8 @@ func (m *editionMatcher) build(numbers []int, created *wordingCut) {
 	m.match.rows = rows
 }
 
-func (m *editionMatcher) unkept(number int, after, created *wordingCut) (textEditionRow, *wordingCut) {
-	row := textEditionRow{number: number, wording: -1}
+func (m *editionMatcher) unkept(number int, after *wordingCut) (textEditionRow, *wordingCut) {
+	row, created := textEditionRow{number: number, wording: -1}, m.created
 	if number == 1 && created != nil && (after == nil || created.sum != after.sum) {
 		if parts, fit := m.place(created, number); fit || m.deleted {
 			row.wordsIn, row.sum, row.parts = wordsInEvent, created.sum, parts

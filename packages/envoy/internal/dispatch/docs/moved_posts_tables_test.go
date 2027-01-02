@@ -128,11 +128,15 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 			*group = append(*group, ids...)
 		}
 		stale, unread := movedID(10+round), movedID(20+round)
+		correct := func(id, words string) {
+			movedExec(t, database.Pool, `
+				insert into post_body_history (message_id, body, edited_by, edited_at) select id, body, author, now() from messages where id = $1`, id)
+			movedExec(t, database.Pool, `update messages set body = $2, edited_at = now() where id = $1`, id, words)
+		}
 		writeIndexedBaseMessage(t, database, stale, "The words that were indexed.\n\nA part that stays.")
-		movedExec(t, database.Pool, `
-			insert into post_body_history (message_id, body, edited_by, edited_at) select id, body, author, now() from messages where id = $1`, stale)
-		movedExec(t, database.Pool, `update messages set body = 'Words that nothing indexed.' || E'\n\n' || 'A part that stays.', edited_at = now() where id = $1`, stale)
-		writeBaseMessage(t, database, unread, "Words that nothing indexed.")
+		correct(stale, "Words that nothing indexed.\n\nA part that stays.")
+		writeBaseMessage(t, database, unread, "The first words, which nothing indexed.")
+		correct(unread, "Words that nothing indexed.")
 		*group = append(*group, stale, unread)
 	}
 	movedExec(t, database.Pool, `update search_upkeep_state set marking = true, activated_at = now() where id`)
