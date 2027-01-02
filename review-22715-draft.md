@@ -20,12 +20,14 @@ I approve this pull request at `83213718a537bea7764e45c26031f496447febdf`. I rea
 
 **The repository's four terms for an approval**
 1. The change is read and no finding is open.
-2. No conflict with `main` at `694180bb1326158d963e9bb799fac0e3737f020c`.
-3. `//packages/daemon:go_vet_darwin` and `:go_vet_e2e` pass on the merge with that `main` (`2eee9948c8a8`), run @@FINAL@@.
+2. No conflict with `main` at `efef8b33019eb9f86f20fc1b36ce28284772ec38`.
+3. `//packages/daemon:go_vet_darwin` and `:go_vet_e2e` pass on the merge with `main` at `694180bb1326` (`2eee9948c8a8`), run `20270102T072905Z-2eee9948c8a8-6cce`.
 4. The tests of the changed packages:
-   - On the same merge and in the same run: `//packages/daemon/internal/dispatch:dispatch_test` and `:api_document_test`, `//scripts:dispatch_broker_role_test`, and the four wait tests of #22383 pass.
-   - @@LARGER@@
-   - The ten daemon tests that were red in Full CI at `ee29c610563d` are red on `main` alone at `973174ffebd8` too. Seven came from #22498, and #22783 has repaired them on `main`. One came from #22153, and #22731 repairs it. Two came from #22448 (`TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords` and `TestOneOtherWordInTheTreeLeavesAWrittenTextAlone`), and a repair is under way. The last three are in run `20270102T071620Z-973174ffebd8-8e4c`.
+   - On the same merge and in the same run, these pass: `//packages/daemon/internal/dispatch:dispatch_test` and `:api_document_test`, `//scripts:dispatch_broker_role_test`, and the four wait tests of #22383, in 6 to 9 s each.
+   - The required `ci` is green at this head.
+   - I set the label `full-ci`, so the whole daemon suite ran at this head, merged with `main` at `973174ffebd8` ([job](https://github.com/cybermonklabs/legion/actions/runs/53266380328/job/164957196671)). Eleven tests are red there, and none comes from this change:
+     - Ten are red on `main` alone at that commit too. Seven came from #22498, and #22783 has repaired them on `main` since. One came from #22153, and #22731 repairs it. Two came from #22448 (`TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords` and `TestOneOtherWordInTheTreeLeavesAWrittenTextAlone`), and INFRA's controller has a repair of them under way. The last three are in run `20270102T071620Z-973174ffebd8-8e4c`.
+     - `TestACancelledSlotRestoredAndPassedOnDispatchTellsEachEndTheDaemonRead` began when its shard had used up its time. Its waits say so themselves ("this give-up is collateral"). In the same job at `ee29c610563d` it was not among the red tests. It passes alone on the merge `2eee9948c8a8`, together with the seven that #22783 repaired, run `20270102T074854Z-2eee9948c8a8-6f78`.
 
 **Smaller points, for the issue's next change**
 - `worker_wait_stop_test.go`: `restart()` has the name of the rig's own method and does more than it. A name such as `restartSettled` tells the two apart.
