@@ -81,6 +81,7 @@ func (o *oneCall) try(ctx context.Context) (*native.SessionMailCopy, string, err
 	if err != nil {
 		return nil, "", err
 	}
+	viewer.MayFollow = o.mayRead(own.State)
 	owed, ended, err := o.owed(ctx, own.State, viewer)
 	switch {
 	case err != nil:

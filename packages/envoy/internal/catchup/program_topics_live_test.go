@@ -3,9 +3,12 @@
 package catchup_test
 
 import (
+	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,6 +59,41 @@ func TestSettingsCloseATopicAtTheNextHeartbeat(t *testing.T) {
 	again := program.ask(native.SessionListStatusStored, follows(&native.SessionListBase{LogID: h.logName(), ListSeq: h.lastEntry(session).seq, Write: h.lastEntry(session).Write}, publicTopic))
 	require.Equal(t, []native.SessionTopicRefusal{{Topic: publicTopic, Reason: native.SessionTopicReasonNoRight}}, again.Refused)
 	require.Equal(t, []string{ownTopic}, again.List.Topics)
+}
+
+func TestATopicThatIsTakenBackLeavesTheListWhateverTheProgramSends(t *testing.T) {
+	const issuer, account = "https://cluster.example", "system:serviceaccount:billing:"
+	named := map[string]string{"without mail": "bare", "with mail that nobody can use": "odd", "without a heartbeat": "mute"}
+	for name, of := range named {
+		program, err := programname.Name(issuer, account+of)
+		require.NoError(t, err)
+		named[name] = program
+	}
+	h := startMailHub(t, slices.Collect(maps.Values(named))...)
+	before := h.run(runsAs{})
+	programs := map[string]*mailSession{}
+	for name, program := range named {
+		programs[name] = h.session(program)
+		programs[name].signIn(ownTopic, publicTopic)
+	}
+	require.NoError(t, before.stop(t))
+	follows := func(name string) []string { return h.lastEntry(named[name]).List.Topics }
+
+	r := h.run(runsAs{mayFollow: []string{ownTopic}})
+	for name, mail := range map[string]string{"without mail": "", "with mail that nobody can use": `,"mail":{"mailbox_id":7}`} {
+		s, id := programs[name], newRequestID()
+		record, err := native.EncodePresence(presenceOf(sessionID(s.id), "instance"))
+		require.NoError(t, err)
+		answer := s.beatsWith(id, fmt.Appendf(nil, `{"request_id":%q,"presence":%s%s}`, id, record, mail))
+		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%s: %+v", name, answer.Refusal)
+		testwait.Eventually(t, "a heartbeat "+name+" to end the right", func() bool { return slices.Equal(follows(name), []string{ownTopic}) })
+		require.Equal(t, map[string][]string{native.SessionTopicReasonNoRight: {publicTopic}}, h.lastEntry(s.id).List.TakenOff)
+	}
+	require.Equal(t, []string{ownTopic, publicTopic}, follows("without a heartbeat"))
+	require.NoError(t, r.stop(t))
+
+	h.run(runsAs{mayFollow: []string{ownTopic}, duties: true})
+	testwait.Eventually(t, "the renewal to end the right of a program without a heartbeat", func() bool { return slices.Equal(follows("without a heartbeat"), []string{ownTopic}) })
 }
 
 const aLaterDispatch = `"dispatch":{"publish":{"allow":["example.later.>"],"deny":[]},"subscribe":{"allow":["example.later.>"],"deny":[]}}`

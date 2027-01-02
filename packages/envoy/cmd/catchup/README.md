@@ -305,7 +305,8 @@ The service leaves Dispatch's record in the same file to the auth service, so a 
 - **A topic that the file does not give** is refused with the reason `no_right`, and the other topics of the list are stored.
 
 - **A change counts within 5 seconds, without a restart.**
-  A topic that the file gives no more leaves the program's list at its next heartbeat, and the answer names it under `taken_off`.
+  A topic that the file gives no more leaves the program's list at its next heartbeat, and the answer to a heartbeat with a mail part names it under `taken_off`.
+  For a program that sends no heartbeat, the next renewal of the lists takes the topic off, every 5 minutes.
 
 - **A file that cannot be read, or that holds a wrong record of a program,** stops the service at its start, with each reason.
   A running service goes on with the records that it read last, and writes the error `program records: the file cannot be used, so the rights that it gave before go on and nobody gets a new one`.

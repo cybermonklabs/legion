@@ -4782,11 +4782,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each reads the file again every 5 seconds, by its path, so a ConfigMap that is mounted as a directory brings its change without a restart (`internal/programrecords`).
   A file that cannot be read or is refused keeps a new copy from its start, and a running one goes on with the records that it took last, so nobody loses a right by it and nobody gets a new one.
   The auth service also refuses a file whose grants make an answer too large to send.
-  A right on the message server begins and ends with a sign-in, which lasts 10 minutes at most for a program and 15 for Dispatch, and a right to follow ends at the program's next heartbeat.
+  A right on the message server begins and ends with a sign-in, which lasts 10 minutes at most for a program and 15 for Dispatch, and a right to follow ends at the program's next heartbeat, and without one at the next renewal of the lists, every 5 minutes.
   While the file cannot be used, the read service answers a program's request for a further topic with "try again", because a topic that it refused then would stay refused.
   Two replicas can have different versions of the file for a while, so a page of mail counts the topics of the program's list beside those of the file (`calls.Calls`, `mayRead`).
   A replica that went by its older file alone would pass over the mail of a topic that another replica had given, and no gap would tell of it.
-  The heartbeat goes by the file alone, so a topic that is taken back leaves the list there.
+  The right ends where the topic leaves the list, since pages, fan-out and the live subject on which each copy is repeated whole all go by the list.
+  That step goes by the file alone, and the program cannot put it off: each heartbeat takes it, with or without a mail part (`Calls.TakeOff`), and for a program that sends none the next renewal of the lists does.
   The read service judges the form, `everyone` and `programs` by the same code, and not Dispatch's record (`natsgrant.ParseRecordsOfPrograms`).
   Each release judges that record by its own grant of Dispatch, so a read service of the release before would else refuse the file for a right that a newer Dispatch has, and a restarted one would not become ready.
   It knows no list of services, so it also takes a record for an account of one of Envoy's own: it applies only the topics to follow, and the deployment's test and the auth service both refuse a file with such a record.

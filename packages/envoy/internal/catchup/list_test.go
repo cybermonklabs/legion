@@ -120,6 +120,8 @@ func (f *fakeCalls) FollowUp(context.Context, stores.Conns, *calls.Followed) err
 	return nil
 }
 
+func (f *fakeCalls) TakeOff(context.Context, stores.Conns, string) error { return nil }
+
 func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { return nil }
 
 func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }

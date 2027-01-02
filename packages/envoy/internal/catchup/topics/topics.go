@@ -29,6 +29,21 @@ func Rights(session string, scope native.CanonicalScope) mailrules.ListRights {
 	return rights
 }
 
+// Cover says whether one of patterns covers topic, which can be a pattern too. An issue's topic has a short form, and
+// its events come on the full one, so a pattern in either form covers both.
+func Cover(patterns []string, topic string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+		return slices.ContainsFunc(patterns, func(pattern string) bool { return bus.SubjectContains(pattern, form) })
+	})
+}
+
+func givenOf(topic string, allowed []string) []string {
+	if Cover(allowed, topic) {
+		return []string{topic}
+	}
+	return nil
+}
+
 // Judge returns one verdict for each topic of named, in their order. allowed holds the patterns of what the caller
 // may follow, and stored those of what the log stores. The verdict is Later only for a topic that names a project
 // outside the rights while private is not whole. A text that is no topic is refused for good, whatever could be read,
@@ -51,7 +66,7 @@ func factsOf(topic, session string, scope native.CanonicalScope, allowed, stored
 	others := slices.DeleteFunc(projects, func(project string) bool { return slices.Contains(scope.Projects, project) })
 	return mailrules.TopicFacts{
 		Session:                session,
-		Allowed:                allowed,
+		Allowed:                givenOf(topic, allowed),
 		Member:                 scope.Member,
 		ProjectAccess:          accessTo(others, private),
 		NoProjectTopic:         namesNone && !leavesProjectOpen(topic),

@@ -3,15 +3,15 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,7 @@ import (
  	"encoding/json"
  	"maps"
  	"slices"
 +	"strings"
  
  	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/contracts"
-@@ -98,7 +99,7 @@
+ 	"github.com/sjawhar/envoy/internal/catchup/topics"
+@@ -115,7 +116,7 @@ func (v Viewer) OwnMentionKeys(keys map[string]string) map[string]string {
  
  func (v Viewer) closes(subject string) bool {
  	subject = contracts.PublicForm(subject)
@@ -19,4 +19,4 @@
 +	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
  		return false
  	}
- 	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
+ 	return !topics.Cover(v.MayFollow, subject)

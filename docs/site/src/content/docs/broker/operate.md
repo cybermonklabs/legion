@@ -2898,13 +2898,14 @@ The command does not measure the answer that a sign-in gets, and the broker refu
 Both services read the file again every 5 seconds.
 In Kubernetes, mount its ConfigMap as a directory: a file that is mounted by `subPath` keeps its old text until the pod ends.
 A right to publish begins and ends with the program's next sign-in, at most 10 minutes after the auth service has read the change, and a right of Dispatch's after at most 15.
-A right to follow ends at the program's next heartbeat, which comes every 90 seconds.
+A right to follow ends at the program's next heartbeat, which comes every 90 seconds, and without one at the next renewal of the lists, every 5 minutes.
 To end a right sooner, end the program's pod.
 
 **Start a program with a new topic only once each copy of the read service has the change.**
 Kubernetes brings a changed ConfigMap to each node at a time of its own, and each copy then writes `program records: the changed file counts from now on`.
-A copy that still has the older file refuses the new topic, or takes it off the program's list again at a heartbeat, both with the reason `no_right`.
+A copy that still has the older file refuses the new topic, or takes it off the program's list again at a heartbeat or at the renewal of the lists, each with the reason `no_right`.
 `envoy-follow` names the topic and asks for it again only when it starts again.
+Mail of the new topic that still waits is lost where the topic leaves the list and such a copy answers the program.
 
 **A file that cannot be used stops a start and no running service.**
 A running service goes on with the records that it had, gives nobody a new right, and writes one line at `ERROR` that begins `program records: the file cannot be used` and names the reason.

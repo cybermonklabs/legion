@@ -50,6 +50,19 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 }
 
 func (s *Service) followUp(p *logins, read *calls.Followed) {
+	s.besideTheAnswer(func(ctx context.Context) error { return s.calls.FollowUp(ctx, p.conns(), read) })
+}
+
+func (s *Service) takeOff(p *logins, sid string) {
+	s.besideTheAnswer(func(ctx context.Context) error {
+		if err := s.askGate(ctx, p); err != nil {
+			return err
+		}
+		return s.calls.TakeOff(ctx, p.conns(), sid)
+	})
+}
+
+func (s *Service) besideTheAnswer(does func(context.Context) error) {
 	select {
 	case s.mailPlaces <- struct{}{}:
 	default:
@@ -59,7 +72,7 @@ func (s *Service) followUp(p *logins, read *calls.Followed) {
 	defer cancel()
 	_, _ = unlessEnded(ctx, func() (struct{}, error) {
 		defer func() { <-s.mailPlaces }()
-		return struct{}{}, s.calls.FollowUp(ctx, p.conns(), read)
+		return struct{}{}, does(ctx)
 	}, nil)
 }
 
