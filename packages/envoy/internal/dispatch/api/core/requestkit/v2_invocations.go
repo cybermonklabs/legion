@@ -51,7 +51,7 @@ func (s *Server) GetInvocationV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	digest, steps, err := s.readInvocationSteps(r.Context(), core.RequestKeyLogin(actor, human), id, nil)
+	digest, steps, err := s.readInvocationSteps(r.Context(), s.Deps.Store.Pool, core.RequestKeyLogin(actor, human), id, nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -76,9 +76,9 @@ func invocationStepState(status *int, liveLease, hasRecovery, committed bool) st
 
 type invocationBinding struct{ digest, generation string }
 
-func (s *Server) readInvocationSteps(ctx context.Context, owner, id string, refused *invocationBinding) (*string, []invocations.Step, error) {
+func (s *Server) readInvocationSteps(ctx context.Context, q store.Queryer, owner, id string, refused *invocationBinding) (*string, []invocations.Step, error) {
 	var rows pgx.Rows
-	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) (err error) {
+	err := store.AsOwnerIn(ctx, q, store.OwnerMaintainsRequestKeys, func(q store.Queryer) (err error) {
 		rows, err = q.Query(ctx, `
 			select i.digest, i.generation::text, step.step_key, step.status, coalesce(step.live_lease, false),
 			       coalesce(step.has_recovery, false), coalesce(step.committed, false)
@@ -154,7 +154,7 @@ func unionInvocationSteps(stored []invocations.Step, requested []string) []invoc
 // durableInvocationSteps is the steps of input's invocation that a refusal lists: those that wrote.
 // A step that outlived its invocation is refused under the generation it was claimed in, and a later
 // invocation of the same id is none of its own, so a generation that is no longer bound lists none.
-func (s *Server) durableInvocationSteps(ctx context.Context, owner string, input *invocationInput, generation string) ([]invocations.Step, error) {
-	_, steps, err := s.readInvocationSteps(ctx, owner, input.id, &invocationBinding{digest: input.digest, generation: generation})
+func (s *Server) durableInvocationSteps(ctx context.Context, q store.Queryer, owner string, input *invocationInput, generation string) ([]invocations.Step, error) {
+	_, steps, err := s.readInvocationSteps(ctx, q, owner, input.id, &invocationBinding{digest: input.digest, generation: generation})
 	return steps, err
 }

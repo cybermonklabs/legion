@@ -37,7 +37,7 @@ func HandOver(w http.ResponseWriter, r *http.Request, tx pgx.Tx, answer WriteAns
 	if named := recipientWriterOf(w); named != nil {
 		capture = named.capture
 	}
-	return handOver(handed, tx, w.Header(), capture, answer)
+	return handOver(r.Context(), handed, tx, w.Header(), capture, answer)
 }
 
 // HandOverIn is HandOver for a handler that has the context of its request alone, as a typed operation's does.
@@ -47,17 +47,17 @@ func HandOverIn(ctx context.Context, tx pgx.Tx, answer WriteAnswer) error {
 		return nil
 	}
 	capture, _ := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture)
-	return handOver(handed, tx, handed.Header(), capture, answer)
+	return handOver(ctx, handed, tx, handed.Header(), capture, answer)
 }
 
-func handOver(handed *HandedAnswer, tx pgx.Tx, header http.Header, capture *WriteEventCapture, answer WriteAnswer) error {
+func handOver(ctx context.Context, handed *HandedAnswer, tx pgx.Tx, header http.Header, capture *WriteEventCapture, answer WriteAnswer) error {
 	encoded, err := json.Marshal(answer.Body)
 	if err != nil {
 		return fmt.Errorf("encode the answer of a write: %w", err)
 	}
-	var recipients *model.WriteRecipients
+	var recipients, named *model.WriteRecipients
 	if capture != nil && answer.Status/100 == 2 {
-		if recipients, err = capture.Appended(answer.Events); err != nil {
+		if recipients, named, err = capture.Appended(ctx, tx, answer.Events); err != nil {
 			return err
 		}
 	}
@@ -73,8 +73,8 @@ func handOver(handed *HandedAnswer, tx pgx.Tx, header http.Header, capture *Writ
 	}); err != nil {
 		return err
 	}
-	if recipients != nil {
-		handed.Name(capture, recipients)
+	if named != nil {
+		handed.Name(capture, named)
 	}
 	return nil
 }
@@ -87,17 +87,23 @@ func (s *Server) HandOverRefusal(w http.ResponseWriter, r *http.Request, tx pgx.
 // HandOverRefusalUntil is HandOverRefusal where a step after the commit can turn the refusal err into the answer of a
 // write, which then names appended, the events that tx appended.
 func (s *Server) HandOverRefusalUntil(w http.ResponseWriter, r *http.Request, tx pgx.Tx, err error, appended ...model.Event) error {
-	var recipients *model.WriteRecipients
-	if named := recipientWriterOf(w); named != nil {
-		var unstored error
-		if recipients, unstored = named.capture.Appended(appended); unstored != nil {
-			return unstored
-		}
+	handed, _ := r.Context().Value(HandedAnswerKey{}).(*HandedAnswer)
+	if handed == nil {
+		return nil
 	}
-	return handOverWritten(w, r, tx, []string{LaterAnswer}, func(held *KeyedAnswer) {
+	capture := recipientWriterOf(w).capture
+	recipients, named, unread := capture.Appended(r.Context(), tx, appended)
+	if unread != nil {
+		return unread
+	}
+	given := handOverWritten(w, r, tx, []string{LaterAnswer}, func(held *KeyedAnswer) {
 		s.WriteHandlerError(held, r, err)
 		held.Recipients = recipients
 	})
+	if given == nil {
+		handed.Name(capture, named)
+	}
+	return given
 }
 
 // HandOverWritten is HandOver for an answer that only write forms, such as a refusal with a body of its own.
@@ -213,14 +219,6 @@ func writeAnswer(w http.ResponseWriter, status int, body any) {
 // WithNoHandOver is ctx for a write that a route makes for another: its handler's answer is not the request's.
 func WithNoHandOver(ctx context.Context) context.Context {
 	return context.WithValue(ctx, HandedAnswerKey{}, (*HandedAnswer)(nil))
-}
-
-// CommitInSteps says that the write of ctx commits several times, so that no commit of it has its answer and a repeat goes
-// on from the last one.
-func CommitInSteps(ctx context.Context) {
-	if handed, _ := ctx.Value(HandedAnswerKey{}).(*HandedAnswer); handed != nil {
-		handed.CommitInSteps()
-	}
 }
 
 func recipientWriterOf(w http.ResponseWriter) *WriteRecipientWriter {

@@ -12,11 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
@@ -38,6 +41,8 @@ type WriteValueResponse struct {
 }
 
 type WriteEventCapture struct {
+	// Seen is which of a write's events the caller of ctx may know of, read on q.
+	Seen     func(ctx context.Context, q store.Queryer, ids []int64) ([]int64, error) `json:"-" dispatch:"private"`
 	mu       sync.Mutex
 	Ids      []int64 `json:"-" dispatch:"private"`
 	apart    []int64
@@ -63,9 +68,21 @@ func (capture *WriteEventCapture) Finish() []int64 {
 	return capture.Ids
 }
 
-// Appended is whom a write names before its transaction ends: the events that it observed and appended, and nobody yet.
-// An event that the transaction has not stored yet has no id, and is refused.
-func (capture *WriteEventCapture) Appended(appended []model.Event) (*model.WriteRecipients, error) {
+// Appended is whom a write names before its transaction ends: the events that it observed and that tx appended, and
+// nobody yet. named holds each of those events, and kept, which the key keeps, those that the caller of ctx sees. An
+// event that the transaction has not stored yet has no id, and is refused.
+func (capture *WriteEventCapture) Appended(ctx context.Context, tx pgx.Tx, appended []model.Event) (kept, named *model.WriteRecipients, err error) {
+	if named, err = capture.appended(appended); err != nil {
+		return nil, nil, err
+	}
+	seen, err := capture.Seen(ctx, tx, named.EventIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read which of a write's events its caller sees: %w", err)
+	}
+	return &model.WriteRecipients{Known: named.Known, Items: named.Items, EventIDs: seen}, named, nil
+}
+
+func (capture *WriteEventCapture) appended(appended []model.Event) (*model.WriteRecipients, error) {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	ids := append([]int64{}, capture.Ids...)

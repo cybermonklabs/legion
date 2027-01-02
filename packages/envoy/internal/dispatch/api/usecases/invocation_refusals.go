@@ -27,7 +27,7 @@ func (s *Server) AddInvocationStepsToRefusals(route core.ApiRoute, handler http.
 		if answer.Holding {
 			refusedStep := ""
 			if scope.OwnStepOut {
-				refusedStep = invocationStepKey(r)
+				refusedStep = requestkit.InvocationStepKey(r)
 			}
 			if body, added := requestkit.Of(s.Server).WithInvocationRefusalSteps(r, answer.Member, answer.Body, refusedStep); added {
 				answer.Body = body
@@ -42,7 +42,7 @@ func (s *Server) invocationRefusal(r *http.Request, answer *core.KeyedAnswer) ([
 	if scope, ok := r.Context().Value(core.RefusalScopeKey{}).(*core.RefusalScope); ok {
 		scope.OwnStepOut = answer.Passed
 	}
-	if answer.Passed || answer.FinalStatus() < http.StatusBadRequest || answer.FinalStatus() >= 600 {
+	if _, holds := requestkit.RefusalStepsMember(answer); !holds {
 		return nil, false
 	}
 	return s.WithOtherInvocationSteps(r, answer.Header(), answer.Body.Bytes())
@@ -53,13 +53,5 @@ func (s *Server) WithOtherInvocationSteps(r *http.Request, header http.Header, b
 	if !holds {
 		return nil, false
 	}
-	return requestkit.Of(s.Server).WithInvocationRefusalSteps(r, member, body, invocationStepKey(r))
-}
-
-func invocationStepKey(r *http.Request) string {
-	key, present, err := core.RequestKeyHeader(r)
-	if !present || err != nil {
-		return ""
-	}
-	return key.Logical
+	return requestkit.Of(s.Server).WithInvocationRefusalSteps(r, member, body, requestkit.InvocationStepKey(r))
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1196,10 +1197,27 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 	t.Parallel()
 	handler, database, comment := orphanedSuggestion(t)
+	send := func(method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, method, "/api/v2/comments/"+comment+path, body, "alice")
+		request.Header.Set(contracts.DispatchInvocationIDHeader, "orphaned-suggestion")
+		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	reply := func(key string) {
+		t.Helper()
+		if replied := send(http.MethodPost, "/replies", map[string]any{"body": "A step beside the accept."}, key); replied.Code != http.StatusCreated {
+			t.Fatalf("reply %s: %d %s", key, replied.Code, replied.Body.String())
+		}
+	}
 	accept := func() *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.KeyedRequest(t, handler, http.MethodPut, "/api/v2/comments/"+comment+"/state", map[string]any{"state": "accepted"}, "alice", "orphaned")
+		return send(http.MethodPut, "/state", map[string]any{"state": "accepted"}, "orphaned")
 	}
+	reply("before")
 	first := accept()
 	if first.Code != http.StatusConflict || apitest.RefusalCode(first.Body.Bytes()) != apicode.AnchorOrphaned.Name() {
 		t.Fatalf("accept orphaned suggestion: %d %s, want 409 %s", first.Code, first.Body.String(), apicode.AnchorOrphaned.Name())
@@ -1209,6 +1227,12 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 		where k.idempotency_key = 'orphaned' and k.status = 409 and c.id = $1 and k.xmin = c.xmin`, comment); stored != 1 {
 		t.Errorf("%d transactions wrote the lost anchor and the refusal together, want 1", stored)
 	}
+	if steps := apitest.DecodeBody[struct {
+		Steps []invocations.Step `json:"invocation_steps"`
+	}](t, first).Steps; len(steps) != 1 || steps[0].Key != "before" {
+		t.Fatalf("the refusal names the steps %v of its invocation, want the reply before it alone", steps)
+	}
+	reply("after")
 	if again := accept(); again.Code != first.Code || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the repeat answers %d %s, want the first refusal %s", again.Code, again.Body.String(), first.Body.String())
 	}

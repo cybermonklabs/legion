@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -558,10 +559,10 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 		if !one.chosen {
 			continue
 		}
-		once, reached := one.sentOnce(t, input.name)
-		twice, _ := same.sentOnce(t, input.name)
+		once, reached := one.sentOnce(t, route, input.name)
+		twice, _ := same.sentOnce(t, route, input.name)
 		if !reached {
-			retried.sentOnce(t, input.name)
+			retried.sentOnce(t, route, input.name)
 			continue
 		}
 		once.varying = once.variesFrom(twice)
@@ -602,7 +603,7 @@ func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyed
 	return true
 }
 
-func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
+func (call keyedCall) sentOnce(t *testing.T, route core.ApiRouteForTest, name string) (keyedChange, bool) {
 	t.Helper()
 	before := call.stateBefore(t)
 	answer, reached := call.serve(t, call.request(t), name)
@@ -610,17 +611,27 @@ func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 	}
 	change := before.change(t, call.withoutRewriteLog(t, before, call.State(t)))
-	call.requireFirstAnswerAgain(t, name, answer)
+	call.requireFirstAnswerAgain(t, route, name, answer)
 	return change, reached
 }
 
-var keyedSecrets = []string{"POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"}
+var (
+	keyedSecrets = []string{"POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"}
 
-func (call keyedCall) requireFirstAnswerAgain(t *testing.T, name string, first *httptest.ResponseRecorder) {
+	// keyedReadAnew is the members that a repeat on the route reads anew, which can change once the write has landed.
+	keyedReadAnew = map[string][]string{"POST /api/v2/definitions": {"state", "definitions", "failure", "agent", "calls"}}
+
+	// keyedDeliveries is the routes on which a repeat reads anew how each attempt of the message went.
+	keyedDeliveries = []string{
+		"POST /api/v2/issues/{key}/messages", "POST /api/v2/agents/{session_id}/messages",
+		"POST /api/v2/agents/{session_id}/comments", "POST /api/v2/broadcasts",
+	}
+)
+
+func (call keyedCall) requireFirstAnswerAgain(t *testing.T, route core.ApiRouteForTest, name string, first *httptest.ResponseRecorder) {
 	t.Helper()
-	sent := call.request(t)
-	repeat := call.tour.Serve(sent)
-	if slices.Contains(keyedSecrets, sent.Method+" "+sent.URL.Path) {
+	repeat := call.tour.Serve(call.request(t))
+	if slices.Contains(keyedSecrets, apptest.RouteName(route)) {
 		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
 			t.Errorf("%s, sent again once it landed, answered %d %s, want 409 %s in place of the secret",
 				name, repeat.Code, apitest.CutBody(repeat.Body.String()), contracts.IdempotencyKeyCommitted)
@@ -632,13 +643,68 @@ func (call keyedCall) requireFirstAnswerAgain(t *testing.T, name string, first *
 			name, repeat.Code, apitest.CutBody(repeat.Body.String()), apitest.Replayed(repeat), first.Code)
 		return
 	}
-	if want, got := answerMembers(t, first), answerMembers(t, repeat); !maps.Equal(want, got) {
+	want, got := answerMembers(t, first), answerMembers(t, repeat)
+	for _, member := range keyedReadAnew[apptest.RouteName(route)] {
+		delete(want, "member "+member)
+		delete(got, "member "+member)
+	}
+	if slices.Contains(keyedDeliveries, apptest.RouteName(route)) {
+		for member, value := range want {
+			got[member] = withPendingAttempts(t, value, got[member])
+		}
+	}
+	if !maps.Equal(want, got) {
 		for _, member := range slices.Sorted(maps.Keys(merged(want, got))) {
 			if want[member] != got[member] {
 				t.Errorf("%s, sent again once it landed, gives the %s %s, want the first answer's %s", name, member, got[member], want[member])
 			}
 		}
 	}
+}
+
+// withPendingAttempts is again with the outcome of each attempt that first gives as pending, and with the session and the
+// envelope that first does not know yet.
+func withPendingAttempts(t *testing.T, first, again string) string {
+	t.Helper()
+	var was, is any
+	if json.Unmarshal([]byte(first), &was) != nil || json.Unmarshal([]byte(again), &is) != nil || !takePendingAttempts(was, is) {
+		return again
+	}
+	if reflect.DeepEqual(was, is) {
+		return first
+	}
+	return again
+}
+
+func takePendingAttempts(first, again any) (taken bool) {
+	switch first := first.(type) {
+	case map[string]any:
+		again, same := again.(map[string]any)
+		if !same {
+			return false
+		}
+		if _, attempt := first["attempt"]; attempt && first["state"] == "pending" {
+			again["state"], again["error"] = first["state"], first["error"]
+			for _, name := range []string{"session_id", "envelope_id"} {
+				if first[name] == nil || first[name] == "" {
+					again[name] = first[name]
+				}
+			}
+			return true
+		}
+		for name, value := range first {
+			taken = takePendingAttempts(value, again[name]) || taken
+		}
+	case []any:
+		again, same := again.([]any)
+		if !same || len(first) != len(again) {
+			return false
+		}
+		for index, value := range first {
+			taken = takePendingAttempts(value, again[index]) || taken
+		}
+	}
+	return taken
 }
 
 // answerMembers is the headers of answer and the members of its body. A repeat reads anew whom its events reached, so of

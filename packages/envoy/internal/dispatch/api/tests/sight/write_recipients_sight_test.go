@@ -521,3 +521,39 @@ func TestAWriteTellsAnAgentWhatOfItReachedItself(t *testing.T) {
 		t.Errorf("the agent's comment sent again: %s, want its delivery to the role named as the one that reached the agent", again.Body)
 	}
 }
+
+func TestTheKeyOfAWriteHoldsTheEventsThatItsCallerSees(t *testing.T) {
+	t.Parallel()
+	w := newRecipientWorld(t)
+	database := w.Rig.Database
+	apitest.SeedExec(t, database, "a hidden issue above SEEN's", `update issues set parent_key = $2, priority = null where key = $1`, w.Seen.Issue, w.Hidden.Issue)
+	before := apitest.EventHead(t, database)
+	move := func() *httptest.ResponseRecorder {
+		return apitest.WantStatus(t, "the move of a visible issue under a hidden one", apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPatch,
+			"/api/v2/issues/"+w.Seen.Issue, map[string]any{"status": "in_progress"}, apitest.SightOutsider, "moved-under-hidden"), http.StatusOK)
+	}
+	named := func(body []byte) []int64 {
+		t.Helper()
+		var answer struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatalf("read the recipients of %s: %v", body, err)
+		}
+		return answer.Recipients.EventIDs
+	}
+	first := named(move().Body.Bytes())
+	if hidden := apitest.CountRows(t, database, `select count(*) from events where id > $1 and issue_key = $2`, before, w.Hidden.Issue); hidden != 1 || len(first) != 1 {
+		t.Fatalf("UNKNOWN: setup wants the move to append 1 event of the hidden issue and its answer to name 1 event, got %d and %v", hidden, first)
+	}
+	var kept []byte
+	if err := database.Pool.QueryRow(t.Context(), `select response from request_keys where idempotency_key = 'moved-under-hidden'`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if stored := named(kept); !slices.Equal(stored, first) {
+		t.Errorf("the key holds the events %v, want those that its caller sees, %v", stored, first)
+	}
+	if again := named(move().Body.Bytes()); !slices.Equal(again, first) {
+		t.Errorf("the repeat names the events %v, want the first answer's, %v", again, first)
+	}
+}

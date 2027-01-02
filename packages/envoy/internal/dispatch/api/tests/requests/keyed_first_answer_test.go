@@ -469,10 +469,20 @@ func expireLease(t *testing.T, rig *testserver.KeyedRig, key string) {
 
 func TestACommitWithoutItsAnswerIsReported(t *testing.T) {
 	t.Parallel()
-	for name, leave := range map[string]func(handedRun, pgx.Tx) error{
-		"with nothing under its key": func(handedRun, pgx.Tx) error { return nil },
-		"with a recovery point of its route": func(h handedRun, tx pgx.Tx) error {
-			return core.RecoveryHandle[core.CommentRecovery]{}.Bind(h.r.Context(), tx, core.CommentRecovery{CommentID: "1"})
+	for name, write := range map[string]func(handedRun){
+		"with nothing under its key": func(h handedRun) { h.commit(h.written(h.r.Context())) },
+		"with a recovery point of its route": func(h handedRun) {
+			tx := h.written(h.r.Context())
+			if err := (core.RecoveryHandle[core.CommentRecovery]{}).Bind(h.r.Context(), tx, core.CommentRecovery{CommentID: "1"}); err != nil {
+				h.t.Error(err)
+			}
+			h.commit(tx)
+		},
+		"before the commit that has it": func(h handedRun) {
+			h.commit(h.written(h.r.Context()))
+			tx := h.written(h.r.Context())
+			h.handOver(tx)
+			h.commit(tx)
 		},
 	} {
 		for _, reported := range []bool{true, false} {
@@ -484,11 +494,7 @@ func TestACommitWithoutItsAnswerIsReported(t *testing.T) {
 						problems = append(problems, problem)
 						return !reported
 					})
-					tx := h.written(h.r.Context())
-					if err := leave(h, tx); err != nil {
-						h.t.Error(err)
-					}
-					h.commit(tx)
+					write(h)
 					h.answer()
 				})
 				logged, logger := apitest.ServerLog()

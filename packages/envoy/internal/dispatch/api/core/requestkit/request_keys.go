@@ -952,9 +952,6 @@ func (s *Server) logPointless(r *http.Request, kept KeptAnswer) {
 // UnlikeStored is how live, which the handler gave after its commit, differs from the answer that the commit stored, ""
 // where it does not. Who received the events of the write, and the parts that later names, may differ.
 func UnlikeStored(live, stored *core.KeyedAnswer, later []string) string {
-	if slices.Contains(later, core.LaterAnswer) {
-		return ""
-	}
 	if live.FinalStatus() != stored.FinalStatus() {
 		return fmt.Sprintf("it answers %d, and its commit stored a %d", live.FinalStatus(), stored.FinalStatus())
 	}
@@ -1068,12 +1065,15 @@ func (s *Server) HandingOf(r *http.Request, handed *core.HandedAnswer, settlemen
 	return &Handing{server: s, request: r, handed: handed, settlement: settlement}
 }
 
-func (h *Handing) answerFor(tx pgx.Tx) (*KeptAnswer, error) {
+func (h *Handing) answerFor(ctx context.Context, tx pgx.Tx) (*KeptAnswer, error) {
 	if h == nil {
 		return nil, nil
 	}
 	answer, final, err := h.handed.For(tx)
 	if err != nil || answer == nil {
+		return nil, err
+	}
+	if err := h.nameSteps(ctx, tx, answer); err != nil {
 		return nil, err
 	}
 	kept, keeps, err := h.server.keptAnswerOf(h.request, answer, h.settlement(answer))
@@ -1082,6 +1082,19 @@ func (h *Handing) answerFor(tx pgx.Tx) (*KeptAnswer, error) {
 	}
 	kept.final = final
 	return &kept, nil
+}
+
+func (h *Handing) nameSteps(ctx context.Context, tx pgx.Tx, answer *core.KeyedAnswer) error {
+	member, holds := RefusalStepsMember(answer)
+	if !holds {
+		return nil
+	}
+	body, named, err := h.server.withStepsReadIn(ctx, tx, h.request, member, answer.Body.Bytes(), InvocationStepKey(h.request))
+	if err != nil || !named || len(body) > core.KeyedAnswerKept {
+		return err
+	}
+	answer.ReplaceBody(body)
+	return nil
 }
 
 func (h *Handing) marked(tx pgx.Tx, stores bool) {
@@ -1099,7 +1112,7 @@ func MarkRequestKeyCommitted(
 		if !running.Load() {
 			return nil
 		}
-		kept, err := handing.answerFor(tx)
+		kept, err := handing.answerFor(ctx, tx)
 		if err != nil {
 			return err
 		}

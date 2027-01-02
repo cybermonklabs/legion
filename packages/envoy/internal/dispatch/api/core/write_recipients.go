@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -30,7 +31,7 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		capture := &WriteEventCapture{Complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
+		capture := &WriteEventCapture{Seen: s.seenWriteEvents, Complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			capture.Ids, capture.Complete = previous[0].EventIDs, previous[0].Known
 		}
@@ -189,12 +190,12 @@ func (s *Server) subscribersOutOfSight(ctx context.Context, interests []listener
 
 const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
 
-func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+func (s *Server) seenWriteEvents(ctx context.Context, q store.Queryer, ids []int64) ([]int64, error) {
 	if len(ids) == 0 || !ViewerHidesRows(ctx) {
 		return ids, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, writeEventProjects, ids)
+	rows, err := q.Query(ctx, writeEventProjects, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +213,7 @@ func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	visible, err := s.seenWriteEvents(ctx, ids)
+	visible, err := s.seenWriteEvents(ctx, s.Database(), ids)
 	if err != nil {
 		slog.Warn("dispatch: read which of a write's events its caller sees", "events", ids, "error", err)
 		answer.Known = false

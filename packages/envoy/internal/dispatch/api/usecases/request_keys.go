@@ -223,7 +223,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
-		if s.answeredByCommit(detached, w, r, claim, answer, handed, settlement) {
+		if s.answeredByCommit(detached, w, r, route, claim, answer, handed, settlement) {
 			settled = true
 			return
 		}
@@ -264,46 +264,21 @@ func (s *Server) runHanding(run http.HandlerFunc, answer *core.KeyedAnswer, r *h
 	run(answer, r)
 }
 
-type severalCommits int
-
-const (
-	always severalCommits = iota + 1
-	withStatusOption
-)
-
-var commitsSeveralTimes = map[string]severalCommits{
-	http.MethodPost + " /api/v1/issues/{key}/status-change":                              always,
-	http.MethodPatch + " /api/v2/issues/{key}":                                           withStatusOption,
-	http.MethodPut + " /api/v2/going-runs/{id}/reversal":                                 always,
-	http.MethodPost + " /api/v1/projects/{key}/architecture-source/sync":                 always,
-	http.MethodPost + " /api/v1/projects/{key}/architecture-sources/sync":                always,
-	http.MethodPost + " /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync": always,
-	http.MethodPost + " /api/v2/projects/{key}/architecture-syncs":                       always,
-}
-
-func mayCommitWithoutAnswer(r *http.Request, handed *core.HandedAnswer) bool {
-	switch commitsSeveralTimes[r.Pattern] {
-	case always:
-		return true
-	case withStatusOption:
-		return handed.InSteps()
-	}
-	return false
-}
-
 func (s *Server) answeredByCommit(
-	ctx context.Context, w http.ResponseWriter, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
+	ctx context.Context, w http.ResponseWriter, r *http.Request, route core.KeyedRoute, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
 	handed *core.HandedAnswer, settlement func(*core.KeyedAnswer) core.KeySettlement,
 ) bool {
 	settled := settlement(answer)
 	stored, later := handed.Stored()
+	if stored != nil {
+		requestkit.TakeStoredSteps(answer, stored)
+	}
 	failed := stored != nil && answer.FinalStatus() >= http.StatusInternalServerError && stored.FinalStatus() < http.StatusInternalServerError
 	problem := ""
 	switch {
+	case settled.KeepsAnswer && !route.Resumes && handed.CommittedWithoutAnswer():
+		problem = core.CommitWithoutAnswer
 	case stored == nil:
-		if settled.KeepsAnswer && handed.Committed() && !mayCommitWithoutAnswer(r, handed) {
-			problem = core.CommitWithoutAnswer
-		}
 	case handed.RefusedWrite():
 		problem = "it commits another write once its answer is stored"
 	case failed:

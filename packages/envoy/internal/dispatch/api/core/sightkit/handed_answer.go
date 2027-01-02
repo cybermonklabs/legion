@@ -34,7 +34,6 @@ type HandedAnswer struct {
 	capture *WriteEventCapture
 	named   *model.WriteRecipients
 	marks   []keyMark
-	inSteps bool
 }
 
 type keyMark struct {
@@ -61,7 +60,7 @@ func (h *HandedAnswer) Header() http.Header { return h.running.Header() }
 func (h *HandedAnswer) Forget() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.tx, h.held, h.answer, h.later, h.refused, h.capture, h.named, h.marks, h.inSteps = nil, nil, nil, nil, false, nil, nil, nil, false
+	h.tx, h.held, h.answer, h.later, h.refused, h.capture, h.named, h.marks = nil, nil, nil, nil, false, nil, nil, nil
 }
 
 // Give hands tx the answer that write makes from header. later names the members of its body that a step after the commit
@@ -104,25 +103,13 @@ func (h *HandedAnswer) Marked(tx pgx.Tx, stores bool) {
 	h.marks = append(h.marks, keyMark{tx: tx, stores: stores})
 }
 
-// Committed is whether the write committed.
-func (h *HandedAnswer) Committed() bool {
+// CommittedWithoutAnswer is whether a commit of the write left no answer under the key, also where a later one did.
+func (h *HandedAnswer) CommittedWithoutAnswer() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return slices.ContainsFunc(h.marks, func(mark keyMark) bool { return store.EndingOf(mark.tx) == store.Committed })
-}
-
-// CommitInSteps says that the write commits several times, and a repeat of it goes on from the last of its commits.
-func (h *HandedAnswer) CommitInSteps() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.inSteps = true
-}
-
-// InSteps is whether the write said that it commits several times.
-func (h *HandedAnswer) InSteps() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.inSteps
+	return slices.ContainsFunc(h.marks, func(mark keyMark) bool {
+		return !mark.stores && store.EndingOf(mark.tx) == store.Committed
+	})
 }
 
 // Name records that the handed-over answer names the events of recipients, of those that capture observes.
