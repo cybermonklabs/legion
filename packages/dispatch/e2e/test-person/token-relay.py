@@ -40,6 +40,29 @@ def main() -> None:
     auth_path = f"/realms/{realm}/protocol/openid-connect/auth"
     token_path = f"/realms/{realm}/protocol/openid-connect/token"
 
+    def token_record(current: str, status: int, data: bytes) -> dict:
+        record: dict = {"relay_token": current, "token_status": status}
+        try:
+            answer = json.loads(data)
+        except ValueError:
+            return record
+        if "error" in answer:
+            record["error"] = answer["error"]
+        parts = str(answer.get("id_token", "")).split(".")
+        if len(parts) != 3:
+            return record
+        header, claims = (json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))) for part in parts[:2])
+        record.update(
+            kid=header.get("kid"),
+            alg=header.get("alg"),
+            iss=claims.get("iss"),
+            aud=claims.get("aud"),
+            azp=claims.get("azp"),
+            username=claims.get("cognito:username"),
+            groups=claims.get("cognito:groups"),
+        )
+        return record
+
     def mode() -> str:
         try:
             with open(mode_file, encoding="utf-8") as handle:
@@ -81,6 +104,8 @@ def main() -> None:
                 data = answer.read()
             finally:
                 connection.close()
+            if self.command == "POST" and split.path == token_path:
+                print(json.dumps(token_record(current, answer.status, data)), flush=True)
             self.send_response(answer.status, answer.reason)
             for name, value in answer.getheaders():
                 if name.lower() not in HOP_BY_HOP and name.lower() != "content-length":

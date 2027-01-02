@@ -59,7 +59,17 @@ def realm($name; $clients):
     offlineSessionIdleTimeout: 86400,
     accessTokenLifespan: 300,
     groups: [{name: $group}],
-    clients: $clients
+    clients: $clients,
+    components: {
+      "org.keycloak.keys.KeyProvider": [
+        {
+          name: "shared-signing-key",
+          providerId: "rsa",
+          subComponents: {},
+          config: {priority: ["1000"], enabled: ["true"], active: ["true"], algorithm: ["RS256"], privateKey: [$signing_key]}
+        }
+      ]
+    }
   };
 
 if $which == "main" then

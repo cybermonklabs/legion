@@ -7,7 +7,12 @@ Usage: start-issuer.sh <new work directory>
 
 Start Keycloak, a released OpenID Connect server, as a plain process on 127.0.0.1, with a
 Java runtime of its own, and print one line of JSON for enrol-person.sh and the stack:
-{"issuer", "client_id", "client_secret_file", "group", "provider", "base", "pid", "dir", "log"}.
+{"issuer", "client_id", "client_secret_file", "group", "provider", "base", "pid", "dir", "log", ...}.
+
+The realm dispatch-test holds Dispatch's client "dispatch" and a second client "elsewhere-app";
+the realm dispatch-elsewhere holds a client "dispatch" of its own. Both realms sign with one RSA
+key made for this run, so a token of either realm or client is signed by a key that the
+issuer Dispatch trusts publishes; token-relay.py uses this to test the issuer and audience alone.
 
 Both archives are pinned by SHA-256. TEST_PERSON_ARCHIVES names a directory that holds them
 (default: $XDG_CACHE_HOME/dispatch-test-person, else ~/.cache/dispatch-test-person); an archive
@@ -44,7 +49,7 @@ group="${TEST_PERSON_GROUP:-dispatch-people}"
 callbacks="${TEST_PERSON_CALLBACKS:-http://127.0.0.1:*,http://localhost:*}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-for tool in curl jq python3 sha256sum tar setsid; do
+for tool in curl jq openssl python3 sha256sum tar setsid; do
   command -v "$tool" >/dev/null || {
     echo "start-issuer.sh: $tool is required on PATH" >&2
     exit 2
@@ -84,6 +89,7 @@ secret() { (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$1"); }
 secret "$dir/client-secret"
 secret "$dir/other-client-secret"
 secret "$dir/admin-password"
+(umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$dir/signing-key.pem" 2>/dev/null)
 
 free_port() {
   python3 -c 'import socket
@@ -105,6 +111,7 @@ for which in main other; do
     --arg client_id "$client_id" --arg other_client_id "$other_client_id" --arg provider "$provider" \
     --arg group "$group" --arg callbacks "$callbacks" \
     --rawfile client_secret "$dir/client-secret" --rawfile other_client_secret "$dir/other-client-secret" \
+    --rawfile signing_key "$dir/signing-key.pem" \
     -f "$here/realm.jq" >"$dir/keycloak/data/import/$name-realm.json")
 done
 
