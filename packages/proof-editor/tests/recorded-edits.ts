@@ -225,12 +225,12 @@ function withoutDerived(doc: ProseMirrorNode): unknown {
 }
 
 function positionOf(doc: ProseMirrorNode, { block, offset }: Place): number {
-  let position = 0;
+  let position = -1;
   let holder = doc;
   for (const at of block) {
+    position++;
     for (const before of holder.children.slice(0, at)) position += before.nodeSize;
     holder = holder.child(at);
-    position++;
   }
   return position + offset;
 }

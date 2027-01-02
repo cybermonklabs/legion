@@ -1,23 +1,26 @@
 import type { ServerText } from "../server-text.js";
 import type { AgentChange, Change, EditAnswer, EditRequest, Step } from "./messages.js";
+import { deleteChange } from "./delete.js";
 import { quoted } from "./quoted.js";
+import { findBlocks } from "./quotes.js";
+import { retypeBlock } from "./retype.js";
 import { EditRefused, invalidOp, Lacking, NoRuleYet, type Rule, Run } from "./run.js";
 import { settle } from "./settle.js";
 import { deleteColumn, deleteRow } from "./tables.js";
 
 const RULES: Readonly<Record<string, Rule<AgentChange>>> = {
+  delete: deleteChange,
   delete_column: deleteColumn,
   delete_row: deleteRow,
+  retype: retypeBlock,
 };
 
 const WITHOUT_A_RULE = new Set([
   "accept",
-  "delete",
   "insert",
   "move",
   "reject",
   "replace",
-  "retype",
 ]);
 
 function refuseInto({ op, after, before, into }: AgentChange): void {
@@ -69,9 +72,11 @@ function answered(run: Run): EditAnswer {
 
 export function createEditRules(text: ServerText): (request: EditRequest) => EditAnswer {
   return (request) => {
-    if (request.op === "find blocks") throw new NoRuleYet(request.op);
     try {
       const run = new Run(text, request);
+      if (request.op === "find blocks") {
+        return { is: "found", blocks: findBlocks(run, request.changes) };
+      }
       const answer = answered(run);
       const count = run.idsLacking;
       return count === undefined ? answer : { is: "missing", needs: [{ is: "fresh ids", count }] };

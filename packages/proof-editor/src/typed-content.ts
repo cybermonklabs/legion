@@ -2,7 +2,7 @@ import type { BlockContentRule, BlockSchema } from "./block-schema.js";
 
 const SPOKEN: Readonly<Record<string, string>> = { hr: "horizontal rule" };
 
-function blockNoun(type: string): string {
+export function blockNoun(type: string): string {
   const noun = SPOKEN[type] ?? type.replaceAll("_", " ");
   return `${/^[aeiou]/.test(noun) ? "an" : "a"} ${noun}`;
 }

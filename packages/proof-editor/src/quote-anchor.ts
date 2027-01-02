@@ -8,7 +8,7 @@ export interface QuoteAnchor {
 
 const HEADING_MARKER = /^#{1,6} +/;
 
-function indexedQuoteText(doc: ProseMirrorNode): {
+export function indexedQuoteText(doc: ProseMirrorNode): {
   text: string;
   positions: (number | undefined)[];
 } {

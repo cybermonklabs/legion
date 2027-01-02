@@ -11,9 +11,10 @@ import type {
   Need,
   Put,
   Refusal,
+  Span,
   Step,
 } from "./messages.js";
-import { Gap, movedSeats, type PlacedNodes, type Seats } from "./seats.js";
+import { Gap, givenThrough, movedSeats, type PlacedNodes, type Seats } from "./seats.js";
 
 export class EditRefused extends Error {
   readonly refusal: Refusal;
@@ -70,6 +71,7 @@ export class Run {
   readonly start: ProseMirrorNode;
   readonly markdown: ReadonlyMap<ProseMirrorNode, string>;
   readonly whole: boolean;
+  readonly wrote = new Set<string>();
   guard: Guard = {};
   read: readonly ProseMirrorNode[] | undefined;
   #doc: ProseMirrorNode;
@@ -146,6 +148,32 @@ export class Run {
       seats = seats?.inside.get(index);
     }
     return path as unknown as BlockPath;
+  }
+
+  spanOf(from: number, to: number): Span {
+    const $from = this.#doc.resolve(from);
+    const path: number[] = [];
+    let start = 0;
+    let seats: Seats | undefined = this.#seats;
+    for (let depth = 0; seats !== undefined && depth <= $from.depth; depth++) {
+      const index = $from.index(depth);
+      path.push(seats.at[index]);
+      start = $from.posAtIndex(index, depth);
+      seats = seats.inside.get(index);
+    }
+    const block = path as unknown as BlockPath;
+    return { from: { block, offset: from - start }, to: { block, offset: to - start } };
+  }
+
+  givenThrough(from: number, to: number): boolean {
+    return this.whole || givenThrough(this.#doc, this.#seats, from, to);
+  }
+
+  childCount(pos: number | undefined): number {
+    const seats = pos === undefined ? this.#seats : this.seatsAt(pos);
+    if (seats === undefined) return (this.#doc.nodeAt(pos as number) as ProseMirrorNode).childCount;
+    if (seats.count !== undefined) return seats.count;
+    throw this.lacksBlockAt(pos as number);
   }
 
   lacksBlockAt(pos: number): Lacking {
