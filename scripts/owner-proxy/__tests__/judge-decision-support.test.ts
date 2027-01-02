@@ -438,6 +438,92 @@ test("decision history uses until and historical source reads use as_of", () => 
   expect(search).toBe("/api/v1/search?q=migration&as_of=2026-01-01T23%3A59%3A59.999Z");
 });
 
+test("the decision tool passes dated v2 omissions and withholds its own ask and stale reads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-decision-omissions-"));
+  try {
+    const priorId = "01333333-1111-4222-8333-444444444444";
+    const ownId = "01222222-1111-4222-8333-444444444444";
+    const owner = "owner@example.test";
+    const cutoff = "2026-01-02T00:00:00Z";
+    const encodedCut = encodeURIComponent(cutoff);
+    const priorRoute = `/api/v2/asks/${priorId}?as_of=${encodedCut}`;
+    const ownRoute = `/api/v2/asks/${ownId}?include=thread&as_of=${encodedCut}`;
+    const staleRoute = `/api/v2/asks/${priorId}?include=thread&as_of=${encodedCut}`;
+    const prior = {
+      id: priorId,
+      ref: priorAnswer.link,
+      issue_key: "TEST-7",
+      question: "Which queue?",
+    };
+    const notice = "the options of each ask whose wording a restore changed";
+    const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+    const result = await runInPrivateJudgeWorker(
+      `${fixtureTransport}
+import { decisionContext } from ${JSON.stringify(new URL("judge-context.ts", lib).href)};
+import { askPath } from ${JSON.stringify(new URL("dispatch-ask.ts", lib).href)};
+const { priorId, ownId, owner, cutoff, directory, routes, prior, notice } = workerData;
+const calls = [];
+const visible = {};
+const ownRef = "dispatch://TEST-42/ask/" + ownId;
+installFixtureTransport({
+  dispatch(path) {
+    calls.push(path);
+    const stderr = "Left out at 2026-01-02T00:00:00.000000Z: " + notice + "\\nunrelated stderr\\n";
+    if (path === routes.prior) return { ...jsonOutput(prior), stderr };
+    if (path === routes.own)
+      return {
+        ...jsonOutput({ id: ownId, ref: ownRef, issue_key: "TEST-42",
+          answer: { user: owner, text: "The judged ask's answer is private" } }),
+        stderr,
+      };
+    if (path === routes.stale)
+      return {
+        ...jsonOutput({ ...prior, question: "This question is from a different cutoff" }),
+        stderr: "Left out at 2026-01-02T00:00:00.000001Z: " + notice + "\\n",
+      };
+    throw new Error("Unexpected Dispatch route: " + path);
+  },
+  async reply({ tools }) {
+    const tool = tools.get("decision_dispatch_read");
+    const read = async (path) => JSON.parse((await tool.execute("read", { path })).content[0].text);
+    visible.prior = await read(askPath(priorId) + "?as_of=override");
+    visible.own = await read(askPath(ownId) + "?include=thread");
+    visible.stale = await read(askPath(priorId) + "?include=thread").then(
+      (value) => value, (error) => error.message
+    );
+    return "[]";
+  },
+});
+const work = { id: ownId, item: ownRef, issue: "TEST-42", project: "TEST", kind: "approvals",
+  revision: null, arrived: cutoff, documents: [] };
+await decisionContext(work, { subject: "Which queue?", evidence: [] }, owner, directory,
+  { directory, asOf: cutoff, model: "test-model", timeoutMs: 4_000 });
+parentPort.postMessage({ calls, visible });`,
+      privateJudgeEnvironment(directory, { OWNER_PROXY_OMP: join(directory, "omp") }),
+      {
+        priorId,
+        ownId,
+        owner,
+        cutoff,
+        directory,
+        routes: { prior: priorRoute, own: ownRoute, stale: staleRoute },
+        prior,
+        notice,
+      }
+    );
+    expect(result).toEqual({
+      calls: [priorRoute, ownRoute, staleRoute],
+      visible: {
+        prior: { evidence: prior, left_out: [notice] },
+        own: { withheld: true },
+        stale: `Dispatch reported omissions at a different cut for ${staleRoute}`,
+      },
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 const decisionReadCases = [
   { name: "failed question lookup retries", at: "issue", response: 503, unreadable: false },
   { name: "blank question lookup is final", at: "issue", response: "blank", unreadable: true },

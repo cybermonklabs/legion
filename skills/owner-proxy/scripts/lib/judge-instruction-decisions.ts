@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { askPath } from "./dispatch-ask.ts";
+import { askPath, dispatchOmissions } from "./dispatch-ask.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { timestampMicros } from "./timestamp.ts";
@@ -28,6 +28,11 @@ const sourceRef = new RegExp(
 );
 const reviewRef = /^dispatch:\/\/([A-Z][A-Z0-9]*)(-\d+)?\/artifact\/([a-zA-Z0-9._-]+)@v([1-9]\d*)$/;
 const pageSize = 100;
+const requiredAskParts = [
+  ["question", "the question of each ask whose wording a restore changed"],
+  ["options", "the options of each ask whose wording a restore changed"],
+  ["anchor.block_id", "the block id of each anchor a backfill pinned with no event"],
+] as const;
 
 function unreadable(source: string, reason: string): UnreadableJudgeFact {
   return new UnreadableJudgeFact(`Cannot verify the cited decision at ${source}: ${reason}`);
@@ -225,9 +230,16 @@ async function nativeParts(
     source,
     read
   );
-  return kind === "ask"
-    ? answerParts(row, source, read, cutoff)
-    : commentParts(row, source, read, cutoff);
+  if (kind !== "ask") return commentParts(row, source, read, cutoff);
+  if (read.asOf !== undefined) {
+    const omitted = dispatchOmissions(body);
+    const required = requiredAskParts
+      .filter(([, words]) => omitted.includes(words))
+      .map(([field]) => field);
+    if (required.length)
+      throw unreadable(source, `Dispatch left out ${required.join(", ")} at ${read.asOf}`);
+  }
+  return answerParts(row, source, read, cutoff);
 }
 
 async function readSource(source: string, read: InstructionDecisionRead) {

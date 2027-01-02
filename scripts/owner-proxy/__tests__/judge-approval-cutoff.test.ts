@@ -4,6 +4,7 @@ import {
   describeDispatchItem,
   dispatchArgument,
   dispatchFacts,
+  UnreadableDispatchFact,
 } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 
 const project = "EXAMPLE";
@@ -29,15 +30,32 @@ const verification = {
   requested_version: 3,
 };
 
-function eventPage<T extends { seq: number }>(url: URL, events: T[]) {
+function eventPage<T extends { id: number; type: string; created_at: string }>(
+  url: URL,
+  events: T[],
+  cut?: string
+) {
   const before = Number(url.searchParams.get("before") ?? Infinity);
-  const after = Number(url.searchParams.get("after") ?? 0);
-  const limit = Number(url.searchParams.get("limit") ?? 200);
-  const offset = Number(url.searchParams.get("offset") ?? 0);
-  const sorted = events.filter((event) => event.seq > after && event.seq < before);
-  const sort = url.searchParams.get("sort") ?? (before < Infinity ? "-seq" : "seq");
-  if (sort === "-seq") sorted.reverse();
-  return { items: sorted.slice(offset, offset + limit), total: sorted.length, limit, offset };
+  const types = url.searchParams.get("types")?.split(",") ?? [];
+  const limit = 200;
+  expect(url.searchParams.get("sort")).toBe("-id");
+  const sorted = events
+    .filter(
+      (event) =>
+        event.id < before &&
+        types.includes(event.type) &&
+        (cut === undefined || event.created_at <= cut)
+    )
+    .sort((a, b) => b.id - a.id);
+  const items = sorted.slice(0, limit);
+  const last = items.at(-1);
+  if (last) url.searchParams.set("before", String(last.id));
+  if (cut !== undefined) url.searchParams.set("as_of", cut);
+  return {
+    items,
+    total: null,
+    next: last && sorted.length > limit ? `${url.pathname}${url.search}` : null,
+  };
 }
 
 test.each([
@@ -99,17 +117,9 @@ test.each([
     if (state === "answered") events.push(requested(10, "ask.answered", later));
     const log = [
       ...events,
-      ...Array.from({ length: 200 }, (_, index) => ({
-        ...owner,
-        id: index + 2000,
-        project,
-        seq: index + 11,
-        type: "issue.updated",
-        actor,
-        notify: false,
-        created_at: later,
-        payload: {},
-      })),
+      ...Array.from({ length: 200 }, (_, index) =>
+        requested(index + 11, "ask.edited", handedBack, [spec, verification], otherAskId)
+      ),
     ];
     const comments = [
       {
@@ -134,7 +144,9 @@ test.each([
     let commentsCut: string | undefined;
     const get = async (path: string, cut?: string) => {
       const url = new URL(path, "http://dispatch.test");
-      if (url.pathname === `/api/v2/issues/${issue}/events`) return eventPage(url, log);
+      if (url.pathname === "/api/v2/events" && url.searchParams.get("issue") === issue) {
+        return eventPage(url, log, cut);
+      }
       if (path === askPath) return { ...ask, ref: issueAskRef };
       if (path === `/api/v1/issues/${issue}`)
         return {
@@ -204,7 +216,9 @@ test("a project document uses its original request from a legacy single-document
   const get = async (path: string, cut?: string, documentProject = project) => {
     const url = new URL(path, "http://dispatch.test");
     const documentPath = `/api/v1/artifacts/${specId}`;
-    if (url.pathname === `/api/v2/artifacts/${specId}/events`) return eventPage(url, [event]);
+    if (url.pathname === "/api/v2/events" && url.searchParams.get("artifact") === specId) {
+      return eventPage(url, [event], cut);
+    }
     if (path === askPath)
       return cut === opened
         ? {
@@ -240,33 +254,131 @@ test("a project document uses its original request from a legacy single-document
   );
 });
 
-test("the dated approval argument refuses missing or blank wording", async () => {
-  const work: DispatchItem = {
-    id: askId,
-    issue,
+const datedWork: DispatchItem = {
+  id: askId,
+  issue,
+  project,
+  item: issueAskRef,
+  kind: "approvals",
+  arrived: handedBack,
+  revision: { documents: [{ artifact_id: specId, version: 2 }] },
+  request_seq: 42,
+  documents: [spec],
+};
+const datedAsk = {
+  id: askId,
+  ref: issueAskRef,
+  issue_key: issue,
+  created_at: opened,
+  kind: "approval",
+  approval: { ...spec, documents: [spec] },
+};
+
+function datedRequestEvent(seq: number, created_at: string) {
+  return {
+    id: 1000 + seq,
+    seq,
+    issue_key: issue,
+    artifact_id: null,
     project,
-    item: issueAskRef,
-    kind: "approvals",
-    arrived: handedBack,
-    revision: { documents: [{ artifact_id: specId, version: 2 }] },
-    request_seq: 42,
-    documents: [spec],
+    type: "ask.handed_back",
+    actor,
+    notify: false,
+    created_at,
+    payload: datedAsk,
   };
-  const get = (datedQuestion: string | undefined) => async (path: string, cut?: string) => {
-    expect(path).toBe(askPath);
-    expect(cut).toBe(handedBack);
-    return {
-      id: askId,
-      ref: issueAskRef,
-      issue_key: issue,
-      created_at: opened,
-      kind: "approval",
-      approval: { documents: [spec] },
-      ...(datedQuestion === undefined ? {} : { question: datedQuestion }),
-    };
+}
+
+function readDatedApproval(page: unknown, wording: string | undefined) {
+  const eventCuts: (string | undefined)[] = [];
+  const get = async (path: string, cut?: string) => {
+    if (path === askPath) {
+      expect(cut).toBe(handedBack);
+      return wording === undefined ? datedAsk : { ...datedAsk, question: wording };
+    }
+    const url = new URL(path, "http://dispatch.test");
+    expect(url.pathname).toBe("/api/v2/events");
+    expect(url.searchParams.get("issue")).toBe(issue);
+    eventCuts.push(cut);
+    return page;
   };
-  await expect(dispatchArgument(work, get(question))).resolves.toBe(question);
+  return { get, eventCuts };
+}
+
+test.each([
+  ["no event", []],
+  ["the same documents at a different sequence", [datedRequestEvent(41, handedBack)]],
+  [
+    "a newer sequence at the same time and with the same documents",
+    [datedRequestEvent(43, handedBack), datedRequestEvent(42, handedBack)],
+  ],
+  [
+    "the same documents and sequence at a different time",
+    [datedRequestEvent(42, "2026-04-01T05:00:00.123455Z")],
+  ],
+  [
+    "the same time and sequence for a different document set",
+    [
+      {
+        ...datedRequestEvent(42, handedBack),
+        payload: { ...datedAsk, approval: { ...verification, documents: [verification] } },
+      },
+    ],
+  ],
+  ["only a subsequent request with the same documents", [datedRequestEvent(43, later)]],
+])("approval event binding refuses %s", async (_label, events) => {
+  const { get } = readDatedApproval({ items: events, total: null, next: null }, question);
+  await expect(dispatchArgument(datedWork, get)).rejects.toBeInstanceOf(UnreadableDispatchFact);
+});
+
+test("approval event binding refuses an unreadable event page", async () => {
+  const { get } = readDatedApproval(undefined, question);
+  await expect(dispatchArgument(datedWork, get)).rejects.toBeInstanceOf(UnreadableDispatchFact);
+});
+
+test("approval event binding refuses a continuation at a different cut", async () => {
+  const query = new URLSearchParams({
+    issue,
+    sort: "-id",
+    types: "ask.opened,ask.handed_back,ask.edited,ask.asked_of",
+    before: "1043",
+    as_of: later,
+  });
+  const { get, eventCuts } = readDatedApproval(
+    { items: [], total: null, next: `/api/v2/events?${query}` },
+    question
+  );
+  await expect(dispatchArgument(datedWork, get)).rejects.toThrow("changed its scope or cut");
+  expect(eventCuts).toEqual([handedBack]);
+});
+
+test("approval event binding requires the sequence on the judged work", async () => {
+  const { get } = readDatedApproval(
+    { items: [datedRequestEvent(42, handedBack)], total: null, next: null },
+    question
+  );
+  await expect(
+    dispatchArgument({ ...datedWork, request_seq: undefined }, get)
+  ).rejects.toBeInstanceOf(UnreadableDispatchFact);
+});
+
+test("approval event binding keeps the exact request despite a later request for the same documents", async () => {
+  const { get, eventCuts } = readDatedApproval(
+    {
+      items: [datedRequestEvent(43, later), datedRequestEvent(42, handedBack)],
+      total: null,
+      next: null,
+    },
+    question
+  );
+  await expect(dispatchArgument(datedWork, get)).resolves.toBe(question);
+  expect(eventCuts).toEqual([handedBack]);
+});
+
+test("the dated approval argument refuses missing or blank wording", async () => {
+  const page = { items: [datedRequestEvent(42, handedBack)], total: null, next: null };
   for (const missing of [undefined, " \t"]) {
-    await expect(dispatchArgument(work, get(missing))).rejects.toThrow("has no readable wording");
+    const { get } = readDatedApproval(page, missing);
+    await expect(dispatchArgument(datedWork, get)).rejects.toThrow("has no readable wording");
   }
 });

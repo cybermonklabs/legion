@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   rereadInstructionDecisions,
   resolveInstructionDecisions,
 } from "../../../skills/owner-proxy/scripts/lib/judge-instruction-decisions.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const owner = "owner@example.test";
 const askId = "11111111-1111-4111-8111-111111111111";
@@ -97,6 +104,91 @@ test.each([
   const { read } = sourceReader(overrides);
   await expect(resolveInstructionDecisions(evidence, decisions, read)).rejects.toThrow(askLink);
 });
+
+test.each([
+  { field: "question", words: "the question of each ask whose wording a restore changed" },
+  { field: "options", words: "the options of each ask whose wording a restore changed" },
+  {
+    field: "anchor.block_id",
+    words: "the block id of each anchor a backfill pinned with no event",
+  },
+  { field: null, words: "the ids of ask options" },
+])(
+  "historical citation verifies the Dispatch omission notice for $words",
+  async ({ field, words }) => {
+    const directory = await mkdtemp(join(tmpdir(), "owner-proxy-citation-omissions-"));
+    try {
+      const log = join(directory, "dispatch-calls");
+      const path = `/api/v2/asks/${askId}?as_of=${encodeURIComponent(asOf)}`;
+      const body = {
+        id: askId,
+        ref: askLink,
+        issue_key: "BUILD-4",
+        artifact_id: null,
+        state: "answered",
+        question: field === "question" ? undefined : "Which queue can we use?",
+        options:
+          field === "options"
+            ? undefined
+            : [{ label: "Wait", description: "Run the drill first." }],
+        anchor: { version: 3, block_id: field === "anchor.block_id" ? undefined : commentId },
+        answer: { user: owner, at: answeredAt, text, selected: ["Wait"] },
+      };
+      await writeFile(
+        join(directory, "dispatch"),
+        `#!/bin/sh
+printf '%s\\n' "$@" >> '${log}'
+[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] && [ "$3" = '${path}' ] || exit 77
+printf '%s\\n' '${JSON.stringify(body)}'
+printf '%s\\n' "Left out at 2026-05-15T12:00:00.000000Z: ${words}" >&2
+`,
+        { mode: 0o700 }
+      );
+      const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+      const result = await runInPrivateJudgeWorker(
+        `
+import { resolveVerdictCitations } from ${JSON.stringify(new URL("judge-citation-reads.ts", lib).href)};
+import { dispatchGet } from ${JSON.stringify(new URL("dispatch-ask.ts", lib).href)};
+import { rereadInstructionDecisions } from ${JSON.stringify(new URL("judge-instruction-decisions.ts", lib).href)};
+import { UnreadableJudgeFact } from ${JSON.stringify(new URL("judge-read-failures.ts", lib).href)};
+const { asOf, askLink, decisions, evidence, owner, directory } = workerData;
+const config = { owner: { email: owner }, path: directory + "/config.json" };
+const work = {
+  item: "dispatch://BUILD-5/ask/44444444-4444-4444-8444-444444444444",
+  kind: "questions", project: "BUILD", mode: "shadow", revision: null, arrived: asOf,
+};
+const outcome = (promise) => promise.then(
+  (result) => ({ result }),
+  (error) => ({ unreadable: error instanceof UnreadableJudgeFact, message: error.message })
+);
+parentPort.postMessage({
+  citation: await outcome(resolveVerdictCitations(evidence, { asOf, records: decisions }, config, work)),
+  reread: await outcome(rereadInstructionDecisions([askLink], { ownerEmail: owner, readDispatch: dispatchGet, asOf })),
+});`,
+        privateJudgeEnvironment(directory, { DISPATCH_URL: "http://127.0.0.1:1" }),
+        { asOf, askLink, decisions, evidence, owner, directory }
+      );
+      const expected =
+        field === null
+          ? { result: [{ source: askLink, revision: expect.stringMatching(/^[0-9a-f]{64}$/) }] }
+          : {
+              unreadable: true,
+              message: expect.stringContaining(`Dispatch left out ${field} at ${asOf}`),
+            };
+      expect(result).toEqual({ citation: expected, reread: expected });
+      expect((await Bun.file(log).text()).trimEnd().split("\n")).toEqual([
+        "api",
+        "--path",
+        path,
+        "api",
+        "--path",
+        path,
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+);
 
 test("a native comment edit supersedes the old revision even when the quoted line stays", async () => {
   const quote = "Keep nightly capacity on the old queue.";

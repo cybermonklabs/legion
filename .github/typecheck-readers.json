@@ -123,5 +123,6 @@
   ],
   "scripts/e2e/lib": ["//packages/envoy-client:typecheck", "//packages/pi-legion:typecheck"],
   "scripts/owner-proxy": ["//scripts/owner-proxy-audit:typecheck"],
-  "scripts/sessions": ["//packages/pi-legion:typecheck"]
+  "scripts/sessions": ["//packages/pi-legion:typecheck"],
+  "skills": ["//scripts/owner-proxy-audit:typecheck", "//scripts/owner-proxy:typecheck"]
 }

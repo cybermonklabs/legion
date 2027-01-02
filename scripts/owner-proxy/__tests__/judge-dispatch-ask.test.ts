@@ -3,7 +3,10 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { decisionReadPath } from "../../../skills/owner-proxy/scripts/lib/decision-read-answer.ts";
+import {
+  decisionReadPath,
+  requiredDecisionRead,
+} from "../../../skills/owner-proxy/scripts/lib/decision-read-answer.ts";
 import * as dispatchAsks from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
@@ -250,22 +253,50 @@ const secondAsk = {
   waiting_on_person: "owner@example.org",
 };
 
-test("reads the second page and keeps its server ref and recipient", async () => {
+test("reads two live v2 pages with overlap and keeps the second page's ref and recipient", async () => {
+  const boundaryId = "843b4aec-2804-42a5-9459-c60603000002";
+  const boundary = { id: boundaryId, ref: `dispatch://${issue}/ask/${boundaryId}` };
+  const earlier = Array.from({ length: 198 }, (_, index) => {
+    const id = `843b4aec-2804-42a5-9459-${(index + 10).toString(16).padStart(12, "0")}`;
+    return { id, ref: `dispatch://${issue}/ask/${id}` };
+  });
+  const offsets: number[] = [];
   const list = await dispatchAsks.listOpenAsks(project, {
     get: async (path) => {
       const url = new URL(path, "http://dispatch.test");
       expect(url.pathname).toBe("/api/v2/asks");
       expect(url.searchParams.get("project")).toBe(project);
       expect(url.searchParams.get("state")).toBe("open");
-      return url.searchParams.get("offset") === "1"
-        ? { items: [secondAsk], offset: 1, total: 2, limit: 200 }
-        : { items: [ask], offset: 0, limit: 200, next: 1 };
+      expect(url.searchParams.get("sort")).toBe("created_at");
+      expect(url.searchParams.get("limit")).toBe("200");
+      const offset = Number(url.searchParams.get("offset"));
+      offsets.push(offset);
+      if (offset === 0)
+        return { items: [ask, ...earlier, boundary], count: 200, offset, total: 201, limit: 200 };
+      if (offset === 199)
+        return { items: [boundary, secondAsk], count: 2, offset, total: 201, limit: 200 };
+      throw new Error(`Unexpected open ask offset ${offset}`);
     },
   });
-  expect(list.map(({ ref }) => ref)).toEqual([
-    `dispatch://${issue}/ask/${askId}`,
-    `dispatch://${project}/artifact/${slug}/ask/${artifact}`,
-  ]);
+  expect(offsets).toEqual([0, 199]);
+  expect(list).toHaveLength(201);
+  expect(list[199]?.ref).toBe(`dispatch://${issue}/ask/${boundaryId}`);
+  expect(list[200]?.ref).toBe(`dispatch://${project}/artifact/${slug}/ask/${artifact}`);
+  expect(list[200]?.waiting_on_person).toBe("owner@example.org");
+});
+
+test.each([
+  { count: undefined },
+  { count: 0 },
+  { offset: undefined },
+  { total: undefined },
+  { limit: undefined },
+])("refuses an open v2 ask page with invalid paging metadata (%j)", async (invalid) => {
+  await expect(
+    dispatchAsks.listOpenAsks(project, {
+      get: async () => ({ items: [ask], count: 1, offset: 0, total: 1, limit: 200, ...invalid }),
+    })
+  ).rejects.toThrow("incomplete ask page");
 });
 
 test.each([false, true])(
@@ -282,11 +313,13 @@ test.each([false, true])(
         if (offset === 0) scans++;
         const moved = scans === 1 || persistent;
         const firstPage = moved ? [ask, secondAsk] : [ask, thirdAsk];
+        const items = offset === 0 ? firstPage : [thirdAsk, secondAsk];
         return {
+          count: items.length,
           total: 3,
           offset,
           limit: 2,
-          items: offset === 0 ? firstPage : offset === 1 ? [thirdAsk, secondAsk] : [secondAsk],
+          items,
         };
       },
     });
@@ -311,8 +344,15 @@ test.each([
       const url = new URL(path, "http://dispatch.test");
       calls.push(url);
       return url.searchParams.get("offset") === "1"
-        ? { items: [secondAsk], offset: 1, total: 2, limit: 200, as_of: asOf }
-        : { items: [ask], offset: 0, total: 2, limit: 200, as_of: "2026-04-01T01:00:00.000000Z" };
+        ? { items: [secondAsk], count: 1, offset: 1, total: 2, limit: 1, as_of: asOf }
+        : {
+            items: [ask],
+            count: 1,
+            offset: 0,
+            total: 2,
+            limit: 1,
+            as_of: "2026-04-01T01:00:00.000000Z",
+          };
     },
   });
   await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
@@ -326,18 +366,36 @@ test("a rejected past-time request never returns present-day asks or a partial l
     get: async (path) => {
       const url = new URL(path, "http://dispatch.test");
       calls.push(url);
-      if (!url.searchParams.has("as_of")) return { items: [secondAsk], total: 1 };
+      if (!url.searchParams.has("as_of"))
+        return { items: [secondAsk], count: 1, offset: 0, total: 1, limit: 1 };
       if (url.searchParams.get("offset") === "1") throw new Error("HTTP 400 QUERY_KEY_UNKNOWN");
-      return { items: [ask], offset: 0, total: 2, limit: 200, as_of: at };
+      return { items: [ask], count: 1, offset: 0, total: 2, limit: 1, as_of: at };
     },
   });
   await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
   expect(calls.map((url) => url.searchParams.get("as_of"))).toEqual([at, at]);
 });
 
-test("the decision reader refuses the retired direct ask route", () => {
-  expect(() => decisionReadPath(`/api/v1/asks/${askId}`, at)).toThrow("Use a Dispatch");
-  expect(decisionReadPath(askPath, at)).toBe(`${askPath}?as_of=${encodeURIComponent(at)}`);
+test("the decision reader admits and tracks the exact v2 ask path", () => {
+  const canonical = dispatchAsks.askPath(askId);
+  const dated = decisionReadPath(`${canonical}?include=thread&as_of=override`, at);
+  expect(dated).toBe(`${askPath}?include=thread&as_of=${encodeURIComponent(at)}`);
+  expect(requiredDecisionRead(dated, new Set([canonical]))).toBe(true);
+  expect(requiredDecisionRead(dated, new Set([dispatchAsks.askPath(artifact)]))).toBe(false);
+  expect(
+    requiredDecisionRead(`/api/v2/issues/${issue}`, new Set([`/api/v1/issues/${issue}`]))
+  ).toBe(false);
+});
+
+test.each([
+  `/api/v1/asks/${askId}`,
+  "/api/v2/asks",
+  `/api/v2/asks/${askId}/state`,
+  `/api/v2/asks/other/../${askId}`,
+  `/api/v2/asks/${"a".repeat(36)}`,
+  `https://dispatch.test/api/v2/asks/${askId}`,
+])("the decision reader refuses unsupported ask route %s", (path) => {
+  expect(() => decisionReadPath(path, at)).toThrow("Use a Dispatch");
 });
 
 test("a dated single ask refused by Dispatch is never retried at the present", async () => {
@@ -419,10 +477,12 @@ test.each([
     const secondPage = {
       as_of: at,
       items: [{ ...secondAsk, kind: body.kind }],
+      count: 1,
       offset: 1,
       total: 2,
+      limit: 1,
     };
-    const firstPage = { as_of: at, items: [ask], offset: 0, next: 1 };
+    const firstPage = { as_of: at, items: [ask], count: 1, offset: 0, total: 2, limit: 1 };
     await writeFile(
       join(directory, "dispatch"),
       `#!/bin/sh

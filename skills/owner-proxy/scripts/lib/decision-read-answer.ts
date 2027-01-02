@@ -11,10 +11,11 @@ const resource =
 
 export function decisionReadPath(path: string, cut: string): string {
   const url = new URL(path, "http://localhost");
+  const requestedAsk = askIdFromPath(path.split(/[?#]/, 1)[0] ?? "");
   if (
     !path.startsWith("/api/") ||
     url.origin !== "http://localhost" ||
-    (!askIdFromPath(url.pathname) &&
+    (!requestedAsk &&
       !(url.pathname.startsWith("/api/v1/") && resource.test(url.pathname.slice("/api/v1".length))))
   )
     throw new Error(
@@ -118,6 +119,7 @@ export function requiredDecisionRead(path: string, required: ReadonlySet<string>
   const { pathname } = new URL(path, "http://localhost");
   if (pathname === identityPath || pathname.startsWith("/api/v1/me/")) return true;
   if (askIdFromPath(pathname)) return required.has(pathname);
+  if (!pathname.startsWith("/api/v1/")) return false;
   const [, , , resource, id] = pathname.split("/");
   return Boolean(
     id &&

@@ -2,6 +2,9 @@ import { type dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import { timestampMicros } from "./timestamp.ts";
 
+const eventPath = "/api/v2/events";
+const requestTypes = ["ask.opened", "ask.handed_back", "ask.edited", "ask.asked_of"];
+
 type DocumentVersions = readonly { artifact_id: string; version: number }[];
 
 function requestsDocuments(approval: unknown, documents: DocumentVersions): boolean {
@@ -23,44 +26,68 @@ function requestsDocuments(approval: unknown, documents: DocumentVersions): bool
   );
 }
 
+function nextEventPage(next: string, filters: URLSearchParams, cut: bigint | undefined): string {
+  const prefix = `${eventPath}?`;
+  if (!next.startsWith(prefix))
+    throw new UnreadableDispatchFact("The approval request event log changed its route");
+  const query = new URLSearchParams(next.slice(prefix.length));
+  for (const [name, value] of filters) {
+    const values = query.getAll(name);
+    if (values.length !== 1 || values[0] !== value)
+      throw new UnreadableDispatchFact("The approval request event log changed its filters");
+  }
+  const asOf = query.getAll("as_of");
+  const sameCut =
+    cut === undefined ? asOf.length === 0 : asOf.length === 1 && timestampMicros(asOf[0]) === cut;
+  if (!sameCut || (query.has("issue") && query.has("artifact"))) {
+    throw new UnreadableDispatchFact("The approval request event log changed its scope or cut");
+  }
+  query.delete("as_of");
+  return `${prefix}${query}`;
+}
+
 export async function approvalArrival(
-  path: string,
+  scope: readonly [key: "issue" | "artifact", value: string],
   id: string,
   documents: DocumentVersions,
-  get: typeof dispatchGet
+  get: typeof dispatchGet,
+  cut?: string
 ): Promise<{ arrived: string; request_seq: number }> {
-  let before: number | undefined;
-  for (;;) {
-    const page = await get(`${path}?sort=-seq${before === undefined ? "" : `&before=${before}`}`);
+  const cutoff = timestampMicros(cut);
+  if (cut !== undefined && cutoff === undefined)
+    throw new UnreadableDispatchFact("The approval request event cutoff is unreadable");
+  const [key, value] = scope;
+  const filters = new URLSearchParams({
+    [key]: value,
+    sort: "-id",
+    types: requestTypes.join(","),
+  });
+  const seen = new Set<string>();
+  let path: string | null = `${eventPath}?${filters}`;
+  while (path !== null) {
+    if (seen.has(path))
+      throw new UnreadableDispatchFact("The approval request event log did not advance");
+    seen.add(path);
+    const page = await get(path, cut);
     const events = field(page, "items");
-    const total = field(page, "total");
-    if (!Array.isArray(events) || typeof total !== "number")
+    const next = field(page, "next");
+    if (!Array.isArray(events) || (next !== null && typeof next !== "string"))
       throw new UnreadableDispatchFact("The approval request event log is unreadable");
     for (const event of events) {
-      const type = field(event, "type");
-      if (
-        type !== "ask.opened" &&
-        type !== "ask.handed_back" &&
-        type !== "ask.edited" &&
-        type !== "ask.asked_of"
-      )
-        continue;
+      if (!requestTypes.includes(stringField(event, "type"))) continue;
       const ask = field(event, "payload");
       if (field(ask, "id") !== id || field(ask, "kind") !== "approval") continue;
       if (!requestsDocuments(field(ask, "approval"), documents)) continue;
       const arrived = stringField(event, "created_at");
-      if (timestampMicros(arrived) === undefined)
-        throw new UnreadableDispatchFact("The arrival time is unreadable");
+      const at = timestampMicros(arrived);
+      if (at === undefined) throw new UnreadableDispatchFact("The arrival time is unreadable");
+      if (cutoff !== undefined && at > cutoff) continue;
       const request_seq = field(event, "seq");
       if (typeof request_seq !== "number" || !Number.isSafeInteger(request_seq) || request_seq < 1)
         throw new UnreadableDispatchFact("The approval request event sequence is unreadable");
       return { arrived, request_seq };
     }
-    if (events.length === total) break;
-    const cursor = field(events.at(-1), "seq");
-    if (typeof cursor !== "number" || (before !== undefined && cursor >= before))
-      throw new UnreadableDispatchFact("The approval request event log did not advance");
-    before = cursor;
+    path = next === null ? null : nextEventPage(next, filters, cutoff);
   }
   throw new UnreadableDispatchFact(
     "Dispatch has no approval request event for the named document versions"

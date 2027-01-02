@@ -9,7 +9,7 @@ import {
 } from "./decision-read-answer.ts";
 import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { type DecisionQualification, filterDecisionRead } from "./decision-read-qualification.ts";
-import { dispatchGet } from "./dispatch-ask.ts";
+import { askIdFromPath, dispatchGet, dispatchOmissions } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
 import { readGitHubArchitecture } from "./judge-architecture-github.ts";
@@ -428,7 +428,7 @@ export default function readerTools(host: ReaderHost): void {
   }
   register(
     "decision_dispatch_read",
-    "Read a Dispatch API path at the fixed cutoff. Use /api/v1/issues/<KEY> for dispatch read, /api/v1/search/results?q=... for search, and the history routes in the skill for pages.",
+    "Read a Dispatch API path at the fixed cutoff. Use /api/v2/asks/<ID> for a single ask, /api/v1/issues/<KEY> for an issue, /api/v1/search/results?q=... for search, and the history routes in the skill. When left_out is present, Dispatch could not supply those fields in evidence at the cutoff.",
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
@@ -440,19 +440,23 @@ export default function readerTools(host: ReaderHost): void {
       if (spec !== undefined && (!spec || spec.number !== Number(version)))
         return { withheld: true, ...(spec && { approved_version: spec.number }) };
       const answer = await readDispatch(datedPath);
+      if (askId && askIdFromPath(pathname) === askId) return { withheld: true };
       let evidence = answer;
       if (spec && field(answer, "number") === spec.number) evidence = spec;
       else if (specs.size) evidence = withoutSpecText(answer, specs);
       if (qualification) evidence = filterDecisionRead(evidence, qualification, cut);
-      if (!askId) return evidence;
-      const visible =
-        resource === "search"
-          ? await withoutAskSearchSnippets(evidence, askId, (id) =>
-              readDispatch(decisionReadPath(`/api/v1/comments/${id}`, cut))
-            )
-          : evidence;
-      if (dispatchFailure) throw dispatchFailure;
-      return withoutCurrentAsk(visible, askId) ?? { withheld: true };
+      if (askId) {
+        if (resource === "search")
+          evidence = await withoutAskSearchSnippets(evidence, askId, (id) =>
+            readDispatch(decisionReadPath(`/api/v1/comments/${id}`, cut))
+          );
+        if (dispatchFailure) throw dispatchFailure;
+        evidence = withoutCurrentAsk(evidence, askId) ?? { withheld: true };
+      }
+      const leftOut = dispatchOmissions(answer);
+      return leftOut.length && field(evidence, "withheld") !== true
+        ? { evidence, left_out: leftOut }
+        : evidence;
     }
   );
   register(

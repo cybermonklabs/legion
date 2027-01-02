@@ -410,19 +410,14 @@ const fixtures: LiveStageFixture[] = [
       const dispatch = join(directory, "dispatch");
       const shellText = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
       const events = [
-        { seq: 2, type: "ask.edited", created_at: ask.edited_at, payload: ask },
-        { seq: 1, type: "ask.opened", created_at: ask.created_at, payload: ask },
+        { id: 102, seq: 2, type: "ask.edited", created_at: ask.edited_at, payload: ask },
+        { id: 101, seq: 1, type: "ask.opened", created_at: ask.created_at, payload: ask },
       ];
       const movedEvents = [
-        { seq: 3, type: "ask.handed_back", created_at: movedAt, payload: ask },
+        { id: 103, seq: 3, type: "ask.handed_back", created_at: movedAt, payload: ask },
         ...events,
       ];
-      const eventPage = (items: typeof events) => ({
-        items,
-        total: items.length,
-        limit: 200,
-        offset: 0,
-      });
+      const eventPage = (items: typeof events) => ({ items, total: null, next: null });
       await Promise.all([
         writeFile(dispatch, "#!/bin/sh\nexit 127\n", { mode: 0o700 }),
         writeFile(
@@ -566,11 +561,16 @@ function dispatchRead(path) {
       if (!existsSync(transition)) writeFileSync(transition, "updated");
       return asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at) ? [comment] : [];
     }
-    case "/api/v2/issues/TEST-42/events":
-      if (!approval) break;
-      return (change || ${approvalScenario === "hand-back-after-verdict"}) && existsSync(transition)
+    case "/api/v2/events": {
+      if (!approval || url.searchParams.get("issue") !== "TEST-42") break;
+      const page = (change || ${approvalScenario === "hand-back-after-verdict"}) && existsSync(transition)
         ? ${JSON.stringify(eventPage(movedEvents))}
         : ${JSON.stringify(eventPage(events))};
+      if (asOf !== null) {
+        page.items = page.items.filter(event => Date.parse(event.created_at) <= Date.parse(asOf));
+      }
+      return page;
+    }
     case "/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2":
       if (!approval) break;
       return { number: 2, markdown: ${JSON.stringify(fixture.issueSpec ? statement : "The build queue policy.")} };
