@@ -19,6 +19,9 @@ func (p *Provider) machine(ctx context.Context, token map[string]any, session st
 	if err := refuseWorkloadCredential(p.config.RoleFront, identity.Account); err != nil {
 		return exchange.Claims{}, err
 	}
+	if err := refuseNoSubject(p.config.RoleFront, token); err != nil {
+		return exchange.Claims{}, fmt.Errorf("%w: the machine token of %s", err, identity.Account)
+	}
 	entry, listed := p.machines[identity.Account]
 	if !listed {
 		return exchange.Claims{}, fmt.Errorf("%w: no entry lists the Google account %s", exchange.ErrNoEntry, identity.Account)
@@ -83,6 +86,13 @@ func machineHeldToRoles(ctx context.Context, account string, entry GoogleEntry) 
 // Google-issued credential this provider verified, under front (Config.RoleFront).
 func refuseWorkloadCredential(front rolefront.Front, account string) error {
 	return identity.RefuseWorkloadCredential(front, account)
+}
+
+// refuseNoSubject is identity.RefuseNoSubject of the sub claim of token, a Google-issued credential
+// this provider verified, under front (Config.RoleFront).
+func refuseNoSubject(front rolefront.Front, token map[string]any) error {
+	subject, _ := token["sub"].(string)
+	return identity.RefuseNoSubject(front, subject)
 }
 
 func allowedMachine(entry GoogleEntry, identity Identity) error {

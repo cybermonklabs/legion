@@ -298,6 +298,7 @@ func (c Config) ExchangeListings() ([]exchange.Listing, error) {
 
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.ProfilesFile = shared.ProfilesFile
+	c.RoleFront = shared.RoleFront.Front
 	return c
 }
 

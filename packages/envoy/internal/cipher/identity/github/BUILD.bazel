@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/rolefront",
     ],
 )
 
@@ -28,6 +29,7 @@ go_test(
         "deploy_environments_test.go",
         "deploys_test.go",
         "results_test.go",
+        "role_front_test.go",
         "settings_test.go",
         "workflow_test.go",
     ],
@@ -39,5 +41,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/rolefront",
     ],
 )

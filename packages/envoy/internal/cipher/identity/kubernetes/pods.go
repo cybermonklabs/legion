@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
@@ -22,7 +23,10 @@ import (
 // from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
 // needs the token bound to its pod (Verify); a service's token login reads the account and, when
 // the token has one, its pod (VerifyAccount).
-type podVerifier struct{ issuers issuerVerifiers }
+type podVerifier struct {
+	issuers issuerVerifiers
+	front   rolefront.Front
+}
 
 // PodVerifier verifies the projected tokens of any audience audiences lists, each against the
 // issuer it names, over that issuer's one key set; nil on a provider that trusts no cluster and on
@@ -33,11 +37,13 @@ func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
 	if issuers == nil {
 		return nil
 	}
-	return podVerifier{issuers: issuers}
+	return podVerifier{issuers: issuers, front: p.config.RoleFront}
 }
 
 // VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
 // one of the oidc sentinels (oidc.ErrExpired for an expired token), or is a malformed private claim.
+// Under an enforcing role front a token that names no subject is oidc.ErrMalformed and
+// identity.ErrNoSubject.
 func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	var registered jwt.Claims
 	var private struct {
@@ -50,6 +56,9 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 	claims, issuer, err := v.issuers.VerifyClaims(ctx, raw, &registered, &private)
 	if err != nil {
 		return identity.AccountClaims{}, err
+	}
+	if err := identity.RefuseNoSubject(v.front, claims.Subject); err != nil {
+		return identity.AccountClaims{}, fmt.Errorf("%w: %w", oidc.ErrMalformed, err)
 	}
 	var issuedAt time.Time
 	if registered.IssuedAt != nil {
@@ -84,7 +93,7 @@ func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
 	if issuers == nil {
 		return nil
 	}
-	return callerVerifier{pods: podVerifier{issuers: issuers}}
+	return callerVerifier{pods: podVerifier{issuers: issuers, front: p.config.RoleFront}}
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }

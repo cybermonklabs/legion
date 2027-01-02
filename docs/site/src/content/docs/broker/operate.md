@@ -3448,6 +3448,17 @@ caller's Google identity token. It refuses a token of a `BROKER_OIDC_ISSUERS` is
 claim names one too. A workload principal acts only through the front's mapping of its projected
 Kubernetes token.
 
+Under enforce, whatever the families, the broker also refuses a token it verifies that has no
+`sub` claim: a Google identity token whose email names the caller, a Kubernetes projected token, a
+`BROKER_OIDC_ISSUERS` token and a GitHub run's token. A token of a `BROKER_OIDC_ISSUERS` issuer
+whose URL is Google's must carry a verified email, and that email must not be a workload
+principal's, since Google mints service-account identity tokens with no email unless asked.
+
+Under enforce, only the front may reach the broker's API ports: a caller that reaches them
+directly can set `X-Theorem-Roles` itself. The NetworkPolicies that agent-infra renders
+(`broker/deployment.go` for `envoy-broker`, `broker/cipherpath.go` for `cipherd`) must admit only
+the front's pods on those ports before `BROKER_ROLE_FRONT` is set to `enforce`.
+
 ## Network and trust
 
 - Agents, their helpers and launchers, and Dispatch's server reach the broker at

@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const routingAudience = "example-broker-pod"
@@ -128,4 +130,40 @@ func TestIssuerVerifiersRouteEachTokenByItsIssuer(t *testing.T) {
 			t.Fatalf("VerifyAccount(the other issuer) = %+v, %v; want second", claims, err)
 		}
 	})
+}
+
+func TestUnderAnEnforcingFrontAProjectedTokenWithNoSubjectNamesNoAccount(t *testing.T) {
+	ctx := context.Background()
+	front, err := rolefront.Enforce("access-broker-{role}@example.com", "wp-")
+	if err != nil {
+		t.Fatalf("rolefront.Enforce: %v", err)
+	}
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "signing-key")
+	provider := func(front rolefront.Front) *kubernetes.Provider {
+		t.Helper()
+		p, err := kubernetes.New(kubernetes.Config{
+			Issuers: []oidc.NamedIssuer{{Name: "first", URL: issuer.URL()}}, WaitArm: testwait.BoundArm(t), RoleFront: front,
+		})
+		if err != nil {
+			t.Fatalf("kubernetes.New: %v", err)
+		}
+		return p
+	}
+	claims := issuer.Claims(workerAccount, routingAudience)
+	delete(claims, "sub")
+	nameless := issuer.Mint(t, key, claims)
+	enforced := provider(front)
+	if _, err := enforced.PodVerifier([]string{routingAudience}).VerifyAccount(ctx, nameless); !errors.Is(err, identity.ErrNoSubject) || !errors.Is(err, oidc.ErrMalformed) {
+		t.Errorf("VerifyAccount(a token with no sub), the front enforcing = %v, want %v and %v", err, identity.ErrNoSubject, oidc.ErrMalformed)
+	}
+	if _, err := enforced.CallerVerifier([]string{routingAudience}).VerifyCaller(ctx, nameless); !errors.Is(err, identity.ErrNoSubject) {
+		t.Errorf("VerifyCaller(a token with no sub), the front enforcing = %v, want %v", err, identity.ErrNoSubject)
+	}
+	if got, err := enforced.PodVerifier([]string{routingAudience}).VerifyAccount(ctx, issuer.Mint(t, key, issuer.Claims(workerAccount, routingAudience))); err != nil || got.Subject != workerAccount {
+		t.Errorf("VerifyAccount(a token with its sub), the front enforcing = %+v, %v; want %s", got, err, workerAccount)
+	}
+	if _, err := provider(rolefront.Front{}).PodVerifier([]string{routingAudience}).VerifyAccount(ctx, nameless); err != nil {
+		t.Errorf("VerifyAccount(a token with no sub), the front off = %v, want the empty account as today", err)
+	}
 }

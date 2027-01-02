@@ -101,6 +101,44 @@ func RefuseWorkloadCredential(front rolefront.Front, address string) error {
 	return nil
 }
 
+// ErrNoSubject is a token that a broker whose role front enforces verified itself and that names
+// no subject (no sub claim): the front names each caller by its token's subject, and an account
+// the broker reads from another claim, such as a Google token's email, is not that subject.
+var ErrNoSubject = fmt.Errorf("%w: the token names no subject (sub), and under an enforcing role front every token the broker verifies names one", ErrRoleRefused)
+
+// RefuseNoSubject is ErrNoSubject when front enforces and subject, the sub claim of a token the
+// broker verified, is empty, and nil otherwise. It reads no header and holds under every family.
+func RefuseNoSubject(front rolefront.Front, subject string) error {
+	if front.Enforced() && subject == "" {
+		return ErrNoSubject
+	}
+	return nil
+}
+
+// ErrNoVerifiedEmail is a Google-issued token, verified on a path whose account is not its email,
+// that names no email or whose email_verified is not true, under an enforcing role front: without
+// a verified email the broker cannot tell whether the token is a workload principal's. Google
+// mints service-account identity tokens with no email unless asked for one.
+var ErrNoVerifiedEmail = fmt.Errorf("%w: a Google-issued token names no verified email, so it cannot be told apart from a workload principal's", ErrRoleRefused)
+
+// RefuseGoogleCredential is, when front enforces, ErrNoVerifiedEmail for claims, those of a
+// Google-issued token the broker verified, with no email or an email_verified that is not true,
+// and RefuseWorkloadCredential of that email otherwise. It is nil when front does not enforce.
+func RefuseGoogleCredential(front rolefront.Front, claims map[string]any) error {
+	if !front.Enforced() {
+		return nil
+	}
+	email, _ := claims["email"].(string)
+	verified, _ := claims["email_verified"].(bool)
+	if text, isText := claims["email_verified"].(string); isText {
+		verified = text == "true"
+	}
+	if email == "" || !verified {
+		return ErrNoVerifiedEmail
+	}
+	return RefuseWorkloadCredential(front, email)
+}
+
 // FrontRoles is what the role front's headers said of one token of a request, under a broker whose
 // BROKER_ROLE_FRONT is enforce: the roles its roles header names, or Err, that header's refusal
 // (rolefront.ErrMissing, rolefront.ErrRepeated or rolefront.ErrMalformed), in which case the token
