@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -134,40 +135,54 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 
 func TestReconcileKeepsDeliveryFreshWhenPullSizeHistoryIsUnavailable(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	const repo = "acme/widgets"
-	merged := time.Now().AddDate(0, 0, -90)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: repo, Number: 42, Title: "Historical pull request",
-		URL: "https://github.com/acme/widgets/pull/42", Author: "octocat",
-		CreatedAt: new(merged.Add(-24 * time.Hour)), MergedAt: &merged, Additions: new(2), Deletions: new(1),
-		Attribution: &AttributionInputs{HeadRepo: new(repo)},
-	}); err != nil {
-		t.Fatalf("store the merged pull request: %v", err)
-	}
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
-	var requested atomic.Bool
-	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
-		requested.Store(true)
-		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"p42": nil}}})
-	})
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
-	if !requested.Load() {
-		t.Fatal("the delivery reconcile made no size-history request")
-	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settings.LastError != nil {
-		t.Fatalf("delivery reconcile failed after an unavailable size: %s", *settings.LastError)
-	}
-	if settings.LastReconcileAt == nil {
-		t.Fatal("delivery reconcile did not record a successful pass")
+	for _, configured := range []bool{true, false} {
+		t.Run(fmt.Sprintf("delivery configured=%t", configured), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if configured {
+				seedDeliverySettings(t, ctx, pool)
+			}
+			if _, err := pool.Exec(ctx, `insert into pull_request_heads
+				(repo, number, head_sha, base_ref, state, pull_repository_id, pull_request_id, merged_at)
+				values ('acme/widgets', 42, repeat('a', 40), 'main', 'merged', 11, 42, now() - interval '90 days')`); err != nil {
+				t.Fatalf("store the merged head: %v", err)
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+			})
+			var requested atomic.Bool
+			fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ Query string }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				if strings.Contains(request.Query, "p42:pullRequest(number:42)") && strings.Contains(request.Query, "changedFiles") {
+					requested.Store(true)
+				}
+				mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"p42": nil}}})
+			})
+			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+			if !requested.Load() {
+				t.Fatal("reconcile made no request for the merged head's size")
+			}
+			var deferred bool
+			if err := pool.QueryRow(ctx, `select size_read_tried_at is not null from pull_request_heads
+				where repo = 'acme/widgets' and number = 42`).Scan(&deferred); err != nil || !deferred {
+				t.Fatalf("reconcile did not defer the unavailable size: %t, %v", deferred, err)
+			}
+			settings, err := GetSettings(ctx, pool)
+			if !configured && errors.Is(err, ErrNoSettings) {
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !configured || settings.LastError != nil || settings.LastReconcileAt == nil {
+				t.Fatalf("unexpected delivery settings after the unavailable size: %+v", settings)
+			}
+		})
 	}
 }
 

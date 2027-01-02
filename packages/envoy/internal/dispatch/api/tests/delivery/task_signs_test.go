@@ -183,7 +183,7 @@ func TestIssueTaskSignsPullRequests(t *testing.T) {
 			"where (h.file_counts_head_sha, h.file_counts_base_ref) = (h.head_sha, h.base_ref)", "where true",
 		}, 12, true},
 		{"order by creation time", []string{"each_pull.merged_at desc", "each_pull.created_at desc"}, 14, false},
-		{"fit by repository name alone", []string{"coalesce(p.pull_repository_id, 0) = s.repository_id and ", ""}, 17, true},
+		{"ignore the repository ID in history", []string{"coalesce(p.pull_repository_id, 0) = s.repository_id and ", ""}, 17, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutant := &signQueryControl{Queryer: q, replace: c.replace}
