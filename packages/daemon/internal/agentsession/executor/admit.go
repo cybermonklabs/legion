@@ -275,9 +275,10 @@ func forkerOf(child reaper.Child) sessionlog.Forker {
 // returns the ticket's launcher, so the caller can close the right against what became of it.
 //
 // Nothing forks before this returns: the reservation is checked against the stop, hold, ancestor
-// and fence rules, and the right is consumed exactly once, recording the identity of the process
-// that will do the forking so a later reconciliation can prove that exact process is gone.
-func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int64, call string, gen *generation) (uuid.UUID, uuid.UUID, error) {
+// and fence rules and against the session's workspace directory, which must be dir, and the
+// right is consumed exactly once, recording the identity of the process that will do the forking
+// so a later reconciliation can prove that exact process is gone.
+func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int64, call, dir string, gen *generation) (uuid.UUID, uuid.UUID, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return uuid.Nil, uuid.Nil, err
@@ -288,12 +289,13 @@ func (e *Executor) admitLaunch(ctx context.Context, session uuid.UUID, epoch int
 	}
 	attempt, launcher := scope.attempt(), scope.launcher()
 	request := sessionlog.LaunchRequest{
-		AttemptID:  attempt,
-		LaunchKind: "call",
-		CallID:     call,
-		Generation: gen.number,
-		CgroupID:   gen.cgroupID,
-		LauncherID: launcher,
+		AttemptID:    attempt,
+		LaunchKind:   "call",
+		CallID:       call,
+		Generation:   gen.number,
+		CgroupID:     gen.cgroupID,
+		LauncherID:   launcher,
+		WorkspaceDir: dir,
 	}
 	if _, err := e.cfg.Log.ReserveToolAttempt(ctx, session, reporter, epoch, request); err != nil {
 		if errors.Is(err, sessionlog.ErrStaleGeneration) {

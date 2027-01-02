@@ -53,7 +53,7 @@ type NotStartedAttempt struct {
 // result is the executor's own tool_result for call, with status not_started. Its Epoch goes on
 // the row as the unfenced door stores it; epoch, not the row's, is what the write is fenced by.
 func (l *PG) EndNotStarted(ctx context.Context, sid uuid.UUID, reporter ExecutorCredential, epoch int64, dir string, attempt *NotStartedAttempt, result event.Event) (int64, bool, error) {
-	checked, call, ok := stepEvent(executorDoor, result)
+	checked, call, ok := stepEvent(notStartedDoor, result)
 	if !ok || checked.Kind != event.KindToolResult {
 		return 0, false, fmt.Errorf("sessionlog: a not_started result must be the executor's tool_result: %w", ErrWriter)
 	}
