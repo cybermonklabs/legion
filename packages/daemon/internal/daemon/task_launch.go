@@ -1220,7 +1220,7 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 
 func (w *workflowRuntime) readTaskRole(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role,
 	snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue, repository string) (resolved claimRole, refusal, err error) {
-	if claim.IsBuiltin(role) && role != acceptanceRole && taskLaunchDefinition(snapshot, attempt).Model == "" {
+	if claim.IsBuiltin(role) && taskLaunchDefinition(snapshot, attempt).Model == "" {
 		return claimRole{}, nil, nil
 	}
 	launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: repository})
