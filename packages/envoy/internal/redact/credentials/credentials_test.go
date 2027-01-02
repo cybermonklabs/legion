@@ -889,10 +889,9 @@ func TestSpansFindsACurlValueOnTheLineAfterItsOption(t *testing.T) {
 }
 
 // TestSpansHidesEachCredentialAfterALoneEscapedQuote: a value may hold an escaped quote that no
-// other quote after as many backslashes closes (joe:p\"q, where a shell keeps \" as a " in the
-// word), and the rest of its line is hidden, so no credential after it shows, whichever option holds
-// it (-u, -4u, --user, -U, --proxy-user) and whichever option follows (-b, --cookie, -u). The next
-// line stays as written.
+// quote after as many backslashes closes (joe:p\"q, where a shell keeps \" as a " in the word), and
+// no credential after it shows, whichever option holds it (-u, -4u, --user, -U, --proxy-user) and
+// whichever option follows (-b, --cookie, -u).
 func TestSpansHidesEachCredentialAfterALoneEscapedQuote(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"-u", "-4u", "--user", "-U", "--proxy-user"} {
@@ -901,28 +900,37 @@ func TestSpansHidesEachCredentialAfterALoneEscapedQuote(t *testing.T) {
 			{"--cookie", `"a=1; sid=Zq81LmPw"`, "sid=Zq81LmPw"},
 			{"-u", `"joe:my Zq81LmPw"`, "joe:my Zq81LmPw"},
 		} {
-			text := "curl " + first + ` joe:p\"q ` + second.option + " " + second.value + " https://x.test\necho done"
+			text := "curl " + first + ` joe:p\"q ` + second.option + " " + second.value + " https://x.test"
 			got := Spans(text)
 			for _, secret := range []string{`joe:p\"q`, second.secret} {
-				if at := strings.Index(text, secret); !spanHolds(got, at, at+len(secret)) {
+				if at := strings.Index(text, secret); !slices.ContainsFunc(got, func(span []int) bool { return span[0] <= at && at+len(secret) <= span[1] }) {
 					t.Errorf("Spans = %v in %q shows %q", got, text, secret)
 				}
-			}
-			if at := strings.Index(text, "echo done"); spanTouches(got, at, at+len("echo done")) {
-				t.Errorf("Spans = %v in %q hides the next line", got, text)
 			}
 		}
 	}
 }
 
-// spanHolds reports whether one of spans holds all of [start, end).
-func spanHolds(spans [][]int, start, end int) bool {
-	return slices.ContainsFunc(spans, func(span []int) bool { return span[0] <= start && end <= span[1] })
-}
-
-// spanTouches reports whether one of spans holds a byte of [start, end).
-func spanTouches(spans [][]int, start, end int) bool {
-	return slices.ContainsFunc(spans, func(span []int) bool { return span[0] < end && start < span[1] })
+// TestSpansHidesTheRestOfATextAfterAValueWithNoClosingQuote: a terminal may wrap a quoted value
+// over lines, and a cut may take its closing quote away, so a value whose quote no quote closes
+// is hidden to the text's end, the rest of the value on the next line with it, whether a quote
+// opens it or an escaped one (\", \', \\\").
+func TestSpansHidesTheRestOfATextAfterAValueWithNoClosingQuote(t *testing.T) {
+	t.Parallel()
+	for _, quoted := range []struct{ quote, before string }{
+		{`"`, `curl `},
+		{`\"`, `{"command":"curl `},
+		{`\'`, `run: "curl `},
+		{`\\\"`, `curl `},
+	} {
+		for _, option := range []string{"-b", "--cookie"} {
+			text := quoted.before + option + " " + quoted.quote + "a=1; sid=Zq81" + "\n" + "LmPw; b=2; c=3"
+			at := len(quoted.before + option + " ")
+			if got, want := Spans(text), [][]int{{at, len(text)}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("Spans = %v in %q, want %v", got, text, want)
+			}
+		}
+	}
 }
 
 // TestSpansFindsACurlValueWhoseEscapedQuotesHoldDeeperOnes: a value in escaped quotes may hold quotes
