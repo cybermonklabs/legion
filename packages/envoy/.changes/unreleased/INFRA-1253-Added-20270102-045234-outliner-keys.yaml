@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The conversation tree takes an outliner's keys. In a row's words, `Enter` cuts the row in two
+  at the caret and `Backspace` at the start gives the words to the row above. `Alt+Shift+Up` and
+  `Alt+Shift+Down` (`Cmd+Shift` on a Mac) move a row among the rows beside it, and the bullet's
+  menu moves rows and lines still being written. `Shift+Up` and `Shift+Down` take in several
+  rows; `Tab`, `Shift+Tab`, the move keys and `Delete` then act on all of them in one undo, and
+  `Escape` keeps only the first. The author of an open question writes its options in the list
+  under it. The Keyboard shortcuts page lists every key of the tree in one table.
+time: 2027-01-02T04:52:34Z
+custom:
+    Issue: INFRA-1253
