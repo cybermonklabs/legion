@@ -1475,6 +1475,7 @@ go_test(
         "private_scope_hooks_test.go",
         "private_scope_test.go",
         "private_stopped_sessions_test.go",
+        "private_wake_copies_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
         "production_check_counters_rig_test.go",
