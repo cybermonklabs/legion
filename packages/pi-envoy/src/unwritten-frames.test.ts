@@ -123,6 +123,7 @@ function harness(scheduleHandBack?: (run: () => void) => () => void) {
     answer: "gone" as "given-back" | "taken" | "gone",
     lines: [] as readonly unknown[],
     admits: true,
+    refuseKeep: false,
   };
   const asked: string[] = [];
   const written: HandledIdentity[] = [];
@@ -144,6 +145,7 @@ function harness(scheduleHandBack?: (run: () => void) => () => void) {
     handed?: true;
   }[] = [];
   const recordFailures: string[] = [];
+  const kept: { session: string; eventId: string | undefined; text: string }[] = [];
   const frames = new UnwrittenFrames({
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
@@ -205,6 +207,11 @@ function harness(scheduleHandBack?: (run: () => void) => () => void) {
       noticeRecords.push({ session: state.session, id, handed: true });
     },
     recordNoticeFailed: (error) => recordFailures.push((error as Error).message),
+    keepWholeCard: (session, identity, text) => {
+      if (state.refuseKeep) return undefined;
+      kept.push({ session, eventId: identity.eventId, text });
+      return `/kept/${identity.eventId}.txt`;
+    },
   });
   return {
     frames,
@@ -223,6 +230,7 @@ function harness(scheduleHandBack?: (run: () => void) => () => void) {
     noticeFailures,
     noticeRecords,
     recordFailures,
+    kept,
   };
 }
 
@@ -1952,5 +1960,160 @@ describe("a hand-back while turn admission is closed", () => {
     frames.handBackWithdrawn();
     expect(became).toEqual(["released"]);
     expect(frames.waiting()).toBe(0);
+  });
+});
+
+describe("the room that Envoy cards take in a context", () => {
+  const CARD_MAX = 65_536;
+  const STUB_MAX = 2_048;
+  const UNWRITTEN_MAX = 131_072;
+
+  const githubOf = (n: number): HandledIdentity => ({
+    sessionId: "s1",
+    source: "github",
+    eventId: `gh-${n}`,
+    dedupeKey: `github-${n}`,
+  });
+
+  const bytesOf = (content: unknown): number =>
+    typeof content === "string"
+      ? Buffer.byteLength(content)
+      : (content as readonly { readonly type: string; readonly text?: string }[]).reduce(
+          (sum, block) => sum + (block.type === "text" ? Buffer.byteLength(block.text ?? "") : 0),
+          0
+        );
+
+  const eventCard = (n: number, bytes: number): string => {
+    const lines = [
+      `envoy:\n  from: github\n  id: gh-${n}\n  summary: "checks settled on pull request ${n}"\n  message:\n`,
+    ];
+    let size = Buffer.byteLength(lines[0] ?? "");
+    for (let row = 0; size < bytes; row += 1) {
+      const line = `    "job-${row} (linux, shard ${row})",${90_000_000_000 + row},success,15368\n`;
+      lines.push(line);
+      size += Buffer.byteLength(line);
+    }
+    return lines.join("");
+  };
+
+  const unwrittenBytes = (handed: readonly Handed[], writtenCount: number): number =>
+    handed.slice(writtenCount).reduce((sum, { content }) => sum + bytesOf(content), 0);
+
+  const sendEvents = (frames: UnwrittenFrames, count: number, bytes: number): void => {
+    for (let n = 0; n < count; n += 1) {
+      frames.sendCard("s1", eventCard(n, bytes), "aside", githubOf(n), notingClaim().claim);
+    }
+  };
+
+  test("a card over 65,536 bytes is handed as a stub that keeps its head and names the file with the whole card", () => {
+    const { frames, handed, kept } = harness();
+    const whole = eventCard(1, 100_000);
+    frames.sendCard("s1", whole, "aside", githubOf(1), notingClaim().claim);
+    expect(handed).toHaveLength(1);
+    const shown = handed[0]?.content as string;
+    expect(Buffer.byteLength(shown)).toBeLessThanOrEqual(STUB_MAX);
+    const footerAt = shown.lastIndexOf("\n") + 1;
+    expect(whole.startsWith(shown.slice(0, footerAt))).toBe(true);
+    expect(shown.slice(0, footerAt)).toContain('summary: "checks settled on pull request 1"');
+    const footer = shown.slice(footerAt);
+    expect(footer).toContain(`of ${Buffer.byteLength(whole)} bytes`);
+    expect(footer).toContain("/kept/gh-1.txt");
+    expect(kept).toEqual([{ session: "s1", eventId: "gh-1", text: whole }]);
+  });
+
+  test("a person's card over 65,536 bytes is a stub too, and one that fits is handed whole", () => {
+    const { frames, handed } = harness();
+    const large = eventCard(1, 70_000);
+    const fits = eventCard(2, 60_000);
+    frames.sendCard("s1", large, "aside", frameOf(1), notingClaim().claim, undefined, true);
+    frames.sendCard("s1", fits, "aside", frameOf(2), notingClaim().claim, undefined, true);
+    expect(bytesOf(handed[0]?.content)).toBeLessThanOrEqual(STUB_MAX);
+    expect(handed[1]?.content).toBe(fits);
+  });
+
+  test("a stub whose whole card could not be saved says so", () => {
+    const { frames, state, handed, kept } = harness();
+    state.refuseKeep = true;
+    frames.sendCard("s1", eventCard(1, 100_000), "aside", githubOf(1), notingClaim().claim);
+    expect(handed[0]?.content as string).toContain("could not be saved");
+    expect(kept).toEqual([]);
+  });
+
+  test("event cards past 65,536 unwritten bytes are handed as stubs, and past 131,072 bytes they wait in the plugin", () => {
+    const { frames, handed } = harness();
+    sendEvents(frames, 200, 30_000);
+    const sizes = handed.map(({ content }) => bytesOf(content));
+    expect(unwrittenBytes(handed, 0)).toBeLessThanOrEqual(UNWRITTEN_MAX);
+    expect(sizes.slice(0, 2).every((size) => size >= 30_000)).toBe(true);
+    expect(sizes.slice(2).every((size) => size <= STUB_MAX)).toBe(true);
+    expect(handed.length).toBeGreaterThan(20);
+    expect(handed.length).toBeLessThan(200);
+    expect(frames.waiting()).toBe(200);
+  });
+
+  test("a waiting card is handed in order once the host writes the cards before it, and no card is lost", async () => {
+    const { frames, handed, written } = harness();
+    const claims = Array.from({ length: 200 }, () => notingClaim());
+    for (const [n, { claim }] of claims.entries()) {
+      frames.sendCard("s1", eventCard(n, 30_000), "aside", githubOf(n), claim);
+    }
+    let writtenCount = 0;
+    while (writtenCount < handed.length) {
+      await frames.written({ card: handed[writtenCount]?.identity });
+      writtenCount += 1;
+      expect(unwrittenBytes(handed, writtenCount)).toBeLessThanOrEqual(UNWRITTEN_MAX);
+    }
+    expect(handed.map(({ identity }) => identity.eventId)).toEqual(
+      Array.from({ length: 200 }, (_, n) => `gh-${n}`)
+    );
+    expect(written).toHaveLength(200);
+    expect(claims.every(({ became }) => became.join() === "conversation")).toBe(true);
+    expect(frames.waiting()).toBe(0);
+  });
+
+  test("a person's card and an agent's message are handed whole at once while event cards wait", () => {
+    const { frames, handed } = harness();
+    sendEvents(frames, 200, 30_000);
+    const before = handed.length;
+    const person = eventCard(1000, 10_000);
+    frames.sendCard("s1", person, "aside", frameOf(1000), notingClaim().claim, undefined, true);
+    const mail = eventCard(1001, 10_000);
+    const agent: HandledIdentity = {
+      sessionId: "s1",
+      source: "agent",
+      sessionMail: true,
+      sender: "a peer",
+      eventId: "mail-1",
+    };
+    frames.sendCard("s1", mail, "aside", agent, notingClaim().claim);
+    expect(handed.slice(before).map(({ content }) => content)).toEqual([person, mail]);
+  });
+
+  test("a small event card sent after waiting ones waits behind them", () => {
+    const { frames, handed } = harness();
+    sendEvents(frames, 200, 30_000);
+    const before = handed.length;
+    frames.sendCard("s1", "small", "aside", githubOf(999), notingClaim().claim);
+    expect(handed).toHaveLength(before);
+  });
+
+  test("a thousand 100 KB event cards sent while the host writes nothing leave at most 131,072 bytes of unwritten cards with the host", () => {
+    const { frames, handed } = harness();
+    const card = eventCard(0, 100_000);
+    for (let n = 0; n < 1_000; n += 1) {
+      frames.sendCard("s1", card, "aside", githubOf(n), notingClaim().claim);
+    }
+    expect(unwrittenBytes(handed, 0)).toBeLessThanOrEqual(UNWRITTEN_MAX);
+    expect(frames.waiting()).toBe(1_000);
+    expect(handed.every(({ content }) => bytesOf(content) <= CARD_MAX)).toBe(true);
+  });
+
+  test("a hand-back hands no waiting card past the room", () => {
+    const { frames, state, handed } = harness();
+    sendEvents(frames, 200, 30_000);
+    const before = handed.length;
+    state.answer = "taken";
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(before);
   });
 });

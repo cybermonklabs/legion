@@ -476,6 +476,7 @@ import {
   withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
+import { cardBytes, cardForm, fitCard, saveWholeCard } from "../src/card-room";
 import {
   CardWake,
   cardWakeRecord,
@@ -2564,6 +2565,29 @@ function installDispatchReply(
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
 
+function keepWholeCard(
+  logger: EnvoyExtensionSetup["logger"],
+  sessionID: string,
+  identity: HandledIdentity,
+  text: string
+): string | undefined {
+  try {
+    return saveWholeCard(
+      join(tmpdir(), "envoy-cards"),
+      sessionID,
+      identity.eventId ?? createHash("sha256").update(text).digest("hex"),
+      text
+    );
+  } catch (error) {
+    logger.warn("envoy: a cut card could not be saved whole", {
+      sessionID,
+      eventID: identity.eventId,
+      error: messageFor(error),
+    });
+    return undefined;
+  }
+}
+
 function installCards(
   scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState,
@@ -2808,6 +2832,7 @@ function installUnwrittenFrames(
     },
     takesCardsBack: () => takesCardsBack(vars),
     cardTag: () => (takesCardsBack(vars) ? newCardTag() : undefined),
+    keepWholeCard: (session, identity, text) => keepWholeCard(logger, session, identity, text),
     withdraw: (tag, forStop) => {
       const asked = vars.activeSessionContext?.withdrawQueued?.([tag], { forInterrupt: forStop });
       if (asked?.taken.includes(tag) === true) return "taken";
@@ -11971,7 +11996,19 @@ function installSubagentRelays(
     open: () => !vars.shuttingDown,
     send: (content, details) =>
       pi.sendMessage(
-        { customType: ENVOY_MESSAGE, content, display: true, details },
+        {
+          customType: ENVOY_MESSAGE,
+          content: fitCard(content, cardForm(cardBytes(content)), (text) =>
+            keepWholeCard(
+              logger,
+              details.subagentIdentity.sessionId,
+              details.subagentIdentity,
+              text
+            )
+          ),
+          display: true,
+          details,
+        },
         { deliverAs: "aside", triggerTurn: true }
       ),
     notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),

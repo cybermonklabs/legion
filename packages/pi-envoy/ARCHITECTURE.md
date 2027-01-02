@@ -411,6 +411,13 @@ claude-envoy is the same design for Claude Code.
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
+- A card's text reaches Oh My Pi in a bounded size (`src/card-room.ts`).
+  A card of more than 65,536 bytes goes as a stub: its first lines up to 2,048 bytes, and a last line that gives its size and the file under the temporary directory's `envoy-cards` that holds it whole.
+  Oh My Pi queues the asides that it gets during a run or a compaction and adds all of them to its next request, so the plugin limits the card text that it has handed and Oh My Pi has not written (`#formFor` in `src/unwritten-frames.ts`).
+  An event card, from GitHub, a program or Dispatch without a person, goes whole while that total stays within 65,536 bytes, as a stub while it stays within 131,072 bytes, and otherwise waits in the plugin, in order, until Oh My Pi writes the cards before it.
+  A person's card, an agent's message and a notice never wait, and they count toward the total.
+  A stub keeps the identity and the tag of its card, so the records take its line as the card's line.
+
 - A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
   A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.
   Read means that the model has produced something after the line.

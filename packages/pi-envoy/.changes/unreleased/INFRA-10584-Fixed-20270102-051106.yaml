@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A burst of Envoy cards no longer fills a session's context past its window. A card larger than
+  65,536 bytes goes to Oh My Pi as a stub of at most 2,048 bytes that names its size and a file
+  with the whole card. Event cards (GitHub, programs, Dispatch without a person) go whole while
+  the cards Oh My Pi has not written stay within 65,536 bytes, as stubs up to 131,072 bytes, and
+  then wait in the plugin, in order, until Oh My Pi writes earlier cards. A person's card and an
+  agent's message never wait.
+time: 2027-01-02T05:11:06Z
+custom:
+  Issue: INFRA-10584
