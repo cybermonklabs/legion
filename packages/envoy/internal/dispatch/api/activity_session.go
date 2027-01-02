@@ -147,7 +147,7 @@ func (a ActivitySpanReader) Spans(ctx context.Context, sessions []string, window
 	for i, row := range rows {
 		spans[i] = activitytimeline.Span{SessionID: row.SessionID, AgentName: row.AgentName, SpanID: row.SpanID,
 			ParentSpanID: row.ParentSpanID, Kind: row.Kind, Name: row.NameTail, StartTime: row.StartTime, EndTime: row.EndTime,
-			CreatedAt: row.CreatedAt, IsError: row.IsError, ErrorType: row.ErrorType, WaitKind: row.WaitKind, Issue: row.Issue,
+			CreatedAt: row.CreatedAt, IsError: row.IsError, ErrorType: row.ErrorType, WaitKind: row.WaitKind, Async: row.Async, Issue: row.Issue,
 			Role: row.Role, Cost: row.Cost, TotalTokens: row.TotalTokens}
 	}
 	return spans, nil

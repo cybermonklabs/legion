@@ -11,7 +11,8 @@ const spanTimeLayout = "2006-01-02 15:04:05.000000"
 
 // ActivitySpan is a row of events.activity_spans_public: one stored span of a session, as the
 // store's activity view answers it. EndTime, Cost and TotalTokens are nil where the store holds
-// none.
+// none. Async is the harness's word on whether a tool call ran as a background job, "" where it
+// gave none.
 type ActivitySpan struct {
 	SessionID    string
 	AgentName    string
@@ -25,6 +26,7 @@ type ActivitySpan struct {
 	IsError      bool
 	ErrorType    string
 	WaitKind     string
+	Async        string
 	Issue        string
 	Role         string
 	Cost         *float64
@@ -63,6 +65,7 @@ func (r *Reader) ActivitySpans(ctx context.Context, sessions []string, from, to 
 		IsError      bool       `json:"is_error"`
 		ErrorType    string     `json:"error_type"`
 		WaitKind     string     `json:"wait_kind"`
+		Async        string     `json:"async"`
 		Issue        string     `json:"issue"`
 		Role         string     `json:"role"`
 		Cost         *float64   `json:"cost"`
@@ -70,7 +73,7 @@ func (r *Reader) ActivitySpans(ctx context.Context, sessions []string, from, to 
 	}
 	rows, err := query[row](ctx, r, "events.activity_spans_public",
 		"SELECT session_id, agent_name, span_id, parent_span_id, kind, name_tail, start_time, end_time, created_at, is_error,\n"+
-			"    error_type, wait_kind, issue, role, cost, total_tokens\n"+
+			"    error_type, wait_kind, async, issue, role, cost, total_tokens\n"+
 			"FROM events.activity_spans_public(sessions = "+quoteList(sessions)+", from_time = "+quote(spanTime(from))+
 			", to_time = "+quote(spanTime(to))+")")
 	if err != nil {
@@ -84,7 +87,7 @@ func (r *Reader) ActivitySpans(ctx context.Context, sessions []string, from, to 
 		spans = append(spans, ActivitySpan{SessionID: row.SessionID, AgentName: row.AgentName, SpanID: row.SpanID,
 			ParentSpanID: row.ParentSpanID, Kind: row.Kind, NameTail: row.NameTail, StartTime: *row.StartTime.at,
 			EndTime: row.EndTime.at, CreatedAt: *row.CreatedAt.at, IsError: row.IsError, ErrorType: row.ErrorType,
-			WaitKind: row.WaitKind, Issue: row.Issue, Role: row.Role, Cost: row.Cost, TotalTokens: row.TotalTokens})
+			WaitKind: row.WaitKind, Async: row.Async, Issue: row.Issue, Role: row.Role, Cost: row.Cost, TotalTokens: row.TotalTokens})
 	}
 	return spans, nil
 }
