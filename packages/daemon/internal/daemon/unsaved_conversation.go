@@ -114,15 +114,14 @@ func (t *taskwayRuns) tellsUnsaved(tell func(claim.Token, taskway.Run, shimwire.
 }
 
 type unsavedConversations struct {
-	life      context.Context
-	pool      *store.Pool
-	records   record.Store
-	now       func() time.Time
-	wake      func(issue string, kind record.OutboxKind)
-	log       *slog.Logger
-	project   string
-	ownAgents string
-	alert     func(context.Context, alertline.Alert) error
+	life    context.Context
+	pool    *store.Pool
+	records record.Store
+	now     func() time.Time
+	wake    func(issue string, kind record.OutboxKind)
+	log     *slog.Logger
+	project string
+	alert   func(context.Context, alertline.Alert) error
 
 	mu         sync.Mutex
 	told       map[claim.Token]string
@@ -132,9 +131,8 @@ type unsavedConversations struct {
 }
 
 func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversations {
-	ownAgents, _ := claim.ProjectPrefix(w.dispatchProject)
 	return &unsavedConversations{life: w.lifetime(), pool: st.Pool(), records: record.NewStore(), now: w.clockNow,
-		wake: w.wakeOutbox, log: w.log, project: w.dispatchProject, ownAgents: ownAgents, alert: w.alerts.Deliver,
+		wake: w.wakeOutbox, log: w.log, project: w.dispatchProject, alert: w.alerts.Deliver,
 		told: map[claim.Token]string{}, recovering: map[string]bool{}}
 }
 
@@ -269,9 +267,6 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 			"If the pod ends before a save succeeds, the next agent starts without the turns since then. What the agent pushed is not affected. "+
 			"You get no other notice while this lasts. The error of the last save: %s",
 		slot, issue, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))
-	if u.ownAgents == "" {
-		return false, fmt.Errorf("keep the notice of the unsaved conversation of %s: the daemon's project %q has no project token", token, u.project)
-	}
 	u.keeping.Lock()
 	defer u.keeping.Unlock()
 	prefix := unsavedRunPrefix(token, run)
@@ -348,8 +343,8 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx, issue, event string, together []string, unsaved shimwire.LauncherUnsaved) (held, kept bool, err error) {
 	var told, recent bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = any($2)),
-		exists (select 1 from processed_events where source = $1 and starts_with(event_id, $4) and processed_at > now() - $3::interval)`,
-		unsavedControllerSource, together, unsavedNoticesApart, u.ownAgents).Scan(&told, &recent); err != nil {
+		exists (select 1 from processed_events where source = $1 and processed_at > now() - $3::interval)`,
+		unsavedControllerSource, together, unsavedNoticesApart).Scan(&told, &recent); err != nil {
 		return false, false, err
 	}
 	if told {
@@ -384,8 +379,8 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
 
 func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, bool, error) {
 	since = since.Truncate(time.Microsecond)
-	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and starts_with(event_id, $2) and processed_at < $3`,
-		unsavedBeganSource, u.ownAgents, since.Add(-24*time.Hour)); err != nil {
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < $2`,
+		unsavedBeganSource, since.Add(-24*time.Hour)); err != nil {
 		return nil, false, err
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
@@ -394,8 +389,8 @@ func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, e
 	}
 	rows, err := tx.Query(ctx, `select start.event_id, start.processed_at, covered.event_id is not null
 		from processed_events start left join processed_events covered on covered.source = $4 and covered.event_id = start.event_id
-		where start.source = $1 and starts_with(start.event_id, $5) and start.processed_at between $2 and $3 order by start.processed_at, start.event_id`,
-		unsavedBeganSource, since.Add(-unsavedTogether), since.Add(unsavedTogether), unsavedControllerSource, u.ownAgents)
+		where start.source = $1 and start.processed_at between $2 and $3 order by start.processed_at, start.event_id`,
+		unsavedBeganSource, since.Add(-unsavedTogether), since.Add(unsavedTogether), unsavedControllerSource)
 	if err != nil {
 		return nil, false, err
 	}
