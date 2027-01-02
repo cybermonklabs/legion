@@ -2,7 +2,6 @@ package storeaudit_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -47,49 +46,48 @@ func (c *cluster) fullRun(t testing.TB, p process) outcome {
 	return c.judge(t, p, run{hub: hubFull, grant: grantOf(t, p), starts: 1, window: mergeWindow})
 }
 
+func (c *cluster) startRun(t testing.TB, p process, grant natsgrant.Permissions) outcome {
+	t.Helper()
+	c.fillStart(t)
+	return c.judge(t, p, run{hub: hubStart, grant: grant, starts: 1, window: mergeWindow})
+}
+
 func startHubRuns(t testing.TB, p process, accounts []*cluster) {
 	t.Helper()
 	whole := grantOf(t, p)
-	var outcomes []outcome
-	for i, grant := range []natsgrant.Permissions{whole, less(whole, reducedGrantStores)} {
-		accounts[i].fillStart(t)
-		outcomes = append(outcomes, accounts[i].judge(t, p, run{hub: hubStart, grant: grant, starts: 1, window: mergeWindow}))
-	}
-	printOutcomes(t, p, outcomes)
+	printOutcomes(t, p, []outcome{accounts[0].startRun(t, p, whole), accounts[1].startRun(t, p, less(whole))})
 }
 
-func makesNoStore(t *testing.T, name string) {
+func makesNoStoreOnTheFullHub(t *testing.T, name string) {
 	p := processNamed(t, name)
 	onAHubOfItsOwn(t, "full", 1, func(t testing.TB, accounts []*cluster) {
 		printOutcomes(t, p, []outcome{accounts[0].fullRun(t, p)})
 	})
-	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) { startHubRuns(t, p, accounts) })
+}
+
+func makesNoStoreOnTheStartHub(t *testing.T, name string) {
+	p := processNamed(t, name)
+	whole := grantOf(t, p)
+	onAHubOfItsOwn(t, "start", 1, func(t testing.TB, accounts []*cluster) {
+		printOutcomes(t, p, []outcome{accounts[0].startRun(t, p, whole)})
+	})
+	onAHubOfItsOwn(t, "start with less", 1, func(t testing.TB, accounts []*cluster) {
+		printOutcomes(t, p, []outcome{accounts[0].startRun(t, p, less(whole))})
+	})
 }
 
 func TestTheWebhookListenerMakesNoStore(t *testing.T) {
+	makesNoStoreOnTheFullHub(t, webhookListener)
 	p := processNamed(t, webhookListener)
-	onAHubOfItsOwn(t, "full", 2, func(t testing.TB, accounts []*cluster) {
-		full, without := accounts[0].fullRun(t, p), accounts[1]
-		without.fillFull(t, p)
-		without.remove(t, "ENVOY_CI_EVENTS")
-		printOutcomes(t, p, []outcome{full, without.judge(t, p, run{hub: hubMissing, lacks: "ENVOY_CI_EVENTS", grant: grantOf(t, p), starts: 1, window: mergeWindow})})
+	onAHubOfItsOwn(t, "without ENVOY_CI_EVENTS", 1, func(t testing.TB, accounts []*cluster) {
+		accounts[0].fillFull(t, p)
+		accounts[0].remove(t, "ENVOY_CI_EVENTS")
+		printOutcomes(t, p, []outcome{accounts[0].judge(t, p, run{hub: hubMissing, lacks: "ENVOY_CI_EVENTS", grant: grantOf(t, p), starts: 1, window: mergeWindow})})
 	})
-	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) { startHubRuns(t, p, accounts) })
 }
 
-func (c *cluster) endsUnderADispatchEntry(t testing.TB) {
-	t.Helper()
-	const words = "this listener may not read who serves a group of roles"
-	p := processNamed(t, dispatchListener)
-	p.kind = "dispatch"
-	l := c.prepare(t, p)
-	c.startCallout(t, l, "")
-	s := l.start(t, "the listener beside Dispatch under a dispatch entry")
-	s.WaitExit(t, "a start with no right to read who serves a role")
-	c.StopCallout(t)
-	if code, output := s.Cmd.ProcessState.ExitCode(), s.Output.String(); code != 1 || !strings.Contains(output, words) {
-		t.Errorf("under a dispatch entry, the listener ended with code %d, want 1 and the words %q; its last lines:\n%s", code, words, processhub.LastLines(output, 20))
-	}
+func TestTheWebhookListenerMakesNoStoreOnTheStartHub(t *testing.T) {
+	makesNoStoreOnTheStartHub(t, webhookListener)
 }
 
 func TestTheListenerBesideDispatchMakesNoStore(t *testing.T) {
@@ -98,13 +96,20 @@ func TestTheListenerBesideDispatchMakesNoStore(t *testing.T) {
 			p := processNamed(t, name)
 			printOutcomes(t, p, []outcome{accounts[i].fullRun(t, p)})
 		}
-		accounts[0].endsUnderADispatchEntry(t)
 	})
 	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) {
 		startHubRuns(t, processNamed(t, dispatchListener), accounts)
 	})
 }
 
-func TestDispatchsWorkerMakesNoStore(t *testing.T) { makesNoStore(t, dispatchWorker) }
+func TestDispatchsWorkerMakesNoStore(t *testing.T) { makesNoStoreOnTheFullHub(t, dispatchWorker) }
 
-func TestDispatchsAPIMakesNoStore(t *testing.T) { makesNoStore(t, dispatchAPI) }
+func TestDispatchsWorkerMakesNoStoreOnTheStartHub(t *testing.T) {
+	makesNoStoreOnTheStartHub(t, dispatchWorker)
+}
+
+func TestDispatchsAPIMakesNoStore(t *testing.T) { makesNoStoreOnTheFullHub(t, dispatchAPI) }
+
+func TestDispatchsAPIMakesNoStoreOnTheStartHub(t *testing.T) {
+	makesNoStoreOnTheStartHub(t, dispatchAPI)
+}

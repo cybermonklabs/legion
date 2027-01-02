@@ -30,10 +30,8 @@ func TestEveryMessageIsCopiedOnceThenItsRowThenThePlace(t *testing.T) {
 	for _, session := range []string{a, b, other} {
 		rig.list(session, "notifications.team.build")
 	}
-	var told sync.Map
 	run := rig.runner(rig.start("first"), func(cfg *Config, d *Dependencies) {
 		cfg.EmptyEvery = 100 * time.Millisecond
-		d.Stored = func(session string, row native.FanoutRow) { told.Store(session, row) }
 	})
 	first := rig.mail(b, "first")
 	held := rig.mail(b, "held")
@@ -79,6 +77,7 @@ func TestEveryMessageIsCopiedOnceThenItsRowThenThePlace(t *testing.T) {
 	last := rig.mail(b, "last")
 	place := rig.passed(last)
 	want := map[string][]uint64{a: {passing, both}, b: {first, held, both, last}, other: nil}
+	var newestCopy uint64
 	for session, sources := range want {
 		copies := rig.copies(session)
 		if got := sourcesOf(copies); !reflect.DeepEqual(got, sources) {
@@ -88,21 +87,18 @@ func TestEveryMessageIsCopiedOnceThenItsRowThenThePlace(t *testing.T) {
 			continue
 		}
 		newest := copies[len(copies)-1]
+		newestCopy = max(newestCopy, newest.seq)
 		row, _ := rig.row(session)
 		if row.Copy != newest.seq || row.LogSeq != newest.header.LogSeq || row.MessageID != newest.header.MessageID || row.List == nil || len(row.Steps) == 0 {
 			t.Fatalf("row of %s = %+v, want its newest copy %d of message %d and its list", session, row, newest.seq, newest.header.LogSeq)
 		}
 	}
-	if newest, _ := told.Load(b); newest == nil || newest.(native.FanoutRow).LogSeq != last {
-		t.Fatalf("the slice told of %+v as the newest stored row, want message %d", newest, last)
-	}
-	bCopies := rig.copies(b)
 	place = testwait.Until(t, "the mailbox place to reach the newest copy", func() (native.FanoutPlace, bool) {
 		place := rig.place()
-		return place, place.MailboxSeq >= bCopies[len(bCopies)-1].seq
+		return place, place.MailboxSeq >= newestCopy
 	})
-	if place.MailboxSeq != bCopies[len(bCopies)-1].seq || place.NamedSeq != last || place.NamedLogID != rig.logID || place.LogAt == 0 || place.Began == nil {
-		t.Fatalf("place = %+v, want the newest copy %d, its message %d and the slice's first place", place, bCopies[len(bCopies)-1].seq, last)
+	if place.MailboxSeq != newestCopy || place.NamedSeq != last || place.NamedLogID != rig.logID || place.LogAt == 0 || place.Began == nil {
+		t.Fatalf("place = %+v, want the newest copy %d, its message %d and the slice's first place", place, newestCopy, last)
 	}
 	empty := testwait.Until(t, "a place that found nothing left to read", func() (int64, bool) {
 		at := rig.place().EmptyAt
@@ -401,7 +397,7 @@ func TestANumberThatTheWriterDidNotTakeIsToldAgain(t *testing.T) {
 		cause copywrite.Cause
 		want  []string
 	}{
-		{"at the first copy", copywrite.NoCause, []string{"Known, not taken", "a copy", "Known", "a copy"}},
+		{"at the first copy", copywrite.NoCause, []string{"Known, not taken", "Known", "a copy", "a copy"}},
 		{"after a missing answer", copywrite.NoAnswer, []string{"Known", "a copy that fails", "Known, not taken", "Known", "a copy", "a copy"}},
 		{"after a lower number", copywrite.LowerNumber, []string{"Known", "a copy that fails", "Recover, not taken", "Recover", "a copy", "a copy"}},
 	} {

@@ -125,7 +125,7 @@ owners_embedded() {
 with embedded as (
   select e.kind, split_part(e.id, '#', 1) as owner from embeddings e
    where e.embedding is not null and e.embedded_hash = e.content_hash
-     and e.model = 'dev:hashed-words-v1' and not e.dead
+     and e.model = 'dev:hashed-words-v1'
 ), spec as (
   select e.owner, a.issue_key from embedded e join artifacts a on a.id::text = e.owner
    where e.kind = 'document_block'

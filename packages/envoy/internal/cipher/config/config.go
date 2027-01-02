@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -1163,9 +1164,10 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
-	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
+	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
+	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
+	// BROKER_NATS_PATHS_LET_IN: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1174,7 +1176,7 @@ type Config struct {
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
 	// BROKER_NATIVE_NATS_URLS the new servers, in the same form, a set of their own that the service
 	// answers beside the hub's (the layout step natslayout.StepNative): with the same keys, entries and
-	// audiences, each program in the account that the layout names for it, and no session. The start is
+	// audiences, each program in the account that the layout names for it, and sessions on native alone. The start is
 	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
 	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
 	// alone. Nothing of this set holds up the start or the health of the broker;
@@ -1196,6 +1198,11 @@ type Config struct {
 	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
 	// refused. An invalid entry is refused by its list and position, and a seed split across
 	// entries by its list, never with its text.
+	// BROKER_NATS_WAKE_READERS is read only while the auth service runs: the space-separated names of
+	// the wake readers that the wake-advisories subscriber's grant enrolls (natsgrant.WakeAdvisories).
+	// Each must be a wake reader of a project of BROKER_NATS_LEGION_PROJECTS or the session watch's
+	// reader (natsgrant.WakeReaders), and none may be listed twice. A wake-advisories entry of
+	// BROKER_NATS_SERVICES is refused while it is unset or empty.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
@@ -1241,6 +1248,12 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// wake-advisories, the subscriber that reads the wakes of the notification stream through its own
+	// pool of push consumers and watches the wake readers that BROKER_NATS_WAKE_READERS enrolls: its
+	// grant creates only the consumers of its pool, each on the create subject that names its one wake
+	// filter, answers their flow control, and subscribes its own inbox and, by each reader's full name,
+	// the reader's acknowledgements and its MSG_TERMINATED and MAX_DELIVERIES advisories
+	// (natsgrant.WakeAdvisories); its entry takes no machine id and requires *;
 	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
 	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
 	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
@@ -1392,6 +1405,11 @@ type Config struct {
 	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
 	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
 	// start says so in one log line.
+	// BROKER_NATIVE_NATS_SERVER_NAMES is the same for the servers of BROKER_NATIVE_NATS_URLS, and the broker
+	// refuses to start with it where that setting or BROKER_NATS_SERVER_NAMES is unset, or with a name that
+	// stands in both lists. With it, connections are cut on both sets and a cut is done once each server of
+	// both has answered. Without it, the new servers are not asked, what today's answer finishes no cut, and
+	// the start says so.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1401,7 +1419,7 @@ type Config struct {
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
-	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
 	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
 	// paths are set again after a restore of the login's database: no session is admitted, no token
@@ -1414,9 +1432,16 @@ type Config struct {
 	// an older one. The broker refuses to start where native is offered and it has no install line,
 	// where new sessions get native and it is not offered to every session, and where session ids are
 	// named and native is not offered; with restore, only a value that is wrong on its own is refused.
-	// A broker without BROKER_NATS_URLS takes the four too, for the tokens that it gives out: each copy
+	// A broker without BROKER_NATS_URLS takes the first four too, for the tokens that it gives out: each copy
 	// that gives out tokens needs the same four values, since a new session's token names a path before
 	// the hub has stored one.
+	//
+	// BROKER_NATS_PATHS_LET_IN is the paths on which sessions get in at the servers of BROKER_NATS_URLS:
+	// legacy,native, the default, or legacy. The path that a session's token was told counts, so a program
+	// too old for native keeps its two subscribes there. It changes no stored path and no offer, and the
+	// servers of BROKER_NATIVE_NATS_URLS let in native alone whatever it holds. The broker refuses to
+	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
+	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
@@ -1640,6 +1665,7 @@ type NATSCallout struct {
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
+	WakeReaders                            []string
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
 	StreamsOperatorMade                    bool
@@ -1647,9 +1673,10 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
-	ServerNames                            []string
+	ServerNames, NativeServerNames         []string
 	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
+	PathsLetIn                             []sessionpath.Path
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
 }

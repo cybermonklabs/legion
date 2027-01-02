@@ -6,7 +6,7 @@ for (const status of ["stored", "changed", "no_list"] as const) {
     const b = new Bench();
     b.judge.connects();
     const first = b.send(start);
-    b.now += 5_000;
+    b.now += 10_000;
     const retry = b.send(start);
     b.answer(
       first,
@@ -36,11 +36,25 @@ for (const status of ["stored", "changed", "no_list"] as const) {
   });
 }
 
+test("a list that goes again before its 10 seconds are over is a fault", () => {
+  for (const [ms, faults] of [
+    [9_999, ["calls: one_at_a_time (list)"]],
+    [10_000, []],
+  ] as const) {
+    const b = new Bench();
+    b.judge.connects();
+    b.send(start);
+    b.now += ms;
+    b.send(start);
+    expect(b.judge.faults).toEqual([...faults]);
+  }
+});
+
 test("list_too_large ends every outstanding try of that list", () => {
   const b = new Bench();
   b.judge.connects();
   const first = b.send(start);
-  b.now += 5_000;
+  b.now += 10_000;
   const retry = b.send(start);
   b.refuse(first, "list_too_large");
   const before = b.judge.text(
@@ -67,7 +81,7 @@ for (const code of ["unavailable", "bad_request"] as const) {
     const b = new Bench();
     b.judge.connects();
     const first = b.send(start);
-    b.now += 5_000;
+    b.now += 10_000;
     const retry = b.send(start);
     b.refuse(retry, code, code === "unavailable" ? 30_000 : undefined);
     b.answer(first, { status: "stored", list, added: [], refused: [] });
