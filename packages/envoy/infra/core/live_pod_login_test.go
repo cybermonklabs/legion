@@ -95,6 +95,11 @@ func startPodHub(t *testing.T) *podHub {
 	require.NoError(t, err)
 	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
+	createIn(t, h.admins[0].Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+	for _, bucket := range []string{bus.LegionAgentBucket, bus.DPoPProofBucket} {
+		_, err := h.js.CreateKeyValue(rigContext(t), jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
+		require.NoError(t, err)
+	}
 	return h
 }
 

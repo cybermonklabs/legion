@@ -293,6 +293,14 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
+	besideDispatch, err := bus.ParseNoSessionConsumerGrant(os.Getenv(bus.NoSessionConsumerGrantEnvVar))
+	if err != nil {
+		fatalListener(err)
+	}
+	if besideDispatch && auth.brokers != nil {
+		fatalListener(fmt.Sprintf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
+			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL))
+	}
 	webhooks, err := webhook.LoadWebhookConfig()
 	if err != nil {
 		fatalListener(err)
@@ -400,10 +408,6 @@ func main() {
 	programs, stopPrograms := context.WithCancel(context.Background())
 	listFollowers := store.OpenListFollowers(programs, client, clock.Real(), logger.Slog(), store.WithAllListTopics())
 	follows := &follows{renames: renames, lists: listFollowers, logger: logger.Slog()}
-	besideDispatch, err := bus.ParseNoSessionConsumerGrant(os.Getenv(bus.NoSessionConsumerGrantEnvVar))
-	if err != nil {
-		fatalListener(err)
-	}
 	programCalls, err := programcalls.New(programs, programcalls.Config{
 		Client: client, Clock: clock.Real(), Logger: logger, MachineID: cfg.MachineID,
 		Caller: programCaller, Followers: listFollowers, LegionKeyPolicy: string(legionKeys),

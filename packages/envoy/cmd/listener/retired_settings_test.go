@@ -2,9 +2,12 @@ package main
 
 import (
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -36,5 +39,31 @@ func TestTheListenerRefusesToStartWithASettingOfARetiredKindOfListener(t *testin
 				t.Errorf("the listener did not refuse its start naming %s:\n%s", name, output)
 			}
 		})
+	}
+}
+
+func TestTheListenerBesideDispatchRefusesToStartWithABroker(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-listener")
+	besideDispatch := []string{bus.NoSessionConsumerGrantEnvVar + "=true"}
+	broker := brokerProcessEnv(t, ciphertokentest.NewStubBroker(t))
+	started := func(settings []string) *exec.Cmd {
+		cmd := exec.Command(binary)
+		cmd.Env = append([]string{
+			"PORT=0",
+			"ENVOY_LISTEN_HOST=127.0.0.1",
+			"ENVOY_MACHINE_ID=beside-dispatch-broker",
+			"NATS_URLS=nats://" + testport.Refused(t),
+			"ENVOY_API_TOKEN=" + listenerTestToken,
+		}, settings...)
+		return cmd
+	}
+	for name, alone := range map[string][]string{"beside Dispatch": besideDispatch, "with a broker": broker} {
+		cmdtest.Start(t, "the listener "+name, started(alone)).WaitForOutput(t, "envoy-listener listening")
+	}
+
+	const refusal = bus.NoSessionConsumerGrantEnvVar + "=true with " + EnvBrokerURL + " set: the listener holds no broker token"
+	if output := refusedStart(t, started(slices.Concat(besideDispatch, broker))).Output.String(); !strings.Contains(output, refusal) {
+		t.Errorf("the listener did not refuse its start with %q:\n%s", refusal, output)
 	}
 }

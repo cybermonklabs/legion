@@ -9,11 +9,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
@@ -49,17 +50,22 @@ func noRoles(_ context.Context, _ string, request []byte) (string, any, *program
 type endpointsRig struct {
 	served *dispatchEndpoints
 	series dispatchEndpointSeries
+	clock  *clocktest.Fake
 	logs   logtest.Buffer
 }
 
 func startEndpoints(t *testing.T, client *bus.Client, answers dispatchAnswers) *endpointsRig {
 	t.Helper()
-	rig := &endpointsRig{series: newDispatchEndpointSeries(metrics.New())}
-	served, err := newDispatchEndpoints(answers, client, clock.Real(), endpointsMachine, rig.series, logging.NewWithWriter(endpointsMachine, &rig.logs))
+	rig := &endpointsRig{series: newDispatchEndpointSeries(metrics.New()), clock: clocktest.New(time.Now())}
+	served, err := newDispatchEndpoints(answers, client, rig.clock, endpointsMachine, rig.series, logging.NewWithWriter(endpointsMachine, &rig.logs))
 	require.NoError(t, err)
 	rig.served = served
 	served.start()
-	t.Cleanup(func() { served.stop(testwait.Context(t)) })
+	t.Cleanup(func() {
+		if !served.stopped.Load() {
+			served.stop(testwait.Context(t))
+		}
+	})
 	return rig
 }
 
@@ -297,7 +303,9 @@ func TestARefusedSubscriptionForDispatchIsTriedAgain(t *testing.T) {
 	})
 	require.False(t, rig.served.serves())
 
+	rig.clock.AwaitArmedAt(t, "the pause before the next try", rig.clock.Now().Add(dispatchEndpointsRenewInterval))
 	server.Regrant(t, user(whole))
+	rig.clock.Advance(dispatchEndpointsRenewInterval)
 
 	testwait.Eventually(t, "the server to hold each endpoint's subscription", rig.served.serves)
 	conn := testnats.Connect(t, server.AdminURL, nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))

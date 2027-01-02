@@ -94,6 +94,9 @@ func (c *cluster) prepare(t testing.TB, p process) *launch {
 		return l
 	}
 	l.env["ENVOY_API_TOKEN"] = rand.Text()
+	if l.env["ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] == perLaunch {
+		l.env["ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = token
+	}
 	for _, secret := range []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"} {
 		if l.env[secret] == perLaunch {
 			l.env[secret] = rand.Text()
