@@ -42,6 +42,7 @@ go_test(
         "modules_test.go",
         "openapi_served_test.go",
         "openapi_test.go",
+        "recovered_write_test.go",
         "refusal_headers_test.go",
         "refused_key_test.go",
         "scratch_forms_test.go",
