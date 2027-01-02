@@ -106,6 +106,19 @@ const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> 
   "WAREHOUSES-9": [],
 };
 
+const BESIDE_THE_TITLE: Readonly<Record<number, Readonly<Record<string, string>>>> = {
+  390: {
+    "WAREHOUSES-10498": "WAREHOUSES-10508 on line 2",
+    "WAREHOUSES-7": "WAREHOUSES-10508 on line 2",
+    "WAREHOUSES-8": "3/14 tasks on line 2",
+  },
+  1440: {
+    "WAREHOUSES-10498": "WAREHOUSES-10508, 3/14 tasks on line 2",
+    "WAREHOUSES-7": "WAREHOUSES-10508 on line 2",
+    "WAREHOUSES-8": "3/14 tasks on line 2",
+  },
+};
+
 const test = fixtured(
   [
     ...shellEndpoints,
@@ -261,6 +274,20 @@ for (const view of ["Done", "Open"] as const) {
         await labels.getByRole("button", { name: "Show fewer labels" }).click();
         await expect.poll(shown, "a second press").toEqual(LABELS_DRAWN["WAREHOUSES-10498"]);
       }
+      if (view === "Done" && hasTouch) {
+        const parents = page.locator('tr[data-issue-row] a[title="Part of WAREHOUSES-10508"]');
+        const presses = await parents.evaluateAll((links) =>
+          links.map((link) => {
+            const { bottom, left, right, top } = link.getBoundingClientRect();
+            return Array.from({ length: 88 }, (_, line) => (top + bottom) / 2 - 44 + line).filter(
+              (y) => link.contains(document.elementFromPoint((left + right) / 2, y))
+            ).length;
+          })
+        );
+        expect
+          .soft(presses, `the presses of the parents' keys at ${size.width} px`)
+          .toEqual([32, 32]);
+      }
       const room = await page
         .getByTestId("issues-table-pager")
         .evaluate(
@@ -348,7 +375,10 @@ for (const view of ["Done", "Open"] as const) {
                 beside.length === 0
                   ? "none"
                   : view === "Done"
-                    ? `on line ${Math.min(...beside) + 1}`
+                    ? `${parts
+                        .filter((_, part) => beside[part] === Math.min(...beside))
+                        .map((part) => part.textContent)
+                        .join(", ")} on line ${Math.min(...beside) + 1}`
                     : Math.min(...beside) > Math.min(1, ...lines.slice(-1))
                       ? "under the title"
                       : "in the title",
@@ -358,7 +388,7 @@ for (const view of ["Done", "Open"] as const) {
         view
       );
       expect(titles, `at ${width} px`).toEqual(
-        rows.map(({ parent, progress, title }) => ({
+        rows.map(({ key, parent, progress, title }) => ({
           drawnOverTheTitle: [],
           endsUnsaid: false,
           onFirstLine: true,
@@ -366,7 +396,7 @@ for (const view of ["Done", "Open"] as const) {
             parent === null && progress.tasks === null
               ? "none"
               : view === "Done"
-                ? "on line 2"
+                ? BESIDE_THE_TITLE[width]?.[key]
                 : "under the title",
           title,
         }))

@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 
 import type { FactsByKey } from "../../api/done-issues";
 import { PanelTrigger } from "../../components/PanelTrigger";
+import { TruncatedText } from "../../components/TruncatedText";
 import {
   linkHoverText,
   linkText,
@@ -199,12 +200,12 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
           {issue.parent === null ? null : (
             <span className="pl-1">
               <Link
-                className={`ds-press block! min-h-0! min-w-0! truncate text-xs ${linkText} ${linkHoverText}`}
+                className={`ds-press flex! min-h-0! min-w-0! text-xs ${linkText} ${linkHoverText}`}
                 title={`Part of ${issue.parent}`}
                 to={buildIssuePath({ key: issue.parent, kind: "issue" })}
                 {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}
               >
-                {issue.parent}
+                <TruncatedText className="min-w-0">{issue.parent}</TruncatedText>
               </Link>
             </span>
           )}
