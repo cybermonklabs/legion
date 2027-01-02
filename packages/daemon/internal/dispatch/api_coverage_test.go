@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	daemonModule  = "github.com/sjawhar/legion/daemon"
-	envoyModule   = "github.com/sjawhar/envoy"
+	daemonModule  = "github.com/cybermonklabs/legion/packages/daemon"
+	envoyModule   = "github.com/cybermonklabs/legion/packages/envoy"
 	clientPackage = daemonModule + "/internal/dispatch"
 )
 

@@ -169,12 +169,14 @@ if ! jq -se --arg sha "$sha" --arg stack "$stack" --argjson shard "$shard" --arg
     .meta.sha == $sha and .meta.stack == $stack and .meta.shard == $shard and .meta.shards == $shards and
     .meta.suiteExit == 0 and (.files | type == "array") and (.rows | type == "array") and
     (.files as $files |
+      (["github.com/cybermonklabs/legion/packages/envoy", "github.com/sjawhar/envoy"] |
+        map(. + "/cmd/dispatch/zz_browserselect_cover.go")) as $collector |
       def mapped: type == "array" and all(.[];
         type == "number" and . >= 0 and . == floor and ($files[.] | type == "string" and test("\\S")));
       all(.rows[]; (.js | mapped) and (.goRow | mapped)) and
       any(.rows[]; .status == "passed" and (
         (.js | length) > 0 or
-        ($stack == "real" and any(.goRow[]; $files[.] != "github.com/cybermonklabs/legion/dispatch/cmd/dispatch/zz_browserselect_cover.go"))
+        ($stack == "real" and ((.goRow | map($files[.])) - $collector) != [])
       ))
     )
   )

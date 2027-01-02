@@ -62,16 +62,16 @@ ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache bash git
 
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN go-third-party-notices.sh --install
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
-COPY dispatch/internal/go.mod dispatch/internal/go.sum /dispatch/internal/
+COPY go.mod go.sum ./
 RUN go mod download
-COPY bazel/go/nats_server_stamp.bzl /bazel/go/
-COPY packages/envoy ./
-COPY dispatch /dispatch/
-RUN cd infra && go work init . ..
-COPY --from=web /repo/internal/contracts/generated.go ./internal/contracts/generated.go
+COPY bazel/go/nats_server_stamp.bzl bazel/go/
+COPY dispatch dispatch
+COPY internal internal
+COPY packages/envoy packages/envoy
+WORKDIR /src/packages/envoy
+COPY --from=web /repo/internal/contracts/generated.go /src/internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
 
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
@@ -93,6 +93,7 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && build="-X github.com/cybermonklabs/legion/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
+    && go tool nm /out/envoy-listener | grep -F -- "/internal/buildversion.commit.str" >/dev/null \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-probe ./cmd/envoy-probe \
     && go version -m /out/envoy-probe | grep -F -- "buildversion.commit=${LEGION_COMMIT}" >/dev/null \

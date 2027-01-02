@@ -8,14 +8,14 @@ made by an action: the rules_go SDK's go, offline, from declared files alone
 until its own inputs change.
 
 pmdoc_differential_head builds the head: srcs, the go_srcs of pmdoc's test (its sources and those of
-every package of the Envoy module it imports) and the module's go.mod and go.sum, with the
-repository-loading proxy of that go.mod and go.sum. The build fails if a source package lies
+every package of Envoy it imports) and the root go.mod and go.sum, with the proxy of their modules. The build fails if a source package lies
 outside the paths declared by pmdoc_base in MODULE.bazel. The next change base must hold every
 package the test imports.
 
 pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
-at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
+at the root or, in a base from before the root module, in packages/envoy, at LEGION_BASE_SHA, as
+files.tar), with the head's reading (differential_test.go) in place of the
 base's and no judgment (differential_gate_test.go).
 It reads the head's proxy when both pin files match byte for byte.
 When either file differs, it reads the proxy acquired from pmdoc_base_modules.
@@ -29,9 +29,12 @@ def _pmdoc_comparison_proxy_impl(rctx):
     state = rctx.path(rctx.attr.base_state)
     proxy = "@pmdoc_base_proxy//:proxy"
     if rctx.read(state).strip() == "base":
-        base_module = state.dirname.get_child("files").get_child(_MODULE.rstrip("/"))
+        files = state.dirname.get_child("files")
+        base_module = files.get_child(_MODULE.rstrip("/"))
+        if not base_module.get_child("go.mod").exists:
+            base_module = files
         if all([rctx.read(base_module.get_child(pin.name)) == rctx.read(pin) for pin in rctx.attr.head_pins]):
-            proxy = "@pmdoc_head_proxy//:proxy"
+            proxy = "@go_module_proxy//:proxy"
 
     rctx.file("BUILD.bazel", """\
 alias(
@@ -97,9 +100,9 @@ _BUILD_SCRIPT = attr.label(
 def _pmdoc_differential_head_impl(ctx):
     lines = []
     for file in ctx.files.srcs:
-        if not file.short_path.startswith(_MODULE):
-            fail("%s: %s is no file of the envoy module, %s" % (ctx.label, file.short_path, _MODULE))
-        lines.append("%s\t%s\n" % (file.path, file.short_path[len(_MODULE):]))
+        if not file.short_path.startswith(_MODULE) and file.short_path not in ("go.mod", "go.sum"):
+            fail("%s: %s is no file of %s and no root module file" % (ctx.label, file.short_path, _MODULE))
+        lines.append("%s\t%s\n" % (file.path, file.short_path))
     _, base = _base_parts(ctx.attr.base)
     go, sdk = _sdk_inputs(ctx)
 
@@ -120,7 +123,7 @@ pmdoc_differential_head = rule(
     attrs = {
         "base": attr.label(mandatory = True, doc = "The change_base :base the next base is read from, whose paths each package of srcs must lie below."),
         "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The verified proxy for the head's go.mod and go.sum."),
-        "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The envoy module's go.mod and go.sum and the go_srcs of pmdoc's test."),
+        "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The root go.mod and go.sum and the go_srcs of pmdoc's test."),
         "_build": _BUILD_SCRIPT,
     },
     toolchains = ["@rules_go//go:toolchain"],

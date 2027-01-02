@@ -172,7 +172,7 @@ func (r *RateLimitedEmbedder) setLimit(d time.Duration) {
 }
 
 // Clock is the clock Bounded ends a call's context on: a narrowing of clock.Clock
-// (github.com/sjawhar/envoy/clock), so clock.Real() and a test's clocktest.Fake each fit it.
+// (github.com/cybermonklabs/legion/packages/envoy/clock), so clock.Real() and a test's clocktest.Fake each fit it.
 type Clock interface {
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }

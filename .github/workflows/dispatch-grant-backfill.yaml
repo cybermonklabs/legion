@@ -153,7 +153,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.list.outputs.count != '0'
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           # No module cache: each release's go.sum would save an entry of its own that nothing
@@ -331,7 +331,7 @@ jobs:
       - uses: ./.github/actions/install-changie
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/envoy/infra/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false

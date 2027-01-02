@@ -1,4 +1,4 @@
-"""The license file of the Go SDK selected from go.work."""
+"""The license file of the Go SDK selected from the root go.mod."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 

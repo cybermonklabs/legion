@@ -15,10 +15,10 @@ Its vet twins keep the test's build inputs without its runfiles, race flag or ta
 Bazel does not link their binaries.
 
 A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
+the build constraints of the vet's tree (bazel/go/vet_roots.bzl): bazel/go/vet_tag_sets.bzl reads them off the tags its packages
 declare and the files' own constraints, and `<name>_tag_sets` checks them with
 bazel/go/go_build_tags.py.
-A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
+A darwin_arm64 variant analyzes every Go target of the tree on a platform with no registered
 C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the package of a vetted
 target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
 where rules_go compiles without cgo.
@@ -29,6 +29,7 @@ on a binary, such as the daemon's move fixture, are vetted when Bazel builds tha
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":vet_roots.bzl", "vet_root")
 
 VET_ANALYZERS = [
     "appends",
@@ -68,19 +69,11 @@ VET_ANALYZERS = [
     "waitgroup",
 ]
 
-_VET_MODULES = ["dispatch/internal", "packages/daemon", "packages/envoy", "packages/envoy/infra"]
-
-def vet_module(package):
-    for module in reversed(_VET_MODULES):
-        if package == module or package.startswith(module + "/"):
-            return module
-    return None
-
 _TWIN_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "x_defs", "gc_goopts", "cgo", "cdeps", "cppopts", "copts", "cxxopts", "clinkopts"]
 
 def vet_twin(name, attrs):
     """Declares a compile-only variant of the test for the vet aggregates."""
-    if not vet_module(native.package_name()):
+    if not vet_root(native.package_name()):
         return
     nogo_test_findings(
         name = name + "_vet",
@@ -228,7 +221,7 @@ go_vet_test = rule(
         "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
     },
     test = True,
-    doc = "Fails on any nogo finding in a module's packages across the given platforms and build tags.",
+    doc = "Fails on any nogo finding in a tree's packages across the given platforms and build tags.",
 )
 
 def vet_subpackages(directory):
@@ -257,16 +250,16 @@ def vet_tag_files():
             exclude = _TAG_SCAN_EXCLUDED + [path[:-len("go.mod")] + "**" for path in nested],
             allow_empty = True,
         ),
-        visibility = ["//" + vet_module(native.package_name()) + ":__pkg__"],
+        visibility = ["//" + vet_root(native.package_name()) + ":__pkg__"],
     )
 
 def vet_tag_sources(packages):
-    """Select the tag scanner's Go sources and metadata for the calling Go module."""
-    module = native.package_name()
-    return ["go.mod", "go.sum"] + [
+    """Select the tag scanner's Go sources and metadata for the calling package's tree of VET_ROOTS."""
+    root = native.package_name()
+    return ["//:go.mod", "//:go.sum"] + [
         "//" + package + ":vet_tag_files"
-        for package, owner in packages
-        if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
+        for package, module in packages
+        if not module and vet_root(package) == root and not any([_tag_scan_skips_dir(part) for part in package[len(root):].split("/")])
     ]
 
 def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = [], tag_set_test_tags = []):

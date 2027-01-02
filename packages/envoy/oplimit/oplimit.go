@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const modulePrefix = "github.com/sjawhar/envoy/"
+const modulePrefix = "github.com/cybermonklabs/legion/packages/envoy/"
 
 type Limit struct {
 	name, value, bounds string

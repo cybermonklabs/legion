@@ -196,20 +196,20 @@ func TestALifeTakenAfterAReconnectIsNotEndedByTheDropsLateReport(t *testing.T) {
 
 func waitsForTheDrain(id uint64) bool {
 	trace, live := goroutinetest.Trace(id)
-	return live && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+	return live && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/bus.(*connLife).settle(")
 }
 
 func batchWaitsForTheDrain(asker uint64) bool {
-	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.(*window).PublishBatchAsync in goroutine %d\n", asker)
+	started := fmt.Sprintf("created by github.com/cybermonklabs/legion/packages/envoy/bus.(*window).PublishBatchAsync in goroutine %d\n", asker)
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.(*connLife).settle(")
+		return strings.Contains(trace, started) && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/bus.(*connLife).settle(")
 	})
 }
 
 func contextWatcherWaits(taker uint64) bool {
-	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.connWatch.bound in goroutine %d\n", taker)
+	started := fmt.Sprintf("created by github.com/cybermonklabs/legion/packages/envoy/bus.connWatch.bound in goroutine %d\n", taker)
 	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-		return strings.Contains(trace, started) && blockedIn(trace, "github.com/sjawhar/envoy/internal/bus.connWatch.bound.func1(")
+		return strings.Contains(trace, started) && blockedIn(trace, "github.com/cybermonklabs/legion/packages/envoy/bus.connWatch.bound.func1(")
 	})
 }
 

@@ -27,7 +27,7 @@ fixture() {
   mkdir -p -- "$repo/packages/envoy/internal/dispatch" "$repo/packages/envoy/cmd/dispatch" "$repo/tools/quality/internal/tools"
   cp -- "$root/.golangci.yml" "$repo/.golangci.yml"
   cp -- "$root/tools/quality/internal/tools/golangci.go" "$repo/tools/quality/internal/tools/golangci.go"
-  printf 'module fixture.invalid/envoy\n\ngo 1.27\n' >"$repo/packages/envoy/go.mod"
+  printf 'module fixture.invalid/envoy\n\ngo 1.27\n' >"$repo/go.mod"
   printf 'package dispatch\n' >"$repo/packages/envoy/internal/dispatch/dispatch.go"
   printf 'package dispatch\n' >"$repo/packages/envoy/cmd/dispatch/dispatch.go"
   tagged_test internal/dispatch/hooks_test.go testhooks TestHooks parallel
@@ -91,7 +91,7 @@ count twobuild
 expect twobuild 0 'Not read at the head: 1 of 4 files (lint-unread-head.txt), by build line: 1: twobuild && testhooks.' 'Files of these two directories that this change touches and that were not read: cmd/dispatch/two_builds_test.go'
 
 fixture no-tags
-sed -i '/^var golangciTags/d' "$repo/tools/quality/internal/tools/golangci.go"
+sed -i '/^\t"packages\/envoy": /d' "$repo/tools/quality/internal/tools/golangci.go"
 count no-tags
 expect no-tags 4 'names no build tags for packages/envoy'
 

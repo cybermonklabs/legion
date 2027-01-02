@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  The daemon's Go packages are imported under `github.com/cybermonklabs/legion/packages/daemon`, in
+  place of `github.com/sjawhar/legion/daemon`. The daemon, Envoy, its infrastructure and the tools
+  are one Go module and build with one version of each dependency. `stockgit` keeps its import path
+  and is no module of its own: a module that uses it requires `github.com/cybermonklabs/legion`,
+  at a commit that `scripts/go-module-commit.sh` writes, since Go refuses to download a module as
+  large as this repository.
+time: 2026-12-29T00:25:01Z
+custom:
+    Issue: root-go-module

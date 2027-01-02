@@ -17,7 +17,7 @@ EOF
   exit 1
 }
 
-module_dir="$(dirname "$0")/../tools/pinned/go-licenses"
+module_dir="$(dirname "$0")/.."
 if [ ! -f "$module_dir/go.mod" ]; then
   echo "go-third-party-notices: go-licenses is built from $module_dir, which holds no go.mod" >&2
   exit 1

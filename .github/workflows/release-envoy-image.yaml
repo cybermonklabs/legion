@@ -57,9 +57,15 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - name: Find the module file of the commit
+        id: module
+        run: |
+          file=go.mod
+          [[ -f $file ]] || file=packages/envoy/go.mod
+          echo "file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: ${{ steps.module.outputs.file }}
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -81,9 +87,11 @@ jobs:
           GOARCH: ${{ matrix.arch }}
         run: |
           mkdir -p out
-          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
+          go build -buildvcs=false -ldflags "-X github.com/cybermonklabs/legion/internal/buildversion.commit=$SHA" \
             -o out/envoy-listener ./cmd/listener
           go version -m out/envoy-listener | grep -F -- "buildversion.commit=$SHA" >/dev/null
+          # The linker ignores an -X that names no variable, and the line above still finds the flag.
+          go tool nm out/envoy-listener | grep -F -- "/internal/buildversion.commit.str" >/dev/null
           ../../scripts/go-third-party-notices.sh out/THIRD_PARTY_NOTICES ./cmd/listener
           tar czf "legion-envoy-$GOARCH.tar.gz" -C out envoy-listener THIRD_PARTY_NOTICES
         working-directory: packages/envoy
@@ -102,7 +110,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p out/merge-bot-check
-          go build -buildvcs=false -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=$SHA" \
+          go build -buildvcs=false -ldflags "-X github.com/cybermonklabs/legion/internal/buildversion.commit=$SHA" \
             -o out/merge-bot-check/merge-bot-check ./cmd/merge-bot-check
           go version -m out/merge-bot-check/merge-bot-check | grep -F -- "buildversion.commit=$SHA" >/dev/null
           for command in failed-targets executed-inputs; do

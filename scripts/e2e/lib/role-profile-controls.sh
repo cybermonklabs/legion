@@ -82,17 +82,10 @@ copy_control_tree() {
   local root=$1 tree=$2
   (
     set -o pipefail
-    local work
-    local -a workspace_paths
-    work=$(mktemp -d "${TMPDIR:-/tmp}/role-profile-control-workspace.XXXXXXXX") || exit 1
-    trap 'rm -rf "$work"' EXIT
     # shellcheck source-path=SCRIPTDIR source=controller-rig.sh
     . "$root/scripts/e2e/lib/controller-rig.sh" || exit 1
-    go -C "$root" work edit -json go.work >"$work/workspace.json" || exit 1
-    jq -j '.Use[].DiskPath + "\u0000"' "$work/workspace.json" >"$work/workspace-paths" || exit 1
-    mapfile -d '' -t workspace_paths <"$work/workspace-paths" || exit 1
-    controller_rig_scratch_copy "$tree" go.work go.work.sum "${workspace_paths[@]}"
-  ) || fail "could not copy the Go workspace of $1 into $2"
+    controller_rig_scratch_copy "$tree" go.mod go.sum packages/daemon packages/envoy tools
+  ) || fail "could not copy the Go code of $1 into $2"
 }
 
 copy_control_plugin_tree() {

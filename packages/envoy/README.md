@@ -1,7 +1,7 @@
 # envoy
 
-The module `github.com/sjawhar/envoy` in `packages/envoy` holds the transport, the Dispatch server and the secrets broker.
-The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the Pulumi components that deploy them.
+`packages/envoy` holds the transport, the Dispatch server and the secrets broker.
+`packages/envoy/infra` holds the Pulumi components that deploy them.
 `ARCHITECTURE.md` holds the components, their dependency rules and their architecture notes, and `AGENTS.md` holds the local checks and the traps of a change here.
 
 A kept message at the size limit, or so near it that the longer id past another message under its key does not fit, can arrive twice if its sender sends it again.
@@ -53,17 +53,16 @@ Take the program from the row's `primary` tarball and check its sha256 against t
 The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
 Use the package and timeout described in `AGENTS.md` when running an API test directly.
 
-Run the module's tests with `-tags testhooks`:
+Run the tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
 The untagged `go vet ./...` checks the build that production runs.
 
-Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
+Bazel runs `go vet`'s passes beside each compile of a package (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:go_vet_linux` fails on `go vet`'s findings with no tag, as production is built, and under the Linux tag sets, and `//packages/envoy:go_vet_linux_tag_sets` checks those sets against the source build constraints.
 
-`./...` here does not build `infra/`, a Go module of its own that imports packages of this
-one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
-vet `infra/` too.
+`./...` here also reaches `infra/`, which imports packages of Envoy (`internal/bus` and
+`internal/contracts` among them) and takes other build tags.
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and `BROKER_TEST_DATABASE_URL` (the secrets broker).
 Without them most of those tests skip, and `go test` still prints `ok`.

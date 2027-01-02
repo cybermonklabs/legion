@@ -23,6 +23,7 @@ var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata",
 var (
 	foldHeadSum            = "go.sum"
 	foldBaseSum            = filepath.Join("base", "go.sum")
+	foldMapSum             = filepath.Join("map", "go.sum")
 	foldPatchesBaseSum     = filepath.Join("patches-base", "go.sum")
 	foldBaseWorkSum        = filepath.Join("workspace", "go.work.sum")
 	foldPatchesBaseWorkSum = filepath.Join("patches-base", "go.work.sum")
@@ -322,7 +323,7 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", "a/doc.txt") + "\n"
 	testrepo.Git(t, dir, "checkout", "-q", "--force", "--detach", mainTip)
 	m.Patches, m.PatchesBase = []string{"diffs/doc.diff"}, patchesBase
-	head := mapAndMove(t, r, dir, m, map[string]string{"diffs/doc.diff": diff})
+	head := mapAndMove(t, r, dir, m, map[string]string{"diffs/doc.diff": diff, "merge.sum": foldSum(t, foldMapSum)})
 
 	out, err := projectInputs(t, projector, dir, "head", mainTip, head)
 	if err != nil {
@@ -341,13 +342,13 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 		got = append(got, string(raw))
 	}
 	var want []string
-	for _, name := range []string{foldHeadSum, foldBaseSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
+	for _, name := range []string{foldHeadSum, foldBaseSum, foldMapSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
 		want = append(want, foldSum(t, name))
 	}
 	if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the projector wrote the go.sum files\n%q\nwant those the fixture's module tree is made from,\n%q", got, want)
 	}
-	for _, version := range []string{"v0.20.0", "v0.21.0", "v0.22.0"} {
+	for _, version := range []string{"v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0"} {
 		at := filepath.Join(modules, "golang.org", "x", "text", "@v", version)
 		if _, err := os.Stat(at + ".mod"); err != nil {
 			t.Errorf("the module tree holds no go.mod of golang.org/x/text %s: %v", version, err)
@@ -463,7 +464,7 @@ func fixtureModules(t *testing.T) string {
 		return runfile(t, "LEGION_REGISTRY_FIXTURE_MODULES")
 	}
 	var sums string
-	for _, name := range []string{foldHeadSum, foldBaseSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
+	for _, name := range []string{foldHeadSum, foldBaseSum, foldMapSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
 		sums += foldSum(t, name)
 	}
 	zips, mods := []string{"mod", "download", "--"}, []string{"list", "-mod=mod", "-m", "--"}

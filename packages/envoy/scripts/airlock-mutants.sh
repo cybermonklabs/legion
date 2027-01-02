@@ -112,8 +112,8 @@ twice its baseline plus 30s, or AIRLOCK_MUTANT_RUN_TIMEOUT where that is longer,
 `DEADLINE: <package> <test> <seconds>s`, and the mutant is caught only when every named test
 fails. A named test that passes, skips or does not run there is a hole; one with no verdict, or a
 package or calloutd that does not build, leaves the mutant UNKNOWN. Once the patch is reversed,
-the copy must equal the unpatched one again. A package under ./infra/ is built from the copy's
-infra module; the tests of the packages under ./internal/catchup/ and of ./listenerwire/native/ are
+the copy must equal the unpatched one again. A package under ./infra/ is built with no
+build tag; the tests of the packages under ./internal/catchup/ and of ./listenerwire/native/ are
 built with the tag natslive beside testhooks, and the latter read this checkout's
 packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
@@ -526,7 +526,8 @@ trap cleanup EXIT
 copy_envoy() {
 	local dest="$1" with_lake="$2" from="${3:-$ENVOY_DIR}"
 	mkdir -p "$dest/packages" "$dest/bazel/go"
-	cp "$REPO_DIR/bazel/go/nats_server_stamp.bzl" "$dest/bazel/go/"
+	cp -- "$from/../../go.mod" "$from/../../go.sum" "$dest/"
+	cp -- "$REPO_DIR/bazel/go/nats_server_stamp.bzl" "$dest/bazel/go/"
 	if [[ "$with_lake" == true ]]; then
 		tar -C "$from" -cf - . | tar -C "$dest/packages" -xf - --one-top-level=envoy
 	else
@@ -697,8 +698,6 @@ nats_build() {
 		target="./${package#../../dispatch/internal/}"
 	fi
 	if [[ "$package" == ./infra/* ]]; then
-		module="$module/infra"
-		target="./${package#./infra/}"
 		tags=()
 		if [[ "$package" == ./infra/gcp/ ]]; then
 			tags=(-tags natslive)

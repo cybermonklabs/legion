@@ -1,13 +1,12 @@
-"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server release the Go modules link.
+"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server release that the repository's Go code links.
 
 The test reads the image's OCI layout and the stock base's, with no Docker: it takes the file the
 image's entrypoint runs, /usr/local/bin/nats-server, from the image's layers, runs it on loopback,
 and holds the server's announced version and git commit to the release that
-packages/envoy/go.mod, packages/envoy/infra/go.mod and packages/daemon/go.mod link: the commit that
-their replace of nats-server names or, where none of them has one, the commit of the NATS release
-they require (NATS_SERVER_RELEASE_COMMITS of bazel/go/nats_server_stamp.bzl). The image keeps the
-base's entrypoint, command, user, environment and ports, so the hub's chart and the tests that
-start the stock image run it the same way.
+the root go.mod links: the commit that its replace of nats-server names or, where it has none, the
+commit of the NATS release it requires (NATS_SERVER_RELEASE_COMMITS of
+bazel/go/nats_server_stamp.bzl). The image keeps the base's entrypoint, command, user, environment
+and ports, so the hub's chart and the tests that start the stock image run it the same way.
 """
 
 import json
@@ -24,7 +23,6 @@ import urllib.request
 
 SERVER_PATH = "usr/local/bin/nats-server"
 MODULE = "github.com/nats-io/nats-server/v2"
-GO_MODS = ["packages/envoy/go.mod", "packages/envoy/infra/go.mod", "packages/daemon/go.mod"]
 STAMP_FILE = "bazel/go/nats_server_stamp.bzl"
 RUN_FIELDS = ["Entrypoint", "Cmd", "User", "WorkingDir", "Env", "ExposedPorts", "Volumes", "StopSignal"]
 
@@ -107,27 +105,21 @@ def release_commit(stamp_file: str, release: str) -> str:
     return row[1]
 
 
-def linked_release(go_mods: dict[str, dict], stamp_file: str) -> tuple[str, str, str]:
-    """The version, commit and source repository of the nats-server that every go.mod links, which
-    must agree across them, so a replace in only some of them is refused."""
-    linked = {}
-    for name, go_mod in go_mods.items():
-        requires = [r["Version"] for r in go_mod.get("Require") or [] if r["Path"] == MODULE]
-        replaces = [r for r in go_mod.get("Replace") or [] if r["Old"]["Path"] == MODULE]
-        if len(requires) != 1 or len(replaces) > 1 or any(r["Old"].get("Version") for r in replaces):
-            raise AssertionError(f"{name}: want one require and at most one replace, of every version, of {MODULE}, got {requires} and {replaces}")
-        if replaces:
-            module, version = replaces[0]["New"]["Path"], replaces[0]["New"].get("Version", "")
-            pseudo = re.fullmatch(r"v\S+[-.]\d{14}-([0-9a-f]{12})", version)
-            if pseudo is None:
-                raise AssertionError(f"{name} replaces {MODULE} with {module} {version}, which names no commit")
-            commit = pseudo[1]
-        else:
-            module, commit = MODULE, release_commit(stamp_file, requires[0])
-        linked[name] = (requires[0].removeprefix("v"), commit, "https://" + module.removesuffix("/v2"))
-    if len(set(linked.values())) != 1:
-        raise AssertionError(f"the go.mod files link different nats-servers: {linked}")
-    return next(iter(linked.values()))
+def linked_release(go_mod: dict, stamp_file: str) -> tuple[str, str, str]:
+    """The version, commit and source repository of the nats-server that `go_mod` links."""
+    requires = [r["Version"] for r in go_mod.get("Require") or [] if r["Path"] == MODULE]
+    replaces = [r for r in go_mod.get("Replace") or [] if r["Old"]["Path"] == MODULE]
+    if len(requires) != 1 or len(replaces) > 1 or any(r["Old"].get("Version") for r in replaces):
+        raise AssertionError(f"go.mod: want one require and at most one replace, of every version, of {MODULE}, got {requires} and {replaces}")
+    if replaces:
+        module, version = replaces[0]["New"]["Path"], replaces[0]["New"].get("Version", "")
+        pseudo = re.fullmatch(r"v\S+[-.]\d{14}-([0-9a-f]{12})", version)
+        if pseudo is None:
+            raise AssertionError(f"go.mod replaces {MODULE} with {module} {version}, which names no commit")
+        commit = pseudo[1]
+    else:
+        module, commit = MODULE, release_commit(stamp_file, requires[0])
+    return requires[0].removeprefix("v"), commit, "https://" + module.removesuffix("/v2")
 
 
 def checkout_stamp_file() -> str:
@@ -136,8 +128,8 @@ def checkout_stamp_file() -> str:
 
 
 def replaced_release() -> tuple[str, str, str]:
-    """linked_release of this checkout's go.mod files."""
-    return linked_release({name: go_mod_json(runfile_of_main(name)) for name in GO_MODS}, checkout_stamp_file())
+    """linked_release of this checkout's root go.mod."""
+    return linked_release(go_mod_json(runfile_of_main("go.mod")), checkout_stamp_file())
 
 
 def runfile_of_main(path: str) -> str:
@@ -151,35 +143,26 @@ def free_port() -> int:
 
 
 class LinkedReleaseTest(unittest.TestCase):
-    """The release the image is held to at the heads a move of the go.mod files would make."""
+    """The release the image is held to at the heads a move of the go.mod would make."""
 
     CUT = f"replace {MODULE} => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f"
 
-    def linked(self, *replaces: str) -> tuple[str, str, str]:
-        go_mods = {}
-        for name, replace in zip(GO_MODS, replaces, strict=True):
-            with tempfile.NamedTemporaryFile("w", suffix=".mod", dir=os.environ.get("TEST_TMPDIR")) as f:
-                f.write(f"module example.com/m\n\ngo 1.27\n\nrequire {MODULE} v2.15.4\n\n{replace}\n")
-                f.flush()
-                go_mods[name] = go_mod_json(f.name)
-        return linked_release(go_mods, checkout_stamp_file())
+    def linked(self, replace: str) -> tuple[str, str, str]:
+        with tempfile.NamedTemporaryFile("w", suffix=".mod", dir=os.environ.get("TEST_TMPDIR")) as f:
+            f.write(f"module example.com/m\n\ngo 1.27\n\nrequire {MODULE} v2.15.4\n\n{replace}\n")
+            f.flush()
+            return linked_release(go_mod_json(f.name), checkout_stamp_file())
 
-    def test_a_replace_in_each_module_links_the_commit_it_names(self):
-        self.assertEqual(
-            self.linked(self.CUT, self.CUT, f"replace (\n\t{self.CUT.removeprefix('replace ')}\n)"),
-            ("2.15.4", "9e6ca93e0c1f", "https://github.com/sjawhar/nats-server"),
-        )
+    def test_a_replace_links_the_commit_it_names(self):
+        for replace in [self.CUT, f"replace (\n\t{self.CUT.removeprefix('replace ')}\n)"]:
+            with self.subTest(replace=replace):
+                self.assertEqual(self.linked(replace), ("2.15.4", "9e6ca93e0c1f", "https://github.com/sjawhar/nats-server"))
 
     def test_no_replace_links_the_required_release_at_its_own_commit(self):
         self.assertEqual(
-            self.linked("", "", ""),
+            self.linked(""),
             ("2.15.4", "0045630c9d65e23d6173642b071d4c5d78d0de87", "https://github.com/nats-io/nats-server"),
         )
-
-    def test_a_replace_in_only_some_modules_is_refused(self):
-        for replaces in [("", self.CUT, self.CUT), (self.CUT, "", self.CUT), (self.CUT, self.CUT, "")]:
-            with self.subTest(replaces=replaces), self.assertRaisesRegex(AssertionError, "link different nats-servers"):
-                self.linked(*replaces)
 
 
 class NatsHubImageTest(unittest.TestCase):
@@ -192,7 +175,7 @@ class NatsHubImageTest(unittest.TestCase):
         cls.server = os.path.join(cls.tmp, "nats-server")
         cls.entry = cls.image.extract(SERVER_PATH, cls.server)
 
-    def test_the_server_announces_the_release_the_modules_replace_nats_server_with(self):
+    def test_the_server_announces_the_release_go_mod_replaces_nats_server_with(self):
         version = subprocess.run([self.server, "--version"], check=True, capture_output=True, text=True).stdout.strip()
         self.assertEqual(version, f"nats-server: v{self.version}")
         port, monitor = free_port(), free_port()
@@ -221,7 +204,7 @@ class NatsHubImageTest(unittest.TestCase):
         self.assertEqual(
             varz.get("git_commit"),
             self.commit[:7],
-            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; the go.mod files link "
+            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; go.mod links "
             f"{MODULE} at {self.commit}",
         )
 

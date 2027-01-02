@@ -6,6 +6,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache bash
 
 WORKDIR /src/packages/envoy/infra
+COPY go.mod go.sum /src/
 COPY bazel/go/nats_server_stamp.bzl /src/bazel/go/
 COPY packages/envoy /src/packages/envoy
 COPY dispatch /src/dispatch/

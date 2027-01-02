@@ -649,7 +649,7 @@ tools:
     second_member: ""
 
   # The Kubernetes provider for the chart-engine tests, matching the SDK in
-  # packages/envoy/infra/go.mod. The release's pulumi-kubernetes_4.35.0_checksums.txt gives
+  # the root go.mod. The release's pulumi-kubernetes_4.35.0_checksums.txt gives
   # this archive's digest; its GoReleaser configuration publishes the same archive to
   # get.pulumi.com as well as GitHub.
   - name: pulumi-kubernetes

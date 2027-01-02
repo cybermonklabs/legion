@@ -44,7 +44,7 @@ var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
 func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-registers")
-	options := s.probeOn(t, probeBinary(t, true, "github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild=1s"), "ses_probe_registers", true)
+	options := s.probeOn(t, probeBinary(t, true, "github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe.heartbeatBuild=1s"), "ses_probe_registers", true)
 	p := startProbe(t, options)
 	ready := p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
 	if ready.Session != options.session || ready.Sender != options.sender || ready.Role != options.role {
@@ -110,7 +110,7 @@ func TestTheProbeRegistersItsSessionAndClaimsItsRole(t *testing.T) {
 func TestAProbeWhoseRoleClaimTheListenerLostClaimsItAgain(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-claim-lost")
-	options := s.probeOn(t, probeBinary(t, true, "github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild=1s"), "ses_probe_claim_lost", true)
+	options := s.probeOn(t, probeBinary(t, true, "github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe.heartbeatBuild=1s"), "ses_probe_claim_lost", true)
 	p := startProbe(t, options)
 	p.await(t, "that it is ready", func(l probeLine) bool { return l.Event == "ready" })
 	start := p.clock(t).Now
@@ -528,13 +528,13 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 }
 
 // A probe built with the maximum gauge's window at 10 s (-X
-// github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=10s) serves a receipt's time as its
+// github.com/cybermonklabs/legion/internal/metrics.maxWindowBuild=10s) serves a receipt's time as its
 // maximum for 10 s of its clock and 0 from then on. The control is a probe of the ordinary window,
 // two minutes, beside it on the same listener, which still serves the same receipt's time at 10 s.
 func TestTheMaxWindowTakesItsBuildValue(t *testing.T) {
 	t.Parallel()
 	s := startStack(t, "probe-max-window")
-	short := startProbe(t, s.probeOn(t, probeBinary(t, true, "github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=10s"), "ses_probe_window_short", true))
+	short := startProbe(t, s.probeOn(t, probeBinary(t, true, "github.com/cybermonklabs/legion/internal/metrics.maxWindowBuild=10s"), "ses_probe_window_short", true))
 	ordinary := startProbe(t, s.probeOn(t, probeBinary(t, true), "ses_probe_window_ordinary", true))
 	largest := series(probe.SendToReceiptMetric+"_max", probe.PathDirect)
 	for _, row := range []struct {

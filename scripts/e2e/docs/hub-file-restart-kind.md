@@ -20,7 +20,7 @@ It gives the image a name in the import itself: with containerd 2.3, a node does
 The workflow `.github/workflows/hub-file-restart-kind.yaml` runs it with the image `//bazel/images/nats-hub` of the same commit, the one that a release publishes for a hub.
 Its `paths` decide which pull requests start it, and `gh workflow run hub-file-restart-kind.yaml --ref <branch>` starts it by hand.
 A change of another file that the hub is built from, such as one of `packages/envoy/infra/core` or the shared helpers in `packages/envoy/infra/gcp/dispatch_kube.go`, does not start it.
-Nor does a change of the Pulumi rows in `.github/ci-tools.yaml` alone: the list has `packages/envoy/infra/go.mod`, whose Pulumi versions those rows match.
+Nor does a change of the Pulumi rows in `.github/ci-tools.yaml` alone: the list has the root `go.mod`, whose Pulumi versions those rows match.
 It is not a required check, since GitHub starts no run where no path matches.
 
 The driver is `TestHubFileOnKubernetes` in `packages/envoy/infra/gcp/clusteredhub_file_kind_test.go`.

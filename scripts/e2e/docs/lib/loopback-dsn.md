@@ -57,7 +57,7 @@ Stage 1 also uses `psql_env` to create and drop its database.
 They turn xtrace off before that subshell expands the string, so `bash -x` traces no part of the DSN.
 This guard is the first of two checks for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each proof runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 libpq and pgx can interpret a URI differently, so a pgx pin change must exercise URI userinfo, query overrides and the three accepted loopback hosts through both clients.
-`packages/envoy/go.mod` and `packages/daemon/go.mod` define the pinned pgx version.
+The root `go.mod` defines the pinned pgx version.
 
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.

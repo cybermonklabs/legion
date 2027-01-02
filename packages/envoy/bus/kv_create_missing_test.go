@@ -289,7 +289,7 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	}
 }
 
-const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
+const createInBus = "github.com/cybermonklabs/legion/packages/envoy/bus.addBucketStream("
 
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
 	t.Parallel()

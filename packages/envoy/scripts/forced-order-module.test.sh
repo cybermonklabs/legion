@@ -5,7 +5,6 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/forced-order-module.XXXXXX")
 work=$(cd -- "$work" && pwd -P)
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-real_go=$(command -v go)
 export GOTOOLCHAIN=local GOENV=off GOSUMDB=off GOFLAGS=-modcacherw GOWORK=off CGO_ENABLED=0
 export GOPROXY=file://$work/proxy GOMODCACHE=$work/modcache
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
@@ -13,7 +12,7 @@ unset LEGION_DEADLINE_END RUNNER_TEMP XML_OUTPUT_FILE
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-mkdir -p "$work/upstream/server" "$work/proxy/github.com/nats-io/nats-server/v2/@v" "$work/bin"
+mkdir -p "$work/upstream/server" "$work/proxy/github.com/nats-io/nats-server/v2/@v"
 printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$work/upstream/go.mod"
 cat >"$work/upstream/server/const.go" <<'EOF'
 package server
@@ -36,30 +35,8 @@ with ZipFile(sys.argv[2], "w", compression=ZIP_STORED) as archive:
             archive.write(path, "github.com/nats-io/nats-server/v2@v2.15.4/" + path.relative_to(source).as_posix())
 PY
 
-cat >"$work/bin/go" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-modfile="" module_list=false
-for arg in "$@"; do
-  case $arg in
-    -modfile=*) modfile=${arg#*=} ;;
-    -m) module_list=true ;;
-  esac
-done
-if [[ -n $modfile ]] && "$module_list"; then
-  cmp -s "$FORCED_ORDER_EXPECTED_MOD" "$modfile" || exit 1
-  cmp -s "${FORCED_ORDER_EXPECTED_MOD%.mod}.sum" "${modfile%.mod}.sum" || {
-    printf 'FAIL: the isolated module did not copy the selected go.sum\n' >&2
-    exit 1
-  }
-fi
-exec "$FORCED_ORDER_REAL_GO" "$@"
-EOF
-chmod +x "$work/bin/go"
-export FORCED_ORDER_REAL_GO=$real_go PATH=$work/bin:$PATH
-
 fixture_module() {
-  local layout=$1
+  local gowork=$1
   envoy=$repo/packages/envoy
   mkdir -p "$envoy/scripts" "$envoy/fixture" "$envoy/internal/testnats/testdata/hooked/v2.15.4"
   cp "$here"/{forced-order.sh,go-test-report.sh} "$envoy/scripts/"
@@ -72,19 +49,9 @@ fixture_module() {
 EOF
   printf 'package server\n\nfunc measure(point string) string { return point }\n' >"$envoy/internal/testnats/testdata/hooked/zz_measure.go"
   printf 'package server\n' >"$envoy/internal/testnats/testdata/hooked/v2.15.4/zz_measure_write.go"
-  case $layout in
-    nested)
-      module_file=$envoy/go.mod
-      expected_import=github.com/sjawhar/envoy/fixture
-      printf 'module github.com/sjawhar/envoy\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$module_file"
-      ;;
-    root-off | root-empty)
-      module_file=$repo/go.mod
-      expected_import=github.com/cybermonklabs/legion/packages/envoy/fixture
-      printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$module_file"
-      ;;
-    *) fail "unknown layout: $layout" ;;
-  esac
+  module_file=$repo/go.mod
+  expected_import=github.com/cybermonklabs/legion/packages/envoy/fixture
+  printf 'module github.com/cybermonklabs/legion\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n' >"$module_file"
   cat >"$envoy/fixture/fixture_test.go" <<'EOF'
 package fixture
 
@@ -100,29 +67,28 @@ func TestForcedOrderMetadata(t *testing.T) {
 	}
 }
 EOF
-  "$real_go" -C "$envoy" mod tidy
-  [[ $("$real_go" -C "$envoy" env GOMOD) == "$module_file" ]] || fail "$layout selected the wrong fixture module"
-  export FORCED_ORDER_EXPECTED_MOD=$module_file
+  go -C "$envoy" mod tidy
+  [[ $(go -C "$envoy" env GOMOD) == "$module_file" ]] || fail "$gowork selected the wrong fixture module"
 }
 
 case_module() (
-  local layout=$1 repo=$work/$1 envoy module_file expected_import before sum_before
-  fixture_module "$layout"
+  local gowork=$1 repo=$work/$1 envoy module_file expected_import before sum_before
+  fixture_module "$gowork"
   before=$(sha256sum <"$module_file")
   sum_before=$(sha256sum <"${module_file%.mod}.sum")
-  if [[ $layout == root-empty ]]; then unset GOWORK; fi
+  if [[ $gowork == unset ]]; then unset GOWORK; fi
   bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/binaries" ./fixture
-  [[ $(<"$repo/binaries/manifest") == $'fixture.test\t'"$expected_import"$'\tfixture' ]] || fail "$layout manifest has the wrong package identity"
-  [[ $(<"$repo/binaries/nats-version") == v2.15.4 ]] || fail "$layout changed the linked NATS version"
+  [[ $(<"$repo/binaries/manifest") == $'fixture.test\t'"$expected_import"$'\tfixture' ]] || fail "$gowork manifest has the wrong package identity"
+  [[ $(<"$repo/binaries/nats-version") == v2.15.4 ]] || fail "$gowork changed the linked NATS version"
   bash "$envoy/scripts/forced-order.sh" -C "$envoy" -binaries "$repo/binaries" ./fixture
-  [[ $(sha256sum <"$module_file") == "$before" ]] || fail "$layout changed the source module file"
-  [[ $(sha256sum <"${module_file%.mod}.sum") == "$sum_before" ]] || fail "$layout changed the source checksum file"
+  [[ $(sha256sum <"$module_file") == "$before" ]] || fail "$gowork changed the source module file"
+  [[ $(sha256sum <"${module_file%.mod}.sum") == "$sum_before" ]] || fail "$gowork changed the source checksum file"
 
-  "$real_go" -C "$envoy" mod edit -replace=github.com/nats-io/nats-server/v2="$work/upstream"
+  go -C "$envoy" mod edit -replace=github.com/nats-io/nats-server/v2="$work/upstream"
   if bash "$envoy/scripts/forced-order.sh" -C "$envoy" -norace -build-only "$repo/replaced" ./fixture >"$repo/refused.log" 2>&1; then
-    fail "$layout accepted an existing nats-server replacement"
+    fail "$gowork accepted an existing nats-server replacement"
   fi
-  [[ ! -e $repo/replaced/manifest ]] || fail "$layout built test binaries after refusing a replacement"
+  [[ ! -e $repo/replaced/manifest ]] || fail "$gowork built test binaries after refusing a replacement"
 )
 
 results=0
@@ -144,7 +110,7 @@ run_runner() {
   [[ -e $repo/srcdir/_main ]] || ln -s "$repo" "$repo/srcdir/_main"
   env -u TEST_UNDECLARED_OUTPUTS_DIR -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u GO_TEST_TIMEOUT -u XML_OUTPUT_FILE \
     -u FORCED_ORDER_CASE -u FORCED_ORDER_COUNT TEST_SRCDIR="$repo/srcdir" TEST_TMPDIR="$repo/$name.tmp" "$@" \
-    bash "$envoy/scripts/forced-order-run.sh" packages/envoy github.com/sjawhar/envoy binaries binaries/test2json ./fixture \
+    bash "$envoy/scripts/forced-order-run.sh" packages/envoy github.com/cybermonklabs/legion/packages/envoy binaries binaries/test2json ./fixture \
     >"$repo/$name.log" 2>&1 || status=$?
   want "runner $name" "$expect" "$status" "$repo/$name.log"
 }
@@ -159,7 +125,7 @@ run_script() {
 
 case_selection() (
   local repo=$work/selection envoy module_file expected_import status=0
-  fixture_module nested
+  fixture_module off
   cp "$here/forced-order-run.sh" "$envoy/scripts/"
   cat >"$envoy/fixture/selection_test.go" <<'EOF'
 package fixture
@@ -208,21 +174,21 @@ EOF
 
 failed=0
 case ${1:-all} in
-  all | nested | root-off | root-empty | selection) ;;
+  all | off | unset | selection) ;;
   *) fail "unknown case: $1" ;;
 esac
-for layout in nested root-off root-empty; do
-  [[ ${1:-all} == all || $1 == "$layout" ]] || continue
+for gowork in off unset; do
+  [[ ${1:-all} == all || $1 == "$gowork" ]] || continue
   set +e
-  (set -e; case_module "$layout") >"$work/output" 2>&1
+  (set -e; case_module "$gowork") >"$work/output" 2>&1
   status=$?
   set -e
   if ((status)); then
-    printf 'FAIL: %s forced-order module (exit %s)\n' "$layout" "$status" >&2
+    printf 'FAIL: %s forced-order module (exit %s)\n' "$gowork" "$status" >&2
     cat "$work/output" >&2
     failed=1
   else
-    printf 'PASS: %s builds and runs hooked binaries without changing source metadata\n' "$layout"
+    printf 'PASS: %s builds and runs hooked binaries without changing source metadata\n' "GOWORK $gowork"
   fi
 done
 if [[ ${1:-all} == all || $1 == selection ]]; then

@@ -1,7 +1,9 @@
 # stockgit
 
-`github.com/cybermonklabs/legion/packages/daemon/stockgit` is a public Go module of one package, which reads a repository from a stock git server: the git cache of INFRA-4651, which serves git over HTTPS and admits a reader whose GitHub token may read the repository.
-It imports the standard library alone, so a module that requires it requires nothing else with it.
+`github.com/cybermonklabs/legion/packages/daemon/stockgit` is a public Go package, which reads a repository from a stock git server: the git cache of INFRA-4651, which serves git over HTTPS and admits a reader whose GitHub token may read the repository.
+It imports the standard library alone, so a program that imports it links nothing else of this repository.
+It is no module of its own: a module that uses it requires `github.com/cybermonklabs/legion`, and the requirements of that module's go.mod take part in the version selection.
+Go refuses to download a module as large as this repository, so the version it requires is a commit that `scripts/go-module-commit.sh make <branch> packages/daemon/stockgit` writes.
 
 Legion's `workspace-init provision --virtual` (`packages/daemon/internal/workspace`, `cmd/legion`) reads the git cache through it.
 lattice's `vwsd` reads the same cache with stock git and the same credential: the pod's GitHub lease as HTTP Basic auth of `x-access-token`.

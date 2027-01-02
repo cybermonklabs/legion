@@ -6,8 +6,6 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/module" "$work/linked" "$work/hidden"
 printf 'module example.invalid/prepare\n\ngo 1.21\n' >"$work/module/go.mod"
-printf 'go 1.21\n\nuse ./module\n' >"$work/go.work"
-: >"$work/go.work.sum"
 printf 'keep the original workfile\n' >"$work/original-workfile"
 printf 'keep the original sum\n' >"$work/original-sum"
 cp "$work/original-workfile" "$work/expected-workfile"
@@ -19,7 +17,7 @@ ln -s "$work/original-sum" "$work/linked/go.work.sum"
 refuse() {
   local destination=$1 log result=0
   unset LEGION_DEADLINE_END
-  log=$(GOWORK="$work/go.work" GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
+  log=$(GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
     bash "$here/forced-order.sh" -C "$work/module" -prepare "$destination" 2>&1) || result=$?
   for file in workfile sum; do
     if ! cmp -s "$work/expected-$file" "$work/original-$file"; then
@@ -79,7 +77,7 @@ for directory in fork fork@dev; do
   printf 'module example.invalid/prepare\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\nreplace github.com/nats-io/nats-server/v2 => ./%s\n' \
     "$directory" >"$work/module/go.mod"
   code=0
-  log=$(GOWORK="$work/go.work" GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
+  log=$(GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
     bash "$here/forced-order.sh" -C "$work/module" -prepare "$work/prepared-$directory" -server 2.15.4 2>&1) || code=$?
   if [[ $code != 1 || $log != *"with the directory "*"/$directory:"* ]]; then
     printf 'FAIL: a nats-server replaced by the directory %s was not refused as one: exit %s: %s\n' "$directory" "$code" "$log" >&2

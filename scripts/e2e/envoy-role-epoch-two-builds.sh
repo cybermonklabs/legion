@@ -110,7 +110,9 @@ evidence=$work
 export LEGION_E2E_RUN=$work
 mkdir -p "$work/bin" "$work/base" "$work/logs" "$work/answers" "$work/rolerecord" "$work/sessions"
 note "run directory $work"
-git -C "$root" archive "$base_sha" packages/envoy | tar -x -C "$work/base" ||
+base_modules=$(git -C "$root" ls-tree --name-only "$base_sha" -- go.mod go.sum) || fail "could not list the root of $base_sha"
+# shellcheck disable=SC2086 # one path a word
+git -C "$root" archive "$base_sha" packages/envoy $base_modules | tar -x -C "$work/base" ||
   fail "git archive $base_sha packages/envoy failed"
 GOWORK=off go -C "$work/base/packages/envoy" build -o "$work/bin/envoy-listener-base" ./cmd/listener ||
   fail "the base build's ./cmd/listener did not build"

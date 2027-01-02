@@ -96,7 +96,7 @@ func countedPackages(t *testing.T) []string {
 			packages = append(packages, line)
 		}
 	}
-	if !slices.Contains(packages, "github.com/sjawhar/envoy/internal/dispatch/specform/ste") {
+	if !slices.Contains(packages, "github.com/cybermonklabs/legion/dispatch/internal/specform/ste") {
 		t.Fatalf("go list -deps named %q, without ste, whose walks the work table counts", packages)
 	}
 	return packages

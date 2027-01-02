@@ -112,7 +112,7 @@ func (r claimsRead) matches(key string) bool {
 	if receiver, method, ok := strings.Cut(function, "."); ok {
 		function = "(*" + receiver + ")." + method
 	}
-	want := "github.com/sjawhar/legion/daemon/" + fields[0] + "." + function
+	want := "github.com/cybermonklabs/legion/packages/daemon/" + fields[0] + "." + function
 	return slices.ContainsFunc(r.Callers, func(frame string) bool {
 		return frame == want || strings.HasPrefix(frame, want+".func")
 	})
@@ -147,7 +147,7 @@ func claimsCallers() []string {
 		var callers []string
 		for {
 			frame, more := frames.Next()
-			if strings.HasPrefix(frame.Function, "github.com/sjawhar/legion/daemon/") {
+			if strings.HasPrefix(frame.Function, "github.com/cybermonklabs/legion/packages/daemon/") {
 				callers = append(callers, frame.Function)
 			}
 			if !more {
@@ -208,7 +208,7 @@ func isPlumbingFrame(frame string) bool {
 func recognizeClaimsRead(statement tracedStatement, methods []claimsMethod) claimsRead {
 	read := claimsRead{tracedStatement: statement}
 	for _, frame := range statement.Callers {
-		if !strings.HasPrefix(frame, "github.com/sjawhar/legion/daemon/internal/") || isPlumbingFrame(frame) {
+		if !strings.HasPrefix(frame, "github.com/cybermonklabs/legion/packages/daemon/internal/") || isPlumbingFrame(frame) {
 			continue
 		}
 		sender := claimsRead{tracedStatement: tracedStatement{Callers: []string{frame}}}

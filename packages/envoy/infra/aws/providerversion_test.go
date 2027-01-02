@@ -70,7 +70,7 @@ func requiredVersions(t *testing.T, path string, modules ...string) map[string]s
 
 func TestThePatchedAWSPluginMatchesTheModuleAndItsProof(t *testing.T) {
 	pins := awsprovider.Read()
-	versions := requiredVersions(t, "../go.mod", awsSDKModule, pulumiSDKModule, goProviderModule)
+	versions := requiredVersions(t, "../../../../go.mod", awsSDKModule, pulumiSDKModule, goProviderModule)
 	require.Equal(t, "aws", pins.Package)
 	require.Equal(t, versions[awsSDKModule], pins.PulumiAWS.Tag, "the build's pulumi-aws tag is the release of the aws SDK go.mod requires")
 	base, own, found := strings.Cut(pins.Version, "-")

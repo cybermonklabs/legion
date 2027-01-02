@@ -48,7 +48,7 @@ func TestAPageThatHoldsAStateGetsWhatItMissedInOneFrame(t *testing.T) {
 				answer := answerFrames(t, readToPong(t, connection, artifactID))
 
 				if len(answer) != 1 || answer[0].sync != ygsync.MsgSyncStep2 {
-					t.Fatalf("the answer after the %s break is %d sync messages, want one SyncStep2, as the notes on the ygo pin in packages/envoy/go.mod say", round, len(answer))
+					t.Fatalf("the answer after the %s break is %d sync messages, want one SyncStep2, as the notes on the ygo pin in go.mod say", round, len(answer))
 				}
 				if answer[0].bytes <= stateFrameBytes {
 					t.Fatalf("the answer after the %s break is %d bytes, want more than the %d of a first join's frame: a shorter one shows nothing", round, answer[0].bytes, stateFrameBytes)

@@ -16,7 +16,7 @@ var maxWindow = sync.OnceValue(func() time.Duration { return parseMaxWindow(maxW
 func parseMaxWindow(value string) time.Duration {
 	window, err := time.ParseDuration(value)
 	if err != nil || window <= 0 {
-		panic(fmt.Sprintf("metrics: maxWindowBuild %q is not a positive duration; a build sets it with -X github.com/sjawhar/envoy/internal/metrics.maxWindowBuild=<d>", value))
+		panic(fmt.Sprintf("metrics: maxWindowBuild %q is not a positive duration; a build sets it with -X github.com/cybermonklabs/legion/internal/metrics.maxWindowBuild=<d>", value))
 	}
 	return window
 }

@@ -89,10 +89,7 @@ pass
 begin drivers
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/controller-sweep.test" ./internal/daemon
 mkdir "$work/reverted"
-go -C "$root" work edit -json go.work >"$work/workspace.json"
-jq -r '.Use[].DiskPath' "$work/workspace.json" >"$work/modules"
-mapfile -t modules <"$work/modules"
-tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum "${modules[@]}" | tar -C "$work/reverted" -xf -
+tar -C "$root" --exclude=node_modules -cf - go.mod go.sum packages/daemon packages/envoy tools | tar -C "$work/reverted" -xf -
 swept=$work/reverted/packages/daemon/internal/runtime/sandbox/sandbox.go
 sed -i '/^func (r \*Runtime) controllerOwned(/a\	return false, nil // the negative control: the sweep before the fix reads no claim' "$swept"
 [ "$(sed -n '/^func (r \*Runtime) controllerOwned(/{n;p;}' "$swept")" = $'\treturn false, nil // the negative control: the sweep before the fix reads no claim' ] ||

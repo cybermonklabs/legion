@@ -581,7 +581,7 @@ func parseSessionLife(value string) time.Duration {
 	}
 	life, err := time.ParseDuration(value)
 	if err != nil || life <= 0 {
-		panic(fmt.Sprintf("natscallout: sessionLifeBuild %q is not a positive duration; a test build sets it with -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=<d>", value))
+		panic(fmt.Sprintf("natscallout: sessionLifeBuild %q is not a positive duration; a test build sets it with -X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natscallout.sessionLifeBuild=<d>", value))
 	}
 	return life
 }

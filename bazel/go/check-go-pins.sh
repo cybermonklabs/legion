@@ -1,27 +1,19 @@
 #!/usr/bin/env bash
-# check-go-pins.sh <go.mod or Dockerfile>...
+# check-go-pins.sh <Dockerfile>...
 #
-# Fails when a file names another Go than go.work does: a go.mod whose Go a release workflow builds
-# with (go-version-file), or a Dockerfile's `FROM golang:` or `ARG GO_VERSION=`. The tests run on the
-# Go of go.work, so a build with another Go ships what no test ran.
+# Fails when a Dockerfile's `FROM golang:` or `ARG GO_VERSION=` names another Go than the root go.mod
+# does. The tests and the release workflows run on the Go of the root go.mod, so an image built with
+# another Go ships what no test ran.
 set -euo pipefail
 
-go_of() {
-  bash .github/actions/setup-bazel/go-version.sh "$1"
-}
-
-want=$(go_of go.work)
+want=$(bash .github/actions/setup-bazel/go-version.sh go.mod)
 status=0 images=0
 for path in "$@"; do
-  if [[ $path == */go.mod ]]; then
-    pins=$(go_of "$path")
-  else
-    pins=$(sed -nE -e 's/^FROM (.*[ /])?golang[:@]([^-@ ]*).*$/\2/p' -e 's/^ARG GO_VERSION=(.*)$/\1/p' "$path")
-    [[ -z $pins ]] || images=$((images + 1))
-  fi
+  pins=$(sed -nE -e 's/^FROM (.*[ /])?golang[:@]([^-@ ]*).*$/\2/p' -e 's/^ARG GO_VERSION=(.*)$/\1/p' "$path")
+  [[ -z $pins ]] || images=$((images + 1))
   while read -r pin; do
     [[ -z $pin || $pin == "$want" ]] && continue
-    printf '%s: names Go %s, and go.work names Go %s\n' "$path" "$pin" "$want" >&2
+    printf '%s: names Go %s, and the root go.mod names Go %s\n' "$path" "$pin" "$want" >&2
     status=1
   done <<<"$pins"
 done
@@ -29,5 +21,5 @@ if ((images == 0)); then
   echo 'check-go-pins: no Dockerfile names a Go, so no image was compared' >&2
   status=1
 fi
-printf 'Go %s: compared %d files, of which %d are Dockerfiles that name a Go\n' "$want" "$#" "$images"
+printf 'Go %s: compared %d Dockerfiles, of which %d name a Go\n' "$want" "$#" "$images"
 exit "$status"

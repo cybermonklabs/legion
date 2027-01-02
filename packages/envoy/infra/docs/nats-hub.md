@@ -2229,10 +2229,10 @@ this test decides is checked by a reviewer.
   run the nats-server release that production runs, a listed patched build counting as its base
   release, so a cybermonklabs/legion pull request moves the module to that release first, back as
   well as forward.
-  It edits the nats-server of `packages/envoy/go.mod`, `packages/daemon/go.mod` and `packages/envoy/infra/go.mod`, and the `go.mod` and `go.sum` files that `go work sync` changes; `testnats.HubImage`; and `testnats.Image`.
-  `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
-  `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that `packages/envoy/go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds the server in the `ci_nats_hub` pull to them.
-  `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this repository builds to the release and commit that all three modules link.
+  It edits the nats-server of the root `go.mod`, and what `go mod tidy` then changes there and in `go.sum`; `testnats.HubImage`; and `testnats.Image`.
+  `TestTheStampValueIsTheReplacedCommit` (`internal/testkit/testnats`) refuses a `replace` at another commit than the stamp's.
+  `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that the root `go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds the server in the `ci_nats_hub` pull to them.
+  `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this repository builds to that release and commit too.
   No test holds `testnats.Image` to the module's release, so the moving pull request's reviewer checks that one.
   The fault cases need no edit for the release: their backstop
   holds the first build's servers to the release the head's files link, the cut's `VERSION` under a
@@ -2241,7 +2241,7 @@ this test decides is checked by a reviewer.
   (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
   expected outcomes, dropping the earlier declarations on the run that links the release, while
   build (2)'s run (below) keeps them until its window ends.
-  A move to a stock NATS release removes the nats-server `replace` from all three modules together, records the release tag's commit in `NATS_SERVER_RELEASE_COMMITS` in `bazel/go/nats_server_stamp.bzl`, and moves `NATS_SERVER_GIT_COMMIT` to that commit's first seven characters.
+  A move to a stock NATS release removes the nats-server `replace` from the root `go.mod`, records the release tag's commit in `NATS_SERVER_RELEASE_COMMITS` in `bazel/go/nats_server_stamp.bzl`, and moves `NATS_SERVER_GIT_COMMIT` to that commit's first seven characters.
   Where `go.mod` names a NATS release with no `replace`, the moving pull request's reviewer also checks that release by the go-live read's test.
   The one exception to the module going first is an incident rollback to
   the hub's previous pin, whose release's fault cases already ran: it may go first, with the module

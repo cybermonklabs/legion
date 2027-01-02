@@ -12,7 +12,7 @@ import (
 func buildStampedAgentSecrets(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets",
-		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/buildversion.tag=legion-envoy-v9.9.9"}})
+		Flags: []string{"-ldflags", "-X github.com/cybermonklabs/legion/internal/buildversion.tag=legion-envoy-v9.9.9"}})
 }
 
 func TestVersionNamesTheStampedReleaseAndOtherwiseSaysDevel(t *testing.T) {

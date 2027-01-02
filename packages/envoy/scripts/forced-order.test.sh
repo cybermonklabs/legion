@@ -121,11 +121,10 @@ checkout() {
   local root=$work/$1 require=$2 commit=${3:-}
   local envoy=$root/packages/envoy
   mkdir -p "$envoy/scripts" "$envoy/probe" "$envoy/internal/testnats/testdata"
-  printf 'go %s\n\nuse ./packages/envoy\n' "$go_version" >"$root/go.work"
   {
-    printf 'module github.com/sjawhar/envoy\n\ngo %s\n\nrequire %s %s\n' "$go_version" "$nats" "$require"
+    printf 'module github.com/cybermonklabs/legion\n\ngo %s\n\nrequire %s %s\n' "$go_version" "$nats" "$require"
     [ -z "$commit" ] || printf '\nreplace %s => %s %s\n' "$nats" "$fork" "$(pseudo "$commit")"
-  } >"$envoy/go.mod"
+  } >"$root/go.mod"
   cp "$here"/{forced-order.sh,go-test-report.sh} "$envoy/scripts/"
   cp "$fixtures/probe/probe_test.go" "$envoy/probe/"
   cp -R "$work/hooked" "$envoy/internal/testnats/testdata/"

@@ -1,6 +1,6 @@
 # Legion daemon architecture
 
-`packages/daemon` is the Go module `github.com/sjawhar/legion/daemon`: the Legion daemon and the `legion` CLI.
+`packages/daemon` holds the Legion daemon and the `legion` CLI, in the repository's one Go module, `github.com/cybermonklabs/legion`.
 The daemon admits issues, reconciles their selected task plans and supervises their agents.
 Agents call its API through the Legion integration of their host: Oh My Pi, Claude Code, or Codex.
 Only a Codex implementer's bound parent thread can act on the daemon claim through its Legion tool.
@@ -472,7 +472,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
   Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
-- The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
+- The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to every package outside `packages/envoy`.
 
 - Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
   The reason of an ordinary status is a durable row of its own, so replacing a status assertion does not discard its reason.
@@ -1391,7 +1391,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 ## Build and deploy
 
-`legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
+`legion` builds under the root `go.mod` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
 
@@ -1505,5 +1505,5 @@ An issue's agents run as tmux panes on one host or in one Agent Sandbox pod per 
 
 ## Component notes
 
-`.dispatch/architecture/daemon.md` at the repository root is this module's note, with `scripts/e2e/`, the live proofs.
+`.dispatch/architecture/daemon.md` at the repository root is this directory's note, with `scripts/e2e/`, the live proofs.
 `daemon-api.md`, `daemon-identity.md`, `daemon-state.md`, `daemon-supervision.md`, `daemon-workflow.md` and `workspace.md` beside it describe its parts.

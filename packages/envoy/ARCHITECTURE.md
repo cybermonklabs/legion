@@ -1,13 +1,13 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds six of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the read service, fan-out, the Dispatch server and the secrets broker.
+`packages/envoy` and `dispatch` hold six of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the read service, fan-out, the Dispatch server and the secrets broker.
 Agent host plugins reach the listener and Dispatch through `@legion/envoy-client`.
 The daemon calls the listener and Dispatch, and reads Envoy's stream.
 `AGENTS.md` says how to work here, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The six share one module, which pins their dependency versions, and one image; the module is no component boundary.
+The six share the repository's one Go module, which pins their dependency versions, and one image; the module is no component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -474,7 +474,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
-  It sits at the module's root, where the daemon, another Go module, can import it, and the one package of this module that it imports, `internal/logging`, imports the standard library and `internal/credentialform`, which imports the standard library alone.
+  It sits outside `internal/`, where the daemon can import it, and the one package of this repository that it imports, `internal/logging`, imports the standard library and `internal/credentialform`, which imports the standard library alone.
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - Project and issue key grammar is authored in the TypeScript contracts and generated into the import-free `internal/contracts/keyshape` leaf.
@@ -3190,7 +3190,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 
-### The infrastructure module
+### The infrastructure components
 
 The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the separately released Pulumi components, their dependency rules and the `envoy-infra` command.
 
@@ -4910,7 +4910,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It stores the ids of a kept message's letter and of a pending hand-over's notice before the first publish, so that a repeat, also by another listener or once the lane changed, is the same message.
   `cmd/listener/notice_lane.go` has the lanes, `bus.NoticeIdentity` and `native.NoticeKeptMessageID` the ids, and `internal/rolenotice` the sizes.
 
-- The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` and `eventline` do.
+- The daemon lies outside `packages/envoy`, so it cannot import `internal/`; a package it needs sits outside `internal/`, as `listenerwire` and `eventline` do.
   Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and Dispatch and its load test call the listener through `listenerclient`.
   Two parts of the load test do not: `loadtest/rosterfront.go` is a proxy that passes a caller's request on, and the load test's shell scripts call it with `curl`.
   Nearly every package imports `listenerwire` and few call the listener, so the client stands apart: a change of it builds and tests its callers alone.
@@ -5395,7 +5395,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `deadcode` reads each package of the server that a program of `_PROGRAMS` (`checks/dead-code/BUILD.bazel`) imports, and names each function there that none of those programs can reach.
   It does not find a package that none of them imports.
   It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
-  It does not read the module `packages/envoy/infra`, so it also names a function that only that module calls.
+  It does not read `packages/envoy/infra`, so it also names a function that only the code there calls.
   A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
   golangci-lint's `unused` reads each package of the server alone and names what the package itself never uses, such as an unexported constant, field or function.
   Both leave out generated files.
@@ -5795,7 +5795,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 
 - One value stamps nats-server's `gitCommit` in every Go binary and test that links the nats-server `go.mod` names: `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, which Bazel's build of the server takes through `//patches:nats-server-stamp.patch` and a build outside Bazel through `scripts/nats-server-stamp.sh`.
-  The stamp check requires all three module files to name a replacement whose commit starts with that value, or all three to omit the replacement and require the stock release whose commit starts with it.
+  The stamp check requires the root `go.mod` to name a replacement whose commit starts with that value, or to omit the replacement and require the stock release whose commit starts with it.
   The value moves with the linked source in the same pull request, and `internal/testnats`'s `testnats_bazel_test` holds the server every `//bazel/nats` service runs to that commit and release.
   A hooked build of `scripts/forced-order.sh` links a patched copy of the server and takes no stamp.
   `scripts/nats-server-stamp.sh` prints, one a line, the go flags of the stamp rule: `-buildvcs=false`, and an `-ldflags` whose `-X` sets nats-server's `gitCommit` to `NATS_SERVER_GIT_COMMIT`.
@@ -6181,7 +6181,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Component notes
 
-The notes in `.dispatch/architecture/` at the repository root that describe this module:
+The notes in `.dispatch/architecture/` at the repository root that describe `packages/envoy`:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-read-service.md`, `envoy-fanout.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the read service, fan-out, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
 

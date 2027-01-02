@@ -12,7 +12,7 @@ It carries:
   A bump to a new upstream base needs more than that: see [Moving the pin to a new upstream base](#moving-the-pin-to-a-new-upstream-base).
   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and on the 18.18.6 line `--version` prints only the upstream version, the same for every fork release of it; a release on 19.9 prints its whole tag.
 
-- `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
+- `legion` (`packages/daemon`), compiled from the same commit at the root `go.mod`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
   The image also carries `legiond` from the same commit at `/opt/legion/bin/legiond`, beside `legion`.
   It embeds Legion's role prompts under `packages/daemon/internal/prompts`.
@@ -248,8 +248,8 @@ It carries:
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);
-  the Go toolchain at `go.work`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
-  the image sets no `GOROOT`), with the warm module cache of the daemon, Envoy and tools modules `go.work` binds, which the second paragraph after this list places;
+  the Go toolchain at the root `go.mod`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
+  the image sets no `GOROOT`), with the warm module cache of the root `go.mod`, which the second paragraph after this list places;
   the AWS CLI v2's `aws`;
   the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH` (the name and SHA-256 of the plugin's archive are those of the SDK release's manifest, `https://dl.google.com/dl/cloudsdk/channels/rapid/components-v594.0.0.json`);
   azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
@@ -350,10 +350,10 @@ Two cases get Go's own default, cgo on: a scrubbed environment that also switche
 With `gcc` present both work: the switched toolchain's builds succeed, linked dynamically, and the reader's cgo processing runs.
 A deployment still pinning an older image digest has no `gcc` and needs zig as `CC` (`docs/solutions/testing/the-race-detector-runs-in-a-worker-pod-with-zig-as-the-c-compiler-and-a-library-callback-from-an-earlier-test-writes-your-log-sink-INFRA-182.md`).
 
-The image also carries the Go module cache of the daemon, Envoy and tools modules `go.work` binds, so a role's first Go build in this repository reads no package registry.
-The build fills it in the Dockerfile's `go-modules` stage, which copies `go.work`, `go.work.sum` and each module's `go.mod` and `go.sum`, runs `go mod download` and copies no source, so a commit never rebuilds it.
+The image also carries the Go module cache of the root `go.mod`, so a role's first Go build in this repository reads no package registry.
+The build fills it in the Dockerfile's `go-modules` stage, which copies the root `go.mod` and `go.sum`, downloads each module that `go.mod` requires except Pulumi's, which only `packages/envoy/infra` links, and copies no source, so a commit never rebuilds it.
 The runtime stage copies the download cache alone
-— the module zips, `.mod` and `.info` files and their hashes, 380 MiB over 419 module zips
+— the module zips, `.mod` and `.info` files and their hashes, 467 MiB over 528 module zips
 — to `/home/legion/go/pkg/mod/cache/download`, as the runtime user, its files 0644 in 0755 directories, so a role can add a module the cache does not hold.
 The extracted module trees are left out:
 `go` extracts what a build needs from the zips, and the whole module cache
@@ -365,7 +365,7 @@ Such a file would name the versions of this image and no other, and a file proxy
 Without those files the file proxy answers a version query with a 404, and the query falls through to `proxy.golang.org`, while the `.info`, `.mod` and `.zip` of a pinned version still come from the cache.
 `go.env` is the place for it rather than the final stage's `ENV`, for the reason the cgo paragraph above gives in reverse:
 a variable the image's `ENV` sets is one `runtime.kubernetes.pod.env` may not set, while a `go.env` default leaves `GOPROXY` to an operator, a role, or one command, each of which outranks it through the process environment.
-The `go-modules` stage's `go mod download` needs only the checksums in `go.work.sum` and the three modules' `go.sum` files.
+The `go-modules` stage's `go mod download` needs only the checksums in the root `go.sum`.
 Keep those checksums complete so the download makes no checksum database request and creates no `sumdb` directory.
 On a branch the check has not run on, a missing checksum can make Go fetch tiles and lookups that vary by hour, so the stage still deletes `sumdb` to ship the same cache bytes for the same module files.
 A pod's go reads the cache only through the file proxy, which has never served the checksum database (a go asks for it at `<proxy>/sumdb/<name>/supported`); a go whose own `GOMODCACHE` is the image's fetches from `sum.golang.org` the checksums it lacks, as it does for any module the cache does not hold.

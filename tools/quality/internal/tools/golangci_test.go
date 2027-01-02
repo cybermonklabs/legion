@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,5 +95,42 @@ func TestGolangciReadsEnvoyUnderTesthooksAndOtherModulesUnderTheDefaultTags(t *t
 				t.Errorf("%s: golangci-lint ran with %q, want no --build-tags", call.Module, argv)
 			}
 		}
+	}
+}
+
+// A change to the root go.mod lints every package, each tree in a process of its own, and Envoy's
+// without those of infra below it, whose hooks its tag would build.
+func TestGolangciReadsEachTreeOfTheRootModuleOnItsOwn(t *testing.T) {
+	repo := testgit.Init(t, map[string]string{
+		"go.mod":                                   "module example.com/root\n\ngo 1.22\n",
+		"packages/envoy/p/p.go":                    "package p\n",
+		"packages/envoy/p/hook_testhooks.go":       "//go:build testhooks\n\npackage p\n",
+		"packages/envoy/infra/r/r.go":              "package r\n",
+		"packages/envoy/infra/r/hook_testhooks.go": "//go:build testhooks\n\npackage r\n",
+		"packages/daemon/q/q.go":                   "package q\n",
+		"scripts/s/s.go":                           "package s\n",
+	})
+	ctx := context.Background()
+	env := run.Env{Repo: repo, Head: testgit.Git(t, repo, "rev-parse", "HEAD"), Classes: classesAs("go-module"), Temp: t.TempDir()}
+	plan, err := golangciTool{}.Plan(ctx, env, nil, []string{"go.mod"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := golangciCalls(ctx, env, run.Side{Name: "head", Root: repo}, plan.Units)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, call := range calls {
+		got[call.Module] = strings.Join(call.Patterns, " ") + " tags=" + call.Tags
+	}
+	want := map[string]string{
+		".":                    "./scripts/s tags=",
+		"packages/daemon":      "./... tags=",
+		"packages/envoy":       "./p tags=testhooks",
+		"packages/envoy/infra": "./... tags=",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
 	}
 }

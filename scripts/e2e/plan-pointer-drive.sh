@@ -142,7 +142,7 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$pg_dsn" "this run creates and 
   fail "no gh on PATH and no LEGION_GH_PATH: the pane composer is told the real gh"
 [ -x "$gh_path" ] || fail "the gh the composer is told, $gh_path, is not an executable file"
 [ -d "$head_module" ] || fail "the head arm's daemon module $head_module is missing"
-[ -f "$head_module/go.mod" ] || fail "$head_module holds no go.mod"
+[ -f "$root/go.mod" ] || fail "$root holds no go.mod"
 [ -n "$base_commit" ] ||
   fail "--base-commit is required: it names the commit the control's daemon module is taken from (the merge base with the default branch), and a default of trunk() would make the head arm its own control once this change is on trunk"
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
@@ -150,7 +150,7 @@ base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null
 [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/daemon)" ] ||
   fail "the base arm's daemon module is missing: $base_sha holds no packages/daemon"
 [ -n "$(git -C "$root" ls-tree --name-only "$base_sha" packages/envoy)" ] ||
-  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon/go.mod replaces github.com/sjawhar/envoy with"
+  fail "the base arm's daemon module cannot build: $base_sha holds no packages/envoy, which packages/daemon imports"
 case "$runs" in
   '' | *[!0-9]* | 0*) fail "--runs takes a count from 1 up, not '$runs'" ;;
 esac

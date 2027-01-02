@@ -125,7 +125,7 @@ type Client struct {
 	RequirePrice     bool
 }
 
-const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
+const tracerName = "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/modelcall"
 
 // ErrContextWindow is the error of an attempt that was not made: the request's input tokens are
 // more than the route's known context window.

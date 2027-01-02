@@ -5,10 +5,10 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
  	"log/slog"
  	"slices"
  
--	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/fanout/look"
- 	"github.com/sjawhar/envoy/internal/fanout/route"
- 	"github.com/sjawhar/envoy/listenerwire/native"
+-	"github.com/cybermonklabs/legion/packages/envoy/bus"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/look"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/fanout/route"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 @@ -69,19 +68,6 @@
  			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
  				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)

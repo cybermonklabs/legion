@@ -123,7 +123,7 @@ jobs:
       - &daemon_go_setup
         uses: &setup_go_action actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: packages/daemon/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -962,13 +962,13 @@ jobs:
           sparse-checkout: |
             /.github/ci-tools.yaml
             /.github/scripts/ci-tools.sh
-            /packages/envoy/go.mod
-            /packages/envoy/go.sum
+            /go.mod
+            /go.sum
             /packages/envoy/intake_inventory_test.go
             /packages/envoy/internal/testimage/
       - uses: *setup_go_action
         with:
-          go-version-file: .release-workflow/packages/envoy/go.mod
+          go-version-file: .release-workflow/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -1018,7 +1018,7 @@ jobs:
           persist-credentials: false
       - uses: *setup_go_action
         with:
-          go-version-file: packages/envoy/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
@@ -1072,7 +1072,7 @@ jobs:
       - &infra_go_setup
         uses: *setup_go_action
         with:
-          go-version-file: packages/envoy/infra/go.mod
+          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false

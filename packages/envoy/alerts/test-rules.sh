@@ -65,14 +65,14 @@ first=${answered%%$'\n'*}
 echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
 
 if [ "${1:-}" = --bazel ]; then
-  echo "test-rules.sh: the check module's four tests"
+  echo "test-rules.sh: the four expression tests"
   (cd -- "$alerts/check" && "$check" -test.v -test.run "$CHECKS")
 else
   echo "test-rules.sh: the committed render is a fresh render"
   go -C "$(dirname -- "$alerts")" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
 
-  echo "test-rules.sh: the check module's four tests"
-  GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
+  echo "test-rules.sh: the four expression tests"
+  go -C "$alerts/check" test -count=1 -run "$CHECKS" .
 fi
 
 echo "test-rules.sh: promtool check rules and promtool test rules"

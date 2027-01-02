@@ -1339,15 +1339,15 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 		function, file string
 		want           bool
 	}{
-		{"test file in api", "github.com/sjawhar/envoy/internal/dispatch/api.TestFoo", "foo_test.go", true},
-		{"helper in external test file", "github.com/sjawhar/envoy/internal/dispatch/store_test.seedRow", "seed_test.go", true},
-		{"test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.sendControl", "request_indexes_test.go", true},
-		{"non-test file in storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest.Open", "storetest.go", true},
-		{"subpackage of storetest", "github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep.Run", "lockstep.go", true},
-		{"explain helper of the tests", "github.com/sjawhar/envoy/internal/explaintest.analyzedPlan", "explaintest.go", true},
-		{"production store test helper", "github.com/sjawhar/envoy/internal/dispatch/store.SendRequestStatementForTest", "testhooks.go", false},
-		{"production function with Test prefix", "github.com/sjawhar/envoy/internal/dispatch/api.TestPrefixHelper", "issues.go", false},
-		{"production refs reader", "github.com/sjawhar/envoy/internal/dispatch/refs.heldBlockParentDifferences", "held_document_blocks.go", false},
+		{"test file in api", "github.com/cybermonklabs/legion/dispatch/internal/api.TestFoo", "foo_test.go", true},
+		{"helper in external test file", "github.com/cybermonklabs/legion/dispatch/internal/store_test.seedRow", "seed_test.go", true},
+		{"test file in storetest", "github.com/cybermonklabs/legion/dispatch/internal/store/storetest.sendControl", "request_indexes_test.go", true},
+		{"non-test file in storetest", "github.com/cybermonklabs/legion/dispatch/internal/store/storetest.Open", "storetest.go", true},
+		{"subpackage of storetest", "github.com/cybermonklabs/legion/dispatch/internal/store/storetest/lockstep.Run", "lockstep.go", true},
+		{"explain helper of the tests", "github.com/cybermonklabs/legion/internal/testkit/explaintest.analyzedPlan", "explaintest.go", true},
+		{"production store test helper", "github.com/cybermonklabs/legion/dispatch/internal/store.SendRequestStatementForTest", "testhooks.go", false},
+		{"production function with Test prefix", "github.com/cybermonklabs/legion/dispatch/internal/api.TestPrefixHelper", "issues.go", false},
+		{"production refs reader", "github.com/cybermonklabs/legion/dispatch/internal/refs.heldBlockParentDifferences", "held_document_blocks.go", false},
 		{"unknown frame fails closed", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

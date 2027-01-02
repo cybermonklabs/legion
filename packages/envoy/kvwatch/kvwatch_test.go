@@ -475,13 +475,13 @@ func parkedOnTheApplyLock(id uint64) bool {
 func waitsInWatch(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
 	return strings.Contains(header, "[select") &&
-		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).watch(")
+		strings.HasPrefix(stack, "github.com/cybermonklabs/legion/packages/envoy/kvwatch.(*Watcher).watch(")
 }
 
 func blockedInWaitReady(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
 	return strings.Contains(header, "[select") &&
-		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).WaitReady(")
+		strings.HasPrefix(stack, "github.com/cybermonklabs/legion/packages/envoy/kvwatch.(*Watcher).WaitReady(")
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
@@ -1577,7 +1577,7 @@ func TestConcurrentRewatchesOntoARecreatedBucketKeepTheNewKeys(t *testing.T) {
 		t.Fatalf("Rewatch A: %v", err)
 	}
 	testwait.Until(t, "Rewatch A's consume and stop goroutines to return", func() ([]string, bool) {
-		children := startedIn(idA, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).watch")
+		children := startedIn(idA, "github.com/cybermonklabs/legion/packages/envoy/kvwatch.(*Watcher).watch")
 		return children, len(children) == 0
 	})
 	reads, done := into.reads(), into.completions()

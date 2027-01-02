@@ -731,8 +731,8 @@ var guardRowLogged atomic.Bool
 const nestedAcquireLine = "dispatch: second pooled connection requested while one is held"
 
 const (
-	storePackage = "github.com/sjawhar/envoy/internal/dispatch/store"
-	testPackage  = "github.com/sjawhar/envoy/internal/dispatch/asof_test"
+	storePackage = "github.com/cybermonklabs/legion/dispatch/internal/store"
+	testPackage  = "github.com/cybermonklabs/legion/dispatch/internal/asof_test"
 )
 
 func refusalFrames(stack string) []string {

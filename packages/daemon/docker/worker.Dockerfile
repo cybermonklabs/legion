@@ -302,7 +302,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
@@ -313,21 +313,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
-COPY go.work go.work.sum ./
-COPY dispatch/internal/go.mod dispatch/internal/go.sum dispatch/internal/
-COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
-COPY tools/go.mod tools/go.sum tools/
-RUN go work edit -dropuse=./packages/envoy/infra
+COPY go.mod go.sum ./
+# Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
+# hadolint ignore=SC2046
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download \
+    sh /tmp/retry-fetch.sh go mod download $(awk '$1 != "//" && $2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod) \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
 FROM go-modules AS go-tools
-RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -o /out/ \
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go build -o /out/ \
     github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 
 FROM go-modules AS go-source
@@ -339,7 +334,7 @@ WORKDIR /src/packages/daemon
 
 FROM go-source AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion ./cmd/legion ./cmd/legiond \

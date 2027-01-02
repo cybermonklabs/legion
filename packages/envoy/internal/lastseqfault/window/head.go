@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,84 +16,57 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// A Replace is a nats-server replace of go.work or of a go.mod: Old is the version on its left
-// side, "" where it covers every version, and New the module it links in place of nats-server,
-// whose Version is "" for a directory.
+// A Replace is a nats-server replace of go.mod: Old is the version on its left side, "" where it
+// covers every version, and New the module it links in place of nats-server, whose Version is ""
+// for a directory.
 type Replace struct {
 	Old string
 	New module.Version
 }
 
-// A ModFile is the nats-server lines of go.work or of the go.mod of a module go.work uses: its
-// path from the root, the release it requires, "" for none, and its replaces.
-type ModFile struct {
-	Path     string
-	Require  string
-	Replaces []Replace
-}
-
-// A Head is what a head's files say of the nats-server Envoy links. Files are go.work's
-// nats-server lines and those of the go.mod of each module it uses, in its order. Require is the
-// release Envoy's go.mod requires and Replace the replace that links another module in its place,
-// nil where none applies. Release is the release Envoy links, which every rule of the window
-// reads: under a replace, VERSION in the replacement's server/const.go, the cut's base, and
+// A Head is what a head's files say of the nats-server Envoy links. Require is the release go.mod
+// requires, Replaces its replaces of nats-server, and Replace the one that links another module in
+// its place, nil where none applies. Release is the release Envoy links, which every rule of the
+// window reads: under a replace, VERSION in the replacement's server/const.go, the cut's base, and
 // otherwise Require without its v; "" under a replace by a directory, which names no cut.
 type Head struct {
-	Root    string
-	Files   []ModFile
-	Require string
-	Replace *Replace
-	Release string
+	Root     string
+	Require  string
+	Replaces []Replace
+	Replace  *Replace
+	Release  string
 }
 
-// ReadHead reads the head whose checkout is at root: go.work, the go.mod of each module it uses
-// and, where Envoy's go.mod replaces nats-server with a module version, the server/const.go that
-// constGo gives of that module. It refuses a go.work that does not use Envoy's module, an Envoy
-// go.mod that requires no nats-server, and a const.go that declares no release as its VERSION.
+// ReadHead reads the head whose checkout is at root: its go.mod and, where that replaces
+// nats-server with a module version, the server/const.go that constGo gives of that module. It
+// refuses a go.mod that requires no nats-server, and a const.go that declares no release as its
+// VERSION.
 func ReadHead(root string, constGo func(module.Version) ([]byte, error)) (Head, error) {
-	data, err := os.ReadFile(filepath.Join(root, "go.work"))
+	data, err := os.ReadFile(filepath.Join(root, ModuleFile))
 	if err != nil {
 		return Head{}, err
 	}
-	work, err := modfile.ParseWork("go.work", data, nil)
+	mod, err := modfile.Parse(ModuleFile, data, nil)
 	if err != nil {
 		return Head{}, err
 	}
-	h := Head{Root: root, Files: []ModFile{{Path: "go.work", Replaces: natsReplaces(work.Replace)}}}
-	envoy := -1
-	for _, use := range work.Use {
-		dir := path.Clean(filepath.ToSlash(use.Path))
-		name := dir + "/go.mod"
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
-		if err != nil {
-			return Head{}, err
+	h := Head{Root: root}
+	for _, r := range mod.Require {
+		if r.Mod.Path == NATSServer {
+			h.Require = r.Mod.Version
 		}
-		mod, err := modfile.Parse(name, data, nil)
-		if err != nil {
-			return Head{}, err
-		}
-		file := ModFile{Path: name, Replaces: natsReplaces(mod.Replace)}
-		for _, r := range mod.Require {
-			if r.Mod.Path == NATSServer {
-				file.Require = r.Mod.Version
-			}
-		}
-		if dir == EnvoyModule {
-			envoy = len(h.Files)
-		}
-		h.Files = append(h.Files, file)
 	}
-	if envoy < 0 {
-		return Head{}, fmt.Errorf("go.work uses no %s, Envoy's module", EnvoyModule)
+	if h.Require == "" {
+		return Head{}, fmt.Errorf("%s requires no %s", ModuleFile, NATSServer)
 	}
-	own := h.Files[envoy]
-	if own.Require == "" {
-		return Head{}, fmt.Errorf("%s requires no %s", own.Path, NATSServer)
-	}
-	h.Require = own.Require
-	for _, r := range own.Replaces {
-		if r.Old == h.Require || r.Old == "" && h.Replace == nil {
-			h.Replace = &r
+	for _, r := range mod.Replace {
+		if r.Old.Path != NATSServer {
+			continue
+		}
+		replace := Replace{Old: r.Old.Version, New: r.New}
+		h.Replaces = append(h.Replaces, replace)
+		if replace.Old == h.Require || replace.Old == "" && h.Replace == nil {
+			h.Replace = &replace
 		}
 	}
 	switch {
@@ -103,23 +75,13 @@ func ReadHead(root string, constGo func(module.Version) ([]byte, error)) (Head, 
 	case h.Replace.New.Version != "":
 		data, err := constGo(h.Replace.New)
 		if err != nil {
-			return Head{}, fmt.Errorf("read server/const.go of %s, which %s links in place of %s: %w", h.Replace.New, own.Path, NATSServer, err)
+			return Head{}, fmt.Errorf("read server/const.go of %s, which %s links in place of %s: %w", h.Replace.New, ModuleFile, NATSServer, err)
 		}
 		if h.Release, err = releaseOf(data); err != nil {
 			return Head{}, fmt.Errorf("%s's server/const.go %w", h.Replace.New, err)
 		}
 	}
 	return h, nil
-}
-
-func natsReplaces(replaces []*modfile.Replace) []Replace {
-	var found []Replace
-	for _, r := range replaces {
-		if r.Old.Path == NATSServer {
-			found = append(found, Replace{Old: r.Old.Version, New: r.New})
-		}
-	}
-	return found
 }
 
 func releaseOf(constGo []byte) (string, error) {
@@ -159,7 +121,7 @@ func releaseOf(constGo []byte) (string, error) {
 // does not set it, reads the Go module cache.
 const SourcesEnv = "LASTSEQFAULT_NATS_SERVER_SRCS"
 
-// LinkedConstGo reads server/const.go of m, the module Envoy's go.mod links in place of
+// LinkedConstGo reads server/const.go of m, the module go.mod links in place of
 // nats-server: under Bazel the runfile of SourcesEnv, outside this repository's own, that ends in
 // server/const.go, and otherwise m's copy in the Go module cache, as go env GOMODCACHE names it,
 // which a go test that links m has filled.

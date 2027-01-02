@@ -112,7 +112,7 @@ func standins(t *testing.T) (legion, omp string) {
 		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
 			return
 		}
-		for name, source := range map[string]string{"legion": "github.com/sjawhar/legion/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
+		for name, source := range map[string]string{"legion": "github.com/cybermonklabs/legion/packages/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
 			args := []string{"build", "-o", filepath.Join(standinDir, name)}
 			if name == "legion" {
 				args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)

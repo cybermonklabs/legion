@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -91,10 +92,10 @@ func (c *census) list(args, env []string) {
 				c.nats = append(c.nats, p)
 			}
 			switch {
-			case p.Module != nil && p.Module.Path == c.module && !p.Standard && (!p.DepOnly || c.dependencies):
+			case p.Module != nil && under(p.ImportPath, c.module) && !p.Standard && (!p.DepOnly || c.dependencies):
 				c.packages = append(c.packages, p)
 				if c.dir == "" {
-					c.dir = p.Module.Dir
+					c.dir = filepath.Join(p.Module.Dir, strings.TrimPrefix(c.module, p.Module.Path))
 				}
 			case !p.DepOnly:
 				c.listErrors(p)
@@ -111,23 +112,31 @@ func isTestMain(p *listedPackage) bool {
 	return p.Name == "main" && strings.HasSuffix(p.ImportPath, ".test") && slices.Contains(p.Imports, "testing/internal/testdeps")
 }
 
+// modulePath gives the import path of the packages at root: the path of the module that holds root,
+// and the path from that module's root to it.
 func modulePath(root string) (string, error) {
-	command := exec.Command("go", "mod", "edit", "-json", filepath.Join(root, "go.mod"))
+	command := exec.Command("go", "list", "-m", "-json")
 	command.Dir = root
+	command.Env = append(os.Environ(), "GOWORK=off", "PWD="+root)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		return "", fmt.Errorf("go mod edit -json: %v: %s", err, stderr.String())
+		return "", fmt.Errorf("go list -m -json: %v: %s", err, stderr.String())
 	}
-	var mod struct{ Module struct{ Path string } }
+	var mod struct{ Path, Dir string }
 	if err := json.Unmarshal(output, &mod); err != nil {
-		return "", fmt.Errorf("go mod edit -json: %v", err)
+		return "", fmt.Errorf("go list -m -json: %v", err)
 	}
-	if mod.Module.Path == "" {
-		return "", fmt.Errorf("%s names no module", filepath.Join(root, "go.mod"))
+	below, err := filepath.Rel(mod.Dir, root)
+	if err != nil {
+		return "", err
 	}
-	return mod.Module.Path, nil
+	return path.Join(mod.Path, filepath.ToSlash(below)), nil
+}
+
+func under(importPath, tree string) bool {
+	return importPath == tree || strings.HasPrefix(importPath, tree+"/")
 }
 
 func (c *census) leftOut() map[string]bool {

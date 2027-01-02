@@ -8,7 +8,6 @@ out=$4
 who=$5
 mode=${6:-workspace}
 skeleton=${7:-}
-worker_drops=${8:-}
 case $mode in
 workspace | released | graph | sums) ;;
 *)
@@ -96,58 +95,16 @@ refused_pins() {
 }
 
 if [ "$mode" = graph ]; then
-  : "${skeleton:?graph takes the import skeleton}" "${worker_drops:?graph takes the -dropuse flags}"
-  export GOCACHE="$work/gocache"
-  refuse() { echo "$who: $*" >&2; exit 1; }
-  uses_of() {
-    "$go" work edit -json go.work | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p'
+  mkdir -p "$out" "$work/sources"
+  cp -RL "${skeleton:?graph takes the import skeleton}/." "$work/sources/"
+  chmod -R u+w "$work/sources"
+  cp -R "$tree/." "$work/sources/"
+  chmod -R u+w "$work/sources"
+  cd "$work/sources"
+  GOWORK=off GOCACHE="$work/gocache" fetch "$go" mod tidy -diff > "$out/tidy.diff" || [ -s "$out/tidy.diff" ] || {
+    echo "$who: go mod tidy -diff failed with no diff" >&2
+    exit 1
   }
-
-  cd "$tree"
-  mkdir -p "$out/root" "$out/worker" "$work/pristine" "$work/worker"
-  uses_of > "$out/root/uses"
-  while IFS= read -r dir; do
-    [[ $dir != /* && /$dir/ != */../* ]] || refuse "go.work: use path must stay inside the workspace: $dir"
-  done < "$out/root/uses"
-  cp -RL "$skeleton/." "$work/pristine/"
-  chmod -R u+w "$work/pristine"
-  cp -R . "$work/pristine/"
-  chmod -R u+w "$work/pristine"
-
-  cp go.work go.work.sum "$work/worker/"
-  mapfile -t drops < "$worker_drops"
-  (cd "$work/worker" && "$go" work edit "${drops[@]}" && uses_of) > "$out/worker/uses"
-  while IFS= read -r dir; do
-    mkdir -p "$work/worker/$dir"
-    cp "$dir/go.mod" "$work/worker/$dir/"
-    [ ! -f "$dir/go.sum" ] || cp "$dir/go.sum" "$work/worker/$dir/"
-  done < "$out/worker/uses"
-
-  download_all() {
-    cd "$1"
-    fetch "$go" mod download all || refuse "go mod download all could not finish in the $2 workspace"
-    cp go.work.sum "$out/$2/"
-  }
-  (download_all "$tree" root)
-  (download_all "$work/worker" worker)
-
-  find . -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
-  while IFS= read -r dir; do
-    (cd "$dir" && GOWORK=off fetch "$go" mod download all) || refuse "GOWORK=off go mod download all could not finish in $dir"
-  done < "$work/modules"
-  cd "$work/pristine"
-  while IFS= read -r dir; do
-    mkdir -p "$out/modules/$dir"
-    diff=$out/modules/$dir/tidy.diff
-    : > "$diff"
-    [ -f "$dir/go.sum" ] || continue
-    (cd "$dir" && GOWORK=off fetch "$go" mod tidy -diff) > "$diff" || [ -s "$diff" ] ||
-      refuse "go mod tidy -diff in $dir failed with no diff"
-  done < "$work/modules"
-  fetch "$go" work sync || refuse 'go work sync could not finish'
-  while IFS= read -r dir; do
-    cp "$dir/go.mod" "$out/modules/$dir/"
-  done < "$out/root/uses"
   exit 0
 fi
 
@@ -210,6 +167,13 @@ else
     rm -f "$download/$zip"
   done < "$work/unpinned"
   echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
+fi
+if [ "$mode" = workspace ] && [ -f go.mod ]; then
+  # A test can build the root module in a go.work of its own. A workspace looks a package up in every
+  # module of the graph whose path could hold it, also where go.mod and go.sum name no such module. Such
+  # a module gives the build no package, and sum.golang.org vouches for its zip.
+  mkdir "$work/graph"
+  (cd "$work/graph" && GOWORK=off "$go" work init "$tree" && GOWORK="$work/graph/go.work" fetch "$go" mod download all)
 fi
 
 # Moved, not copied: the scratch lies beside the output, on the same disk, which would hold each

@@ -1,7 +1,7 @@
 # Agent Substrate test fixture
 
 `atefake` runs the Agent Substrate Control service for tests of Legion's actor runtime and session owners.
-A test imports `github.com/sjawhar/legion/atefake` and drives the fake with the generated client; `legion-atefake` exposes the same server to local users.
+A test imports `github.com/cybermonklabs/legion/packages/atefake` and drives the fake with the generated client; `legion-atefake` exposes the same server to local users.
 Beyond the Go standard library, the fixture depends on the fork's generated `ateapi` stubs, gRPC, Protobuf, and the Kubernetes validation library and SPIFFE ID parser that the fork's request validation calls.
 It imports no daemon or Envoy code, and no production binary imports the fixture.
 
@@ -95,9 +95,9 @@ Inside them, six differences remain:
 
 ## Build and dependencies
 
-The fixture is a module of the root `go.work`, so Go and Bazel select one version of each dependency across it and the shipped modules.
-The daemon module requires it for the tests of its Agent Substrate client, with the same fork replacement as the fixture's `go.mod`.
-Bazel finds the Control stubs through `go_deps.from_file` on the root `go.work`, and an `archive_override` fetches the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
+The fixture is part of the root module, so Go and Bazel select one version of each dependency for it and the shipped programs.
+The tests of the daemon's Agent Substrate client import it, and the root `go.mod` replaces `go.ate.dev/substrate` with the fork.
+Bazel finds the Control stubs through `go_deps.from_file` on the root `go.mod`, and an `archive_override` fetches the same Go module zip that it selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
 The descriptor pin test checks the generated schema linked by each build against the same fork cut.
 
 `.dispatch/architecture/daemon-supervision.md` at the repository root is the note that lists this package.

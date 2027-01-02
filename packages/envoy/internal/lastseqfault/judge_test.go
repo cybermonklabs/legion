@@ -831,8 +831,8 @@ func TestTheControlsShowTheirKinds(t *testing.T) {
 
 // The first build's servers, on build (1) or on the one build outside the window, must announce the
 // head's release, which the run reads from the head's files (window.ReadHead): the cut's VERSION
-// where Envoy's go.mod names a replace, never the release its require names, so a raise that no
-// file names fails, and a replace to a cut on a later base passes with the requires on v2.15.4.
+// where go.mod names a replace, never the release its require names, so a raise that no
+// file names fails, and a replace to a cut on a later base passes with the require on v2.15.4.
 // Build (2) announces the release it runs. Each row is a planted head, named by the plant it is
 // beside its control.
 func TestTheBackstop(t *testing.T) {
@@ -842,16 +842,16 @@ func TestTheBackstop(t *testing.T) {
 	envoy := Trial{Fault: LeaderCopy, Placement: BeforeReads, Variant: Envoy}
 	for _, c := range []struct {
 		name                    string
-		envoyMod                []string
+		mod                     []string
 		cutVersion              string
 		build, version, release string
 		fails                   bool
 	}{
-		{"a head whose Envoy go.mod names an unversioned replace to a cut on a later base, whose first-build trials announce the cut's VERSION 2.15.6 while the requires stay v2.15.4, passes (control: a backstop that compares with the require)",
+		{"a head whose go.mod names an unversioned replace to a cut on a later base, whose first-build trials announce the cut's VERSION 2.15.6 while the require stays v2.15.4, passes (control: a backstop that compares with the require)",
 			[]string{require, replace}, "2.15.6", "", laterCut, "2.15.6", false},
 		{"a trial of the first build that ran against a server announcing a release other than the head's release fails (control: a target that does not compare the first build's trials with the head's release)",
 			[]string{require, replace}, "2.15.6", "", laterCut, "2.15.4", true},
-		{"a head that adds to tools a dependency requiring a fixed release, with no nats-server line added to any go.mod, fails: its build announces 2.15.5 while the files link 2.15.4 (control: the first build without the announced-release check)",
+		{"a head that adds a dependency requiring a fixed release, with go.mod's nats-server line kept, fails: its build announces 2.15.5 while go.mod links 2.15.4 (control: the first build without the announced-release check)",
 			[]string{require}, "", "", "v2.15.5", "2.15.5", true},
 		{"build (1) is the first build: its servers announce the head's release",
 			[]string{require, replace}, "2.15.6", window.BuildLinked, laterCut, "2.15.5", true},
@@ -864,18 +864,9 @@ func TestTheBackstop(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := t.TempDir()
-			files := map[string]string{
-				"go.work":               "go 1.27.3\n\nuse ./packages/envoy\n",
-				"packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\n" + strings.Join(c.envoyMod, "\n\n") + "\n",
-			}
-			for path, text := range files {
-				path = filepath.Join(root, filepath.FromSlash(path))
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-					t.Fatal(err)
-				}
+			mod := "module example.com/m\n\ngo 1.27.3\n\n" + strings.Join(c.mod, "\n\n") + "\n"
+			if err := os.WriteFile(filepath.Join(root, window.ModuleFile), []byte(mod), 0o644); err != nil {
+				t.Fatal(err)
 			}
 			head, err := window.ReadHead(root, func(module.Version) ([]byte, error) {
 				return []byte("package server\n\nconst VERSION = \"" + c.cutVersion + "\"\n"), nil

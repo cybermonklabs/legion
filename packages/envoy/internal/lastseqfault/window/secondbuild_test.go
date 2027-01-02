@@ -28,7 +28,7 @@ func secondBuildPlans(t *testing.T) (closed, open, minimum Plan) {
 	t.Helper()
 	records := map[string]string{"9e6ca93": "member: no\nbase: no\n", "abc1234": "member: yes\nbase: no\n"}
 	plan := func(cut string, r Records) Plan {
-		p, err := headOf([]string{requires("v2.15.4"), forkAt(cut)}, nil, records).at(cut, "2.15.4").head(t).Plan(r)
+		p, err := headOf([]string{requires("v2.15.4"), forkAt(cut)}, records).at(cut, "2.15.4").head(t).Plan(r)
 		if err != nil {
 			t.Fatalf("plan: %v", err)
 		}
@@ -103,7 +103,7 @@ func TestBuildTwoRecordsTheIdentityItsKindNeeds(t *testing.T) {
 		HookedDir + "/v2.16.0/revert.commits":        strings.Repeat("a", 40) + "\n" + strings.Repeat("b", 40) + "\n",
 	}}.write(t)}
 	plan := func(release string) Plan {
-		p, err := headOf([]string{requires("v" + release)}, nil, nil).head(t).Plan(Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5", "2.16": "2.16.0"})})
+		p, err := headOf([]string{requires("v" + release)}, nil).head(t).Plan(Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5", "2.16": "2.16.0"})})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,11 +298,10 @@ func TestATargetOfBuildTwoChecksItsReport(t *testing.T) {
 // directory's listing names; the input self-check fails a target whose runfiles lack any. The
 // planted runfiles each lack the files of one control of the check: the window's record, the
 // value that reopens the window, the wrapper, the trials' sources, which a target that declares
-// only the window's and the second build's files lacks, and the module files a target that
-// declares Envoy's go.mod alone lacks.
+// only the window's and the second build's files lacks, and go.mod.
 func TestTheSecondBuildsInputsAreItsTargetsRunfiles(t *testing.T) {
 	t.Parallel()
-	f := headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, []string{requires("v2.15.4")}, map[string]string{"9e6ca93": "member: no\nbase: no\n"}).at(firstCut, "2.15.4")
+	f := headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, map[string]string{"9e6ca93": "member: no\nbase: no\n"}).at(firstCut, "2.15.4")
 	for _, path := range []string{
 		"packages/envoy/internal/testnats/testdata/hooked/zz_measure.go",
 		"packages/envoy/internal/testnats/testdata/hooked/v2.15.4/server.patch",
@@ -328,15 +327,13 @@ func TestTheSecondBuildsInputsAreItsTargetsRunfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the head: %v", err)
 	}
-	listing := []string{"packages/envoy/internal/bus/bus.go", "packages/envoy/go.mod"}
+	listing := []string{"packages/envoy/bus/bus.go", ModuleFile}
 	inputs, err := h.SecondBuildInputs(listing)
 	if err != nil {
 		t.Fatalf("the second build's inputs: %v", err)
 	}
 	want := []string{
-		"go.work",
-		"packages/daemon/go.mod",
-		"packages/envoy/go.mod",
+		"go.mod",
 		"packages/envoy/internal/bus/bus.go",
 		"packages/envoy/internal/lastseqfault/asks/asks.go",
 		"packages/envoy/internal/lastseqfault/cuts/cuts.go",
@@ -353,7 +350,6 @@ func TestTheSecondBuildsInputsAreItsTargetsRunfiles(t *testing.T) {
 		"packages/envoy/scripts/hooked_binaries.bzl",
 		"packages/envoy/scripts/lastseqfault-without-fix.sh",
 		"packages/envoy/scripts/lastseqfault.bzl",
-		"tools/go.mod",
 	}
 	if !slices.Equal(inputs, want) {
 		t.Errorf("the second build's inputs are\n%s\nwant\n%s", strings.Join(inputs, "\n"), strings.Join(want, "\n"))
@@ -385,8 +381,7 @@ func TestTheSecondBuildsInputsAreItsTargetsRunfiles(t *testing.T) {
 		{"a target without the minimum and general value, which reopen and end the window", []string{"packages/envoy/natsversion/hubbuild.go"}},
 		{"a target without the wrapper", []string{"packages/envoy/scripts/forced-order.sh", "packages/envoy/scripts/lastseqfault-without-fix.sh"}},
 		{"a target that declares only the window's and the second build's files", []string{"packages/envoy/internal/bus/bus.go"}},
-		{"a target that declares Envoy's go.mod alone, without go.work", []string{"go.work"}},
-		{"a target that declares Envoy's go.mod alone, without the daemon's", []string{"packages/daemon/go.mod", "tools/go.mod"}},
+		{"a target without go.mod", []string{"go.mod"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

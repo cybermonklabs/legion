@@ -37,13 +37,7 @@ const (
 	// RuleHubRuleInvalid: the hub rule is one no release may carry (natsversion.HubRule.Invalid), a
 	// minimum that is no release among them, so no plan of the head is made.
 	RuleHubRuleInvalid Rule = "hub-rule-invalid"
-	// RuleReplaceElsewhere: go.work or a used module's go.mod names a nats-server replace that
-	// Envoy's go.mod does not name.
-	RuleReplaceElsewhere Rule = "replace-elsewhere"
-	// RuleReleaseElsewhere: with no replace in Envoy's go.mod, a used module's go.mod names
-	// another nats-server release.
-	RuleReleaseElsewhere Rule = "release-elsewhere"
-	// RuleVersionedReplace: a file names a nats-server replace with a version on its left side.
+	// RuleVersionedReplace: go.mod names a nats-server replace with a version on its left side.
 	RuleVersionedReplace Rule = "versioned-replace"
 	// RuleNoSecondBuild: inside the window, the files declare no second build of a package that
 	// holds fault cases.
@@ -65,12 +59,8 @@ type Finding struct {
 // Judge is every rule h breaks, with r's records and hub rule and p's declaration, none where it
 // keeps them all.
 //
-// Of the module files, go.work and the go.mod of each module it uses: a nats-server replace with
-// a version on its left side covers that version only, so a raise elsewhere would step past it,
-// and is refused in every file; a replace with none links its replacement for the whole
-// workspace, so another file may name only Envoy's own; and with no replace in Envoy's go.mod,
-// another module may require only the release Envoy's requires, while under Envoy's replace a
-// module's require links the replacement whatever it says.
+// Of go.mod: a nats-server replace with a version on its left side covers that version only, so a
+// raise of the require would step past it, and is refused.
 //
 // Of the cut the replace names: it has a record, which makes both statements; a base statement of
 // yes stands only with a shipped-fix record of the cut's line, and where that record exists the
@@ -93,18 +83,9 @@ func (h Head) Judge(r Records, p Placement) []Finding {
 		found = append(found, Finding{Rule: rule, Text: fmt.Sprintf(format, args...)})
 	}
 
-	envoy := EnvoyModule + "/go.mod"
-	for _, f := range h.Files {
-		for _, replace := range f.Replaces {
-			switch {
-			case replace.Old != "":
-				add(RuleVersionedReplace, "%s replaces %s %s alone, with %s: a replace with a version on its left side covers that version only, so a raise elsewhere steps past it", f.Path, NATSServer, replace.Old, replaced(replace.New))
-			case f.Path != envoy && (h.Replace == nil || replace.New != h.Replace.New):
-				add(RuleReplaceElsewhere, "%s replaces %s with %s, which %s does not name", f.Path, NATSServer, replaced(replace.New), envoy)
-			}
-		}
-		if f.Path != envoy && h.Replace == nil && f.Require != "" && f.Require != h.Require {
-			add(RuleReleaseElsewhere, "%s requires %s %s, while %s names no replace and requires %s, the release every rule of the window reads", f.Path, NATSServer, f.Require, envoy, h.Require)
+	for _, replace := range h.Replaces {
+		if replace.Old != "" {
+			add(RuleVersionedReplace, "%s replaces %s %s alone, with %s: a replace with a version on its left side covers that version only, so a raise of the require steps past it", ModuleFile, NATSServer, replace.Old, replaced(replace.New))
 		}
 	}
 
@@ -182,7 +163,7 @@ func (h Head) Judge(r Records, p Placement) []Finding {
 func (h Head) cut() (string, cuts.Record, error) {
 	rev, err := module.PseudoVersionRev(h.Replace.New.Version)
 	if h.Replace.New.Version == "" || err != nil || len(rev) < 7 {
-		return "", cuts.Record{}, fmt.Errorf("%s/go.mod replaces %s with %s, which names no cut: a cut is a module version whose pseudo-version names its commit", EnvoyModule, NATSServer, replaced(h.Replace.New))
+		return "", cuts.Record{}, fmt.Errorf("%s replaces %s with %s, which names no cut: a cut is a module version whose pseudo-version names its commit", ModuleFile, NATSServer, replaced(h.Replace.New))
 	}
 	commit := rev[:7]
 	record, err := cuts.Read(filepath.Join(h.Root, filepath.FromSlash(CutRecords)), commit)

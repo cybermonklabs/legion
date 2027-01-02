@@ -78,14 +78,8 @@ worker_image() {
 }
 
 copy_checkout() {
-  local workspace_paths
-  go -C "$root" work edit -json "$root/go.work" >"$work/$1-workspace.json" ||
-    fail "go work edit -json, which reads $root/go.work for the scratch copy $1, failed"
-  jq -j '.Use[].DiskPath + "\u0000"' "$work/$1-workspace.json" >"$work/$1-workspace-paths" ||
-    fail "jq could not read the module paths of $root/go.work's use list for the scratch copy $1"
-  mapfile -d '' -t workspace_paths <"$work/$1-workspace-paths"
-  controller_rig_scratch_copy "$work/$1" go.work go.work.sum "${workspace_paths[@]}" ||
-    fail "controller_rig_scratch_copy could not copy go.work, go.work.sum and the workspace's modules into the scratch copy $1"
+  controller_rig_scratch_copy "$work/$1" go.mod go.sum packages/daemon packages/envoy tools ||
+    fail "controller_rig_scratch_copy could not copy go.mod, go.sum and the Go code into the scratch copy $1"
 }
 
 planted() {

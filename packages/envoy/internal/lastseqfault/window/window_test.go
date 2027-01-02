@@ -25,21 +25,16 @@ type fixture struct {
 	releases map[string]string
 }
 
-func headOf(envoy, daemon []string, records map[string]string) fixture {
-	f := fixture{files: map[string]string{
-		"go.work":                "go 1.27.3\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n\t./tools\n)\n",
-		"packages/envoy/go.mod":  goMod("github.com/sjawhar/envoy", envoy...),
-		"packages/daemon/go.mod": goMod("github.com/sjawhar/legion/daemon", daemon...),
-		"tools/go.mod":           goMod("github.com/sjawhar/legion/tools"),
-	}, releases: map[string]string{}}
+func headOf(lines []string, records map[string]string) fixture {
+	f := fixture{files: map[string]string{ModuleFile: goMod(lines...)}, releases: map[string]string{}}
 	for commit, text := range records {
 		f.files[CutRecords+"/"+commit] = text
 	}
 	return f
 }
 
-func goMod(path string, lines ...string) string {
-	text := "module " + path + "\n\ngo 1.27.3\n"
+func goMod(lines ...string) string {
+	text := "module example.com/m\n\ngo 1.27.3\n"
 	for _, line := range lines {
 		text += "\n" + line + "\n"
 	}
@@ -145,7 +140,7 @@ func TestThePlanOfAHead(t *testing.T) {
 		want string
 	}{
 		{"the first cut, which records no member, with no shipped-fix record: one build",
-			headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, nil, member).at(firstCut, "2.15.4"),
+			headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, member).at(firstCut, "2.15.4"),
 			Records{Asks: shippedFix(nil)}, `window: closed
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261221025907-9e6ca93e0c1f
 release: 2.15.4
@@ -158,7 +153,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"a cut whose record says that it carries the member, listed or not: two builds, the second the cut with the member reverted",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, member).at(laterCut, "2.15.4"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, member).at(laterCut, "2.15.4"),
 			Records{Asks: shippedFix(nil)}, `window: open
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.4
@@ -171,7 +166,7 @@ without-fix: reverse-member
 without-fix-module: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 `},
 		{"that cut once the minimum is set: one build",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, member).at(laterCut, "2.15.4"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, member).at(laterCut, "2.15.4"),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.4
@@ -184,7 +179,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"that cut once the list's general value is set: one build",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, member).at(laterCut, "2.15.4"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, member).at(laterCut, "2.15.4"),
 			Records{Asks: shippedFix(nil), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.4
@@ -197,7 +192,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"that cut listed under a hold, with neither value set: two builds",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, member).at(laterCut, "2.15.4"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, member).at(laterCut, "2.15.4"),
 			Records{Asks: shippedFix(nil), Hub: held}, `window: open
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.4
@@ -210,7 +205,7 @@ without-fix: reverse-member
 without-fix-module: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 `},
 		{"go.mod on NATS's first fixed release: build (2) is the release before it, stock",
-			headOf([]string{requires("v2.15.5")}, nil, nil),
+			headOf([]string{requires("v2.15.5")}, nil),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: open
 linked: github.com/nats-io/nats-server/v2@v2.15.5
 release: 2.15.5
@@ -223,7 +218,7 @@ without-fix: last-release
 without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
 		{"go.mod on a later fixed release than the record's first: build (2) is still the release before the first fixed one",
-			headOf([]string{requires("v2.15.7")}, nil, nil),
+			headOf([]string{requires("v2.15.7")}, nil),
 			Records{Asks: laterShippedFix()}, `window: open
 linked: github.com/nats-io/nats-server/v2@v2.15.7
 release: 2.15.7
@@ -236,7 +231,7 @@ without-fix: last-release
 without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
 		{"General closes the window of NATS's first fixed release: one build",
-			headOf([]string{requires("v2.15.5")}, nil, nil),
+			headOf([]string{requires("v2.15.5")}, nil),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.5
 release: 2.15.5
@@ -249,7 +244,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"the minimum closes the window of NATS's first fixed release: one build",
-			headOf([]string{requires("v2.15.5")}, nil, nil),
+			headOf([]string{requires("v2.15.5")}, nil),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.5
 release: 2.15.5
@@ -262,7 +257,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"General closes the window of a later fixed release than the record's first: one build",
-			headOf([]string{requires("v2.15.7")}, nil, nil),
+			headOf([]string{requires("v2.15.7")}, nil),
 			Records{Asks: laterShippedFix(), Hub: natsversion.HubRule{General: true, Patched: held.Patched}}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.7
 release: 2.15.7
@@ -275,7 +270,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"the minimum closes the window of a later fixed release than the record's first: one build",
-			headOf([]string{requires("v2.15.7")}, nil, nil),
+			headOf([]string{requires("v2.15.7")}, nil),
 			Records{Asks: laterShippedFix(), Hub: natsversion.HubRule{Minimum: "2.15.5"}}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.7
 release: 2.15.7
@@ -288,7 +283,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"go.mod below its line's first fixed release: one build",
-			headOf([]string{requires("v2.15.4")}, nil, nil),
+			headOf([]string{requires("v2.15.4")}, nil),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.4
 release: 2.15.4
@@ -301,7 +296,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"a pre-release of the first fixed release is no fixed release: one build",
-			headOf([]string{requires("v2.15.5-RC.1")}, nil, nil),
+			headOf([]string{requires("v2.15.5-RC.1")}, nil),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: closed
 linked: github.com/nats-io/nats-server/v2@v2.15.5-RC.1
 release: 2.15.5-RC.1
@@ -314,7 +309,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"a cut on the fixed base, whose record says no member: two builds, the second the release before the first fixed one, and no source read",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, fixedBase).at(laterCut, "2.15.5"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, fixedBase).at(laterCut, "2.15.5"),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: open
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.5
@@ -327,7 +322,7 @@ without-fix: last-release
 without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
 		{"a cut on a later fixed release than the record's first, its record saying no member: the same build (2)",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, fixedBase).at(laterCut, "2.15.6"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, fixedBase).at(laterCut, "2.15.6"),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: open
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.6
@@ -340,7 +335,7 @@ without-fix: last-release
 without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
 		{"a cut whose VERSION names a fixed base is on that base whatever its record and the require say",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, member).at(laterCut, "2.15.5"),
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, member).at(laterCut, "2.15.5"),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"})}, `window: open
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261224093000-abc1234def56
 release: 2.15.5
@@ -353,7 +348,7 @@ without-fix: last-release
 without-fix-module: github.com/nats-io/nats-server/v2@v2.15.4
 `},
 		{"a cut on a 2.16 base while the require stays on 2.15 takes line 2.16's record",
-			headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, nil, member).at(firstCut, "2.16.1"),
+			headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, member).at(firstCut, "2.16.1"),
 			Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5", "2.16": "2.16.2"})}, `window: closed
 linked: github.com/sjawhar/nats-server/v2@v2.0.0-20261221025907-9e6ca93e0c1f
 release: 2.16.1
@@ -366,7 +361,7 @@ without-fix: none
 without-fix-module: none
 `},
 		{"a line whose first fixed release has none before it: build (2) is that release with the fix's commits reverted",
-			headOf([]string{requires("v2.16.0")}, nil, nil),
+			headOf([]string{requires("v2.16.0")}, nil),
 			Records{Asks: shippedFix(map[string]string{"2.16": "2.16.0"})}, `window: open
 linked: github.com/nats-io/nats-server/v2@v2.16.0
 release: 2.16.0
@@ -407,21 +402,21 @@ func TestAHeadWhoseFilesDecideNoPlanIsRefused(t *testing.T) {
 		fails string
 	}{
 		{"a FirstFixed that names an -RC build",
-			headOf([]string{requires("v2.15.5")}, nil, nil), Records{Asks: rc}, "pre-release"},
+			headOf([]string{requires("v2.15.5")}, nil), Records{Asks: rc}, "pre-release"},
 		{"a minimum whose patch is no number, over a cut that carries the member",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, map[string]string{"abc1234": "member: yes\nbase: no\n"}).at(laterCut, "2.15.4"), Records{Asks: shippedFix(nil), Hub: natsversion.HubRule{Minimum: "2.15.x"}}, `the minimum "2.15.x" is no NATS release`},
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, map[string]string{"abc1234": "member: yes\nbase: no\n"}).at(laterCut, "2.15.4"), Records{Asks: shippedFix(nil), Hub: natsversion.HubRule{Minimum: "2.15.x"}}, `the minimum "2.15.x" is no NATS release`},
 		{"a minimum that is a pre-release, over a fixed release",
-			headOf([]string{requires("v2.15.5")}, nil, nil), Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5-RC.1"}}, `the minimum "2.15.5-RC.1" is no NATS release`},
+			headOf([]string{requires("v2.15.5")}, nil), Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{Minimum: "2.15.5-RC.1"}}, `the minimum "2.15.5-RC.1" is no NATS release`},
 		{"a general value on no patched build, over a fixed release",
-			headOf([]string{requires("v2.15.5")}, nil, nil), Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true}}, "rests on no patched build"},
+			headOf([]string{requires("v2.15.5")}, nil), Records{Asks: shippedFix(map[string]string{"2.15": "2.15.5"}), Hub: natsversion.HubRule{General: true}}, "rests on no patched build"},
 		{"a cut with no record",
-			headOf([]string{requires("v2.15.4"), forkAt(thirdCut)}, nil, nil).at(thirdCut, "2.15.4"), Records{Asks: shippedFix(nil)}, "no record of the cut def5678"},
+			headOf([]string{requires("v2.15.4"), forkAt(thirdCut)}, nil).at(thirdCut, "2.15.4"), Records{Asks: shippedFix(nil)}, "no record of the cut def5678"},
 		{"a cut record that lacks its base statement",
-			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, map[string]string{"abc1234": "member: yes\n"}).at(laterCut, "2.15.4"), Records{Asks: shippedFix(nil)}, "whether its base carries the fix"},
+			headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, map[string]string{"abc1234": "member: yes\n"}).at(laterCut, "2.15.4"), Records{Asks: shippedFix(nil)}, "whether its base carries the fix"},
 		{"a replace by a directory",
-			headOf([]string{requires("v2.15.4"), "replace github.com/nats-io/nats-server/v2 => ../nats-server"}, nil, nil), Records{Asks: shippedFix(nil)}, "names no cut"},
+			headOf([]string{requires("v2.15.4"), "replace github.com/nats-io/nats-server/v2 => ../nats-server"}, nil), Records{Asks: shippedFix(nil)}, "names no cut"},
 		{"a replace by a release tag, which names no commit",
-			headOf([]string{requires("v2.15.4"), forkAt("v2.15.4-envoy.1")}, nil, nil).at("v2.15.4-envoy.1", "2.15.4"), Records{Asks: shippedFix(nil)}, "names no cut"},
+			headOf([]string{requires("v2.15.4"), forkAt("v2.15.4-envoy.1")}, nil).at("v2.15.4-envoy.1", "2.15.4"), Records{Asks: shippedFix(nil)}, "names no cut"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -437,7 +432,7 @@ func TestAHeadWhoseFilesDecideNoPlanIsRefused(t *testing.T) {
 // so no window whose second build the judge could ask for.
 func TestTheHeadJudgeFailsAHubRuleNoReleaseMayCarry(t *testing.T) {
 	t.Parallel()
-	h := headOf([]string{requires("v2.15.5")}, nil, nil).head(t)
+	h := headOf([]string{requires("v2.15.5")}, nil).head(t)
 	for _, row := range []struct {
 		name string
 		hub  natsversion.HubRule
@@ -485,38 +480,25 @@ func TestAReleaseIsFixedByItsOwnLinesRecord(t *testing.T) {
 	}
 }
 
-// A head is read from go.work, the go.mod of each module it uses and, under a replace by a module
-// version, the replacement's server/const.go; a head whose go.work does not use Envoy's module,
-// whose Envoy go.mod requires no nats-server, or whose replacement's const.go names no VERSION is
-// refused.
-func TestAHeadIsReadFromItsModuleFiles(t *testing.T) {
+// A head is read from its go.mod and, under a replace by a module version, the replacement's
+// server/const.go; a head whose go.mod requires no nats-server, or whose replacement's const.go
+// names no VERSION, is refused.
+func TestAHeadIsReadFromItsModuleFile(t *testing.T) {
 	t.Parallel()
-	f := headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, []string{requires("v2.15.4"), forkAt(firstCut)}, nil).at(firstCut, "2.15.4")
-	f.files["go.work"] += "\nreplace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 " + firstCut + "\n"
+	f := headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, nil).at(firstCut, "2.15.4")
 	h := f.head(t)
 	fork := module.Version{Path: "github.com/sjawhar/nats-server/v2", Version: firstCut}
 	if h.Require != "v2.15.4" || h.Replace == nil || h.Replace.New != fork || h.Replace.Old != "" || h.Release != "2.15.4" {
-		t.Errorf("Envoy links require %q, replace %+v, release %q; want v2.15.4, %v and 2.15.4", h.Require, h.Replace, h.Release, fork)
+		t.Errorf("the head's go.mod names require %q, replace %+v, release %q; want v2.15.4, %v and 2.15.4", h.Require, h.Replace, h.Release, fork)
 	}
-	var paths []string
-	for _, file := range h.Files {
-		paths = append(paths, fmt.Sprintf("%s require=%q replaces=%d", file.Path, file.Require, len(file.Replaces)))
-	}
-	if got, want := strings.Join(paths, "\n"), "go.work require=\"\" replaces=1\npackages/daemon/go.mod require=\"v2.15.4\" replaces=1\npackages/envoy/go.mod require=\"v2.15.4\" replaces=1\ntools/go.mod require=\"\" replaces=0"; got != want {
-		t.Errorf("the head's module files are\n%s\nwant\n%s", got, want)
-	}
-
-	noEnvoy := headOf([]string{requires("v2.15.4")}, nil, nil)
-	noEnvoy.files["go.work"] = "go 1.27.3\n\nuse ./packages/daemon\n"
-	noVersion := headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, nil, nil)
+	noVersion := headOf([]string{requires("v2.15.4"), forkAt(firstCut)}, nil)
 	for _, row := range []struct {
 		name    string
 		f       fixture
 		constGo func(module.Version) ([]byte, error)
 		fails   string
 	}{
-		{"a go.work that does not use Envoy's module", noEnvoy, noEnvoy.constGo, "uses no packages/envoy"},
-		{"an Envoy go.mod that requires no nats-server", headOf(nil, nil, nil), nil, "requires no github.com/nats-io/nats-server/v2"},
+		{"a go.mod that requires no nats-server", headOf(nil, nil), nil, "requires no github.com/nats-io/nats-server/v2"},
 		{"a replacement whose source is missing", noVersion, noVersion.constGo, "no source of"},
 		{"a replacement whose const.go names no VERSION", noVersion, func(module.Version) ([]byte, error) { return []byte("package server\n\nconst PROTO = 1\n"), nil }, "declares no VERSION"},
 	} {
@@ -536,10 +518,10 @@ func TestAHeadIsReadFromItsModuleFiles(t *testing.T) {
 func TestThePlanRefusesEveryBuildWithoutTheFixButItsOwn(t *testing.T) {
 	t.Parallel()
 	nats := func(version string) module.Version { return module.Version{Path: NATSServer, Version: version} }
-	fixed := headOf([]string{requires("v2.15.7")}, nil, nil)
-	reverted := headOf([]string{requires("v2.16.0")}, nil, nil)
-	cut := headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, nil, map[string]string{"abc1234": "member: yes\nbase: no\n"}).at(laterCut, "2.15.4")
-	closed := headOf([]string{requires("v2.15.4")}, nil, nil)
+	fixed := headOf([]string{requires("v2.15.7")}, nil)
+	reverted := headOf([]string{requires("v2.16.0")}, nil)
+	cut := headOf([]string{requires("v2.15.4"), forkAt(laterCut)}, map[string]string{"abc1234": "member: yes\nbase: no\n"}).at(laterCut, "2.15.4")
+	closed := headOf([]string{requires("v2.15.4")}, nil)
 	for _, row := range []struct {
 		name      string
 		f         fixture

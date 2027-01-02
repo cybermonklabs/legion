@@ -102,7 +102,7 @@ registry_inputs = repository_rule(
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum, go.work.sum and merge.sum files naming the versions their module_merge folds can read.",
 )
 
 def _gazelle_cache_resources(_os, _inputs):

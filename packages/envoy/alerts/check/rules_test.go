@@ -1,8 +1,7 @@
 // Package check holds the alert rules' expression tests. Each parses every rule of a fresh render
 // of packages/envoy/alerts/delivery.rules.yaml with Prometheus's own PromQL parser, of the release
-// whose promtool runs the rule tests. packages/envoy/alerts/README.md, "The check module", says why
-// they are a module of their own, and packages/envoy/alerts/test-rules.sh runs the four of them by
-// name with GOWORK=off.
+// whose promtool runs the rule tests. packages/envoy/alerts/test-rules.sh runs the four of them by
+// name.
 package check
 
 import (
@@ -390,7 +389,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 }
 
-// The PromQL parser this module links is the release of the promtool the promtool row of
+// The PromQL parser this test links is the release of the promtool the promtool row of
 // .github/ci-tools.yaml installs: Prometheus tags its library v0.<minor+300>.<patch> for the
 // release v3.<minor>.<patch>, so the tests parse as the rule tests' promtool evaluates.
 func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
@@ -422,7 +421,7 @@ func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
 		t.Fatalf("%s is replaced by %s %s, which is no release's parser", prometheusModule, linked.Replace.Path, linked.Replace.Version)
 	}
 	if linked.Version != want {
-		t.Fatalf("this module links the PromQL parser of %s %s, and the promtool row of %s names Prometheus %s, whose parser is %s: require %s in go.mod and run GOWORK=off go mod tidy here, or move the row to the parser's release", prometheusModule, linked.Version, ciTools, row, want, want)
+		t.Fatalf("this test links the PromQL parser of %s %s, and the promtool row of %s names Prometheus %s, whose parser is %s: require %s in the root go.mod and run go mod tidy, or move the row to the parser's release", prometheusModule, linked.Version, ciTools, row, want, want)
 	}
 }
 

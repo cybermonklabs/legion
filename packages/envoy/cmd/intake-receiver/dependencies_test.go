@@ -32,18 +32,18 @@ func TestTheBuiltReceiverLinksOnlyItsCloudsAndWebhookDependencies(t *testing.T) 
 	}
 	for _, required := range []string{
 		"main",
-		"github.com/sjawhar/envoy/internal/intake/receiver",
+		"github.com/cybermonklabs/legion/packages/envoy/internal/intake/receiver",
 		"cloud.google.com/go/pubsub/v2/apiv1",
 		"github.com/aws/aws-sdk-go-v2/service/sqs",
 	} {
 		require.True(t, packages[required], "receiver binary is missing linked functions from %s", required)
 	}
 	for _, forbidden := range []string{
-		"github.com/sjawhar/envoy/internal/cistore",
-		"github.com/sjawhar/envoy/internal/bus",
-		"github.com/sjawhar/envoy/internal/dispatch",
-		"github.com/sjawhar/envoy/dispatchwire",
-		"github.com/sjawhar/envoy/internal/githubapp",
+		"github.com/cybermonklabs/legion/packages/envoy/internal/cistore",
+		"github.com/cybermonklabs/legion/packages/envoy/bus",
+		"github.com/cybermonklabs/legion/dispatch/internal",
+		"github.com/cybermonklabs/legion/packages/envoy/dispatchwire",
+		"github.com/cybermonklabs/legion/packages/envoy/internal/githubapp",
 		"github.com/google/go-github",
 		"github.com/shurcooL/githubv4",
 	} {

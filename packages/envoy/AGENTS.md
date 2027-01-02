@@ -1,6 +1,6 @@
 # Envoy
 
-The Go module `github.com/sjawhar/envoy`:
+The Go packages under `github.com/cybermonklabs/legion/packages/envoy`:
 Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent sessions), the Dispatch server and the secrets broker.
 `ARCHITECTURE.md` holds the module's design: its parts, among them the Dispatch server and `infra/`, their boundaries, the invariants and decisions with their reasons, how it is built and deployed, and links to its component notes.
 Read `cmd/dispatch/AGENTS.md` before you change the Dispatch server, and `infra/AGENTS.md` before you change `infra/`.
@@ -42,8 +42,7 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
 
-- `infra/` is a Go module of its own in the root `go.work`, so `./...` here does not build, vet or test it.
-  Check a change to a package that `infra/` imports in `infra/` too ([infrastructure dependencies](infra/ARCHITECTURE.md#layers-and-dependencies)).
+- `./...` here also reaches `infra/`, whose tests take no `testhooks` tag: run them from `infra/` ([infrastructure dependencies](infra/ARCHITECTURE.md#layers-and-dependencies)).
 
 - Without `DISPATCH_TEST_DATABASE_URL` for Dispatch or `BROKER_TEST_DATABASE_URL` for the broker, most Postgres-backed tests skip, and `go test` still prints `ok`.
   `scripts/database-skips.sh` fails a run on any skip.

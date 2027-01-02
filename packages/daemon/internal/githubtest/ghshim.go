@@ -28,7 +28,7 @@ func GhShimBinary(t testing.TB) string {
 		t.Fatal("LEGION_TEST_GHSHIM is unset under Bazel: the target declares //packages/daemon/internal/githubtest/cmd/ghshim and names it")
 	}
 	binary := filepath.Join(t.TempDir(), "ghshim")
-	build := exec.Command("go", "build", "-o", binary, "github.com/sjawhar/legion/daemon/internal/githubtest/cmd/ghshim")
+	build := exec.Command("go", "build", "-o", binary, "github.com/cybermonklabs/legion/packages/daemon/internal/githubtest/cmd/ghshim")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the gh shim: %v\n%s", err, out)
 	}

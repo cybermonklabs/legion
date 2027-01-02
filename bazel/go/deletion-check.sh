@@ -128,9 +128,9 @@ EOF
   if [[ $kind == vet_tags ]]; then
     if ! {
       mkdir -p "$workspace/bazel/go" &&
-        cp -- "$root/go.work" "$workspace/go.work" &&
+        cp -- "$root/go.mod" "$workspace/go.mod" &&
+        echo 'VET_ROOTS = ["kept"]' >"$workspace/vet_roots.bzl" &&
         cp -- "$root/bazel/go/go_build_tags.py" "$root/bazel/go/vet_tag_matrix.py" "$workspace/bazel/go/" &&
-        printf 'module example.com/kept\n\ngo 1.21\n' >"$workspace/kept/go.mod" &&
         echo 'package kept' >"$workspace/kept/kept.go" &&
         : >"$workspace/bazel/go/BUILD.bazel"
     }; then

@@ -16,9 +16,12 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault/window"
 )
 
-const root = "../../../../../.."
+const (
+	root     = "../../../../../.."
+	envoyDir = "packages/envoy"
+)
 
-const lastseqfaultImport = "github.com/sjawhar/envoy/internal/lastseqfault"
+const lastseqfaultImport = "github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault"
 
 func declaresACase(t *testing.T, path string, data []byte) bool {
 	t.Helper()
@@ -100,9 +103,9 @@ func faultCasePackages(t *testing.T, envoy, tree string) []string {
 }
 
 // FAULT_CASE_PACKAGES, from which lastseqfault_tests makes the fault targets of each package it
-// names, names exactly the packages of Envoy's module whose Go files declare a lastseqfault.Case,
+// names, names exactly the packages of envoyDir whose Go files declare a lastseqfault.Case,
 // each as forced-order.sh names it from its directory (./<dir>/). So a package that adds fault
-// cases cannot leave CI's builds without failing here. The test reads every Go file of the module,
+// cases cannot leave CI's builds without failing here. The test reads every Go file of envoyDir,
 // so it has a target of its own, which each change to one of them reaches.
 func TestFaultCasePackagesAreThePackagesThatDeclareACase(t *testing.T) {
 	t.Parallel()
@@ -111,10 +114,10 @@ func TestFaultCasePackagesAreThePackagesThatDeclareACase(t *testing.T) {
 		t.Fatalf("read the declaration: %v", err)
 	}
 	declared := slices.Sorted(slices.Values(placement.FaultCases))
-	envoy := filepath.Join(root, window.EnvoyModule)
+	envoy := filepath.Join(root, envoyDir)
 	found := slices.Concat(faultCasePackages(t, envoy, filepath.Join(root, "dispatch")), faultCasePackages(t, envoy, envoy))
 	if len(found) == 0 {
-		t.Fatalf("no Go file of %s declares a lastseqfault.Case", window.EnvoyModule)
+		t.Fatalf("no Go file of %s declares a lastseqfault.Case", envoyDir)
 	}
 	if !slices.Equal(declared, found) {
 		t.Errorf("%s's FAULT_CASE_PACKAGES are %v; the packages that declare a lastseqfault.Case are %v", window.Declaration, declared, found)
@@ -129,10 +132,10 @@ func TestACaseDeclarationIsACompositeLiteralOfTheImportedCase(t *testing.T) {
 		name, text string
 		want       bool
 	}{
-		{"a case under the package's own name", "package p\n\nimport \"github.com/sjawhar/envoy/internal/lastseqfault\"\n\nvar c = lastseqfault.Case{Row: \"A1\"}\n", true},
-		{"a case under another name", "package p\n\nimport lsf \"github.com/sjawhar/envoy/internal/lastseqfault\"\n\nfunc f() any { return &lsf.Case{} }\n", true},
-		{"the type named alone", "package p\n\nimport \"github.com/sjawhar/envoy/internal/lastseqfault\"\n\nfunc f(c lastseqfault.Case) {}\n", false},
-		{"another package's Case", "package p\n\nimport (\n\t\"github.com/sjawhar/envoy/internal/lastseqfault\"\n\tother \"example.invalid/cases\"\n)\n\nvar _ = lastseqfault.Run\nvar c = other.Case{}\n", false},
+		{"a case under the package's own name", "package p\n\nimport \"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault\"\n\nvar c = lastseqfault.Case{Row: \"A1\"}\n", true},
+		{"a case under another name", "package p\n\nimport lsf \"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault\"\n\nfunc f() any { return &lsf.Case{} }\n", true},
+		{"the type named alone", "package p\n\nimport \"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault\"\n\nfunc f(c lastseqfault.Case) {}\n", false},
+		{"another package's Case", "package p\n\nimport (\n\t\"github.com/cybermonklabs/legion/packages/envoy/internal/lastseqfault\"\n\tother \"example.invalid/cases\"\n)\n\nvar _ = lastseqfault.Run\nvar c = other.Case{}\n", false},
 		{"no import of the package", "package p\n\nvar c = lastseqfault.Case{}\n", false},
 	} {
 		if got := declaresACase(t, row.name+".go", []byte(row.text)); got != row.want {

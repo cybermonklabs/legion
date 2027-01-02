@@ -19,14 +19,13 @@ import (
 )
 
 const (
-	envoyGoMod       = "packages/envoy/go.mod"
+	rootGoMod        = "go.mod"
 	stampValueFile   = "bazel/go/nats_server_stamp.bzl"
 	natsServerModule = "github.com/nats-io/nats-server/v2"
 )
 
 type linkedRelease struct {
 	version, commit string
-	replaced        bool
 }
 
 func releaseCommitOf(stampFile, release string) (string, error) {
@@ -57,8 +56,8 @@ func linkedReleaseOf(name, gomod, stampFile string) (linkedRelease, error) {
 	if len(requires) != 1 || len(replaces) > 1 {
 		return linkedRelease{}, fmt.Errorf("%s holds %d requires of nats-server and %d replaces of it; want one require and at most one replace", name, len(requires), len(replaces))
 	}
-	release := linkedRelease{version: strings.TrimPrefix(requires[0], "v"), replaced: len(replaces) == 1}
-	if !release.replaced {
+	release := linkedRelease{version: strings.TrimPrefix(requires[0], "v")}
+	if len(replaces) == 0 {
 		if release.commit, err = releaseCommitOf(stampFile, requires[0]); err != nil {
 			return linkedRelease{}, fmt.Errorf("%s requires nats-server %s with no replace: %w", name, requires[0], err)
 		}
@@ -80,6 +79,15 @@ func repositoryFile(t testing.TB, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(text)
+}
+
+func replacedRelease(t testing.TB) linkedRelease {
+	t.Helper()
+	release, err := linkedReleaseOf(rootGoMod, repositoryFile(t, rootGoMod), repositoryFile(t, stampValueFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return release
 }
 
 func serverAnnounces(t testing.TB, rawURL string) (version, commit string) {

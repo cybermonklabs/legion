@@ -174,10 +174,10 @@ func natscredGoroutines() natscredDump {
 		if dispatcher {
 			dump.dispatchers++
 		}
-		if strings.Contains(trace, "github.com/sjawhar/envoy/natscred.") {
+		if strings.Contains(trace, "github.com/cybermonklabs/legion/packages/envoy/natscred.") {
 			dump.all++
 			dump.stuck = dump.stuck && parked(state)
-			if strings.Contains(trace, "github.com/sjawhar/envoy/natscred.(*serviceCredential).Keep(") {
+			if strings.Contains(trace, "github.com/cybermonklabs/legion/packages/envoy/natscred.(*serviceCredential).Keep(") {
 				dump.keepers++
 			}
 			continue

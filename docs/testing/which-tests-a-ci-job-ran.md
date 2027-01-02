@@ -1,6 +1,6 @@
 # Which tests a CI job ran
 
-On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+On a GitHub pull request, the required `ci` check runs the vets of each changed Go tree and the small, non-manual tests in each changed Bazel package.
 The comparison base's `.github/scripts/ci-required.py` also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
 A build failure stops that job's remaining tests.
 A test failure does not: the job's other selected tests still run within its time limit.
@@ -8,13 +8,14 @@ On a split pull request, the other groups continue.
 Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
 A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
-For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
+For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its tree's vets; each other changed path still selects its own package.
 Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
 Changing a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`.
-The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
+The comparison base's `.github/scripts/ci-required.py` lists the vets of each Go tree and names each test it omits because it fails on `main`.
+A change to the root `go.mod` or `go.sum` selects the vets of every tree of the root module.
 For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/atefake`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
-The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
-A change of `go.work` runs them in each of those modules but `servetest`, whose Go does not come from that file.
+The commands run in the changed tree with the workspace disabled, even when there are no Bazel test labels.
+A change of the root `go.mod` runs them in each of those trees but `servetest`, whose Go does not come from that file.
 The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 To take one of the checks that the selector adds to every pull request out while it fails on `main`, follow `CONTRIBUTING.md`.

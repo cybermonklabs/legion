@@ -329,7 +329,7 @@
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
 #                 ./cmd/dispatch/... of packages/envoy at the base (a worktree) and at the head, under
-#                 the GOWORK and the build tags (golangciTags) the adapter gives the module, so that
+#                 the GOWORK and the build tags (golangciTrees) the adapter gives the tree, so that
 #                 it reports what the quality report does; each count, by linter, and each head
 #                 finding that the base has fewer of (by linter, file and text) are printed and
 #                 written to the bucket, and so is each Go file there that these tags exclude. With
@@ -950,10 +950,20 @@ fetch_commit() {
 }
 
 
+# envoy_paths <commit>: what a build of packages/envoy at the commit reads: the package tree, and the
+# root module files of a commit that has them.
+envoy_paths() {
+  echo packages/envoy
+  git -C "$src" ls-tree --name-only "$1" -- go.mod go.sum
+}
+
 export_base() {
+  local paths
   rm -rf -- "$1"
   mkdir -p -- "$1"
-  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
+  paths=$(envoy_paths "$base_commit") || fail "could not list the root of $base_commit"
+  # shellcheck disable=SC2086 # one path a word
+  git -C "$src" archive "$base_commit" $paths | tar -x -C "$1" || fail "could not export packages/envoy at $base_commit"
 }
 
 
@@ -1335,8 +1345,8 @@ run_lint_counts() {
   fetch_commit "$base_commit"
   pin=$(sed -nE 's/^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
   [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
-  lint_tags=$(sed -nE 's/^var golangciTags = .*"packages\/envoy": "([^"]+)".*/\1/p' "$src/tools/quality/internal/tools/golangci.go")
-  [ -n "$lint_tags" ] || fail "tools/quality/internal/tools/golangci.go names no build tags for packages/envoy (golangciTags) at $head_commit"
+  lint_tags=$(sed -nE 's/^\t"packages\/envoy": +"([^"]+)",$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
+  [ -n "$lint_tags" ] || fail "tools/quality/internal/tools/golangci.go names no build tags for packages/envoy (golangciTrees) at $head_commit"
   lint_dir=$work/golangci-lint-$pin lint_bin=$lint_dir/golangci-lint lint_config=$work/golangci.base.yml
   mkdir -p -- "$lint_dir"
 

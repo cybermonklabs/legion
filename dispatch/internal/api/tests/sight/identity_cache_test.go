@@ -844,7 +844,7 @@ func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judg
 var refreshWait = []string{
 	"sync.(*WaitGroup).Wait",
 	"golang.org/x/sync/singleflight.(*Group).Do",
-	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).confirm",
+	"github.com/cybermonklabs/legion/dispatch/internal/identity.(*Membership).confirm",
 }
 
 func waitsOnARefresh(parent uint64) bool {

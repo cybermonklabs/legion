@@ -26,7 +26,7 @@ A `go test` outside Bazel builds the helper (`go -C packages/envoy build -o <pat
 The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the daemon's grant tests on a helper of its own that serves the same protocol with the nats-server it builds, and names it in `LEGION_TEST_NATS_IMAGE_HELPER` relative to `RUNFILES_DIR` (`scripts/e2e/docs/daemon-go-job.md`).
 
 The Envoy callout expiry test (`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test`) extracts `nats-server` from the digest-pinned nats-hub image (`@ci_nats_hub`), which runs the nats-server fork's release.
-It runs the executable on loopback without Docker, requires it to announce the commit of the nats-server that `packages/envoy/go.mod` replaces, and checks that the server admits the capped credential and keeps the connection open.
+It runs the executable on loopback without Docker, requires it to announce the commit of the nats-server that the root `go.mod` replaces, and checks that the server admits the capped credential and keeps the connection open.
 The same target's notification-source refusal test starts that server through the same helper, `testnats.StartHubImageServerWithCallout`.
 
 A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4.

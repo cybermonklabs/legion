@@ -47,7 +47,7 @@ import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
 
-const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
+const DISPATCH = "github.com/cybermonklabs/legion/dispatch/internal";
 
 const built = repositoryParser();
 
@@ -641,7 +641,7 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
     "internal/dispatch/docs/tree.go": [
       "package docs",
       "",
-      `import (\n\t"context"\n\t"fmt"\n\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n\t"github.com/sjawhar/envoy/internal/pgx"\n)`,
+      `import (\n\t"context"\n\t"fmt"\n\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n\t"github.com/cybermonklabs/legion/packages/envoy/internal/pgx"\n)`,
       "",
       "var (",
       "\t_ context.Context",

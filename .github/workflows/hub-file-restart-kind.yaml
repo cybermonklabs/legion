@@ -8,6 +8,7 @@ on:
       - bazel/archives.MODULE.bazel
       - bazel/images/images.MODULE.bazel
       - bazel/images/nats-hub/**
+      - go.mod
       - packages/envoy/infra/gcp/bucket_provisioning.go
       - packages/envoy/infra/gcp/clusteredhub*.go
       - '!packages/envoy/infra/gcp/clusteredhub*_test.go'
@@ -17,7 +18,6 @@ on:
       - packages/envoy/infra/gcp/natshub.go
       - packages/envoy/infra/gcp/natshub_protected.go
       - packages/envoy/infra/gcp/networkpolicy.go
-      - packages/envoy/infra/go.mod
       - packages/envoy/infra/hubfile/*.go
       - packages/envoy/infra/internal/natschart/**
       - scripts/e2e/hub-file-restart-kind.sh

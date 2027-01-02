@@ -162,7 +162,7 @@ func TestABoundedBesideCallsPanicAfterItsWaitEndedEndsTheProcess(t *testing.T) {
 				var exited *exec.ExitError
 				if !errors.As(err, &exited) ||
 					!strings.Contains(string(output), "panic: "+latePanic) ||
-					!strings.Contains(string(output), "created by github.com/sjawhar/envoy/internal/bus.startBounded") {
+					!strings.Contains(string(output), "created by github.com/cybermonklabs/legion/packages/envoy/bus.startBounded") {
 					t.Fatalf("the copy did not end at the call's late panic, on the goroutine startBounded started: %v\n%s", err, output)
 				}
 				return

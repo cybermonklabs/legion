@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const busPackage = "github.com/sjawhar/envoy/internal/bus"
+const busPackage = "github.com/cybermonklabs/legion/packages/envoy/bus"
 
 type helper struct {
 	pkg    string

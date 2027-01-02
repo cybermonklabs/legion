@@ -11,7 +11,7 @@ func providerTree(literals string) map[string]string {
 		identityRegistryDir + "/example.go": "package boot\n",
 		identityDir + "example/example.go": `package example
 
-import "github.com/sjawhar/envoy/internal/cipher/identity"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 
 const noVerifiedAccount = "the example token names no verified account"
 
@@ -25,7 +25,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/identity"
 )
 
 type server struct{}

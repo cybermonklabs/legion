@@ -147,9 +147,12 @@ mv "$work/without-js" "$work/res/js-map.json"
 assemble
 shard real || fail 'Go-only real coverage'
 cmp "$work/out.json" "$work/result-real-1.json"
-echo github.com/cybermonklabs/legion/dispatch/cmd/dispatch/zz_browserselect_cover.go >"$work/res/gocover/c/server/both~row1.files"
-assemble
-reject_result 'collector-only coverage' real
+for package in github.com/cybermonklabs/legion/dispatch/cmd/dispatch github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch \
+  github.com/sjawhar/envoy/cmd/dispatch; do
+  echo "$package/zz_browserselect_cover.go" >"$work/res/gocover/c/server/both~row1.files"
+  assemble
+  reject_result "collector-only coverage of $package" real
+done
 mv "$work/with-js" "$work/res/js-map.json"
 metadata stub
 rm "$work/res/gocover/c/server/both~row1.files"

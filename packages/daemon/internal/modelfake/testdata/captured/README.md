@@ -107,7 +107,7 @@ No request carried a key, and no answer holds one.
 ## Checking staged Responses streams
 
 Set `capture_dir` to the absolute path printed by the capture command.
-Run this from the Legion repository root with the Go version and dependencies pinned in `packages/envoy/go.mod`.
+Run this from the Legion repository root with the Go version and dependencies pinned in the root `go.mod`.
 Legion's Responses provider applies its startup checks to the four staged streams through a local file transport.
 The check reports filenames and outcomes without printing response content.
 

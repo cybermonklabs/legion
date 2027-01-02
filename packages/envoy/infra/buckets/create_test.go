@@ -858,7 +858,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 	return run
 }
 
-const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
+const createInBus = "github.com/cybermonklabs/legion/packages/envoy/bus.addBucketStream("
 
 func createGoroutines() []uint64 { return goroutinetest.Running(createInBus) }
 

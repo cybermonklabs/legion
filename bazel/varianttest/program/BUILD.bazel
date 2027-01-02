@@ -1,11 +1,11 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
-# gazelle:prefix github.com/sjawhar/legion/bazel/varianttest/program
+# gazelle:prefix github.com/cybermonklabs/legion/bazel/varianttest/program
 
 go_library(
     name = "program_lib",
     srcs = ["main.go"],
-    importpath = "github.com/sjawhar/legion/bazel/varianttest/program",
+    importpath = "github.com/cybermonklabs/legion/bazel/varianttest/program",
     visibility = ["//bazel/varianttest:__pkg__"],
     deps = ["//bazel/varianttest/program/greeting"],
 )

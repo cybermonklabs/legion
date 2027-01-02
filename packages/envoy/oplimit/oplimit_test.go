@@ -37,9 +37,9 @@ func TestCallerPackageUsesTheFunctionNameAndFile(t *testing.T) {
 		name, function, file, want string
 	}{
 		{"command", "main.init", "/checkout/packages/envoy/cmd/dispatch/x.go", "cmd/dispatch"},
-		{"trimmed command", "main.init", "github.com/sjawhar/envoy/cmd/dispatch/x.go", "cmd/dispatch"},
-		{"module package", "github.com/sjawhar/envoy/internal/dispatch/store.init.0", "", "internal/dispatch/store"},
-		{"escaped path", "github.com/sjawhar/envoy/internal/example%2ev2.init", "", "internal/example.v2"},
+		{"trimmed command", "main.init", "github.com/cybermonklabs/legion/dispatch/cmd/dispatch/x.go", "cmd/dispatch"},
+		{"module package", "github.com/cybermonklabs/legion/dispatch/internal/store.init.0", "", "internal/dispatch/store"},
+		{"escaped path", "github.com/cybermonklabs/legion/packages/envoy/internal/example%2ev2.init", "", "internal/example.v2"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := callerPackage(test.function, test.file); got != test.want {

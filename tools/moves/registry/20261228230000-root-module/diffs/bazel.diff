@@ -1,0 +1,2980 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 995b48e15ec78219536e4f1fe8b5ea869d4f8dc4..c982e98b8de163f3678b21a57e77f1dc27e1cbae 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -535,6 +535,39 @@ tool_harness_test(
+     tools = ["git"],
+ )
+ 
++# keep
++harness_test(
++    name = "go_version_test",
++    size = "small",
++    timeout = "short",
++    src = ".github/actions/setup-bazel/go-version.test.sh",
++    data = [
++        ".github/actions/setup-bazel/go-version.sh",
++        "//bazel/sh:test-lib.sh",
++    ],
++    tags = ["block-network"],
++)
++
++# keep
++tool_harness_test(
++    name = "release_plan_envoy_infra_test",
++    size = "small",
++    src = ".github/scripts/release-plan-envoy-infra.test.sh",
++    data = [
++        ".github/scripts/release-bump.sh",
++        ".github/scripts/release-plan.sh",
++        ".github/scripts/release-plan-envoy-infra.sh",
++        ".github/scripts/release-push.sh",
++        "//bazel/sh:test-lib.sh",
++    ],
++    tags = ["block-network"],
++    tools = [
++        "git",
++        "go_sdk",
++        "jq",
++    ],
++)
++
+ # keep
+ harness_test(
+     name = "bazel_cache_reuse_test",
+@@ -1153,6 +1186,11 @@ workspace_sources(
+     kind = "gazelle",
+ )
+ 
++workspace_sources(
++    name = "go_import_tree",
++    kind = "imports",
++)
++
+ filegroup(
+     name = "bazel_pins",
+     srcs = [".bazelversion"],
+@@ -1213,19 +1251,8 @@ genrule(
+ filegroup(
+     name = "go_work",
+     srcs = [
+-        "go.work",
+-        "go.work.sum",
+-        "//packages/atefake:go.mod",
+-        "//packages/atefake:go.sum",
+-        "//packages/daemon:go.mod",
+-        "//packages/daemon:go.sum",
+-        "//packages/daemon/stockgit:go.mod",
+-        "//packages/envoy:go.mod",
+-        "//packages/envoy:go.sum",
+-        "//packages/envoy/infra:go.mod",
+-        "//packages/envoy/infra:go.sum",
+-        "//tools:go.mod",
+-        "//tools:go.sum",
++        "go.mod",
++        "go.sum",
+     ],
+     visibility = ["//visibility:public"],
+ )
+diff --git a/MODULE.bazel b/MODULE.bazel
+index 8f0e25f5e00430f76d887977dbd07680cc00c9d1..623001576a8178592ddd2445744f79cdfc8200f9 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -6,6 +6,7 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
+ bazel_dep(name = "rules_go", version = "0.65.0")
+ bazel_dep(name = "gazelle", version = "0.54.0")
+ bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
++
+ single_version_override(
+     module_name = "gazelle",
+     patch_strip = 1,
+@@ -79,7 +80,7 @@ include("//bazel/images:images.MODULE.bazel")
+ include("//bazel/tools:tools.MODULE.bazel")
+ 
+ go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
+-go_sdk.from_file(go_work = "//:go.work")
++go_sdk.from_file(go_mod = "//:go.mod")
+ use_repo(go_sdk, "go_host_compatible_sdk_label")
+ 
+ go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
+@@ -108,11 +109,6 @@ go_module_proxy_repository(
+     kind = "served",
+ )
+ 
+-go_module_proxy_repository(
+-    name = "go_module_proxy_go_licenses",
+-    kind = "go_licenses",
+-)
+-
+ go_module_proxy_repository(
+     name = "go_module_proxy_graph",
+     kind = "graph",
+@@ -120,32 +116,11 @@ go_module_proxy_repository(
+ 
+ pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
+ 
+-pinned_go_module_proxy(
+-    name = "nats_config_reloader_proxy",
+-    srcs = [
+-        "//tools:pinned/nats-server-config-reloader/go.mod",
+-        "//tools:pinned/nats-server-config-reloader/go.sum",
+-    ],
+-)
+-
+-pinned_go_module_proxy(
+-    name = "go_jsonschema_proxy",
+-    srcs = [
+-        "//tools:pinned/go-jsonschema/go.mod",
+-        "//tools:pinned/go-jsonschema/go.sum",
+-    ],
+-)
+-
+ pmdoc_module_pins = [
+-    "//packages/envoy:go.mod",
+-    "//packages/envoy:go.sum",
++    "//:go.mod",
++    "//:go.sum",
+ ]
+ 
+-pinned_go_module_proxy(
+-    name = "pmdoc_head_proxy",
+-    srcs = pmdoc_module_pins,
+-)
+-
+ baseline_history_repository = use_repo_rule(
+     "//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl",
+     "baseline_history_repository",
+@@ -157,8 +132,7 @@ baseline_history_repository(
+ )
+ 
+ go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+-go_deps.from_file(go_work = "//:go.work")
+-
++go_deps.from_file(go_mod = "//:go.mod")
+ go_deps.archive_override(
+     patch_strip = 1,
+     patches = ["//patches:substrate-fork-sources.patch"],
+@@ -167,7 +141,6 @@ go_deps.archive_override(
+     strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
+     urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
+ )
+-
+ go_deps.gazelle_override(
+     directives = [
+         "gazelle:build_file_name BUILD.bazel",
+@@ -213,6 +186,7 @@ go_deps.module_override(
+     patches = ["//patches:nats-server-stamp.patch"],
+     path = "github.com/nats-io/nats-server/v2",
+ )
++
+ # The upstream native parser tests need HuJSON; no workspace package imports it.
+ go_deps.module(
+     indirect = True,
+@@ -226,6 +200,7 @@ use_repo(
+     "com_authelia_provider_oauth2",
+     "com_github_1password_onepassword_sdk_go",
+     "com_github_anthropics_anthropic_sdk_go",
++    "com_github_atombender_go_jsonschema",
+     "com_github_aws_aws_sdk_go_v2",
+     "com_github_aws_aws_sdk_go_v2_config",
+     "com_github_aws_aws_sdk_go_v2_credentials",
+@@ -250,8 +225,10 @@ use_repo(
+     "com_github_go_jose_go_jose_v4",
+     "com_github_go_logr_logr",
+     "com_github_go_logr_stdr",
++    "com_github_golangci_golangci_lint_v2",
+     "com_github_google_go_containerregistry",
+     "com_github_google_go_github_v93",
++    "com_github_google_go_licenses_v2",
+     "com_github_google_pprof",
+     "com_github_google_uuid",
+     "com_github_googleapis_enterprise_certificate_proxy",
+@@ -270,6 +247,7 @@ use_repo(
+     "com_github_moby_moby_api",
+     "com_github_moby_moby_client",
+     "com_github_nats_io_jwt_v2",
++    "com_github_nats_io_nack",
+     "com_github_nats_io_nats_go",
+     "com_github_nats_io_nats_server_v2",
+     "com_github_nats_io_nkeys",
+@@ -278,6 +256,8 @@ use_repo(
+     "com_github_pganalyze_pg_query_go_v6",
+     "com_github_pires_go_proxyproto",
+     "com_github_pmezard_go_difflib",
++    "com_github_prometheus_common",
++    "com_github_prometheus_prometheus",
+     "com_github_pulumi_pulumi_aws_sdk_v7",
+     "com_github_pulumi_pulumi_command_sdk",
+     "com_github_pulumi_pulumi_docker_sdk_v5",
+@@ -386,7 +366,6 @@ bun_install(
+ )
+ 
+ include("//bazel:archives.MODULE.bazel")
+-
+ include("//bazel/moto:moto.MODULE.bazel")
+ 
+ wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
+@@ -568,6 +547,8 @@ change_base(
+     name = "pmdoc_base",
+     archive = True,
+     paths = [
++        "go.mod",
++        "go.sum",
+         "packages/envoy/checknames/",
+         "packages/envoy/cievidence/",
+         "packages/envoy/clock/",
+@@ -602,6 +583,8 @@ change_base(
+ change_base(
+     name = "pmdoc_base_modules",
+     paths = [
++        "go.mod",
++        "go.sum",
+         "packages/envoy/go.mod",
+         "packages/envoy/go.sum",
+     ],
+@@ -726,8 +709,8 @@ use_repo(
+     "dispatch_recipient_order_previous_source",
+     "dispatch_release_recipes",
+     "dispatch_rollback_floor_release_source",
+-    "dispatch_upgrade_older_writer_source",
+     "dispatch_upgrade_newer_writer_source",
++    "dispatch_upgrade_older_writer_source",
+     "dispatch_upkeep_expanded_source",
+ )
+ 
+diff --git a/bazel/casecap/BUILD.bazel b/bazel/casecap/BUILD.bazel
+index 59bf43785b103e79b567f79cbebaa37560230d05..ecf960d6eb18289c1f65bc3512ae5214a2792ba1 100644
+--- a/bazel/casecap/BUILD.bazel
++++ b/bazel/casecap/BUILD.bazel
+@@ -23,7 +23,7 @@ exports_files(
+ go_library(
+     name = "check_lib",
+     srcs = ["check.go"],
+-    importpath = "github.com/sjawhar/legion/bazel/casecap",
++    importpath = "github.com/cybermonklabs/legion/bazel/casecap",
+     visibility = ["//visibility:private"],
+ )
+ 
+diff --git a/bazel/controltest/fixture/BUILD.bazel b/bazel/controltest/fixture/BUILD.bazel
+index a6232d15724d4105a44aac5049c682ad9bd4573a..845bd3975fae30f5b663480d48a149ae74e409de 100644
+--- a/bazel/controltest/fixture/BUILD.bazel
++++ b/bazel/controltest/fixture/BUILD.bazel
+@@ -1,11 +1,11 @@
+ load("//bazel/go:defs.bzl", "go_library", "go_test")
+ 
+-# gazelle:prefix github.com/sjawhar/legion/bazel/controltest/fixture
++# gazelle:prefix github.com/cybermonklabs/legion/bazel/controltest/fixture
+ 
+ go_library(
+     name = "fixture",
+     srcs = ["fixture.go"],
+-    importpath = "github.com/sjawhar/legion/bazel/controltest/fixture",
++    importpath = "github.com/cybermonklabs/legion/bazel/controltest/fixture",
+     visibility = ["//bazel/controltest/fixture/cmd/answer:__pkg__"],
+ )
+ 
+diff --git a/bazel/controltest/fixture/cmd/answer/BUILD.bazel b/bazel/controltest/fixture/cmd/answer/BUILD.bazel
+index ad7f09f5f2591de26f9a32735b41a5e46a7ffe93..69f0ad51351d6bedee3a934c5e7e4086693555a5 100644
+--- a/bazel/controltest/fixture/cmd/answer/BUILD.bazel
++++ b/bazel/controltest/fixture/cmd/answer/BUILD.bazel
+@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library")
+ go_library(
+     name = "answer_lib",
+     srcs = ["main.go"],
+-    importpath = "github.com/sjawhar/legion/bazel/controltest/fixture/cmd/answer",
++    importpath = "github.com/cybermonklabs/legion/bazel/controltest/fixture/cmd/answer",
+     visibility = ["//bazel/controltest:__pkg__"],
+     deps = ["//bazel/controltest/fixture"],
+ )
+diff --git a/bazel/controltest/fixture/cmd/answer/main.go b/bazel/controltest/fixture/cmd/answer/main.go
+index 291f11f79313f325e02f03c670da0808e45e0c32..ed9e677fcecbe630d04bce6aae0b18feacd3b1dc 100644
+--- a/bazel/controltest/fixture/cmd/answer/main.go
++++ b/bazel/controltest/fixture/cmd/answer/main.go
+@@ -1,5 +1,5 @@
+ package main
+ 
+-import _ "github.com/sjawhar/legion/bazel/controltest/fixture"
++import _ "github.com/cybermonklabs/legion/bazel/controltest/fixture"
+ 
+ func main() {}
+diff --git a/bazel/go/BUILD.bazel b/bazel/go/BUILD.bazel
+index dc8824db51f69c052eec47f9190137642735f28e..c059a9efffcea65b1a9e9f48df1fe99bc7874f99 100644
+--- a/bazel/go/BUILD.bazel
++++ b/bazel/go/BUILD.bazel
+@@ -4,9 +4,8 @@ load("//bazel:tree_files.bzl", "tree_files")
+ load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
+ load("//bazel/sh:defs.bzl", "harness_test")
+ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
++load(":module_proxy.bzl", "go_import_skeleton")
+ load(":sdk_command.bzl", "go_sdk_command")
+-load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
+-load(":tidy_sources.bzl", "workspace_import_skeleton")
+ load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
+ 
+ _TRACKED_GO_MOD_FILES = "@legion_workspace_packages//:tracked-go-mod-files"
+@@ -178,7 +177,7 @@ harness_test(
+     size = "small",
+     src = "module-proxy.test.sh",
+     data = [
+-        "check-go-work-sum.sh",
++        "check-go-mod-tidy.sh",
+         "module-proxy.sh",
+         "//bazel/tools:go-module-pinned.sh",
+     ],
+@@ -253,40 +252,18 @@ exports_files(
+     visibility = ["//visibility:public"],
+ )
+ 
+-workspace_import_skeleton(
++go_import_skeleton(
+     name = "workspace_import_skeleton",
+-    srcs = [
+-        "//packages/atefake:go_import_tree",
+-        "//packages/daemon:go_import_tree",
+-        "//packages/envoy:go_import_tree",
+-        "//tools:go_import_tree",
+-    ],
+-    outside_modules = TIDY_MODULES_OUTSIDE_WORK,
++    srcs = ["//:go_import_tree"],
+     visibility = ["//visibility:public"],
+ )
+ 
+-genrule(
+-    name = "worker_workspace_drops",
+-    srcs = ["//packages/daemon:docker/worker.Dockerfile"],
+-    outs = ["worker-workspace-drops.txt"],
+-    cmd = "$(location worker-workspace-drops.sh) $(location //packages/daemon:docker/worker.Dockerfile) > $@",
+-    tools = ["worker-workspace-drops.sh"],
+-    visibility = ["@go_module_proxy_graph//:__pkg__"],
+-)
+-
+ harness_test(
+-    name = "check_go_work_sum",
++    name = "check_go_mod_tidy",
+     size = "small",
+-    src = "check-go-work-sum.sh",
+-    args = [
+-        "$(rootpath @go_module_proxy_graph//:proxy)",
+-        "$(rootpath :worker_workspace_drops)",
+-    ] + TIDY_MODULES_OUTSIDE_WORK,
+-    data = [
+-        ":worker_workspace_drops",
+-        "//:go_work",
+-        "@go_module_proxy_graph//:proxy",
+-    ],
++    src = "check-go-mod-tidy.sh",
++    args = ["$(rootpath @go_module_proxy_graph//:proxy)"],
++    data = ["@go_module_proxy_graph//:proxy"],
+     env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
+     tags = ["block-network"],
+ )
+@@ -301,11 +278,6 @@ tree_files(
+     name = "go_pins",
+     srcs = ["//:tree"],
+     name_suffixes = ["Dockerfile"],
+-    paths = [
+-        "packages/daemon/go.mod",
+-        "packages/envoy/go.mod",
+-        "packages/envoy/infra/go.mod",
+-    ],
+ )
+ 
+ harness_test(
+@@ -316,23 +288,22 @@ harness_test(
+     data = [
+         ":go_pins",
+         "//:.github/actions/setup-bazel/go-version.sh",
+-        "//:go.work",
++        "//:go.mod",
+     ],
+     tags = ["block-network"],
+ )
+ 
+ tool_harness_test(
+-    name = "check_go_modules_listed",
++    name = "check_go_nested_modules",
+     size = "small",
+-    src = "check-go-modules-listed.sh",
+-    args = ["$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES] + TIDY_MODULES_OUTSIDE_WORK + [
+-        "--",
++    src = "check-go-nested-modules.sh",
++    args = [
++        "$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES,
+         "$(rootpaths :go_mod_files)",
+     ],
+     data = [
+         _TRACKED_GO_MOD_FILES,
+         ":go_mod_files",
+-        "//:go.work",
+     ],
+     tags = ["block-network"],
+     tools = [
+@@ -342,16 +313,16 @@ tool_harness_test(
+ )
+ 
+ tool_harness_test(
+-    name = "check_go_modules_listed_test",
++    name = "check_go_nested_modules_test",
+     size = "small",
+-    src = "check-go-modules-listed.test.sh",
++    src = "check-go-nested-modules.test.sh",
+     args = [
+         "$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES,
+         "$(rootpaths :go_mod_files)",
+     ],
+     data = [
+         _TRACKED_GO_MOD_FILES,
+-        "check-go-modules-listed.sh",
++        "check-go-nested-modules.sh",
+         "testdata/node_modules/hidden/go.mod",
+         ":go_mod_files",
+     ],
+@@ -361,34 +332,3 @@ tool_harness_test(
+         "jq",
+     ],
+ )
+-
+-_HELD_FIXTURE = "bazel/go/testdata/work-sum/held"
+-
+-workspace_import_skeleton(
+-    name = "held_fixture_import_skeleton",
+-    srcs = [],
+-    outside_modules = [_HELD_FIXTURE],
+-)
+-
+-tool_harness_test(
+-    name = "check_go_work_sum_held_module_test",
+-    size = "small",
+-    src = "check-go-work-sum-held-module.test.sh",
+-    args = [
+-        "$(rootpath :held_fixture_import_skeleton)",
+-        _HELD_FIXTURE,
+-        "$(rootpaths //%s:module_files)" % _HELD_FIXTURE,
+-    ],
+-    data = [
+-        "check-go-work-sum.sh",
+-        "module-proxy.sh",
+-        ":held_fixture_import_skeleton",
+-        "//bazel/tools:go-module-pinned.sh",
+-        "//%s:module_files" % _HELD_FIXTURE,
+-    ],
+-    tags = ["block-network"],
+-    tools = [
+-        "go_sdk",
+-        "jq",
+-    ],
+-)
+diff --git a/bazel/go/all_files.bzl b/bazel/go/all_files.bzl
+index f75b3a8faa9e9b2ce188d1412c724dbbc6bca2b7..67561f18a170475af81c309009fab4c78e1c7fad 100644
+--- a/bazel/go/all_files.bzl
++++ b/bazel/go/all_files.bzl
+@@ -9,7 +9,8 @@ stack, unless a macro that stays there, such as go_test, made the call that decl
+ 
+ load("//bazel/go:gofmt.bzl", "daemon_source_checks")
+ load("//bazel/go:srcs.bzl", "go_srcs")
+-load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets")
++load("//bazel/go:vet.bzl", "vet_tag_files", "vet_targets")
++load("//bazel/go:vet_roots.bzl", "vet_root")
+ load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+ load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
+ load("//tools:source_checks.bzl", "tools_source_checks")
+@@ -85,8 +86,8 @@ def all_files(include_sleep_rule = True, exclude = []):
+ 
+ def _vet_package_inputs():
+     package = native.package_name()
+-    module = vet_module(package)
+-    if not module:
++    root = vet_root(package)
++    if not root:
+         return
+     vet_tag_files()
+     nested = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
+@@ -95,9 +96,9 @@ def _vet_package_inputs():
+         children = [
+             "//" + package + "/" + sub + ":vet_inputs_tree"
+             for sub in native.subpackages(include = ["**"], allow_empty = True)
+-            if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in nested])
++            if vet_root(package + "/" + sub) == root and not any([sub.startswith(other) for other in nested])
+         ],
+-        visibility = ["//" + module + ":__subpackages__"],
++        visibility = ["//" + root + ":__subpackages__"],
+     )
+ 
+ def _go_tree_srcs_impl(name, visibility):
+diff --git a/bazel/go/check-go-mod-tidy.sh b/bazel/go/check-go-mod-tidy.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..cda0368e3aeb84869700655fc114db3b92d5c29c
+--- /dev/null
++++ b/bazel/go/check-go-mod-tidy.sh
+@@ -0,0 +1,9 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++diff=$1/tidy.diff
++if ! cmp -s -- "$diff" /dev/null; then
++  cat -- "$diff" >&2
++  echo 'go mod tidy would change go.mod or go.sum as the diff above shows: run it at the repository root and commit its changes.' >&2
++  exit 1
++fi
+diff --git a/bazel/go/check-go-modules-listed.sh b/bazel/go/check-go-modules-listed.sh
+deleted file mode 100755
+index 464eb4a06f8aac05c317ce9cb8a416c6eaa44dad..0000000000000000000000000000000000000000
+--- a/bazel/go/check-go-modules-listed.sh
++++ /dev/null
+@@ -1,115 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-inventory=$1
+-shift
+-[[ $inventory == /* ]] || inventory=$TEST_SRCDIR/$inventory
+-
+-workspace_path() {
+-  local path
+-  path=$(realpath -ms --relative-to="$PWD" -- "$1")
+-  if [[ $1 == /* || $path == .. || $path == ../* ]]; then
+-    printf 'path must stay inside the workspace: %s\n' "$1" >&2
+-    return 1
+-  fi
+-  printf '%s\n' "$path"
+-}
+-
+-under_testdata() {
+-  [[ /$1 == */testdata/* ]]
+-}
+-
+-declare -A place=()
+-status=0
+-while (($#)); do
+-  if [[ $1 == -- ]]; then
+-    shift
+-    break
+-  fi
+-  dir=$(workspace_path "$1")
+-  if [[ -n ${place[$dir]:-} ]]; then
+-    printf '%s: listed twice in TIDY_MODULES_OUTSIDE_WORK\n' "$dir" >&2
+-    status=1
+-  fi
+-  place[$dir]=tidy
+-  shift
+-done
+-
+-go work edit -json go.work | jq -ej '.Use[] | .DiskPath + "\u0000"' > "$TEST_TMPDIR/workspace-uses"
+-mapfile -d '' -t uses < "$TEST_TMPDIR/workspace-uses"
+-for dir in "${uses[@]}"; do
+-  dir=$(workspace_path "$dir")
+-  if [[ -n ${place[$dir]:-} ]]; then
+-    printf '%s: a module of go.work, also listed in TIDY_MODULES_OUTSIDE_WORK\n' "$dir" >&2
+-    status=1
+-  fi
+-  place[$dir]=go.work
+-done
+-
+-declare -A found=()
+-in_work=0 tidy=0 untidy=0 testdata=0
+-for path in "$@"; do
+-  path=$(workspace_path "$path")
+-  [[ $path == go.mod || $path == */go.mod ]] || continue
+-  dir=.
+-  [[ $path == go.mod ]] || dir=${path%/go.mod}
+-  found[$path]=1
+-  if under_testdata "$path"; then
+-    testdata=$((testdata + 1))
+-    if [[ ${place[$dir]:-} == tidy ]]; then
+-      printf '%s: a testdata module, also listed in TIDY_MODULES_OUTSIDE_WORK\n' "$path" >&2
+-      status=1
+-    fi
+-    continue
+-  fi
+-  if [[ ${place[$dir]:-} == go.work ]]; then
+-    in_work=$((in_work + 1))
+-    continue
+-  fi
+-  go mod edit -json "$path" |
+-    jq -r '.Replace // [] | .[] | select(.New.Version == null) | "replace \(.Old.Path)\(if .Old.Version then " " + .Old.Version else "" end) => \(.New.Path)"' \
+-      > "$TEST_TMPDIR/local-replaces"
+-  mapfile -t local_replaces < "$TEST_TMPDIR/local-replaces"
+-  if ((${#local_replaces[@]})); then
+-    tidy=$((tidy + 1))
+-    printf -v from '%s; ' "${local_replaces[@]}"
+-    printf '%s: held to tidy, from: %s\n' "$path" "${from%; }"
+-    if [[ ${place[$dir]:-} != tidy ]]; then
+-      printf '%s: replaces a module with a local directory, so its directory must be in TIDY_MODULES_OUTSIDE_WORK (bazel/go/tidy_modules.bzl), which //bazel/go:check_go_work_sum holds to GOWORK=off go mod tidy\n' "$path" >&2
+-      status=1
+-    fi
+-  else
+-    untidy=$((untidy + 1))
+-    printf '%s: not held to tidy, from: no replace with a local directory\n' "$path"
+-    if [[ ${place[$dir]:-} == tidy ]]; then
+-      printf '%s: its directory is in TIDY_MODULES_OUTSIDE_WORK, but it replaces no module with a local directory\n' "$path" >&2
+-      status=1
+-    fi
+-  fi
+-done
+-if ((in_work + tidy + untidy == 0)); then
+-  echo 'check-go-modules-listed: no go.mod outside a testdata directory was found, so nothing was compared' >&2
+-  status=1
+-fi
+-mapfile -d '' -t tracked < "$inventory"
+-if ((${#tracked[@]} == 0)); then
+-  echo 'check-go-modules-listed: the tracked go.mod inventory is empty' >&2
+-  status=1
+-fi
+-for path in "${tracked[@]}"; do
+-  if ! under_testdata "$path" && [[ -z ${found[$path]:-} ]]; then
+-    printf '%s: tracked go.mod is missing from the Bazel test inputs\n' "$path" >&2
+-    status=1
+-  fi
+-done
+-for dir in "${!place[@]}"; do
+-  path=${dir#./}/go.mod
+-  [[ $dir == . ]] && path=go.mod
+-  if [[ -z ${found[$path]:-} ]]; then
+-    printf '%s: a module of %s, but the tree has no %s\n' "$dir" "${place[$dir]/tidy/TIDY_MODULES_OUTSIDE_WORK}" "$path" >&2
+-    status=1
+-  fi
+-done
+-printf 'go.mod files: %d in go.work, %d held to tidy, %d not held to tidy, %d under testdata\n' \
+-  "$in_work" "$tidy" "$untidy" "$testdata"
+-exit "$status"
+diff --git a/bazel/go/check-go-modules-listed.test.sh b/bazel/go/check-go-modules-listed.test.sh
+deleted file mode 100755
+index 73d699d74d8a9dd0df1e3a1c52c4abdc24afdf65..0000000000000000000000000000000000000000
+--- a/bazel/go/check-go-modules-listed.test.sh
++++ /dev/null
+@@ -1,46 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-inventory=$TEST_SRCDIR/$1
+-shift
+-checker=$PWD/bazel/go/check-go-modules-listed.sh
+-fixture=bazel/go/testdata/node_modules/hidden/go.mod
+-work=$(mktemp -d "$TEST_TMPDIR/module-list.XXXXXX")
+-
+-if ! grep -Fzxq -- "$fixture" "$inventory"; then
+-  printf '%s: missing from the tracked manifest inventory\n' "$fixture" >&2
+-  exit 1
+-fi
+-for path in "$@"; do
+-  if [[ $path == "$fixture" ]]; then
+-    printf '%s: Bazel included the excluded fixture in the module tree\n' "$fixture" >&2
+-    exit 1
+-  fi
+-done
+-
+-cp -- "$fixture" "$work/hidden.go.mod"
+-cd "$work"
+-mkdir -p workspace testdata/member node_modules/hidden
+-printf 'module example.com/workspace\n\ngo 1.27.3\n' > workspace/go.mod
+-printf 'module example.com/member\n\ngo 1.27.3\n' > testdata/member/go.mod
+-printf 'go 1.27.3\n\nuse ./workspace\n' > go.work
+-mv hidden.go.mod node_modules/hidden/go.mod
+-printf '%s\0' workspace/go.mod "${fixture#bazel/go/testdata/}" > tracked
+-
+-status=0
+-"$checker" "$work/tracked" -- workspace/go.mod > result 2>&1 || status=$?
+-cat result
+-[[ $status == 1 ]]
+-grep -Fxq 'node_modules/hidden/go.mod: tracked go.mod is missing from the Bazel test inputs' result
+-
+-status=0
+-"$checker" "$work/tracked" -- workspace/go.mod node_modules/hidden/go.mod > result 2>&1 || status=$?
+-cat result
+-[[ $status == 1 ]]
+-grep -Fq 'node_modules/hidden/go.mod: replaces a module with a local directory, so its directory must be in TIDY_MODULES_OUTSIDE_WORK' result
+-
+-printf '%s\0' workspace/go.mod testdata/member/go.mod > tracked
+-for use in ./workspace/. ./workspace/; do
+-  printf 'go 1.27.3\n\nuse (\n\t%s\n\t./testdata/member\n)\n' "$use" > go.work
+-  "$checker" "$work/tracked" -- ./workspace/./go.mod testdata/member/go.mod
+-done
+diff --git a/bazel/go/check-go-nested-modules.sh b/bazel/go/check-go-nested-modules.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..5cb4bcd6d5c3e5a8853a80bd8eaf4164b0428a29
+--- /dev/null
++++ b/bazel/go/check-go-nested-modules.sh
+@@ -0,0 +1,40 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++inventory=$1
++shift
++[[ $inventory == /* ]] || inventory=$TEST_SRCDIR/$inventory
++
++under_testdata() {
++  [[ /$1 == */testdata/* ]]
++}
++
++declare -A found=()
++status=0
++for path in "$@"; do
++  # Bazel names a file of the root package ./go.mod.
++  path=${path#./}
++  found[$path]=1
++  if [[ $path == go.mod ]] || under_testdata "$path"; then
++    continue
++  fi
++  go mod edit -json "$path" |
++    jq -r '.Replace // [] | .[] | select(.New.Version == null) | "replace \(.Old.Path) => \(.New.Path)"' \
++      > "$TEST_TMPDIR/local-replaces"
++  while IFS= read -r replace; do
++    printf '%s: %s: a change in that directory can change what go mod tidy writes for this module, and no check runs tidy on a nested module. Put its packages in the root module.\n' "$path" "$replace" >&2
++    status=1
++  done < "$TEST_TMPDIR/local-replaces"
++done
++mapfile -d '' -t tracked < "$inventory"
++if ((${#tracked[@]} == 0)); then
++  echo 'check-go-nested-modules: the tracked go.mod inventory is empty' >&2
++  status=1
++fi
++for path in "${tracked[@]}"; do
++  if ! under_testdata "$path" && [[ -z ${found[$path]:-} ]]; then
++    printf '%s: tracked go.mod is missing from the Bazel test inputs\n' "$path" >&2
++    status=1
++  fi
++done
++exit "$status"
+diff --git a/bazel/go/check-go-nested-modules.test.sh b/bazel/go/check-go-nested-modules.test.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..1327db695e7cfb0aad6ea9bac6cb97421716388a
+--- /dev/null
++++ b/bazel/go/check-go-nested-modules.test.sh
+@@ -0,0 +1,41 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++inventory=$TEST_SRCDIR/$1
++shift
++checker=$PWD/bazel/go/check-go-nested-modules.sh
++fixture=bazel/go/testdata/node_modules/hidden/go.mod
++work=$(mktemp -d "$TEST_TMPDIR/nested-modules.XXXXXX")
++
++if ! grep -Fzxq -- "$fixture" "$inventory"; then
++  printf '%s: missing from the tracked manifest inventory\n' "$fixture" >&2
++  exit 1
++fi
++for path in "$@"; do
++  if [[ $path == "$fixture" ]]; then
++    printf '%s: Bazel included the excluded fixture in the module tree\n' "$fixture" >&2
++    exit 1
++  fi
++done
++
++mkdir -p "$work"/{nested,testdata/member,node_modules/hidden}
++cp -- "$fixture" "$work/node_modules/hidden/go.mod"
++cp -- "$fixture" "$work/testdata/member/go.mod"
++cd "$work"
++printf 'module example.com/root\n\ngo 1.27.3\n\nreplace example.com/nested => ./nested\n' > go.mod
++printf 'module example.com/nested\n\ngo 1.27.3\n\nreplace example.com/dependency => example.com/fork v1.0.0\n' > nested/go.mod
++modules=(./go.mod nested/go.mod testdata/member/go.mod)
++
++refuses() {
++  local message=$1 status=0
++  shift
++  "$checker" "$work/tracked" "$@" > result 2>&1 || status=$?
++  cat result
++  [[ $status == 1 && $(wc -l < result) == 1 ]] && grep -Fq -- "$message" result
++}
++
++printf '%s\0' "${modules[@]#./}" node_modules/hidden/go.mod > tracked
++refuses 'node_modules/hidden/go.mod: tracked go.mod is missing from the Bazel test inputs' "${modules[@]}"
++refuses 'node_modules/hidden/go.mod: replace example.com/dependency => ../../workspace: ' "${modules[@]}" node_modules/hidden/go.mod
++printf '%s\0' "${modules[@]#./}" > tracked
++"$checker" "$work/tracked" "${modules[@]}"
+diff --git a/bazel/go/check-go-pins.sh b/bazel/go/check-go-pins.sh
+index c6b56f3252b9e752ec67c9241fa5346168a82a90..0a2d21364eb37352ae23ac823a716819e2b211e7 100755
+--- a/bazel/go/check-go-pins.sh
++++ b/bazel/go/check-go-pins.sh
+@@ -1,27 +1,19 @@
+ #!/usr/bin/env bash
+-# check-go-pins.sh <go.mod or Dockerfile>...
++# check-go-pins.sh <Dockerfile>...
+ #
+-# Fails when a file names another Go than go.work does: a go.mod whose Go a release workflow builds
+-# with (go-version-file), or a Dockerfile's `FROM golang:` or `ARG GO_VERSION=`. The tests run on the
+-# Go of go.work, so a build with another Go ships what no test ran.
++# Fails when a Dockerfile's `FROM golang:` or `ARG GO_VERSION=` names another Go than the root go.mod
++# does. The tests and the release workflows run on the Go of the root go.mod, so an image built with
++# another Go ships what no test ran.
+ set -euo pipefail
+ 
+-go_of() {
+-  bash .github/actions/setup-bazel/go-version.sh "$1"
+-}
+-
+-want=$(go_of go.work)
++want=$(bash .github/actions/setup-bazel/go-version.sh go.mod)
+ status=0 images=0
+ for path in "$@"; do
+-  if [[ $path == */go.mod ]]; then
+-    pins=$(go_of "$path")
+-  else
+-    pins=$(sed -nE -e 's/^FROM (.*[ /])?golang[:@]([^-@ ]*).*$/\2/p' -e 's/^ARG GO_VERSION=(.*)$/\1/p' "$path")
+-    [[ -z $pins ]] || images=$((images + 1))
+-  fi
++  pins=$(sed -nE -e 's/^FROM (.*[ /])?golang[:@]([^-@ ]*).*$/\2/p' -e 's/^ARG GO_VERSION=(.*)$/\1/p' "$path")
++  [[ -z $pins ]] || images=$((images + 1))
+   while read -r pin; do
+     [[ -z $pin || $pin == "$want" ]] && continue
+-    printf '%s: names Go %s, and go.work names Go %s\n' "$path" "$pin" "$want" >&2
++    printf '%s: names Go %s, and the root go.mod names Go %s\n' "$path" "$pin" "$want" >&2
+     status=1
+   done <<<"$pins"
+ done
+@@ -29,5 +21,5 @@ if ((images == 0)); then
+   echo 'check-go-pins: no Dockerfile names a Go, so no image was compared' >&2
+   status=1
+ fi
+-printf 'Go %s: compared %d files, of which %d are Dockerfiles that name a Go\n' "$want" "$#" "$images"
++printf 'Go %s: compared %d Dockerfiles, of which %d name a Go\n' "$want" "$#" "$images"
+ exit "$status"
+diff --git a/bazel/go/check-go-work-sum-held-module.test.sh b/bazel/go/check-go-work-sum-held-module.test.sh
+deleted file mode 100755
+index b84e7b4e6621cd05437a770f78c2809d9c71f4d1..0000000000000000000000000000000000000000
+--- a/bazel/go/check-go-work-sum-held-module.test.sh
++++ /dev/null
+@@ -1,35 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-echo 'check_go_work_sum_held_module_test runs the checksum check on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.'
+-
+-skeleton=$PWD/$1
+-held=$2
+-shift 2
+-manifests=("$@")
+-checker=$PWD/bazel/go/check-go-work-sum.sh
+-downloader=$PWD/bazel/go/module-proxy.sh
+-pinned=$PWD/bazel/tools/go-module-pinned.sh
+-go_command=$(go env GOROOT)/bin/go
+-work=$(mktemp -d "$TEST_TMPDIR/held-module.XXXXXX")
+-
+-# The graph action reads the workspace files and the module_files manifests alone, before the
+-# import skeleton reaches tidy, so that tree holds every go.mod a replacement of a held module
+-# names (module_proxy.bzl). The check then compares the action's results with the committed
+-# files, as the production check_go_work_sum compares @go_module_proxy_graph//:proxy.
+-tree=$work/tree
+-for manifest in "${manifests[@]}"; do
+-  mkdir -p "$tree/${manifest%/*}"
+-  cp -- "$manifest" "$tree/$manifest"
+-done
+-mkdir -p "$tree/workspace" "$tree/worker-drop"
+-printf 'go 1.27.3\n\nuse (\n\t./workspace\n\t./worker-drop\n)\n' > "$tree/go.work"
+-printf 'module example.com/workspace\n\ngo 1.27.3\n' > "$tree/workspace/go.mod"
+-printf 'module example.com/worker-drop\n\ngo 1.27.3\n' > "$tree/worker-drop/go.mod"
+-touch "$tree/go.work.sum"
+-printf '%s\n' -dropuse=./worker-drop > "$work/worker-drops"
+-
+-bash "$downloader" "$go_command" "$pinned" "$tree" "$work/results" \
+-  check_go_work_sum_held_module graph "$skeleton" "$work/worker-drops"
+-
+-cd "$tree"
+-"$checker" "$work/results" "$work/worker-drops" "$held"
+diff --git a/bazel/go/check-go-work-sum.sh b/bazel/go/check-go-work-sum.sh
+deleted file mode 100755
+index e7838270c0828b7beb41bbe5d3ee8a705b8fb5d1..0000000000000000000000000000000000000000
+--- a/bazel/go/check-go-work-sum.sh
++++ /dev/null
+@@ -1,52 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-results=$1
+-worker_drops=$2
+-shift 2
+-outside=("$@")
+-
+-mapfile -t uses < "$results/root/uses"
+-mapfile -t worker_uses < "$results/worker/uses"
+-mapfile -t drops < "$worker_drops"
+-if ((${#worker_uses[@]} + ${#drops[@]} != ${#uses[@]})); then
+-  echo 'worker image workspace: a -dropuse flag did not remove a module from go.work' >&2
+-  exit 1
+-fi
+-
+-status=0
+-check_sums() {
+-  local got=$results/$1/go.work.sum name=$2
+-  cmp -s -- go.work.sum "$got" && return
+-  status=1
+-  printf 'go.work.sum (%s): go mod download all added missing checksums or rewrote the file. Re-run the download and commit its changes.\n' "$name" >&2
+-  diff -u --label 'go.work.sum (committed)' --label "go.work.sum ($name after download)" -- go.work.sum "$got" >&2 || :
+-}
+-check_sums root 'root workspace'
+-check_sums worker 'worker image workspace'
+-
+-for dir in "${uses[@]}"; do
+-  got=$results/modules/$dir
+-  if ! cmp -s -- "$got/tidy.diff" /dev/null; then
+-    cat -- "$got/tidy.diff" >&2
+-    printf '%s: GOWORK=off go mod tidy -diff failed; see Go output above\n' "$dir" >&2
+-    status=1
+-  fi
+-  if ! cmp -s -- "$dir/go.mod" "$got/go.mod"; then
+-    printf '%s/go.mod: go work sync changed this file. Run go work sync at the repository root and commit its changes.\n' "${dir#./}" >&2
+-    diff -u -- "$dir/go.mod" "$got/go.mod" >&2 || :
+-    status=1
+-  fi
+-done
+-for dir in "${outside[@]}"; do
+-  got=$results/modules/$dir
+-  if [[ ! -f "$got/tidy.diff" ]]; then
+-    printf '%s: the graph action kept no tidy result for this module; give @go_module_proxy_graph its module_files\n' "$dir" >&2
+-    status=1
+-  elif ! cmp -s -- "$got/tidy.diff" /dev/null; then
+-    cat -- "$got/tidy.diff" >&2
+-    printf '%s: GOWORK=off go mod tidy -diff failed; see Go output above\n' "$dir" >&2
+-    status=1
+-  fi
+-done
+-exit "$status"
+diff --git a/bazel/go/deletion-check.sh b/bazel/go/deletion-check.sh
+index 1822c51c26f076869e13c33163d4029a36ce2f0c..55c8b0229bdb7392e11ad1d7d2c2c617521d3e71 100755
+--- a/bazel/go/deletion-check.sh
++++ b/bazel/go/deletion-check.sh
+@@ -128,9 +128,9 @@ EOF
+   if [[ $kind == vet_tags ]]; then
+     if ! {
+       mkdir -p "$workspace/bazel/go" &&
+-        cp -- "$root/go.work" "$workspace/go.work" &&
++        cp -- "$root/go.mod" "$workspace/go.mod" &&
++        echo 'VET_ROOTS = ["kept"]' >"$workspace/vet_roots.bzl" &&
+         cp -- "$root/bazel/go/go_build_tags.py" "$root/bazel/go/vet_tag_matrix.py" "$workspace/bazel/go/" &&
+-        printf 'module example.com/kept\n\ngo 1.21\n' >"$workspace/kept/go.mod" &&
+         echo 'package kept' >"$workspace/kept/kept.go" &&
+         : >"$workspace/bazel/go/BUILD.bazel"
+     }; then
+diff --git a/bazel/go/go_build_tags.py b/bazel/go/go_build_tags.py
+index fc81ea9d6ab05edaf88d086a3b103dd61afcb283..3f1bd44d251a91b81aa2cfccab46a47541607a16 100755
+--- a/bazel/go/go_build_tags.py
++++ b/bazel/go/go_build_tags.py
+@@ -97,7 +97,7 @@ def go(module: Path, args: list, **env) -> str:
+     """The output of a go command run in the module, so with its own toolchain, under
+     go_environment() with `env` added (GOOS and GOARCH, for a listing of another platform): a
+     caller's GOTOOLCHAIN=local with an older go first on PATH, or a caller's GOFLAGS, then changes
+-    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.work or go.mod
++    no set. go_environment() drops GOTOOLCHAIN=local too, so where go.mod
+     asks for a newer go than the one installed, the first go command here downloads that
+     toolchain. go's standard error therefore goes to this script's as go writes it, so a download
+     that stalls is named while it waits; standard output is kept."""
+@@ -116,7 +116,7 @@ def toolchain_go(module: Path) -> str:
+     """The go binary of the toolchain the module selects, resolved once per module.
+ 
+     Resolve it with `go env GOROOT` under go_environment() and the machine's cache and proxy.
+-    A bootstrap go can then fetch the version go.work or go.mod names before a listing sets
++    A bootstrap go can then fetch the version go.mod names before a listing sets
+     GOPROXY=off. Run that listing with the resolved binary under GOTOOLCHAIN=local, so it
+     neither switches toolchain nor fetches one. If the root names no go binary, use PATH's go.
+     """
+@@ -361,10 +361,7 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
+ 
+ 
+ def _module_files(module: Path) -> list:
+-    """The .go files of `module` (go_files), refusing a directory that holds no go.mod or no .go
+-    file."""
+-    if not (module / "go.mod").is_file():
+-        raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
++    """The .go files of `module` (go_files), refusing a directory that holds none."""
+     files = list(go_files(module))
+     if not files:
+         raise SystemExit(f"go_build_tags.py: {module} holds no .go file")
+diff --git a/bazel/go/internal/actionrunner/BUILD.bazel b/bazel/go/internal/actionrunner/BUILD.bazel
+index 3355e07012c3274f82426b9308846d83869af03d..56b1a00a72af98a355cb799c651f12fc9a011b31 100644
+--- a/bazel/go/internal/actionrunner/BUILD.bazel
++++ b/bazel/go/internal/actionrunner/BUILD.bazel
+@@ -1,11 +1,11 @@
+ load("//bazel/go:defs.bzl", "go_binary", "go_library")
+ 
+-# gazelle:prefix github.com/sjawhar/legion/bazel/go/internal/actionrunner
++# gazelle:prefix github.com/cybermonklabs/legion/bazel/go/internal/actionrunner
+ 
+ go_library(
+     name = "actionrunner_lib",
+     srcs = ["main.go"],
+-    importpath = "github.com/sjawhar/legion/bazel/go/internal/actionrunner",
++    importpath = "github.com/cybermonklabs/legion/bazel/go/internal/actionrunner",
+     visibility = ["//visibility:private"],
+ )
+ 
+diff --git a/bazel/go/internal/seedcache/BUILD.bazel b/bazel/go/internal/seedcache/BUILD.bazel
+index 3034d2f15c3d9fe59eb8762df7cf224b7cfeca60..56f70529fa0c98c2fcd1ad2d89a38c05e9e6c149 100644
+--- a/bazel/go/internal/seedcache/BUILD.bazel
++++ b/bazel/go/internal/seedcache/BUILD.bazel
+@@ -1,11 +1,11 @@
+ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+ 
+-# gazelle:prefix github.com/sjawhar/legion/bazel/go/internal/seedcache
++# gazelle:prefix github.com/cybermonklabs/legion/bazel/go/internal/seedcache
+ 
+ go_library(
+     name = "seedcache_lib",
+     srcs = ["main.go"],
+-    importpath = "github.com/sjawhar/legion/bazel/go/internal/seedcache",
++    importpath = "github.com/cybermonklabs/legion/bazel/go/internal/seedcache",
+     visibility = ["//visibility:private"],
+ )
+ 
+diff --git a/bazel/go/module-proxy.sh b/bazel/go/module-proxy.sh
+index a1f877bda5cb3dc42c91370b8d1dc844aedf01be..cf7920b25d98f00c75ce8faed12c22679dfa3ee5 100755
+--- a/bazel/go/module-proxy.sh
++++ b/bazel/go/module-proxy.sh
+@@ -8,7 +8,6 @@ out=$4
+ who=$5
+ mode=${6:-workspace}
+ skeleton=${7:-}
+-worker_drops=${8:-}
+ case $mode in
+ workspace | released | graph | sums) ;;
+ *)
+@@ -96,58 +95,16 @@ refused_pins() {
+ }
+ 
+ if [ "$mode" = graph ]; then
+-  : "${skeleton:?graph takes the import skeleton}" "${worker_drops:?graph takes the -dropuse flags}"
+-  export GOCACHE="$work/gocache"
+-  refuse() { echo "$who: $*" >&2; exit 1; }
+-  uses_of() {
+-    "$go" work edit -json go.work | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p'
+-  }
+-
+-  cd "$tree"
+-  mkdir -p "$out/root" "$out/worker" "$work/pristine" "$work/worker"
+-  uses_of > "$out/root/uses"
+-  while IFS= read -r dir; do
+-    [[ $dir != /* && /$dir/ != */../* ]] || refuse "go.work: use path must stay inside the workspace: $dir"
+-  done < "$out/root/uses"
+-  cp -RL "$skeleton/." "$work/pristine/"
+-  chmod -R u+w "$work/pristine"
+-  cp -R . "$work/pristine/"
+-  chmod -R u+w "$work/pristine"
+-
+-  cp go.work go.work.sum "$work/worker/"
+-  mapfile -t drops < "$worker_drops"
+-  (cd "$work/worker" && "$go" work edit "${drops[@]}" && uses_of) > "$out/worker/uses"
+-  while IFS= read -r dir; do
+-    mkdir -p "$work/worker/$dir"
+-    cp "$dir/go.mod" "$work/worker/$dir/"
+-    [ ! -f "$dir/go.sum" ] || cp "$dir/go.sum" "$work/worker/$dir/"
+-  done < "$out/worker/uses"
+-
+-  download_all() {
+-    cd "$1"
+-    fetch "$go" mod download all || refuse "go mod download all could not finish in the $2 workspace"
+-    cp go.work.sum "$out/$2/"
++  mkdir -p "$out" "$work/sources"
++  cp -RL "${skeleton:?graph takes the import skeleton}/." "$work/sources/"
++  chmod -R u+w "$work/sources"
++  cp -R "$tree/." "$work/sources/"
++  chmod -R u+w "$work/sources"
++  cd "$work/sources"
++  GOWORK=off GOCACHE="$work/gocache" fetch "$go" mod tidy -diff > "$out/tidy.diff" || [ -s "$out/tidy.diff" ] || {
++    echo "$who: go mod tidy -diff failed with no diff" >&2
++    exit 1
+   }
+-  (download_all "$tree" root)
+-  (download_all "$work/worker" worker)
+-
+-  find . -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+-  while IFS= read -r dir; do
+-    (cd "$dir" && GOWORK=off fetch "$go" mod download all) || refuse "GOWORK=off go mod download all could not finish in $dir"
+-  done < "$work/modules"
+-  cd "$work/pristine"
+-  while IFS= read -r dir; do
+-    mkdir -p "$out/modules/$dir"
+-    diff=$out/modules/$dir/tidy.diff
+-    : > "$diff"
+-    [ -f "$dir/go.sum" ] || continue
+-    (cd "$dir" && GOWORK=off fetch "$go" mod tidy -diff) > "$diff" || [ -s "$diff" ] ||
+-      refuse "go mod tidy -diff in $dir failed with no diff"
+-  done < "$work/modules"
+-  fetch "$go" work sync || refuse 'go work sync could not finish'
+-  while IFS= read -r dir; do
+-    cp "$dir/go.mod" "$out/modules/$dir/"
+-  done < "$out/root/uses"
+   exit 0
+ fi
+ 
+@@ -211,6 +168,13 @@ else
+   done < "$work/unpinned"
+   echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
+ fi
++if [ "$mode" = workspace ] && [ -f go.mod ]; then
++  # A test can build the root module in a go.work of its own. A workspace looks a package up in every
++  # module of the graph whose path could hold it, also where go.mod and go.sum name no such module. Such
++  # a module gives the build no package, and sum.golang.org vouches for its zip.
++  mkdir "$work/graph"
++  (cd "$work/graph" && GOWORK=off "$go" work init "$tree" && GOWORK="$work/graph/go.work" fetch "$go" mod download all)
++fi
+ 
+ # Moved, not copied: the scratch lies beside the output, on the same disk, which would hold each
+ # zip twice.
+diff --git a/bazel/go/module-proxy.test.sh b/bazel/go/module-proxy.test.sh
+index f86f4dfd4734d4f723e37d0c429dbf5874796d8c..33835c15f3150989466b7bccbeb7955ef27b8fb7 100755
+--- a/bazel/go/module-proxy.test.sh
++++ b/bazel/go/module-proxy.test.sh
+@@ -3,7 +3,7 @@ set -uo pipefail
+ 
+ script=$PWD/bazel/go/module-proxy.sh
+ pinned=$PWD/bazel/tools/go-module-pinned.sh
+-check=$PWD/bazel/go/check-go-work-sum.sh
++check=$PWD/bazel/go/check-go-mod-tidy.sh
+ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/module-proxy.XXXXXX")
+ trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+ failures=0
+@@ -36,6 +36,17 @@ if [ -n "${GRAPH_TEST_EDIT:-}" ]; then
+ fi
+ zip=yes named=no
+ case "$*" in
++"work init "*)
++  printf 'use %s\n' "$3" > go.work
++  exit 0
++  ;;
++"mod download all")
++  grep -qxF "use ${MODULE_PROXY_TEST_ROOT:-}" "$GOWORK" || {
++    echo "stand-in go: the whole graph downloaded for no workspace over the root module" >&2
++    exit 2
++  }
++  versions=(example.com/m@v1.0.0 example.com/graph@v1.0.0)
++  ;;
+ "mod download")
+   if [ -f go.mod ] && grep -qx 'go 1.99' go.mod; then
+     echo "go: go.mod requires go >= 1.99 (running go 1.24; GOTOOLCHAIN=local)" >&2
+@@ -43,18 +54,7 @@ case "$*" in
+   fi
+   versions=(example.com/m@v1.0.0)
+   ;;
+-"mod download all" | "mod tidy -diff" | "work sync")
+-  exit 0
+-  ;;
+-"work edit -json go.work")
+-  sed -n 's|^use \(.*\)$|\t\t\t"DiskPath": "\1"|p' go.work
+-  exit 0
+-  ;;
+-"work edit -dropuse="*)
+-  shift 2
+-  for flag in "$@"; do
+-    sed -i "\\|^use ${flag#-dropuse=}\$|d" go.work
+-  done
++"mod tidy -diff")
+   exit 0
+   ;;
+ "mod download -- "*)
+@@ -172,23 +172,19 @@ run_fetch "fetch: a go.mod that ends inside a string is not tried again" \
+   "unexpected EOF in string" 1
+ 
+ run_graph() {
+-  local name=$1 want=$2 text=$3 edit=$4 drops=${5--dropuse=./b} use=${6:-} status=0 out case_dir
++  local name=$1 want=$2 text=$3 edit=$4 status=0 out case_dir
+   case_dir=$(mktemp -d "$work/case.XXXXXX")
+-  mkdir -p "$case_dir/tree/a" "$case_dir/tree/b" "$case_dir/tree/unused" "$case_dir/skeleton/a"
+-  printf 'go 1.24\n\nuse ./a\nuse ./b\n' > "$case_dir/tree/go.work"
+-  [ -z "$use" ] || printf 'use %s\n' "$use" >> "$case_dir/tree/go.work"
+-  printf 'example.com/m v1.0.0 h1:abc=\n' | tee "$case_dir/tree/go.work.sum" "$case_dir/tree/unused/go.sum" > "$case_dir/tree/a/go.sum"
+-  printf 'module example.com/a\n' > "$case_dir/tree/a/go.mod"
+-  printf 'module example.com/b\n' > "$case_dir/tree/b/go.mod"
+-  printf 'module example.com/unused\n' > "$case_dir/tree/unused/go.mod"
++  mkdir -p "$case_dir/tree" "$case_dir/skeleton/a"
++  printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/go.mod"
++  printf 'example.com/m v1.0.0 h1:abc=\n' > "$case_dir/tree/go.sum"
++  printf 'module example.com/use\n' > "$case_dir/skeleton/go.mod"
+   printf 'package a\n' > "$case_dir/skeleton/a/a.go"
+-  printf '%s\n' "$drops" > "$case_dir/drops"
+-  cp -R "$case_dir/tree" "$case_dir/committed"
++  chmod -R a-w "$case_dir/skeleton"
+   out=$(
+     exec 2>&1
+     GRAPH_TEST_EDIT=$edit TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" \
+-      "$case_dir/tree" "$case_dir/out" module_proxy_test graph "$case_dir/skeleton" "$case_dir/drops" || exit
+-    cd "$case_dir/committed" && bash "$check" "$case_dir/out" "$case_dir/drops" || exit 3
++      "$case_dir/tree" "$case_dir/out" module_proxy_test graph "$case_dir/skeleton" || exit
++    bash "$check" "$case_dir/out" || exit 3
+   ) || status=$?
+   if [ "$status" != "$want" ] || [[ $out != *"$text"* ]]; then
+     echo "FAIL: $name: exit $status, want $want and '$text'; output: $out"
+@@ -200,35 +196,11 @@ run_graph() {
+ 
+ # shellcheck disable=SC2016
+ {
+-  run_graph "graph: committed files that no command changes pass" 0 "" \
+-    '[ "$command" != "mod tidy -diff" ] || [ "$GOWORK:$(cat a.go)" = "off:package a" ] || [ "${PWD##*/}" = unused ]'
+-  run_graph "graph: a checksum that the root workspace lacks is named" 3 "+example.com/n v1.0.0 h1:x=" \
+-    '[ "$command" != "mod download all" ] || ! grep -q "use ./b" go.work || echo "example.com/n v1.0.0 h1:x=" >> go.work.sum'
+-  run_graph "graph: a checksum that only the worker image workspace lacks is named" 3 "go.work.sum (worker image workspace)" \
+-    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || grep -q "use ./b" go.work || echo "example.com/n v1.0.0 h1:x=" >> go.work.sum'
+-  run_graph "graph: a module that is not tidy is named with its diff" 3 $'-require example.com/n v1.0.0\n./a: GOWORK=off go mod tidy' \
+-    '[ "$command" != "mod tidy -diff" ] || { echo "-require example.com/n v1.0.0"; exit 1; }'
+-  run_graph "graph: a tidy that fails with no diff fails the action" 1 "go mod tidy -diff in ./a failed with no diff" \
+-    '[ "$command" != "mod tidy -diff" ]'
+-  run_graph "graph: a module that go.work does not use fails the action where its tidy fails" 1 "go mod tidy -diff in ./unused failed" \
+-    '[ "$command" != "mod tidy -diff" ] || [ "${PWD##*/}" != unused ]'
+-  run_graph "graph: a go.mod that go work sync changes is named" 3 "b/go.mod: go work sync changed this file" \
+-    '[ "$command" != "work sync" ] || echo "require example.com/n v1.0.0" >> b/go.mod'
+-  run_graph "graph: a go work sync that fails fails the action" 1 "go work sync could not finish" \
+-    '[ "$command" != "work sync" ]'
+-  run_graph "graph: a download that fails fails the action" 1 "go mod download all could not finish in the root workspace" \
+-    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || [ ! -f b/go.mod ]'
+-  run_graph "graph: a -dropuse flag that names no used module is refused" 3 "a -dropuse flag did not remove a module" "" -dropuse=./c
+-  run_graph "graph: a dropped module that a module of the worker image needs fails the action" 1 "could not finish in the worker workspace" \
+-    '[ "$command" != "mod download all" ] || [ ! -f go.work ] || [ -f b/go.mod ]'
+-  run_graph "graph: a module that go.work does not use fails the action where its own download fails" 1 "GOWORK=off go mod download all could not finish in ./unused" \
+-    '[ "$command" != "mod download all" ] || [ "$GOWORK:${PWD##*/}" != off:unused ]'
+-  mkdir "$work/outside"
+-  printf 'module example.com/outside\n' > "$work/outside/go.mod"
+-  run_graph "graph: an absolute use path is refused where its directory exists" 1 "go.work: use path must stay inside the workspace: $work/outside" \
+-    "" -dropuse=./b "$work/outside"
+-  run_graph "graph: a use path with .. is refused" 1 "go.work: use path must stay inside the workspace: ./a/../b" \
+-    "" -dropuse=./b ./a/../b
++  run_graph "graph: a tidy module passes, and tidy reads the committed go.mod beside the skeleton's sources, in no workspace" 0 "" \
++    '[ "$command" = "mod tidy -diff" ] && [ "$GOWORK:$(cat a/a.go)" = "off:package a" ] && grep -q "^require example.com/m" go.mod'
++  run_graph "graph: a module that is not tidy is refused with its diff" 3 $'-require example.com/n v1.0.0\ngo mod tidy would change' \
++    'echo "-require example.com/n v1.0.0"; exit 1'
++  run_graph "graph: a tidy that fails with no diff fails the action" 1 "go mod tidy -diff failed with no diff" 'exit 1'
+ }
+ 
+ run_sums() {
+@@ -271,6 +243,25 @@ run_sums "sums: two go.sum files fetch every version either names, the one they
+   "example.com/m/@v/v1.0.0.zip example.com/t/@v/v1.0.0.zip example.com/t/@v/v1.1.0.zip example.com/t/@v/v1.1.0.mod" "" \
+   'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.1.0 h1:jkl=\n'
+ 
++for root in yes no; do
++  case_dir=$(mktemp -d "$work/case.XXXXXX")
++  mkdir -p "$case_dir/tree/mod"
++  at=$case_dir/tree
++  [ "$root" = yes ] || at=$case_dir/tree/mod
++  printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$at/go.mod"
++  printf 'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\n' > "$at/go.sum"
++  status=0 held=no
++  out=$(MODULE_PROXY_TEST_ROOT="$case_dir/tree" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
++    "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test workspace 2>&1) || status=$?
++  [ ! -f "$case_dir/out/example.com/graph/@v/v1.0.0.zip" ] || held=yes
++  if [ "$status" != 0 ] || [ "$held" != "$root" ]; then
++    echo "FAIL: workspace: a module that only the graph of a root module names, root module $root: exit $status, held $held; output: $out"
++    failures=$((failures + 1))
++  else
++    echo "ok: workspace: a module that only the graph of a root module names, root module $root: held $held"
++  fi
++done
++
+ case_dir=$(mktemp -d "$work/case.XXXXXX")
+ mkdir -p "$case_dir/tree/sub"
+ printf 'example.com/m v1.0.0 h1:abc=\n-modfile=other v1.0.0 h1:def=\n' > "$case_dir/tree/sub/go.sum"
+diff --git a/bazel/go/module_cache.bzl b/bazel/go/module_cache.bzl
+index ac15fe010a8a5ebff33059153f6bc493ddc28b54..366bffcdae743b2f6fc17d4087155df34ff9c860 100644
+--- a/bazel/go/module_cache.bzl
++++ b/bazel/go/module_cache.bzl
+@@ -149,7 +149,7 @@ go_module_cache = rule(
+     implementation = _go_module_cache_impl,
+     attrs = {
+         "module": attr.string(mandatory = True, doc = "The directory, from the repository's root, of the Go module the listings run in."),
+-        "module_files": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum, at their workspace paths: //:go_work."),
++        "module_files": attr.label_list(allow_files = True, mandatory = True, doc = "The root go.mod and go.sum, at their workspace paths: //:go_work."),
+         "packages": attr.string_list(mandatory = True, doc = "The package patterns listed, relative to module."),
+         "platforms": attr.string_list(mandatory = True, doc = "The GOOS/GOARCH pairs listed."),
+         "proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The GOPROXY=file:// tree the modules come from (bazel/go/module_proxy.bzl)."),
+diff --git a/bazel/go/module_command.bzl b/bazel/go/module_command.bzl
+index 8edbbc649c0df3ae61541b0ec1c7db7a985d57d2..4d2bca52630bc69ad106c2203f69735c13fabdc5 100644
+--- a/bazel/go/module_command.bzl
++++ b/bazel/go/module_command.bzl
+@@ -1,14 +1,13 @@
+-"""go_module_command: a main package of a Go module this repository does not build, at the release
+-a go.mod of this repository pins, built in one action as go_sdk_command builds the SDK's commands.
++"""go_module_command: a main package of an upstream Go module, at the release a go.mod of this
++repository pins, built in one action as go_sdk_command builds the SDK's commands.
+ 
+ A test that runs an upstream program whose release publishes no binary (the NATS chart's config
+ reloader, nats-io/nack's cmd/nats-server-config-reloader) names this target, so Bazel keeps the
+ binary and the test runs it from its runfiles, and no test runs `go install` with the runner's go.
+-The program builds alone, with no workspace, at the versions its go.mod and go.sum pin: the
+-module's own requirements, not this repository's go.work, so its build is the one
+-`go install <package>@<version>` makes, and nothing in the workspace moves with it.
++The program builds at the versions that go.mod and go.sum pin. Under the root go.mod those are the
++versions this repository's own packages build with, which can be later than the upstream release's.
+ 
+-The action runs the SDK rules_go selects for go.work, with that SDK as GOROOT, a build and module
++The action runs the SDK rules_go selects for the root go.mod, with that SDK as GOROOT, a build and module
+ cache in a temporary directory of its own, no go env file, workspace or toolchain switch, and
+ modules from `proxy` alone, a file proxy verified against the checksums of the same
+ go.mod and go.sum. It builds for the target platform without cgo and with -trimpath.
+diff --git a/bazel/go/module_proxy.bzl b/bazel/go/module_proxy.bzl
+index b757b6d8cf521ccafc6c48ea8fb256f770d97033..6244c8c0a4028314d4e0ee3297c8f439c01371d2 100644
+--- a/bazel/go/module_proxy.bzl
++++ b/bazel/go/module_proxy.bzl
+@@ -1,30 +1,35 @@
+-"""go_module_proxy: the Go modules a workspace's module files or go.sum files name, as a GOPROXY=file:// tree.
++"""go_module_proxy: the Go modules that go.mod files or go.sum files name, as a GOPROXY=file:// tree.
+ 
+-The workspace Go tool (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
+-workspace and module files that name the modules, and on the Go SDK.
++The Go tool of a test (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
++module files that name the modules, and on the Go SDK.
+ 
+ The workspace and graph proxies are build actions. A worker can reuse their output from
+-the remote action cache instead of downloading the workspace during target analysis.
++the remote action cache instead of downloading the modules during target analysis.
+ 
+-The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
++The action copies the srcs (each go.mod and go.sum) into a scratch tree at
+ their workspace paths and runs module-proxy.sh over it, this repository's one Go
+ module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
+-release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
+-in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod (in a release
+-commit's tree, each module go.work uses): the modules a build of the workspace reads, and those a
+-build of one module alone reads. go verifies every module zip and go.mod it downloads against the
++release commit's tree as well. It runs, with the SDK rules_go selects for the root go.mod,
++`go mod download` in each directory holding a go.mod (in a release commit's tree that holds a
++go.work, in workspace mode at the root and in each module it uses).
++go verifies every module zip and go.mod it downloads against the
+ go.sum entries of those files, or against sum.golang.org where they hold none. The downloader
+ takes the sums as the tree held them before the download,
+ fails where the download changed a go.mod, go.work or sums file, and fails where a module zip it
+ kept has no `h1:` line of its module and version in them (go in module mode verifies such a zip
+-against sum.golang.org and writes no sum), so the tree holds no module source the checked-in sums
+-do not pin. A .mod file is held to its sum line, or to sum.golang.org where the sums hold none, by
++against sum.golang.org and writes no sum), so the tree holds no source of a package the checked-in
++sums do not pin. With a go.mod at the root it then adds the other modules of the root module's graph:
++a test can build the root module in a go.work of its own (packages/envoy/scripts/forced-order.sh,
++tools/models/internal/selection), and a workspace looks a package up in each module of the graph whose
++path could hold it. Those modules give no package, so go.sum leaves them out, and sum.golang.org
++vouches for their zips. A .mod file is held to its sum line, or to sum.golang.org where the sums hold none, by
+ go alone. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
+ writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
+ module's VCS origin, which no checksum covers and no build reads.
+ The action reads proxy.golang.org (requires-network), so a remote run keeps it on the machine that
+ runs Bazel (no-remote-exec). It uses that machine's shell, coreutils and certificate roots, which its
+-key does not hold; the bytes it keeps are those the sums pin, so its key is a sound key for them.
++key does not hold; the bytes it keeps are those the sums or sum.golang.org name for the versions of
++the srcs, so its key is a sound key for them.
+ With mode = "sums", the downloader fetches each module version the srcs' go.sum and go.work.sum
+ files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
+ each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
+@@ -37,7 +42,7 @@ The action keeps its scratch in a directory it makes below its own working direc
+ execution root, or the execution root itself when the action runs unsandboxed) and points TMPDIR
+ there, so the copy of the srcs and what module-proxy.sh and go write are not in the TMPDIR Bazel
+ passes on from the client, or /tmp where the client sets none. Every mode keeps its Go module cache
+-there, and graph mode also its GOCACHE and the pristine and worker trees. When Bazel cancels a build,
++there, and graph mode also its GOCACHE and its copy of the sources. When Bazel cancels a build,
+ on SIGINT or SIGTERM to the client or on another action's failure without --keep_going, it ends
+ the running action with SIGKILL, which no trap catches; processwrapper-sandbox gives an action the
+ host's TMPDIR, so a scratch tree there would stay after each cancelled build. Bazel removes
+@@ -67,21 +72,14 @@ go prints that hash on the line after "verifying <module>@<version>: checksum mi
+ "downloaded:", as "<sums file>: h1:...". Another sums line may pin the same version with the hash
+ go downloaded, and is not named.
+ 
+-graph: no proxy, but what Go's module commands make of the workspace files, for
+-//bazel/go:check_go_work_sum to compare with the committed ones. The action runs `go mod download
+-all` in the root workspace, in the worker image's (worker_drops), which holds the files of the
+-modules that stay and no others, and with GOWORK=off in each module. The modules are the go.mod
+-files among the srcs, which hold those of TIDY_MODULES_OUTSIDE_WORK (tidy_modules.bzl): modules
+-outside go.work that the check also holds to tidy. Then it runs `GOWORK=off go mod
+-tidy -diff` in each module that has a go.sum, and `go work sync`. It keeps the go.work.sum of each
+-workspace, the modules each uses, and each module's tidy diff and go.mod after the sync.
+-Sync and tidy read go.mod files selected by package imports, so the action takes skeleton, the
+-workspace's Go files cut after their imports (go_import_skeleton). The skeleton, not the sources,
+-is its input, so an edit below a file's imports leaves its key as it was.
+-The commands run here and not in the test because they need the modules: a test that ran them
+-would take every module as an input. The action fails where a command cannot finish, since a cached
+-result must never hold a failure of the network, and where a use path of go.work leaves the
+-workspace.
++graph: no proxy, but the diff of `GOWORK=off go mod tidy -diff` over the root module, for
++//bazel/go:check_go_mod_tidy to refuse where it is not empty. Tidy reads go.mod files selected by
++package imports, so the action takes skeleton, the root module's Go files cut after their imports
++(go_import_skeleton). The skeleton, not the sources, is its input, so an edit below a file's imports
++leaves its key as it was.
++The command runs here and not in the test because it needs the modules: a test that ran it would take
++every module as an input. The action fails where the command fails and prints no diff, since a cached
++result must never hold a failure of the network.
+ 
+ go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs' .go
+ files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
+@@ -91,7 +89,7 @@ go_module_proxy_repository: a repository whose one target, :proxy, is that tree.
+ build action's all the same; it sits in a repository of its own so that its runfiles are outside
+ the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
+ 
+-pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
++pinned_go_module_proxy is for the module of a change base. Its repository rule acquires and verifies
+ the module files; a sandboxed build action unpacks the archive. Bazel's repository
+ contents cache lets a new worker restore that archive without contacting the Go origin.
+ The downloader's TMPDIR there is the repository's own directory, and the downloader removes its
+@@ -102,7 +100,6 @@ GO_MODULE_PROXY_FETCH_ATTRS: pinned_go_module_proxy calls it.
+ """
+ 
+ load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+-load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
+ 
+ _SCRIPT = """\
+ set -euo pipefail
+@@ -123,8 +120,7 @@ for pair in "$@"; do
+   cp "$src" "$dest"
+ done
+ if [ -n "${GO_MODULE_PROXY_GRAPH:-}" ]; then
+-  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph \
+-    "$PWD/$GO_MODULE_PROXY_SKELETON" "$PWD/$GO_MODULE_PROXY_WORKER_DROPS"
++  bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy graph "$PWD/$GO_MODULE_PROXY_SKELETON"
+ else
+   bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy "$mode"
+ fi
+@@ -152,14 +148,13 @@ def _go_module_proxy_impl(ctx):
+     if ctx.attr.graph:
+         if ctx.attr.mode != "workspace":
+             fail("go_module_proxy %s: graph takes mode workspace" % ctx.label)
+-        if not ctx.file.skeleton or not ctx.file.worker_drops:
+-            fail("go_module_proxy %s: graph takes skeleton and worker_drops" % ctx.label)
++        if not ctx.file.skeleton:
++            fail("go_module_proxy %s: graph takes a skeleton" % ctx.label)
+         env["GO_MODULE_PROXY_GRAPH"] = "1"
+         env["GO_MODULE_PROXY_SKELETON"] = ctx.file.skeleton.path
+-        env["GO_MODULE_PROXY_WORKER_DROPS"] = ctx.file.worker_drops.path
+-        graph_inputs = [ctx.file.skeleton, ctx.file.worker_drops]
+-    elif ctx.file.skeleton or ctx.file.worker_drops:
+-        fail("go_module_proxy %s: skeleton and worker_drops take graph = True" % ctx.label)
++        graph_inputs = [ctx.file.skeleton]
++    elif ctx.file.skeleton:
++        fail("go_module_proxy %s: skeleton takes graph = True" % ctx.label)
+     ctx.actions.run_shell(
+         command = _SCRIPT,
+         arguments = [args],
+@@ -176,15 +171,14 @@ go_module_proxy = rule(
+     implementation = _go_module_proxy_impl,
+     attrs = {
+         "mode": attr.string(default = "workspace", values = ["workspace", "sums"], doc = "module-proxy.sh's mode: workspace for this repository's own module files, sums for go.sum and go.work.sum files that name more than any go.mod among the srcs requires."),
+-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it. In sums mode, go.sum and go.work.sum files alone, at any path."),
+-        "graph": attr.bool(doc = "Output what Go's module commands make of the srcs instead of a file proxy (the module docstring)."),
+-        "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the modules' sources, where the action runs go mod tidy -diff and go work sync."),
+-        "worker_drops": attr.label(allow_single_file = True, doc = "With graph, the worker image's workspace -dropuse flags, one per line."),
++        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "Each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it. In sums mode, go.sum and go.work.sum files alone, at any path."),
++        "graph": attr.bool(doc = "Output the diff of go mod tidy over the root module instead of a file proxy (the module docstring)."),
++        "skeleton": attr.label(allow_single_file = True, doc = "With graph, a go_import_skeleton of the root module's sources, where the action runs go mod tidy -diff."),
+         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
+         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
+     },
+     toolchains = ["@rules_go//go:toolchain"],
+-    doc = "The modules the srcs name, downloaded and verified by Go, as a file proxy; with graph, what Go's module commands make of the srcs.",
++    doc = "The modules the srcs name, downloaded and verified by Go, as a file proxy; with graph, the diff of go mod tidy over them.",
+ )
+ 
+ def _go_import_skeleton_impl(ctx):
+@@ -229,10 +223,9 @@ _PROXY_SRCS = {
+         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+         "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
+     ],
+-    "go_licenses": [
+-        "@@//tools:pinned_go_licenses",
++    "graph": [
++        "@@//:go_work",
+     ],
+-    "graph": ["@@//:go_work"] + ["@@//%s:module_files" % module for module in TIDY_MODULES_OUTSIDE_WORK],
+ }
+ 
+ def _go_module_proxy_repository_impl(rctx):
+@@ -246,7 +239,6 @@ go_module_proxy(
+     srcs = {srcs},
+     graph = {graph},
+     skeleton = "@@//bazel/go:workspace_import_skeleton" if {graph} else None,
+-    worker_drops = "@@//bazel/go:worker_workspace_drops" if {graph} else None,
+     visibility = ["//visibility:public"],
+ )
+ """.format(
+@@ -257,7 +249,7 @@ go_module_proxy(
+ go_module_proxy_repository = repository_rule(
+     implementation = _go_module_proxy_repository_impl,
+     attrs = {
+-        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph, skeleton and worker_drops."),
++        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph and skeleton."),
+     },
+     doc = "A repository whose target :proxy is the go_module_proxy of the named source set.",
+ )
+@@ -305,9 +297,9 @@ def go_module_proxy_go(rctx):
+ def fetch_go_module_proxy(rctx, directory, who):
+     """Acquires and verifies the modules that the module files in <directory>/input name.
+ 
+-    module-proxy.sh downloads in its workspace mode: the tree holds only modules that the input's
+-    go.work, go.work.sum, go.mod and go.sum files name and pin, and the fetch fails, naming the pin,
+-    where a download does not match its sum. The result is <directory>/files.tar, which
++    module-proxy.sh downloads in its workspace mode, so the tree holds the modules that the comment at
++    the top of this file names, and the fetch fails, naming the pin, where a download does not match
++    its sum. The result is <directory>/files.tar, which
+     extract_go_module_proxy unpacks into a GOPROXY=file:// tree. With no <directory>/input, the
+     archive holds an empty tree.
+ 
+@@ -337,18 +329,16 @@ def fetch_go_module_proxy(rctx, directory, who):
+         fail("%s: %s%s" % (who, result.stdout, result.stderr))
+ 
+ def _pinned_go_module_proxy_impl(rctx):
+-    if rctx.attr.base_state:
+-        if rctx.attr.srcs or not rctx.attr.base_module:
+-            fail("pinned_go_module_proxy: base_state takes base_module, not srcs")
+-        state = rctx.path(rctx.attr.base_state)
+-        kind = rctx.read(state).strip()
+-        if kind not in ("base", "none", "unset"):
+-            fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
+-        srcs = [state.dirname.get_child("files").get_child(rctx.attr.base_module).get_child(name) for name in ("go.mod", "go.sum")] if kind == "base" else []
+-    else:
+-        if rctx.attr.base_module or sorted([src.name.split("/")[-1] for src in rctx.attr.srcs]) != ["go.mod", "go.sum"]:
+-            fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
+-        srcs = [rctx.path(src) for src in rctx.attr.srcs]
++    state = rctx.path(rctx.attr.base_state)
++    kind = rctx.read(state).strip()
++    if kind not in ("base", "none", "unset"):
++        fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
++    srcs = []
++    if kind == "base":
++        module = state.dirname.get_child("files")
++        if not module.get_child("go.mod").exists:
++            module = module.get_child(rctx.attr.base_module)
++        srcs = [module.get_child(name) for name in ("go.mod", "go.sum")]
+ 
+     for src in srcs:
+         rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+@@ -367,9 +357,8 @@ extract_go_module_proxy(
+ pinned_go_module_proxy = repository_rule(
+     implementation = _pinned_go_module_proxy_impl,
+     attrs = {
+-        "srcs": attr.label_list(allow_files = True, doc = "The source labels of one go.mod and its go.sum."),
+-        "base_state": attr.label(allow_single_file = True, doc = "State file of a change_base repository, instead of srcs."),
+-        "base_module": attr.string(doc = "Module directory below the change_base repository's files/; omitted where using srcs."),
++        "base_state": attr.label(allow_single_file = True, mandatory = True, doc = "State file of a change_base repository, whose files/ hold the base's module files."),
++        "base_module": attr.string(mandatory = True, doc = "The module's directory below files/ in a base that has no root go.mod."),
+     } | GO_MODULE_PROXY_FETCH_ATTRS,
+-    doc = "Acquire one module's verified Go proxy during repository loading; :proxy extracts it offline.",
++    doc = "Acquire the verified Go proxy of a change base's module during repository loading; :proxy extracts it offline.",
+ )
+diff --git a/bazel/go/module_seed.bzl b/bazel/go/module_seed.bzl
+index 6cbad48b8398b7e933c52af53379a02cca5c76b0..75a5d756772c998b40db66250acbafc323ba2bb9 100644
+--- a/bazel/go/module_seed.bzl
++++ b/bazel/go/module_seed.bzl
+@@ -6,7 +6,7 @@ standard library and some 800 packages of other modules at each edit of a file o
+ those compiled, for one set of build flags. The action reads it in place through seedcache
+ (bazel/go/internal/seedcache, `seedcache exec`) and compiles this repository's packages alone.
+ 
+-The seed's action reads the workspace's module files, the declared module tree, the Go SDK, with cgo
++The seed's action reads the root module's files, the declared module tree, the Go SDK, with cgo
+ also Zig, and the import paths of the packages its deps link, so an edit to a source file leaves it
+ as it is and it comes from the remote cache. It imports every one of those packages, and every
+ package of the standard library, in a test of its own and compiles that test with `go test -c` and
+@@ -85,7 +85,7 @@ use() {
+   fi
+   cd "$work/ws/$module"
+ }
+-mkdir -p "$first/home" "$first/tmp" "$first/ws" "$out"
++mkdir -p "$first/home" "$first/tmp" "$first/ws/$module" "$out"
+ tar -c -h -T "$module_files" -f - | tar -x -C "$first/ws" -f -
+ ln -s "$sdk" "$first/sdk"
+ go=$first/sdk/bin/go
+@@ -158,7 +158,7 @@ go_module_seed = rule(
+         "flags": attr.string_list(mandatory = True, doc = "The flags the served actions give go build or go test -c; -vet=off too where they run no vet."),
+         "module": attr.string(mandatory = True, doc = "The directory of the Go module the seed is built from, from the root."),
+         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
+-        "_go_work": attr.label(default = "//:go_work", doc = "The workspace and module files, which name every module's version."),
++        "_go_work": attr.label(default = "//:go_work", doc = "The root go.mod and go.sum, which name every module's version."),
+         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+         "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
+         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
+diff --git a/bazel/go/nats_server_stamp.bzl b/bazel/go/nats_server_stamp.bzl
+index c93ed977a7a85167d01cd5e4377f2d3d1f93e394..6d1e1e60690f286ba8bb17696c65b8dbe9b423dc 100644
+--- a/bazel/go/nats_server_stamp.bzl
++++ b/bazel/go/nats_server_stamp.bzl
+@@ -1,13 +1,11 @@
+ """The one value the repository's Go build stamps as nats-server's `gitCommit`, and the commits of NATS's releases.
+ 
+-`NATS_SERVER_GIT_COMMIT` is the start of the commit that `packages/envoy/go.mod`,
+-`packages/daemon/go.mod` and `packages/envoy/infra/go.mod` link nats-server at: the commit that the
+-`replace` of each names or, where none of the three has a `replace`, the commit of the NATS release
+-that they require. Bazel's go_library of the server takes it through
+-`//patches:nats-server-stamp.patch`, and every build outside Bazel through
+-`packages/envoy/scripts/nats-server-stamp.sh`. Each reader takes its line below as it stands, so
+-keep it one line. `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) holds
+-it to that commit and refuses a `replace` in only some of the three files, and
++`NATS_SERVER_GIT_COMMIT` is the start of the commit that the root `go.mod` links nats-server at: the
++commit that its `replace` names or, where it has no `replace`, the commit of the NATS release that
++it requires. Bazel's go_library of the server takes it through `//patches:nats-server-stamp.patch`,
++and every build outside Bazel through `packages/envoy/scripts/nats-server-stamp.sh`. Each reader
++takes its line below as it stands, so keep it one line. `TestTheStampValueIsTheReplacedCommit`
++(`packages/envoy/internal/testnats`) holds it to that commit, and
+ `//packages/envoy/internal/testnats:testnats_bazel_test` holds the server every `//bazel/nats`
+ service runs to that commit and release.
+ 
+diff --git a/bazel/go/sdk_command.bzl b/bazel/go/sdk_command.bzl
+index abc26bb62171424c74eaa5d4edec130c4dd7cb5e..8341552dee432c3aa82c6503b4b460f6d40f339e 100644
+--- a/bazel/go/sdk_command.bzl
++++ b/bazel/go/sdk_command.bzl
+@@ -1,4 +1,4 @@
+-"""go_sdk_command: a command of the Go SDK go.work selects, built from that SDK's source.
++"""go_sdk_command: a command of the Go SDK the root go.mod selects, built from that SDK's source.
+ 
+ The SDK ships no prebuilt test2json, so `go tool test2json` builds
+ one before it runs it, into the go command's build cache: in a test, whose cache is empty, about
+diff --git a/bazel/go/testdata/work-sum/held/BUILD.bazel b/bazel/go/testdata/work-sum/held/BUILD.bazel
+deleted file mode 100644
+index 4ba2f21529e0da297bff14519da2cc5b32183c95..0000000000000000000000000000000000000000
+--- a/bazel/go/testdata/work-sum/held/BUILD.bazel
++++ /dev/null
+@@ -1,15 +0,0 @@
+-load("//bazel/go:defs.bzl", "all_files")  # keep
+-
+-all_files()
+-
+-filegroup(
+-    name = "module_files",
+-    srcs = [
+-        # The graph proxy downloads from these manifests alone, so it holds every go.mod a
+-        # replacement of this module names, dependency/go.mod among them (module_proxy.bzl).
+-        "dependency/go.mod",
+-        "go.mod",
+-        "go.sum",
+-    ],
+-    visibility = ["//bazel/go:__pkg__"],
+-)
+diff --git a/bazel/go/testdata/work-sum/held/dependency/dependency.go b/bazel/go/testdata/work-sum/held/dependency/dependency.go
+deleted file mode 100644
+index 9f32568b66b72722e0e3527a7c86cdbba0b8efac..0000000000000000000000000000000000000000
+--- a/bazel/go/testdata/work-sum/held/dependency/dependency.go
++++ /dev/null
+@@ -1 +0,0 @@
+-package dependency
+diff --git a/bazel/go/testdata/work-sum/held/dependency/go.mod b/bazel/go/testdata/work-sum/held/dependency/go.mod
+deleted file mode 100644
+index 658adc684fce7da8f2a490759c584dd8e5aab044..0000000000000000000000000000000000000000
+--- a/bazel/go/testdata/work-sum/held/dependency/go.mod
++++ /dev/null
+@@ -1,3 +0,0 @@
+-module example.com/dependency
+-
+-go 1.27.3
+diff --git a/bazel/go/testdata/work-sum/held/go.mod b/bazel/go/testdata/work-sum/held/go.mod
+deleted file mode 100644
+index 5bd0a3eac5701f2c2229d3ecddf2e259531bc438..0000000000000000000000000000000000000000
+--- a/bazel/go/testdata/work-sum/held/go.mod
++++ /dev/null
+@@ -1,7 +0,0 @@
+-module example.com/held
+-
+-go 1.27.3
+-
+-require example.com/dependency v0.0.0
+-
+-replace example.com/dependency => ./dependency
+diff --git a/bazel/go/testdata/work-sum/held/go.sum b/bazel/go/testdata/work-sum/held/go.sum
+deleted file mode 100644
+index e69de29bb2d1d6434b8b29ae775ad8c2e48c5391..0000000000000000000000000000000000000000
+diff --git a/bazel/go/testdata/work-sum/held/held.go b/bazel/go/testdata/work-sum/held/held.go
+deleted file mode 100644
+index 78279d640c099d6b18351a643abd55023ddf6e76..0000000000000000000000000000000000000000
+--- a/bazel/go/testdata/work-sum/held/held.go
++++ /dev/null
+@@ -1,3 +0,0 @@
+-package held
+-
+-import _ "example.com/dependency"
+diff --git a/bazel/go/tidy_modules.bzl b/bazel/go/tidy_modules.bzl
+deleted file mode 100644
+index 4a504c29c45a8a9098b349b527cb9314ef5a6293..0000000000000000000000000000000000000000
+--- a/bazel/go/tidy_modules.bzl
++++ /dev/null
+@@ -1,8 +0,0 @@
+-"""TIDY_MODULES_OUTSIDE_WORK: the modules outside go.work that //bazel/go:check_go_work_sum holds to GOWORK=off go mod tidy.
+-
+-Each replaces a module with a directory of this repository, so a change there can change what tidy writes for it.
+-//bazel/go:check_go_modules_listed fails when this list and the tree's go.mod files disagree.
+-check_go_work_sum's inputs and the graph proxy's sources (module_proxy.bzl) read it: Bazel must know those files before any action runs, so the go.mod contents cannot choose them.
+-"""
+-
+-TIDY_MODULES_OUTSIDE_WORK = ["packages/envoy/alerts/check"]
+diff --git a/bazel/go/tidy_sources.bzl b/bazel/go/tidy_sources.bzl
+deleted file mode 100644
+index b22e30c8bce961d19621157670b2771b3a17e12b..0000000000000000000000000000000000000000
+--- a/bazel/go/tidy_sources.bzl
++++ /dev/null
+@@ -1,10 +0,0 @@
+-load(":module_proxy.bzl", "go_import_skeleton")
+-load(":workspace_sources.bzl", "workspace_source_labels")
+-
+-def workspace_import_skeleton(name, srcs, outside_modules, **kwargs):
+-    """Keep imports and nested module boundaries for workspace and held modules."""
+-    go_import_skeleton(
+-        name = name,
+-        srcs = srcs + [label for module in outside_modules for label in workspace_source_labels(module, "imports")],
+-        **kwargs
+-    )
+diff --git a/bazel/go/vet.bzl b/bazel/go/vet.bzl
+index f50497f34a44bb089fc4ccea63221e45d39ad083..2e2cf74108f81b84deafcb0dee169a82e3731c2a 100644
+--- a/bazel/go/vet.bzl
++++ b/bazel/go/vet.bzl
+@@ -15,10 +15,10 @@ Its vet twins keep the test's build inputs without its runfiles, race flag or ta
+ Bazel does not link their binaries.
+ 
+ A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
+-the module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
++the build constraints of the vet's tree (bazel/go/vet_roots.bzl): bazel/go/vet_tag_sets.bzl reads them off the tags its packages
+ declare and the files' own constraints, and `<name>_tag_sets` checks them with
+ bazel/go/go_build_tags.py.
+-A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
++A darwin_arm64 variant analyzes every Go target of the tree on a platform with no registered
+ C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the package of a vetted
+ target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
+ where rules_go compiles without cgo.
+@@ -29,6 +29,7 @@ on a binary, such as the daemon's move fixture, are vetted when Bazel builds tha
+ load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
+ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+ load("//bazel/tools:defs.bzl", "with_tools_test")
++load(":vet_roots.bzl", "vet_root")
+ 
+ VET_ANALYZERS = [
+     "appends",
+@@ -68,19 +69,11 @@ VET_ANALYZERS = [
+     "waitgroup",
+ ]
+ 
+-_VET_MODULES = ["packages/daemon", "packages/envoy", "packages/envoy/infra"]
+-
+-def vet_module(package):
+-    for module in reversed(_VET_MODULES):
+-        if package == module or package.startswith(module + "/"):
+-            return module
+-    return None
+-
+ _TWIN_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "x_defs", "gc_goopts", "cgo", "cdeps", "cppopts", "copts", "cxxopts", "clinkopts"]
+ 
+ def vet_twin(name, attrs):
+     """Declares a compile-only variant of the test for the vet aggregates."""
+-    if not vet_module(native.package_name()):
++    if not vet_root(native.package_name()):
+         return
+     nogo_test_findings(
+         name = name + "_vet",
+@@ -228,7 +221,7 @@ go_vet_test = rule(
+         "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
+     },
+     test = True,
+-    doc = "Fails on any nogo finding in a module's packages across the given platforms and build tags.",
++    doc = "Fails on any nogo finding in a tree's packages across the given platforms and build tags.",
+ )
+ 
+ def vet_subpackages(directory):
+@@ -257,16 +250,16 @@ def vet_tag_files():
+             exclude = _TAG_SCAN_EXCLUDED + [path[:-len("go.mod")] + "**" for path in nested],
+             allow_empty = True,
+         ),
+-        visibility = ["//" + vet_module(native.package_name()) + ":__pkg__"],
++        visibility = ["//" + vet_root(native.package_name()) + ":__pkg__"],
+     )
+ 
+ def vet_tag_sources(packages):
+-    """Select the tag scanner's Go sources and metadata for the calling Go module."""
+-    module = native.package_name()
+-    return ["go.mod", "go.sum"] + [
++    """Select the tag scanner's Go sources and metadata for the calling package's tree of VET_ROOTS."""
++    root = native.package_name()
++    return ["//:go.mod", "//:go.sum"] + [
+         "//" + package + ":vet_tag_files"
+-        for package, owner in packages
+-        if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
++        for package, module in packages
++        if not module and vet_root(package) == root and not any([_tag_scan_skips_dir(part) for part in package[len(root):].split("/")])
+     ]
+ 
+ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = [], tag_set_test_tags = []):
+diff --git a/bazel/go/vet_roots.bzl b/bazel/go/vet_roots.bzl
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c284979d3c6ef22995e5e9422cb9660bc596582
+--- /dev/null
++++ b/bazel/go/vet_roots.bzl
+@@ -0,0 +1,11 @@
++"""The trees of the root Go module that vets of their own cover."""
++
++# A tree below another comes after it.
++VET_ROOTS = ["packages/daemon", "packages/envoy", "packages/envoy/infra"]
++
++def vet_root(package):
++    """The innermost tree of VET_ROOTS that holds the package, or None."""
++    for root in reversed(VET_ROOTS):
++        if package == root or package.startswith(root + "/"):
++            return root
++    return None
+diff --git a/bazel/go/vet_tag_matrix.py b/bazel/go/vet_tag_matrix.py
+index 620db03c9321c86355769246914fe61639af96e9..e43161e06d1f36a213470ad255d4cd766f243a75 100755
+--- a/bazel/go/vet_tag_matrix.py
++++ b/bazel/go/vet_tag_matrix.py
+@@ -16,7 +16,7 @@ that names a built-in it cannot decide, by the words of the constraint.
+ So each name is read as the go command reads it for that build: a declared tag is on only in a
+ set that holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform; `gc` is
+ on and the sanitizer tags off; `cgo` is on where a C toolchain is registered, which the
+-darwin_arm64 variants have none of; a `go1.<n>` is on for go1.1 up to the release go.work pins,
++darwin_arm64 variants have none of; a `go1.<n>` is on for go1.1 up to the release go.mod names,
+ so `go1.0` and a later release are off; an architecture feature tag (`amd64.v1`, `arm64.v8.0`)
+ takes the toolchain's default, since nothing here sets GOAMD64 or GOARM64; and a tag no package
+ declares is off, so a file under one asks for no set and `go_build_tags.py --covers` is what
+@@ -36,7 +36,7 @@ the branch that adds it, never a later merge.
+ 
+ Usage: vet_tag_matrix.py <input.json>, whose object maps a module's directory to
+ {"tags": [declared tag], "files": [path of a Go file, relative to the workspace],
+-"platforms": [[goos, goarch], ...], "release": <the go1.<n> go.work pins>}. It prints
++"platforms": [[goos, goarch], ...], "release": <the go1.<n> go.mod names>}. It prints
+ {"<module>": ["<tag>,<tag>", ...]} on standard output. bazel/go/vet-tag-matrix.test.sh holds its
+ cases.
+ """
+@@ -237,7 +237,7 @@ def _name_value(name: str, on: set, goos: str, goarch: str, release: int):
+         if not rest.isdigit():
+             raise Unmodelled(name)
+         # The go command's release tags run go1.1 .. go1.<release>, so go1.0 is no release and a
+-        # build satisfies none above the one go.work pins.
++        # build satisfies none above the one go.mod names.
+         return 1 <= int(rest) <= release
+     if "." in name:
+         architecture, _, feature = name.partition(".")
+diff --git a/bazel/go/vet_tag_sets.bzl b/bazel/go/vet_tag_sets.bzl
+index 5e254b04ab59c900c6a2f101b8aa0fd16c5848e5..c51c21415ffead2a11b4052e5ed429a9c3f4ed5a 100644
+--- a/bazel/go/vet_tag_sets.bzl
++++ b/bazel/go/vet_tag_sets.bzl
+@@ -1,27 +1,27 @@
+-"""The build-tag sets a derived vet of a Go module runs under.
++"""The build-tag sets a derived vet of a tree of VET_ROOTS (bazel/go/vet_roots.bzl) runs under.
+ 
+-This file alone reads @legion_vet_tags, so only the module roots that call vet_tag_sets are
++This file alone reads @legion_vet_tags, so only the tree roots that call vet_tag_sets are
+ reanalysed when a build constraint or a package's declared tags change.
+ """
+ 
+ load("@legion_vet_tags//:vet_tags.bzl", "VET_TAG_SETS")
+ 
+ def vet_tag_sets():
+-    """The build-tag sets a derived vet of the calling Go module runs under.
++    """The build-tag sets a derived vet of the calling package's tree runs under.
+ 
+     Each package declares the tags its own Go files are built under, as `# gazelle:build_tags
+     <tag>`, which Gazelle needs to put those files in a target, and
+     bazel/go/vet_tags_repository.bzl reads those declarations and the files' own build constraints
+-    to work out which choices of those tags the module needs on each platform its vets check: every
++    to work out which choices of those tags the tree needs on each platform its vets check: every
+     tag on, and a further set for each file no earlier set builds there, such as one that needs a
+     tag off while another stays on, or one that needs them off on Linux alone.
+     So a new build tag, and a new file under it, edit only the package that uses them, and no list
+-    the module shares. `<name>_tag_sets` checks these sets against what `go list` compiles
++    the tree shares. `<name>_tag_sets` checks these sets against what `go list` compiles
+     (bazel/go/vet.bzl, bazel/go/go_build_tags.py).
+     """
+-    module = native.package_name()
+-    sets = VET_TAG_SETS.get(module)
++    root = native.package_name()
++    sets = VET_TAG_SETS.get(root)
+     if sets == None:
+-        fail("//%s: @legion_vet_tags has no build-tag matrix for this module; it holds %s" %
+-             (module, ", ".join(sorted(VET_TAG_SETS))))
++        fail("//%s: @legion_vet_tags has no build-tag matrix for this tree; it holds %s" %
++             (root, ", ".join(sorted(VET_TAG_SETS))))
+     return sets
+diff --git a/bazel/go/vet_tags_repository.bzl b/bazel/go/vet_tags_repository.bzl
+index afdedc2a0f3990cb3b169a498c2d43f51ccc518d..b4de163a519160a269666b7d46628e1786cdde93 100644
+--- a/bazel/go/vet_tags_repository.bzl
++++ b/bazel/go/vet_tags_repository.bzl
+@@ -1,7 +1,7 @@
+-"""The build-tag sets each Go module's derived vets run under, read off the module's own files.
++"""The build-tag sets the derived vets of each tree of VET_ROOTS run under, read off the tree's own files.
+ 
+ A vet's tag sets are a transition's input, so Bazel needs them while it loads the package, before
+-any action runs. This repository rule reads them there: it walks the modules as the go command
++any action runs. This repository rule reads them there: it walks the trees as the go command
+ does, takes each package's declared tags (`# gazelle:build_tags`, which Gazelle needs anyway) and
+ gives bazel/go/vet_tag_matrix.py the Go files, which reads their build constraints as text and
+ prints the sets that between them satisfy every file. `<name>_tag_sets` then checks those sets
+@@ -9,10 +9,12 @@ against what `go list` compiles (bazel/go/go_build_tags.py --covers), so a set t
+ gets wrong fails a test instead of leaving a file unvetted.
+ 
+ It watches each Go file it reads, so a build constraint that changes changes the matrix. Only
+-bazel/go/vet_tag_sets.bzl loads the result, and only the three Go module roots load that, so a Go
++bazel/go/vet_tag_sets.bzl loads the result, and only the roots of the trees load that, so a Go
+ edit reanalyses those packages alone.
+ """
+ 
++load(":vet_roots.bzl", "VET_ROOTS")
++
+ # The platforms a derived vet checks: the Linux host (`derived_host`), on either architecture CI
+ # runs, and the one the darwin_arm64 variants take.
+ # A set must build each file the platform builds, so the matrix covers all three.
+@@ -74,14 +76,14 @@ def _prefetch_go_files(ctx, path, names):
+         ctx.watch_tree(path)
+ 
+ def _walk(ctx, not_vet_tags):
+-    """(tags, files) of each Go module of the main repository, keyed by the module's directory.
++    """(tags, files) of each tree of VET_ROOTS, keyed by its directory.
+ 
+     The walk passes over what the go command passes over, so the files are those its `./...`
+-    pattern reads: testdata, node_modules and a name starting with `.` or `_`, and a directory of
+-    a module of its own belongs to that module.
++    pattern reads: testdata, node_modules, a name starting with `.` or `_`, and a directory of
++    a module of its own. A directory belongs to the innermost tree that holds it.
+     """
+-    tags = {}
+-    files = {}
++    tags = {root: [] for root in VET_ROOTS}
++    files = {root: [] for root in VET_ROOTS}
+     workflow = (ctx.getenv("GITHUB_WORKFLOW_REF") or "").partition("@")[0]
+     prefetch = ctx.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and workflow in [
+         "cybermonklabs/legion/.github/workflows/ci.yaml",
+@@ -95,17 +97,17 @@ def _walk(ctx, not_vet_tags):
+         if depth:
+             ctx.watch(level_breaks.get_child("legion-vet-tags-level-%d" % depth))  # keep: bazelbuild/bazel#30883, as in workspace_packages_repository.bzl. Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
+         below = []
+-        for path, relative, module in level:
++        for path, relative, root in level:
+             entries = path.readdir(watch = "yes")
+             names = {entry.basename: True for entry in entries}
+-            if "go.mod" in names:
+-                module = relative
+-                tags.setdefault(module, [])
+-                files.setdefault(module, [])
+-            if module:
++            if relative and "go.mod" in names:
++                continue
++            if relative in VET_ROOTS:
++                root = relative
++            if root:
+                 build_file = "BUILD.bazel" if "BUILD.bazel" in names else ("BUILD" if "BUILD" in names else None)
+                 if build_file:
+-                    tags[module] = tags[module] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
++                    tags[root] = tags[root] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
+                 if prefetch:
+                     _prefetch_go_files(ctx, path, names)
+             for entry in entries:
+@@ -114,38 +116,38 @@ def _walk(ctx, not_vet_tags):
+                     if (name.startswith((".", "_")) or name in _SKIP or entry != entry.realpath):
+                         continue
+                     ctx.watch(entry)  # keep: a directory's type, which its parent's listing does not record (bazelbuild/bazel#30883). Remove once .bazelversion is 9.3.0 or later and both copies without watches in bazel/go/deletion-check.sh survive.
+-                    below.append((entry, relative + "/" + name if relative else name, module))
+-                elif module and name.endswith(".go") and not name.startswith((".", "_")):
++                    below.append((entry, relative + "/" + name if relative else name, root))
++                elif root and name.endswith(".go") and not name.startswith((".", "_")):
+                     ctx.watch(entry)
+-                    files[module] = files[module] + [str(entry)]
++                    files[root] = files[root] + [str(entry)]
+         level = below
+     if level:
+-        fail("could not walk the main repository's Go modules")
++        fail("could not walk the main repository's Go files")
+     return tags, files
+ 
+ def _go_release(ctx):
+-    """The Go minor release go.work pins, so the matrix reads a `go1.<n>` constraint as the
++    """The Go minor release the root go.mod names, so the matrix reads a `go1.<n>` constraint as the
+     toolchain does: true for this release and older, false for a newer one."""
+-    for line in ctx.read(Label("//:go.work")).splitlines():
++    for line in ctx.read(Label("//:go.mod")).splitlines():
+         words = [word for word in line.split(" ") if word]
+         if len(words) == 2 and words[0] == "go" and words[1].startswith("1."):
+             parts = words[1].split(".")
+             if len(parts) >= 2 and parts[1].isdigit():
+                 return int(parts[1])
+-    fail("//:go.work names no `go 1.<n>` release for the build-tag matrix")
++    fail("//:go.mod names no `go 1.<n>` release for the build-tag matrix")
+ 
+ def _vet_tags_repository_impl(ctx):
+     release = _go_release(ctx)
+     tags, files = _walk(ctx, _not_vet_tags(ctx))
+     request = {
+-        module: {
+-            "tags": sorted({tag: True for tag in module_tags}),
+-            "files": files[module],
++        root: {
++            "tags": sorted({tag: True for tag in root_tags}),
++            "files": files[root],
+             "platforms": _PLATFORMS,
+             "release": release,
+         }
+-        for module, module_tags in tags.items()
+-        if files[module]
++        for root, root_tags in tags.items()
++        if files[root]
+     }
+     ctx.file("request.json", json.encode(request))
+     scanner = ctx.path(Label("//bazel/go:vet_tag_matrix.py"))
+diff --git a/bazel/go/worker-workspace-drops.sh b/bazel/go/worker-workspace-drops.sh
+deleted file mode 100755
+index be9813f3c467a1ec5a544c6f4df4aa749b6709f5..0000000000000000000000000000000000000000
+--- a/bazel/go/worker-workspace-drops.sh
++++ /dev/null
+@@ -1,55 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-file=$1
+-stage=
+-continued=
+-drops=()
+-refuse() { printf '%s:%s: go-modules: %s\n' "$file" "$number" "$*" >&2; exit 1; }
+-number=0
+-while IFS= read -r line || [[ -n "$line" ]]; do
+-  ((number += 1))
+-  line=${line#"${line%%[![:space:]]*}"}
+-  [[ -n "$line" && "$line" != \#* ]] || continue
+-  line=$continued$line
+-  if [[ "$line" == *\\ ]]; then
+-    continued="${line%\\} "
+-    continue
+-  fi
+-  continued=
+-  read -r -a words <<< "$line"
+-  if [[ "${words[0]^^}" == FROM ]]; then
+-    [[ -z "$stage" ]] || refuse 'missing go mod download'
+-    alias_keyword=${words[2]:-}
+-    if [[ "${alias_keyword^^}" == AS && "${words[3]:-}" == go-modules ]]; then
+-      stage=1
+-    fi
+-    continue
+-  fi
+-  [[ -n "$stage" && "${words[0]^^}" == RUN ]] || continue
+-  if [[ "${words[*]:1:3}" == 'go work edit' ]]; then
+-    [[ ${#words[@]} -gt 4 ]] || refuse 'go work edit has no -dropuse flags'
+-    for ((i = 4; i < ${#words[@]}; i++)); do
+-      flag=${words[i]}
+-      case "$flag" in
+-        -dropuse=*) path=${flag#*=} ;;
+-        -dropuse) ((i += 1)); path=${words[i]:-} ;;
+-        *) refuse "expected a literal -dropuse flag, got $flag" ;;
+-      esac
+-      [[ "$path" =~ ^[[:alnum:]_.-][[:alnum:]_./-]*$ ]] && [[ "/$path/" != */../* ]] ||
+-        refuse "not a relative workspace use path: $path"
+-      drops+=("-dropuse=$path")
+-    done
+-  else
+-    index=1
+-    while [[ "${words[index]:-}" == --mount=* ]]; do ((index += 1)); done
+-    if [[ "${words[*]:index:2}" == 'sh /tmp/retry-fetch.sh' ]]; then ((index += 2)); fi
+-    [[ "${words[*]:index:3}" == 'go mod download' ]] || refuse "unsupported RUN before download: $line"
+-    next=${words[index+3]:-}
+-    [[ -z "$next" || "$next" == '&&' || "$next" == all ]] || refuse "unsupported go mod download argument: $next"
+-    [[ ${#drops[@]} -gt 0 ]] || refuse 'no -dropuse flags before download'
+-    printf '%s\n' "${drops[@]}"
+-    exit 0
+-  fi
+-done < "$file"
+-refuse 'missing go-modules stage or go mod download'
+diff --git a/bazel/go/workspace_sources.bzl b/bazel/go/workspace_sources.bzl
+index 4d5a3641e797593aef04521ccf0486fce543e455..66ae4513eccf29adfbd6a6189670d096ff91d970 100644
+--- a/bazel/go/workspace_sources.bzl
++++ b/bazel/go/workspace_sources.bzl
+@@ -1,4 +1,5 @@
+ load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
++load(":vet_roots.bzl", "vet_root")
+ 
+ _LOCAL_GROUPS = {
+     "all": ["all_files"],
+@@ -15,10 +16,11 @@ def workspace_source_labels(package, kind):
+     """Return the labels in a workspace source group."""
+     prefix = package + "/" if package else ""
+     module = _MODULE_BY_PACKAGE.get(package)
++    root = vet_root(package)
+     return [
+         "//%s:%s" % (child, group)
+         for child, child_module in PACKAGES
+-        if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module)
++        if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_files"] or child_module == module and vet_root(child) == root)
+         for group in _LOCAL_GROUPS[kind]
+     ]
+ 
+diff --git a/bazel/images/nats-hub/BUILD.bazel b/bazel/images/nats-hub/BUILD.bazel
+index 9d83f1d814b7d6be9d566f18edaabcbb14e435a2..e411591e054ad5a40cdd86317fa56e3455e3b77b 100644
+--- a/bazel/images/nats-hub/BUILD.bazel
++++ b/bazel/images/nats-hub/BUILD.bazel
+@@ -55,12 +55,10 @@ oci_image_index(
+ )
+ 
+ tree_files(
+-    name = "nats_hub_go_modules",
++    name = "nats_hub_go_mod",
+     srcs = ["//:go_work"],
+     paths = [
+-        "packages/daemon/go.mod",
+-        "packages/envoy/go.mod",
+-        "packages/envoy/infra/go.mod",
++        "go.mod",
+     ],
+ )
+ 
+@@ -75,7 +73,7 @@ tool_harness_test(
+     data = [
+         "nats_hub_image_test.py",
+         ":nats-hub",
+-        ":nats_hub_go_modules",
++        ":nats_hub_go_mod",
+         "//bazel/go:nats_server_stamp.bzl",
+         "@ci_nats_2_15_4_alpine",
+     ],
+diff --git a/bazel/images/nats-hub/nats_hub_image_test.py b/bazel/images/nats-hub/nats_hub_image_test.py
+index fbba58a387a89d724c4469a09fff9d633d61d133..6af48d1d36afc52d730170d92d9a0562d878f2c8 100644
+--- a/bazel/images/nats-hub/nats_hub_image_test.py
++++ b/bazel/images/nats-hub/nats_hub_image_test.py
+@@ -1,13 +1,12 @@
+-"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server release the Go modules link.
++"""The nats-hub image (//bazel/images/nats-hub) runs the nats-server release that the repository's Go code links.
+ 
+ The test reads the image's OCI layout and the stock base's, with no Docker: it takes the file the
+ image's entrypoint runs, /usr/local/bin/nats-server, from the image's layers, runs it on loopback,
+ and holds the server's announced version and git commit to the release that
+-packages/envoy/go.mod, packages/envoy/infra/go.mod and packages/daemon/go.mod link: the commit that
+-their replace of nats-server names or, where none of them has one, the commit of the NATS release
+-they require (NATS_SERVER_RELEASE_COMMITS of bazel/go/nats_server_stamp.bzl). The image keeps the
+-base's entrypoint, command, user, environment and ports, so the hub's chart and the tests that
+-start the stock image run it the same way.
++the root go.mod links: the commit that its replace of nats-server names or, where it has none, the
++commit of the NATS release it requires (NATS_SERVER_RELEASE_COMMITS of
++bazel/go/nats_server_stamp.bzl). The image keeps the base's entrypoint, command, user, environment
++and ports, so the hub's chart and the tests that start the stock image run it the same way.
+ """
+ 
+ import json
+@@ -24,7 +23,6 @@ import urllib.request
+ 
+ SERVER_PATH = "usr/local/bin/nats-server"
+ MODULE = "github.com/nats-io/nats-server/v2"
+-GO_MODS = ["packages/envoy/go.mod", "packages/envoy/infra/go.mod", "packages/daemon/go.mod"]
+ STAMP_FILE = "bazel/go/nats_server_stamp.bzl"
+ RUN_FIELDS = ["Entrypoint", "Cmd", "User", "WorkingDir", "Env", "ExposedPorts", "Volumes", "StopSignal"]
+ 
+@@ -107,27 +105,21 @@ def release_commit(stamp_file: str, release: str) -> str:
+     return row[1]
+ 
+ 
+-def linked_release(go_mods: dict[str, dict], stamp_file: str) -> tuple[str, str, str]:
+-    """The version, commit and source repository of the nats-server that every go.mod links, which
+-    must agree across them, so a replace in only some of them is refused."""
+-    linked = {}
+-    for name, go_mod in go_mods.items():
+-        requires = [r["Version"] for r in go_mod.get("Require") or [] if r["Path"] == MODULE]
+-        replaces = [r for r in go_mod.get("Replace") or [] if r["Old"]["Path"] == MODULE]
+-        if len(requires) != 1 or len(replaces) > 1 or any(r["Old"].get("Version") for r in replaces):
+-            raise AssertionError(f"{name}: want one require and at most one replace, of every version, of {MODULE}, got {requires} and {replaces}")
+-        if replaces:
+-            module, version = replaces[0]["New"]["Path"], replaces[0]["New"].get("Version", "")
+-            pseudo = re.fullmatch(r"v\S+[-.]\d{14}-([0-9a-f]{12})", version)
+-            if pseudo is None:
+-                raise AssertionError(f"{name} replaces {MODULE} with {module} {version}, which names no commit")
+-            commit = pseudo[1]
+-        else:
+-            module, commit = MODULE, release_commit(stamp_file, requires[0])
+-        linked[name] = (requires[0].removeprefix("v"), commit, "https://" + module.removesuffix("/v2"))
+-    if len(set(linked.values())) != 1:
+-        raise AssertionError(f"the go.mod files link different nats-servers: {linked}")
+-    return next(iter(linked.values()))
++def linked_release(go_mod: dict, stamp_file: str) -> tuple[str, str, str]:
++    """The version, commit and source repository of the nats-server that `go_mod` links."""
++    requires = [r["Version"] for r in go_mod.get("Require") or [] if r["Path"] == MODULE]
++    replaces = [r for r in go_mod.get("Replace") or [] if r["Old"]["Path"] == MODULE]
++    if len(requires) != 1 or len(replaces) > 1 or any(r["Old"].get("Version") for r in replaces):
++        raise AssertionError(f"go.mod: want one require and at most one replace, of every version, of {MODULE}, got {requires} and {replaces}")
++    if replaces:
++        module, version = replaces[0]["New"]["Path"], replaces[0]["New"].get("Version", "")
++        pseudo = re.fullmatch(r"v\S+[-.]\d{14}-([0-9a-f]{12})", version)
++        if pseudo is None:
++            raise AssertionError(f"go.mod replaces {MODULE} with {module} {version}, which names no commit")
++        commit = pseudo[1]
++    else:
++        module, commit = MODULE, release_commit(stamp_file, requires[0])
++    return requires[0].removeprefix("v"), commit, "https://" + module.removesuffix("/v2")
+ 
+ 
+ def checkout_stamp_file() -> str:
+@@ -136,8 +128,8 @@ def checkout_stamp_file() -> str:
+ 
+ 
+ def replaced_release() -> tuple[str, str, str]:
+-    """linked_release of this checkout's go.mod files."""
+-    return linked_release({name: go_mod_json(runfile_of_main(name)) for name in GO_MODS}, checkout_stamp_file())
++    """linked_release of this checkout's root go.mod."""
++    return linked_release(go_mod_json(runfile_of_main("go.mod")), checkout_stamp_file())
+ 
+ 
+ def runfile_of_main(path: str) -> str:
+@@ -151,36 +143,27 @@ def free_port() -> int:
+ 
+ 
+ class LinkedReleaseTest(unittest.TestCase):
+-    """The release the image is held to at the heads a move of the go.mod files would make."""
++    """The release the image is held to at the heads a move of the go.mod would make."""
+ 
+     CUT = f"replace {MODULE} => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f"
+ 
+-    def linked(self, *replaces: str) -> tuple[str, str, str]:
+-        go_mods = {}
+-        for name, replace in zip(GO_MODS, replaces, strict=True):
+-            with tempfile.NamedTemporaryFile("w", suffix=".mod", dir=os.environ.get("TEST_TMPDIR")) as f:
+-                f.write(f"module example.com/m\n\ngo 1.27\n\nrequire {MODULE} v2.15.4\n\n{replace}\n")
+-                f.flush()
+-                go_mods[name] = go_mod_json(f.name)
+-        return linked_release(go_mods, checkout_stamp_file())
++    def linked(self, replace: str) -> tuple[str, str, str]:
++        with tempfile.NamedTemporaryFile("w", suffix=".mod", dir=os.environ.get("TEST_TMPDIR")) as f:
++            f.write(f"module example.com/m\n\ngo 1.27\n\nrequire {MODULE} v2.15.4\n\n{replace}\n")
++            f.flush()
++            return linked_release(go_mod_json(f.name), checkout_stamp_file())
+ 
+-    def test_a_replace_in_each_module_links_the_commit_it_names(self):
+-        self.assertEqual(
+-            self.linked(self.CUT, self.CUT, f"replace (\n\t{self.CUT.removeprefix('replace ')}\n)"),
+-            ("2.15.4", "9e6ca93e0c1f", "https://github.com/sjawhar/nats-server"),
+-        )
++    def test_a_replace_links_the_commit_it_names(self):
++        for replace in [self.CUT, f"replace (\n\t{self.CUT.removeprefix('replace ')}\n)"]:
++            with self.subTest(replace=replace):
++                self.assertEqual(self.linked(replace), ("2.15.4", "9e6ca93e0c1f", "https://github.com/sjawhar/nats-server"))
+ 
+     def test_no_replace_links_the_required_release_at_its_own_commit(self):
+         self.assertEqual(
+-            self.linked("", "", ""),
++            self.linked(""),
+             ("2.15.4", "0045630c9d65e23d6173642b071d4c5d78d0de87", "https://github.com/nats-io/nats-server"),
+         )
+ 
+-    def test_a_replace_in_only_some_modules_is_refused(self):
+-        for replaces in [("", self.CUT, self.CUT), (self.CUT, "", self.CUT), (self.CUT, self.CUT, "")]:
+-            with self.subTest(replaces=replaces), self.assertRaisesRegex(AssertionError, "link different nats-servers"):
+-                self.linked(*replaces)
+-
+ 
+ class NatsHubImageTest(unittest.TestCase):
+     @classmethod
+@@ -192,7 +175,7 @@ class NatsHubImageTest(unittest.TestCase):
+         cls.server = os.path.join(cls.tmp, "nats-server")
+         cls.entry = cls.image.extract(SERVER_PATH, cls.server)
+ 
+-    def test_the_server_announces_the_release_the_modules_replace_nats_server_with(self):
++    def test_the_server_announces_the_release_go_mod_replaces_nats_server_with(self):
+         version = subprocess.run([self.server, "--version"], check=True, capture_output=True, text=True).stdout.strip()
+         self.assertEqual(version, f"nats-server: v{self.version}")
+         port, monitor = free_port(), free_port()
+@@ -221,7 +204,7 @@ class NatsHubImageTest(unittest.TestCase):
+         self.assertEqual(
+             varz.get("git_commit"),
+             self.commit[:7],
+-            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; the go.mod files link "
++            f"/{SERVER_PATH} of the image announces git commit {varz.get('git_commit')!r}; go.mod links "
+             f"{MODULE} at {self.commit}",
+         )
+ 
+diff --git a/bazel/images/sdk_license.bzl b/bazel/images/sdk_license.bzl
+index 27fe5ead9027ec8c0aa2f1bc26d7751a39b76d1d..32ac62ae47a73b2efe8ecbff6246a69d938b8c15 100644
+--- a/bazel/images/sdk_license.bzl
++++ b/bazel/images/sdk_license.bzl
+@@ -1,4 +1,4 @@
+-"""The license file of the Go SDK selected from go.work."""
++"""The license file of the Go SDK selected from the root go.mod."""
+ 
+ load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+ 
+diff --git a/bazel/test-inventory.sh b/bazel/test-inventory.sh
+index 823d6e14940a8ff2b104cbfaf2ca8f83ad2262ba..bf1d0c82fac2b8340bcb3896cd668cf6639da360 100755
+--- a/bazel/test-inventory.sh
++++ b/bazel/test-inventory.sh
+@@ -31,10 +31,10 @@ while read -r pattern _; do
+   excluded_patterns+=("$pattern")
+ done <<'EXCLUDED'
+ scripts/nats-census/* a Go module with no test, which no job runs
+-packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs the four named expression checks in their isolated PromQL parser module
++packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs the four named expression checks in a binary that names the PromQL parser's release
+ packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
+ packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
+-packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
++packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
+ packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no Bazel test runs it: .github/workflows/hub-file-restart-kind.yaml runs scripts/e2e/hub-file-restart-kind.sh, which builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
+ packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
+ packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
+diff --git a/bazel/tools/BUILD.bazel b/bazel/tools/BUILD.bazel
+index c38a52db95f31f3fd267ac1c1db3cc9325a977f0..77f29814076cc902da1c4f3e6eb440a6d8bc2e12 100644
+--- a/bazel/tools/BUILD.bazel
++++ b/bazel/tools/BUILD.bazel
+@@ -102,27 +102,27 @@ go_sdk_command(
+ 
+ go_module_command(
+     name = "nats_server_config_reloader",
+-    srcs = ["//tools:pinned_nats_server_config_reloader"],
++    srcs = ["//:go_work"],
+     gotags = ["timetzdata"],
+     package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
+-    proxy = "@nats_config_reloader_proxy//:proxy",
++    proxy = "@go_module_proxy//:proxy",
+     visibility = ["//visibility:public"],
+     x_defs = {"main.Version": "0.24.0"},
+ )
+ 
+ go_module_command(
+     name = "go-licenses",
+-    srcs = ["//tools:pinned_go_licenses"],
++    srcs = ["//:go_work"],
+     package = "github.com/google/go-licenses/v2",
+-    proxy = "@go_module_proxy_go_licenses//:proxy",
++    proxy = "@go_module_proxy//:proxy",
+     visibility = ["//visibility:public"],
+ )
+ 
+ go_module_command(
+     name = "go-jsonschema",
+-    srcs = ["//tools:pinned_go_jsonschema"],
++    srcs = ["//:go_work"],
+     package = "github.com/atombender/go-jsonschema",
+-    proxy = "@go_jsonschema_proxy//:proxy",
++    proxy = "@go_module_proxy//:proxy",
+     visibility = ["//visibility:public"],
+ )
+ 
+diff --git a/bazel/tools/defs.bzl b/bazel/tools/defs.bzl
+index e1ca09d166e6399bc0dc9b22c07aec3948e97f93..c1057d289645a346e46365470c47161e261324ce 100644
+--- a/bazel/tools/defs.bzl
++++ b/bazel/tools/defs.bzl
+@@ -525,6 +525,6 @@ def _go_sdk_tool_impl(ctx):
+ go_sdk_tool = rule(
+     implementation = _go_sdk_tool_impl,
+     toolchains = ["@rules_go//go:toolchain"],
+-    doc = "The Go command and complete SDK selected by go.work, including GOROOT/LICENSE " +
++    doc = "The Go command and complete SDK selected by the root go.mod, including GOROOT/LICENSE " +
+           "and the SDK's src/ files outside testdata.",
+ )
+diff --git a/bazel/tools/go-module-pinned.sh b/bazel/tools/go-module-pinned.sh
+index 57618268f5cde5a54638c0ec9cade398164832b6..0fc20db186321f1174f660b5efb3d72d4adbd5c7 100755
+--- a/bazel/tools/go-module-pinned.sh
++++ b/bazel/tools/go-module-pinned.sh
+@@ -26,7 +26,7 @@ awk '
+     module = decode(substr(path, 1, at - 1))
+     version = decode(substr(path, at + 4, length(path) - at - 7))
+     if (!((module " " version) in pinned)) {
+-      print "go-module-pinned: " module " " version " was downloaded, and no checked-in go.sum or go.work.sum holds its h1: line" > "/dev/stderr"
++      print "go-module-pinned: " module " " version " was downloaded, and no checked-in go.sum holds its h1: line" > "/dev/stderr"
+       print
+       bad = 1
+     }
+diff --git a/bazel/varianttest/program/BUILD.bazel b/bazel/varianttest/program/BUILD.bazel
+index 0909f46b037d1867e99c1aa52c3f9446b9fea363..86859f3783f1fbf295258bb72c0296b2055dcc11 100644
+--- a/bazel/varianttest/program/BUILD.bazel
++++ b/bazel/varianttest/program/BUILD.bazel
+@@ -1,11 +1,11 @@
+ load("//bazel/go:defs.bzl", "go_binary", "go_library")
+ 
+-# gazelle:prefix github.com/sjawhar/legion/bazel/varianttest/program
++# gazelle:prefix github.com/cybermonklabs/legion/bazel/varianttest/program
+ 
+ go_library(
+     name = "program_lib",
+     srcs = ["main.go"],
+-    importpath = "github.com/sjawhar/legion/bazel/varianttest/program",
++    importpath = "github.com/cybermonklabs/legion/bazel/varianttest/program",
+     visibility = ["//bazel/varianttest:__pkg__"],
+     deps = ["//bazel/varianttest/program/greeting"],
+ )
+diff --git a/bazel/varianttest/program/greeting/BUILD.bazel b/bazel/varianttest/program/greeting/BUILD.bazel
+index c77fcdfb50a11eb1b8e4fde5b85c9289c55b5bab..717f3fdbfb77ac63d8811aa309fa726938be5364 100644
+--- a/bazel/varianttest/program/greeting/BUILD.bazel
++++ b/bazel/varianttest/program/greeting/BUILD.bazel
+@@ -4,6 +4,6 @@ go_library(
+     name = "greeting",
+     srcs = ["greeting.go"],
+     embedsrcs = glob(["migrations/**"]),  # keep
+-    importpath = "github.com/sjawhar/legion/bazel/varianttest/program/greeting",
++    importpath = "github.com/cybermonklabs/legion/bazel/varianttest/program/greeting",
+     visibility = ["//bazel/varianttest:__subpackages__"],
+ )
+diff --git a/bazel/varianttest/program/main.go b/bazel/varianttest/program/main.go
+index 49a1dbe0dee9e2bc5a2b7e2e361a2fb07922daad..a8ced879bd1d10a1c6730eb9b519bc7d3c661e98 100644
+--- a/bazel/varianttest/program/main.go
++++ b/bazel/varianttest/program/main.go
+@@ -1,6 +1,6 @@
+ package main
+ 
+-import "github.com/sjawhar/legion/bazel/varianttest/program/greeting"
++import "github.com/cybermonklabs/legion/bazel/varianttest/program/greeting"
+ 
+ func main() {
+ 	println(greeting.Text())
+diff --git a/packages/atefake/BUILD.bazel b/packages/atefake/BUILD.bazel
+index 502c2ee7150e2accd29bbd7a9dbecb7c9b0e84e3..b6b8d8e64a6dc86b7e2eb10279dd2fdfbf5695fa 100644
+--- a/packages/atefake/BUILD.bazel
++++ b/packages/atefake/BUILD.bazel
+@@ -1,21 +1,4 @@
+ load("//bazel/go:defs.bzl", "go_library", "go_test")
+-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+-
+-# gazelle:prefix github.com/cybermonklabs/legion/packages/atefake
+-
+-# keep
+-exports_files(
+-    [
+-        "go.mod",
+-        "go.sum",
+-    ],
+-    visibility = ["//:__pkg__"],
+-)
+-
+-workspace_sources(
+-    name = "go_import_tree",
+-    kind = "imports",
+-)
+ 
+ go_library(
+     name = "atefake",
+diff --git a/packages/daemon/BUILD.bazel b/packages/daemon/BUILD.bazel
+index 1b98917a63245b31fbd81b09ea8df499163c9ac9..4d6fdfe8b24582ae8a98edb948d4ccf4cf8ced54 100644
+--- a/packages/daemon/BUILD.bazel
++++ b/packages/daemon/BUILD.bazel
+@@ -25,11 +25,6 @@ workspace_sources(
+     kind = "go_files",
+ )
+ 
+-workspace_sources(
+-    name = "go_import_tree",
+-    kind = "imports",
+-)
+-
+ rig_binaries(
+     name = "rig_test_binaries",
+     testonly = True,
+@@ -348,24 +343,6 @@ filegroup(
+     visibility = ["//scripts/e2e/lib:__pkg__"],
+ )
+ 
+-# keep
+-exports_files(
+-    ["go.mod"],
+-    visibility = [
+-        "//:__pkg__",
+-        "//packages/envoy/internal/testnats:__pkg__",
+-        "//scripts:__pkg__",
+-    ],
+-)
+-
+-# keep
+-exports_files(
+-    ["go.sum"],
+-    visibility = [
+-        "//:__pkg__",
+-    ],
+-)
+-
+ # keep
+ go_srcs(
+     name = "legion_go_srcs",
+diff --git a/packages/daemon/stockgit/BUILD.bazel b/packages/daemon/stockgit/BUILD.bazel
+index 920a1a8aaea00f22695ff77e839ba65758de3816..b660d32e7ae2f08448fd7052636deb5ab8ae62e8 100644
+--- a/packages/daemon/stockgit/BUILD.bazel
++++ b/packages/daemon/stockgit/BUILD.bazel
+@@ -1,7 +1,5 @@
+ load("//bazel/go:defs.bzl", "go_library", "go_test")
+ 
+-# gazelle:prefix github.com/cybermonklabs/legion/packages/daemon/stockgit
+-
+ go_library(
+     name = "stockgit",
+     srcs = ["stockgit.go"],
+@@ -16,11 +14,3 @@ go_test(
+     embed = [":stockgit"],
+     tags = ["x86_64"],
+ )
+-
+-# keep
+-exports_files(
+-    ["go.mod"],
+-    visibility = [
+-        "//:__pkg__",
+-    ],
+-)
+diff --git a/packages/envoy/BUILD.bazel b/packages/envoy/BUILD.bazel
+index ee3903415d40359b557433bb16a332fda2ea0ed6..fed47383d8c4071c73bc985748d90d8ee71435e5 100644
+--- a/packages/envoy/BUILD.bazel
++++ b/packages/envoy/BUILD.bazel
+@@ -80,26 +80,6 @@ exports_files(
+     visibility = ["//packages/envoy/infra/host:__pkg__"],
+ )
+ 
+-# keep
+-exports_files(
+-    ["go.mod"],
+-    visibility = [
+-        "//:__pkg__",
+-        "//packages/envoy:__subpackages__",
+-        "//tools/models/internal/manifest:__pkg__",
+-    ],
+-)
+-
+-# keep
+-exports_files(
+-    ["go.sum"],
+-    visibility = [
+-        "//:__pkg__",
+-        "//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__",
+-    ],
+-)
+-
+-# keep
+ envoy_images()
+ 
+ # keep
+@@ -334,7 +314,6 @@ with_tools_test(
+         "//packages/envoy/cmd/listener:listener_pack_linux_arm64",
+         "//packages/envoy/scripts:pack-envoy-binaries.sh",
+         "//scripts:go-third-party-notices.sh",
+-        "//tools:pinned_go_licenses",
+     ],
+     env = {
+         "ENVOY_PACK_LISTENER_AMD64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_amd64)",
+diff --git a/packages/envoy/alerts/check/BUILD.bazel b/packages/envoy/alerts/check/BUILD.bazel
+index 97262a06e85b0a668e376649c09af70792926bef..0190b3d9707e182184116088182b5719c843c97b 100644
+--- a/packages/envoy/alerts/check/BUILD.bazel
++++ b/packages/envoy/alerts/check/BUILD.bazel
+@@ -1,5 +1,4 @@
+ load("//bazel/go:defs.bzl", "all_files")
+-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
+ load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
+ load(":build.bzl", "alert_check_binary")
+ 
+@@ -13,35 +12,16 @@ go_srcs(
+ go_source_tree(
+     name = "sources",
+     srcs = glob(["*.go"]) + [
+-        "go.mod",
+-        "go.sum",
+         ":renderer_sources",
+-        "//packages/envoy:go.mod",
+-    ],
+-)
+-
+-go_module_proxy(
+-    name = "modules",
+-    mode = "sums",
+-    srcs = ["go.sum"],
+-)
+-
+-filegroup(
+-    name = "module_files",
+-    srcs = [
+-        "go.mod",
+-        "go.sum",
+-    ],
+-    visibility = [
+-        "//bazel/go:__pkg__",
+-        "@go_module_proxy_graph//:__pkg__",
++        "//:go.mod",
++        "//:go.sum",
+     ],
+ )
+ 
+ alert_check_binary(
+     name = "check_binary",
+     testonly = True,
+-    proxy = ":modules",
++    proxy = "@go_module_proxy//:proxy",
+     sources = ":sources",
+     target_compatible_with = [
+         "@platforms//cpu:x86_64",
+diff --git a/packages/envoy/alerts/check/build.bzl b/packages/envoy/alerts/check/build.bzl
+index a3990de62386e865f388bd4d778e0c8fea076e13..c362318eb2b0c83dc071d4a077ba1e3cb4f5a8c7 100644
+--- a/packages/envoy/alerts/check/build.bzl
++++ b/packages/envoy/alerts/check/build.bzl
+@@ -1,4 +1,4 @@
+-"""Build the isolated expression tests with Go's module metadata intact."""
++"""Build the expression tests with the go command, whose binaries name the module versions they link."""
+ 
+ _BUILD = """\
+ set -euo pipefail
+diff --git a/packages/envoy/image_targets.bzl b/packages/envoy/image_targets.bzl
+index 7da1d3640aa32742047107f69b36e1e957facdda..aa94be18eba68b3c049040eac9f77384dd1087fc 100644
+--- a/packages/envoy/image_targets.bzl
++++ b/packages/envoy/image_targets.bzl
+@@ -18,7 +18,7 @@ _WEB = "//packages/dispatch:envoy_image_web_dist"
+ _WEB_NOTICE = "THIRD_PARTY_NOTICES.txt"
+ _ASSEMBLE = "//scripts:assemble-third-party-notices.sh"
+ _COLLECT = "//scripts:go-third-party-notices.sh"
+-_WORK = ["//:go_work", "//tools:pinned_go_licenses"]
++_WORK = ["//:go_work"]
+ _LISTENER = "//packages/envoy/cmd/listener"
+ _DISPATCH = "//packages/envoy/cmd/dispatch"
+ _INFRA = "//packages/envoy/infra/cmd/envoy-infra"
+diff --git a/packages/envoy/infra/BUILD.bazel b/packages/envoy/infra/BUILD.bazel
+index 2d69d64247d0bae4304b75e455190bbccbd3b294..da93797d768bd94436ae104d8f9fc800b815efeb 100644
+--- a/packages/envoy/infra/BUILD.bazel
++++ b/packages/envoy/infra/BUILD.bazel
+@@ -28,19 +28,6 @@ exports_files(
+     visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+ )
+ 
+-# keep
+-exports_files(
+-    [
+-        "go.mod",
+-        "go.sum",
+-    ],
+-    visibility = [
+-        "//:__pkg__",
+-        "//packages/envoy/infra/aws:__pkg__",
+-        "//packages/envoy/internal/testnats:__pkg__",
+-    ],
+-)
+-
+ # keep
+ go_vet(
+     name = "go_vet_live",
+diff --git a/packages/envoy/infra/aws/BUILD.bazel b/packages/envoy/infra/aws/BUILD.bazel
+index 1680a78732c864e5e568199a0afe5ba58e4ca259..6e8d339785675f2ecd69b446ca740d0f6581d664 100644
+--- a/packages/envoy/infra/aws/BUILD.bazel
++++ b/packages/envoy/infra/aws/BUILD.bazel
+@@ -141,8 +141,8 @@ go_test(
+     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
+     data = glob(["testdata/**"]) + [
+         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
++        "//:go.mod",  # keep
+         "//packages/envoy/cmd/dispatch",  # keep
+-        "//packages/envoy/infra:go.mod",  # keep
+         "//packages/envoy/infra/cmd/envoy-infra",  # keep
+     ],
+     deadline = 60,  # keep
+diff --git a/packages/envoy/internal/cipher/natscallout/BUILD.bazel b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
+index 35a2c16911f4372bc2f42f0a7ca3cbeefe7d5394..65adf1ce4f55c1aacebc1565a7c60712ec4251ba 100644
+--- a/packages/envoy/internal/cipher/natscallout/BUILD.bazel
++++ b/packages/envoy/internal/cipher/natscallout/BUILD.bazel
+@@ -1053,8 +1053,8 @@ go_tagged_test(
+     of = "natscallout_test",
+     data = [
+         ":hub_image_nats_server",
++        "//:go.mod",
+         "//bazel/go:nats_server_stamp.bzl",
+-        "//packages/envoy:go.mod",
+     ],
+     deadline = 60,
+     env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
+diff --git a/packages/envoy/internal/dispatch/pmdoc/gen/BUILD.bazel b/packages/envoy/internal/dispatch/pmdoc/gen/BUILD.bazel
+index 253da6f1da5ee71bbcc3e19e7883d797eb1d6091..1891f74e3d8b714842eb4aeceab2d839ef8cffab 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/gen/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/pmdoc/gen/BUILD.bazel
+@@ -104,18 +104,17 @@ with_tools_test(
+ )
+ 
+ # The head's build: pmdoc's test binary from the declared sources of pmdoc's test and of every
+-# package of the envoy module it imports (differential.bzl), with the modules of the envoy module's
+-# go.mod and go.sum.
++# package of Envoy it imports (differential.bzl), with the modules of the root go.mod and go.sum.
+ pmdoc_differential_head(
+     name = "differential_head",
+     testonly = True,
+     srcs = [
+-        "//packages/envoy:go.mod",
+-        "//packages/envoy:go.sum",
++        "//:go.mod",
++        "//:go.sum",
+         "//packages/envoy/internal/dispatch/pmdoc:differential_go_srcs",
+     ],
+     base = "@pmdoc_base//:base",
+-    proxy = "@pmdoc_head_proxy//:proxy",
++    proxy = "@go_module_proxy//:proxy",
+ )
+ 
+ # The base's build: the change base's state and, where it has a base, pmdoc's test binary from the
+diff --git a/packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl b/packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl
+index 3b849f24769996b75102bb148159901891437088..eedbe752b9cda749dedd7d739eb4ade7c98231c7 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl
++++ b/packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl
+@@ -8,14 +8,14 @@ made by an action: the rules_go SDK's go, offline, from declared files alone
+ until its own inputs change.
+ 
+ pmdoc_differential_head builds the head: srcs, the go_srcs of pmdoc's test (its sources and those of
+-every package of the Envoy module it imports) and the module's go.mod and go.sum, with the
+-repository-loading proxy of that go.mod and go.sum. The build fails if a source package lies
++every package of Envoy it imports) and the root go.mod and go.sum, with the proxy of their modules. The build fails if a source package lies
+ outside the paths declared by pmdoc_base in MODULE.bazel. The next change base must hold every
+ package the test imports.
+ 
+ pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
+ (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
+-at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
++at the root or, in a base from before the root module, in packages/envoy, at LEGION_BASE_SHA, as
++files.tar), with the head's reading (differential_test.go) in place of the
+ base's and no judgment (differential_gate_test.go).
+ It reads the head's proxy when both pin files match byte for byte.
+ When either file differs, it reads the proxy acquired from pmdoc_base_modules.
+@@ -29,9 +29,12 @@ def _pmdoc_comparison_proxy_impl(rctx):
+     state = rctx.path(rctx.attr.base_state)
+     proxy = "@pmdoc_base_proxy//:proxy"
+     if rctx.read(state).strip() == "base":
+-        base_module = state.dirname.get_child("files").get_child(_MODULE.rstrip("/"))
++        files = state.dirname.get_child("files")
++        base_module = files.get_child(_MODULE.rstrip("/"))
++        if not base_module.get_child("go.mod").exists:
++            base_module = files
+         if all([rctx.read(base_module.get_child(pin.name)) == rctx.read(pin) for pin in rctx.attr.head_pins]):
+-            proxy = "@pmdoc_head_proxy//:proxy"
++            proxy = "@go_module_proxy//:proxy"
+ 
+     rctx.file("BUILD.bazel", """\
+ alias(
+@@ -97,9 +100,9 @@ _BUILD_SCRIPT = attr.label(
+ def _pmdoc_differential_head_impl(ctx):
+     lines = []
+     for file in ctx.files.srcs:
+-        if not file.short_path.startswith(_MODULE):
+-            fail("%s: %s is no file of the envoy module, %s" % (ctx.label, file.short_path, _MODULE))
+-        lines.append("%s\t%s\n" % (file.path, file.short_path[len(_MODULE):]))
++        if not file.short_path.startswith(_MODULE) and file.short_path not in ("go.mod", "go.sum"):
++            fail("%s: %s is no file of %s and no root module file" % (ctx.label, file.short_path, _MODULE))
++        lines.append("%s\t%s\n" % (file.path, file.short_path))
+     _, base = _base_parts(ctx.attr.base)
+     go, sdk = _sdk_inputs(ctx)
+ 
+@@ -120,7 +123,7 @@ pmdoc_differential_head = rule(
+     attrs = {
+         "base": attr.label(mandatory = True, doc = "The change_base :base the next base is read from, whose paths each package of srcs must lie below."),
+         "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The verified proxy for the head's go.mod and go.sum."),
+-        "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The envoy module's go.mod and go.sum and the go_srcs of pmdoc's test."),
++        "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The root go.mod and go.sum and the go_srcs of pmdoc's test."),
+         "_build": _BUILD_SCRIPT,
+     },
+     toolchains = ["@rules_go//go:toolchain"],
+diff --git a/packages/envoy/internal/testnats/BUILD.bazel b/packages/envoy/internal/testnats/BUILD.bazel
+index 86835968dd047da6b286e9e12ad181ca544a1b29..1ab9483cbd264205c542c1af2c550aefda76b717 100644
+--- a/packages/envoy/internal/testnats/BUILD.bazel
++++ b/packages/envoy/internal/testnats/BUILD.bazel
+@@ -210,7 +210,6 @@ go_test(
+         "memory_directory_linux_test.go",
+         "pipe_test.go",
+         "proxy_test.go",
+-        "release_test.go",
+         "shifted_times_test.go",
+         "shutdown_ownership_live_test.go",
+         "snapshot_test.go",
+@@ -219,10 +218,8 @@ go_test(
+         "stream_copies_test.go",
+     ],
+     data = [
++        "//:go.mod",
+         "//bazel/go:nats_server_stamp.bzl",
+-        "//packages/daemon:go.mod",
+-        "//packages/envoy:go.mod",
+-        "//packages/envoy/infra:go.mod",
+         "//packages/envoy/internal/testnats/cmd/natsd",
+     ],  # keep
+     embed = [":testnats"],
+@@ -295,10 +292,8 @@ go_test(
+ _HUB_IMAGE = "//bazel/images:ci_nats_hub"
+ 
+ _RELEASE_FILES = [
++    "//:go.mod",
+     "//bazel/go:nats_server_stamp.bzl",
+-    "//packages/daemon:go.mod",
+-    "//packages/envoy:go.mod",
+-    "//packages/envoy/infra:go.mod",
+ ]
+ 
+ # keep
+diff --git a/packages/envoy/natslayout/verify/BUILD.bazel b/packages/envoy/natslayout/verify/BUILD.bazel
+index 79da939b454ea0f821cb5139216a0857214a5bb9..a353fe7055a6f9c078418f866d99bf934c227c05 100644
+--- a/packages/envoy/natslayout/verify/BUILD.bazel
++++ b/packages/envoy/natslayout/verify/BUILD.bazel
+@@ -38,7 +38,7 @@ go_test(
+         "writer_accounts_test.go",
+     ],
+     data = glob(["testdata/**"]) + [
+-        "//packages/envoy:go.mod",  # keep
++        "//:go.mod",  # keep
+         "//packages/envoy:go_tree",  # keep
+     ],
+     embed = [":verify"],
+diff --git a/packages/envoy/scripts/hooked_binaries.bzl b/packages/envoy/scripts/hooked_binaries.bzl
+index 44d19147a6a5f809d45a96af90e90f5695447d03..953a81ef79d59e7644b17fa9b4ee1b2f0b88f0b0 100644
+--- a/packages/envoy/scripts/hooked_binaries.bzl
++++ b/packages/envoy/scripts/hooked_binaries.bzl
+@@ -4,7 +4,7 @@ hooked-binaries.sh), rather than inside the target's own timed run, where every
+ again.
+ 
+ The action reaches no network: its modules come from @go_module_proxy, the declared
+-GOPROXY=file:// tree of every module go.work's modules require. It builds without the race
++GOPROXY=file:// tree of every module the root go.mod requires. It builds without the race
+ detector, which needs cgo and a C compiler the action does not declare, so only targets that run
+ -norace take its binaries. It runs the host's tar and patch, which its key does not hold: each
+ applies the declared files and patch, and nothing else, so the declared files are a sound key.
+@@ -12,8 +12,8 @@ applies the declared files and patch, and nothing else, so the declared files ar
+ It builds one of the two builds of the fault cases' window (forced-order.sh -build): build (1),
+ the module version Envoy links, or build (2), the same server without the fix, which outside the
+ window builds nothing. The window is the planner's (internal/lastseqfault/window/cmd/plan), built
+-by Bazel with the records and hub rule it compiles in, which reads the declared go.work, go.mod
+-files and cut records."""
++by Bazel with the records and hub rule it compiles in, which reads the declared root go.mod and
++cut records."""
+ 
+ def _hooked_test_binaries_resources(_os, _inputs_size):
+     return {"cpu": 1, "memory": 3300}
+diff --git a/packages/pi-legion/BUILD.bazel b/packages/pi-legion/BUILD.bazel
+index 13344a50a7323aaf844c7897abe8a148dd5d5990..c71cd2fdc98d2bf14329b9a088d7d2ca03b85ea7 100644
+--- a/packages/pi-legion/BUILD.bazel
++++ b/packages/pi-legion/BUILD.bazel
+@@ -157,8 +157,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES +
+     "//:.omp-pin",
+     "//:bun.lock",
+     "//:bun_install_inputs",
+-    "//:go.work",
+-    "//:go.work.sum",
++    "//:go.mod",
++    "//:go.sum",
+     "//:package.json",
+     "//packages/contracts:daemon_api_fixtures",
+     "//packages/daemon:docker/worker.Dockerfile",
+diff --git a/packages/pi-legion/scripts/skill-scenarios/daemon-pane.bzl b/packages/pi-legion/scripts/skill-scenarios/daemon-pane.bzl
+index ea790c114e7d4aad1ec8528d1e9b14d18e2cab12..7ee11e9f3effd1f0c6c16ea451b1ee0d41852e70 100644
+--- a/packages/pi-legion/scripts/skill-scenarios/daemon-pane.bzl
++++ b/packages/pi-legion/scripts/skill-scenarios/daemon-pane.bzl
+@@ -1,7 +1,7 @@
+ """daemon_pane_programs: daemon-pane.go and its test binary built in this checkout's daemon module
+ by an action Bazel caches, which daemon-pane.ts runs in place of building them at each run of the
+ tests (daemon-pane-build.sh). The action reaches no network: its modules come from
+-@go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules require."""
++@go_module_proxy, the declared GOPROXY=file:// tree of every module the root go.mod requires."""
+ 
+ def _daemon_pane_programs_impl(ctx):
+     sources = {}
+diff --git a/scripts/BUILD.bazel b/scripts/BUILD.bazel
+index 4a6783c5c3c4fdb1fd5ca18adcfd13f504f85aa6..7ca0a138efb94b8ad5405766236e6870866cbe79 100644
+--- a/scripts/BUILD.bazel
++++ b/scripts/BUILD.bazel
+@@ -656,6 +656,35 @@ tool_harness_test(
+     ],
+ )
+ 
++tool_harness_test(
++    name = "go_module_commit_test",
++    size = "small",
++    src = "go-module-commit.test.sh",
++    data = [
++        "go-module-commit.sh",
++        "//bazel/sh:test-lib.sh",
++    ],
++    tools = [
++        "git",
++        "go_sdk",
++        "jq",
++    ],
++)
++
++tool_harness_test(
++    name = "old_import_paths_test",
++    size = "small",
++    src = "old-import-paths.test.sh",
++    data = [
++        "old-import-paths.sh",
++        "//bazel/sh:test-lib.sh",
++    ],
++    tools = [
++        "git",
++        "gofmt",
++    ],
++)
++
+ harness_test(
+     name = "daemon_contract_order_test",
+     size = "small",
+diff --git a/tools/BUILD.bazel b/tools/BUILD.bazel
+index 911a9c761392f469482cdc82c297e2cee1dbd327..4d085f3d5ef60ec616fbca26019b1c891d20e8e6 100644
+--- a/tools/BUILD.bazel
++++ b/tools/BUILD.bazel
+@@ -7,11 +7,6 @@ all_files()
+ 
+ workspace_sources(name = "tree")
+ 
+-workspace_sources(
+-    name = "go_import_tree",
+-    kind = "imports",
+-)
+-
+ # keep
+ exports_files(
+     [
+@@ -23,54 +18,6 @@ exports_files(
+     ],
+ )
+ 
+-# keep
+-exports_files(
+-    [
+-        "go.mod",
+-        "go.sum",
+-    ],
+-    visibility = [
+-        "//:__pkg__",
+-        "//packages/daemon:__pkg__",
+-        "//packages/daemon/internal/platform/pg:__pkg__",
+-    ],
+-)
+-
+-# keep
+-filegroup(
+-    name = "pinned_go_licenses",
+-    srcs = [
+-        "pinned/go-licenses/go.mod",
+-        "pinned/go-licenses/go.sum",
+-    ],
+-    visibility = [
+-        "//bazel/tools:__pkg__",
+-        "//packages/daemon:__pkg__",
+-        "//packages/envoy:__pkg__",
+-        "@go_module_proxy_go_licenses//:__pkg__",
+-    ],
+-)
+-
+-# keep
+-filegroup(
+-    name = "pinned_nats_server_config_reloader",
+-    srcs = [
+-        "pinned/nats-server-config-reloader/go.mod",
+-        "pinned/nats-server-config-reloader/go.sum",
+-    ],
+-    visibility = ["//bazel/tools:__pkg__"],
+-)
+-
+-# keep
+-filegroup(
+-    name = "pinned_go_jsonschema",
+-    srcs = [
+-        "pinned/go-jsonschema/go.mod",
+-        "pinned/go-jsonschema/go.sum",
+-    ],
+-    visibility = ["//bazel/tools:__pkg__"],
+-)
+-
+ sh_binary(
+     name = "gofmt_command",
+     srcs = ["//bazel/go:gofmt-check.sh"],
+diff --git a/tools/moves/internal/registryinputs/BUILD.bazel b/tools/moves/internal/registryinputs/BUILD.bazel
+index 545afbc480216d2aaeeac2beb2727d869e11d1a4..28b305baccbda029b4d98fb4cb7952d835b43adc 100644
+--- a/tools/moves/internal/registryinputs/BUILD.bazel
++++ b/tools/moves/internal/registryinputs/BUILD.bazel
+@@ -6,6 +6,7 @@ exports_files(
+         "main.go",
+         "testdata/fold/base/go.sum",
+         "testdata/fold/go.sum",
++        "testdata/fold/map/go.sum",
+         "testdata/fold/patches-base/go.sum",
+         "testdata/fold/patches-base/go.work.sum",
+         "testdata/fold/workspace/go.work.sum",
+@@ -31,6 +32,7 @@ go_module_proxy(
+     srcs = [
+         "testdata/fold/base/go.sum",
+         "testdata/fold/go.sum",
++        "testdata/fold/map/go.sum",
+         "testdata/fold/patches-base/go.sum",
+         "testdata/fold/patches-base/go.work.sum",
+         "testdata/fold/workspace/go.work.sum",
+diff --git a/tools/moves/registry/BUILD.bazel b/tools/moves/registry/BUILD.bazel
+index e3a554f88f6c76ea084e67840f0bd40b8fc205d5..59a7fecaea65256a847ccad7d0b48da6a5ad7adb 100644
+--- a/tools/moves/registry/BUILD.bazel
++++ b/tools/moves/registry/BUILD.bazel
+@@ -191,6 +191,7 @@ go_test_part(
+         "//tools/moves/internal/registryinputs:fixture_modules",
+         "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
++        "//tools/moves/internal/registryinputs:testdata/fold/map/go.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+diff --git a/tools/moves/registry/inputs.bzl b/tools/moves/registry/inputs.bzl
+index 71460c81d852efd21ca2cf9d6a1c3f3c9337d9bf..978562e3bde0f947963a5420a7343feee8ffad0c 100644
+--- a/tools/moves/registry/inputs.bzl
++++ b/tools/moves/registry/inputs.bzl
+@@ -102,7 +102,7 @@ registry_inputs = repository_rule(
+         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
+         "_typescript": attr.label(default = "//bazel/bun:typescript"),
+     },
+-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
++    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum, go.work.sum and merge.sum files naming the versions their module_merge folds can read.",
+ )
+ 
+ def _gazelle_cache_resources(_os, _inputs):

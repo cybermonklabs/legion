@@ -3,12 +3,13 @@ WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN go-third-party-notices.sh --install
-# The whole module, so a new import needs no edit here (unless the root .dockerignore drops its
-# directory). Package lists here and in merge-window.Dockerfile missed new imports twice
-# (#13801, #15759), and only the release failed.
-COPY packages/envoy ./
+# All of packages/envoy, so a new import needs no edit here (unless the root .dockerignore drops its
+# directory).
+COPY go.mod go.sum ./
+COPY packages/envoy ./packages/envoy
+WORKDIR /src/packages/envoy
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices ./cmd/intake-receiver \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \

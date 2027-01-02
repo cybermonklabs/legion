@@ -793,7 +793,7 @@ var (
 
 func parkedCalls(caller uint64, want int, frames ...string) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", caller)
-	createdBy := fmt.Sprintf("\ncreated by github.com/sjawhar/envoy/internal/dispatch/delivery.callNATS[...] in goroutine %d\n", caller)
+	createdBy := fmt.Sprintf("\ncreated by github.com/cybermonklabs/legion/dispatch/internal/delivery.callNATS[...] in goroutine %d\n", caller)
 	var reading []string
 	parked := 0
 	for _, trace := range goroutinetest.Traces() {

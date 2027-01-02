@@ -55,7 +55,7 @@ import (
 var (
 	helmTool       = liveTool{binary: "helm", variable: "CLUSTERED_HUB_HELM", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
 	natsServerTool = liveTool{binary: "nats-server", variable: "CLUSTERED_HUB_NATS_SERVER", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
-	reloaderTool   = liveTool{binary: "nats-server-config-reloader", variable: "CLUSTERED_HUB_RELOADER", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
+	reloaderTool   = liveTool{binary: "nats-server-config-reloader", variable: "CLUSTERED_HUB_RELOADER", version: "v0.24.0", module: ".", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
 	exporterTool   = liveTool{binary: "prometheus-nats-exporter", variable: "CLUSTERED_HUB_EXPORTER", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
 )
 

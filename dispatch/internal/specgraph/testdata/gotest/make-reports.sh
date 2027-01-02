@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes again the go test -json reports of this directory that come from the packages in cases/,
 # each a real run in a scratch module example.com/acme/gotest. The Go is the one in version, which
-# packages/envoy/go.mod names too, unless a report's line names another:
+# the root go.mod names too, unless a report's line names another:
 #   - <name>.jsonl, for each package cases/<name>: `go test -json -trimpath` of the package. The
 #     packages whose names start with kill run under -timeout 1s, count2 runs under -count=2, and
 #     each other package under -count=1.

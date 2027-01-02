@@ -50,9 +50,8 @@ func planted(t *testing.T, records window.Records) plant {
 	t.Helper()
 	p := plant{root: t.TempDir(), runfiles: t.TempDir(), build: t.TempDir(), records: records, euid: user}
 	files := map[string]string{
-		"go.work":                      "go 1.27.3\n\nuse ./packages/envoy\n",
-		"packages/envoy/go.mod":        "module github.com/sjawhar/envoy\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.5\n",
-		window.CutRecords + "/9e6ca93": "member: no\nbase: no\n",
+		window.ModuleFile:                                              "module example.com/m\n\ngo 1.27.3\n\nrequire github.com/nats-io/nats-server/v2 v2.15.5\n",
+		window.CutRecords + "/9e6ca93":                                 "member: no\nbase: no\n",
 		"packages/envoy/internal/lastseqfault/cuts/cuts.go":            "package cuts\n",
 		"packages/envoy/internal/lastseqfault/window/window.go":        "package window\n",
 		"packages/envoy/internal/lastseqfault/window/cmd/plan/main.go": "package main\n",
@@ -90,7 +89,7 @@ func planted(t *testing.T, records window.Records) plant {
 		put(t, filepath.Join(p.build, "source-digest"), strings.Repeat("a", 64)+"\n")
 	}
 	p.listing = filepath.Join(t.TempDir(), "listing")
-	put(t, p.listing, "go.work\npackages/envoy/go.mod\n")
+	put(t, p.listing, window.ModuleFile+"\n")
 	return p
 }
 

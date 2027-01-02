@@ -16,7 +16,7 @@ var forbiddenImports = []string{"net", "net/http", "os/exec", "database/sql"}
 
 func TestThePackageImportsTheStandardLibraryAndTheKeyShapeAloneAndNoNetworkProcessOrStore(t *testing.T) {
 	t.Parallel()
-	const self = "github.com/sjawhar/envoy/internal/codesurvival"
+	const self = "github.com/cybermonklabs/legion/packages/envoy/internal/codesurvival"
 	args := []string{"list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}"}
 	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
 		args = append(args, "-overlay", overlay)

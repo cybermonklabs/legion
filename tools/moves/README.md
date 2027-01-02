@@ -5,7 +5,7 @@ Every open pull request then crosses the move with one local command, `legion-ca
 
 ## Build `legion-carry`
 
-The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the `tools/` module at the commit of its build.
+The worker image holds `legion-carry` at `/opt/legion/bin/legion-carry`, with buildozer and buildifier beside it, all on `PATH` and built from the root module at the commit of its build.
 It also installs the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel` on `PATH`; it follows the carried checkout's `.bazelversion`.
 
 Before you apply or carry a map that uses `module_merge`, `patches` or `bazel_format`, check that the image holds all three operations, with the private Bazel output directory that `bazel_format` needs.
@@ -30,19 +30,19 @@ When you carry a branch of cybermonklabs/legion, build in a worktree of the fetc
 ```bash
 git fetch origin
 src=$(mktemp -d) && git worktree add --detach "$src" origin/main
-GOWORK=off GOTOOLCHAIN=local go -C "$src/tools" mod download
 bin="$HOME/.local/bin/legion-carry"
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go -C "$src/tools" build -o "$(dirname "$bin")/" ./moves/cmd/legion-carry tool
+GOTOOLCHAIN=local go -C "$src" build -o "$(dirname "$bin")/" ./tools/moves/cmd/legion-carry \
+  github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier
 git worktree remove "$src"
 ```
 
-The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; `tools/go.mod` pins the two buildtools commands with `tool` directives.
+The build writes `legion-carry`, `buildozer` and `buildifier` into the directory that holds `$bin`; the root `go.mod` pins the two buildtools commands with `tool` directives, beside other tools that a carry does not need.
 The source-build route also needs native Bazel on `PATH`: use the Bazelisk launcher selected by the `bazelisk` row of `.github/ci-tools.yaml` as `bazel`.
 Put the directory that holds `$bin`, buildozer and buildifier on `PATH` before carrying a map with `bazel_format: true`.
 
 In a jj workspace of cybermonklabs/legion, set `src` to a temporary directory outside the workspace so jj does not snapshot build files into `@`.
-After `jj git fetch --remote origin --branch main`, extract `main`'s `tools/` and `packages/envoy/go.mod` into `src` with `git --git-dir="$(jj git root)" archive origin/main tools packages/envoy/go.mod | tar -x -C "$src"`.
-Set `bin="$src/legion-carry"` and run the two Go commands above on that copy, without resetting `bin`.
+After `jj git fetch --remote origin --branch main`, extract `main`'s `go.mod`, `go.sum` and `tools/` into `src` with `git --git-dir="$(jj git root)" archive origin/main go.mod go.sum tools | tar -x -C "$src"`.
+Set `bin="$src/legion-carry"` and run the Go command above on that copy, without resetting `bin`.
 Call the built binary by its path, `"$bin"`.
 Remove the temporary directory when the merge attempt finishes or you stop.
 
@@ -63,7 +63,6 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
   "non_go_targets": [".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
-  "symbols_scope": "module",
   "reads": ["packages/envoy/**"],
   "writes": ["packages/envoy", ".dispatch/architecture/dispatch-model.md", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
@@ -74,6 +73,11 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
   Maps apply in the order of `main`'s first-parent history, never by ID; maps one merge brings at once (a stacked parent's carry merge) keep the order of that merge's second parent's history, and one commit that adds two maps is refused (`unordered-move-map`).
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
+
+- `merge.sum`, beside a `module_merge`'s `manifest.json`, is needed only where the merge reads a module version that no checksum file names.
+  CI applies the map without network, from the versions named in the `go.sum` of each folded module, the `go.work.sum` and the head's root `go.sum`.
+  One `go.mod` can select a version that none of the separate ones selected, and CI then fails with `module lookup disabled by GOPROXY=off`.
+  Name each such version on a `<module> <version>/go.mod h1:<hash>` line, as `go.sum` does; `go mod download -json <module>@<version>` prints the hash as `GoModSum`.
 
 ### Patches after a kind transform
 
@@ -90,7 +94,7 @@ The carry pushes nothing, and until each conflict, the companion's included, is 
 
 `bazel_format: true` runs the transformed checkout's own `bazel run //:gazelle -- <dirs>`.
 Use the Bazelisk launcher that the `bazelisk` row of `.github/ci-tools.yaml` pins, as `bazel` on `PATH`; it follows that checkout's `.bazelversion`.
-Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
+Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's root `go.mod` selects.
 A missing program is a `no-bazel-tool` refusal that names it.
 
 Buildozer sets the names in `bazel_renames`.
@@ -132,7 +136,7 @@ Before committing that conflict recovery:
 
 The five `TestBazelFormat` tests and `TestRegistryComposedMap` use complete fixtures from the pinned public preparation commit `e1d913cca477f8dc94e99aa99fec09691b0d4e78` (#6877), not a copy of a few Gazelle directives.
 
-Put the three native prerequisites on `PATH`, populate the Go module cache as in the build step, and set `LEGION_TEST_BAZEL_GRAPH` to a git repository or URL holding that commit.
+Put the three native prerequisites on `PATH`, populate the Go module cache with `go mod download` at the root, and set `LEGION_TEST_BAZEL_GRAPH` to a git repository or URL holding that commit.
 For example, prepare a shallow fixture source outside the checkout:
 
 ```bash
@@ -194,7 +198,8 @@ The native clock proof carries a whole tree of this repository with `bazel_forma
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 
 3. Commit nothing else: the head must be exactly the map applied to its merge base.
-   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and a module-relative name in `symbols`, with `"symbols_scope": "module"` where another module's text names the same path);
+   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and a name relative to a directory such as `packages/envoy` in `symbols`);
+   `"symbols_scope": "module"` keeps a `symbols` key out of the text of another Go module, but `packages/daemon`, `packages/envoy` and `tools` share the root module, so it does not keep them apart: where a target names the same relative path of another of these trees, leave the name out of `symbols` and change its text with `patches`;
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
@@ -278,6 +283,10 @@ Repeat the printed steps in map order, and push nothing until every map is in it
 Where the target's own parts join and the merged parts do not, the carry refuses (`parts-apart`) and writes nothing.
 For any other reason the carry may not have checked the merged parts: compare the `//go:build` line of each part with the one of the shared file before you push.
 `legion-carry: PARTS APART: map <id>: <reason>` says why the merged parts did not join where the carry then merged the file whole, and asks nothing of you.
+The map `20261228230000-root-module` rewrites the import lines of a Go file, not its strings and comments.
+After you carry a branch across it, run `bash scripts/old-import-paths.sh <base>`, with the branch's base for `<base>`.
+It names each line that the branch adds with an import path from before the root module; with `--fix` before `<base>` it writes the new path.
+An old name in `-ldflags -X` fails no build, so no other check finds it.
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.
 Otherwise, handle it as a failure and read the last `Next:` line.

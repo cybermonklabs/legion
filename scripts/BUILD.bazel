@@ -674,6 +674,35 @@ tool_harness_test(
     ],
 )
 
+tool_harness_test(
+    name = "go_module_commit_test",
+    size = "small",
+    src = "go-module-commit.test.sh",
+    data = [
+        "go-module-commit.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+        "go_sdk",
+        "jq",
+    ],
+)
+
+tool_harness_test(
+    name = "old_import_paths_test",
+    size = "small",
+    src = "old-import-paths.test.sh",
+    data = [
+        "old-import-paths.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = [
+        "git",
+        "gofmt",
+    ],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",

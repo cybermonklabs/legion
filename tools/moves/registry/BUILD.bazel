@@ -210,6 +210,7 @@ go_test_part(
         "//tools/moves/internal/registryinputs:fixture_modules",
         "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
+        "//tools/moves/internal/registryinputs:testdata/fold/map/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",

@@ -21,13 +21,13 @@
 
 ## Development
 
-You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
+You need Bun at the version `.bun-version` pins, Go at the minimum version `go.mod` names, and
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the Go modules, among them `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra`, `dispatch/internal` and `tools/` (whose quality report publishes no release),
-so each resolves the same version of every module it shares with another. Its `replace` holds
-`github.com/gorilla/websocket` for all of them at the version the pinned ygo fork needs. The
+`GOTOOLCHAIN=local` refuses instead. The Go code is one module, whose `go.mod` lies at the root:
+`dispatch`, `packages/daemon`, `packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report
+publishes no release) build with the same version of each dependency. Its `replace` holds
+`github.com/gorilla/websocket` at the version the pinned ygo fork needs. The
 TypeScript packages and the documentation site are Bun workspaces of the root `package.json`.
 
 For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
@@ -85,7 +85,7 @@ that name it by the same URL take it one test at a time, under any `-p`; on darw
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 and otherwise after `GOWORK=off go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2`
-(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
+(the nats-server the root `go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:

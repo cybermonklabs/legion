@@ -157,7 +157,7 @@ func (s *RequestStatements) serverStatements() (server []requestStatement, tests
 }
 
 const (
-	modulePrefix       = "github.com/sjawhar/envoy/"
+	modulePrefix       = "github.com/cybermonklabs/legion/packages/envoy/"
 	storePackage       = modulePrefix + "internal/dispatch/store"
 	storetestPackage   = storePackage + "/storetest"
 	explaintestPackage = modulePrefix + "internal/explaintest"

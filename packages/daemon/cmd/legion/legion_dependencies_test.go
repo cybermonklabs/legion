@@ -18,7 +18,7 @@ import (
 
 func TestLegionDoesNotLinkTheHarness(t *testing.T) {
 	t.Parallel()
-	const modulePath = "github.com/sjawhar/legion/daemon"
+	const modulePath = "github.com/cybermonklabs/legion/packages/daemon"
 	dir := testcheckout.In(t, filepath.Join("..", ".."))
 	path := filepath.Join(dir, "..", "..", ".github", "go-release-targets.json")
 	raw, err := os.ReadFile(path)
@@ -36,7 +36,7 @@ func TestLegionDoesNotLinkTheHarness(t *testing.T) {
 		modulePath + "/cmd/legion-harness",
 		modulePath + "/internal/agentsession",
 		modulePath + "/internal/core/agentsession",
-		"github.com/sjawhar/envoy/agentloop",
+		"github.com/cybermonklabs/legion/packages/envoy/agentloop",
 		"github.com/grafana/ai-sdk",
 		"github.com/anthropics/anthropic-sdk-go",
 		"github.com/invopop/jsonschema",

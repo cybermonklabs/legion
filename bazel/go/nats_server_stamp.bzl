@@ -1,13 +1,11 @@
 """The one value the repository's Go build stamps as nats-server's `gitCommit`, and the commits of NATS's releases.
 
-`NATS_SERVER_GIT_COMMIT` is the start of the commit that `packages/envoy/go.mod`,
-`packages/daemon/go.mod` and `packages/envoy/infra/go.mod` link nats-server at: the commit that the
-`replace` of each names or, where none of the three has a `replace`, the commit of the NATS release
-that they require. Bazel's go_library of the server takes it through
-`//patches:nats-server-stamp.patch`, and every build outside Bazel through
-`packages/envoy/scripts/nats-server-stamp.sh`. Each reader takes its line below as it stands, so
-keep it one line. `TestTheStampValueIsTheReplacedCommit` (`internal/testkit/testnats`) holds
-it to that commit and refuses a `replace` in only some of the three files, and
+`NATS_SERVER_GIT_COMMIT` is the start of the commit that the root `go.mod` links nats-server at: the
+commit that its `replace` names or, where it has no `replace`, the commit of the NATS release that
+it requires. Bazel's go_library of the server takes it through `//patches:nats-server-stamp.patch`,
+and every build outside Bazel through `packages/envoy/scripts/nats-server-stamp.sh`. Each reader
+takes its line below as it stands, so keep it one line. `TestTheStampValueIsTheReplacedCommit`
+(`internal/testkit/testnats`) holds it to that commit, and
 `//internal/testkit/testnats:testnats_bazel_test` holds the server every `//bazel/nats`
 service runs to that commit and release.
 

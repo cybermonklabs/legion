@@ -2,7 +2,8 @@
 set -euo pipefail
 
 infra=packages/envoy/infra
-paths=(scripts/go-third-party-notices.sh tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum .github/envoy-infra-targets.json "$infra/aws-provider/pins.json")
+# The module files set versions even when the binary links none of the packages whose lines change.
+paths=(go.mod go.sum scripts/go-third-party-notices.sh .github/envoy-infra-targets.json "$infra/aws-provider/pins.json")
 add() {
   paths+=("${1#"$PWD"/}")
 }
@@ -16,20 +17,10 @@ for target in $targets; do
     [ -z "$dir" ] || add "$dir/"
   done <<< "$dirs"
 done
-# Workspace modules set versions even when the binary links none of their packages.
-gomods=$(go -C "$infra" list -m -f '{{.GoMod}}')
-while IFS= read -r gomod; do
-  add "$gomod"
-  [ ! -f "${gomod%.mod}.sum" ] || add "${gomod%.mod}.sum"
-done <<< "$gomods"
-gowork=$(go -C "$infra" env GOWORK)
-add "$gowork"
-[ ! -f "$gowork.sum" ] || add "$gowork.sum"
 sorted=$(printf '%s\n' "${paths[@]}" | sort -u)
 mapfile -t paths <<< "$sorted"
 echo 'A version is cut from commits to:' >&2
 printf '  %s\n' "${paths[@]}" >&2
 exec .github/scripts/release-plan.sh envoy-infra-v "$infra" "$RUNNER_TEMP/release-notes.md" \
-  --patch-path scripts/go-third-party-notices.sh --patch-path tools/pinned/go-licenses/go.mod \
-  --patch-path tools/pinned/go-licenses/go.sum --patch-path .github/envoy-infra-targets.json \
+  --patch-path scripts/go-third-party-notices.sh --patch-path .github/envoy-infra-targets.json \
   --patch-path "$infra/aws-provider/pins.json" -- "${paths[@]}"

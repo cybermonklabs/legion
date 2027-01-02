@@ -47,7 +47,7 @@ def write_run(output, invocation, source, tree, module, env):
     assert selector
     packages = checked(['go', 'list', '-mod=readonly', '-tags=testhooks',
                         '-f', '{{.ImportPath}}', package], module, env).splitlines()
-    assert len(packages) == 1 and packages[0].startswith('github.com/sjawhar/envoy/internal/dispatch/api/tests'), packages
+    assert len(packages) == 1 and packages[0].endswith(package.removeprefix('.')), packages
     args = ['go', 'test', '-mod=readonly', '-p=1', '-parallel=1', '-tags=testhooks',
             '-count=1', '-json', '-timeout=20m', '-run', selector, package]
     process = subprocess.run(args, cwd=module, env=env, capture_output=True)

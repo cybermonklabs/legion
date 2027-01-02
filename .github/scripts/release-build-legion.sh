@@ -7,7 +7,6 @@
 #   .github/scripts/release-build-legion.sh list <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh listd <os>/<arch> <go list flag>...
 #   .github/scripts/release-build-legion.sh env <os>/<arch> <go env argument>...
-#   .github/scripts/release-build-legion.sh modules <os>/<arch>
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
@@ -24,11 +23,7 @@
 # entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 #
 # list / listd: `go list <flag>...` in packages/daemon for the CLI commands or `./cmd/legiond`.
-# env: `go env <go env argument>...` in packages/daemon with that environment, such as GOWORK, the
-# go.work that target's build reads.
-# modules: `go list -m -f '{{.GoMod}}'` in packages/daemon with that environment, the go.mod of
-# each main module: in workspace mode each module the go.work uses, whose require lines all feed
-# the one version selection the binary is built with, whether or not a package of it is linked.
+# env: `go env <go env argument>...` in packages/daemon with that environment.
 # link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
 # The inspection modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
 #
@@ -36,7 +31,7 @@
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion".
 set -euo pipefail
 
-usage='usage: release-build-legion.sh [build <os>/<arch> | list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
+usage='usage: release-build-legion.sh [build <os>/<arch> | list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | linkd <os>/<arch> | link <os>/<arch>]'
 
 # for_target <os>/<arch> <command>...: run <command> with the environment the build gives that
 # target: no cgo, so the binary is static, and the target's GOOS and GOARCH.
@@ -91,7 +86,7 @@ build() {
 
 [ $# -gt 0 ] || refuse "it needs a mode"
 case $1 in
-  build | list | listd | env | modules | link | linkd)
+  build | list | listd | env | link | linkd)
     [ $# -ge 2 ] || refuse "$1 needs a target"
     mode=$1 target=$2
     shift 2
@@ -104,9 +99,6 @@ case $1 in
       for_target "$target" go -C packages/daemon list "$@" ./cmd/legiond
     elif [ "$mode" = env ]; then
       for_target "$target" go -C packages/daemon env "$@"
-    elif [ "$mode" = modules ]; then
-      [ $# -eq 0 ] || refuse "modules takes a target alone"
-      for_target "$target" go -C packages/daemon list -m -f '{{.GoMod}}'
     else
       [ $# -eq 0 ] || refuse "$mode takes a target alone"
       if [ "$mode" = link ]; then

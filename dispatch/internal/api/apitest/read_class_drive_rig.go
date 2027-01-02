@@ -151,7 +151,7 @@ func (p *PoolStatements) Drive(t *testing.T, what string, send func()) {
 }
 
 func goroutinesOfWindow(window string) string {
-	return strings.Join(goroutinetest.Labelled(driveWindowLabel, window, "github.com/sjawhar/envoy/"), "\n\n")
+	return strings.Join(goroutinetest.Labelled(driveWindowLabel, window, "github.com/cybermonklabs/legion/packages/envoy/"), "\n\n")
 }
 
 func (p *PoolStatements) Settle(t *testing.T, what string) {

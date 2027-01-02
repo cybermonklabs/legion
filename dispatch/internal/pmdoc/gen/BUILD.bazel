@@ -106,18 +106,17 @@ with_tools_test(
 )
 
 # The head's build: pmdoc's test binary from the declared sources of pmdoc's test and of every
-# package of the envoy module it imports (differential.bzl), with the modules of the envoy module's
-# go.mod and go.sum.
+# package of Envoy it imports (differential.bzl), with the modules of the root go.mod and go.sum.
 pmdoc_differential_head(
     name = "differential_head",
     testonly = True,
     srcs = [
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go.sum",
+        "//:go.mod",
+        "//:go.sum",
         "//dispatch/internal/pmdoc:differential_go_srcs",
     ],
     base = "@pmdoc_base//:base",
-    proxy = "@pmdoc_head_proxy//:proxy",
+    proxy = "@go_module_proxy//:proxy",
 )
 
 # The base's build: the change base's state and, where it has a base, pmdoc's test binary from the

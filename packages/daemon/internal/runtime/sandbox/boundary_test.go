@@ -409,7 +409,7 @@ func buildLegion(t *testing.T) string {
 		return legion
 	}
 	legion := filepath.Join(t.TempDir(), "legion")
-	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
+	build := exec.Command("go", "build", "-o", legion, "github.com/cybermonklabs/legion/packages/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)
 	if _, err := testgo.Output(build); err != nil {
 		t.Fatalf("build the Go legion: %v", err)

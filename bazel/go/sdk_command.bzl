@@ -1,4 +1,4 @@
-"""go_sdk_command: a command of the Go SDK go.work selects, built from that SDK's source.
+"""go_sdk_command: a command of the Go SDK the root go.mod selects, built from that SDK's source.
 
 The SDK ships no prebuilt test2json, so `go tool test2json` builds
 one before it runs it, into the go command's build cache: in a test, whose cache is empty, about

@@ -538,7 +538,7 @@ func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "cipherd-test-time-unit",
-		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on"},
+		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.testGiveUpInCluster=on"},
 	}), giveUpLine(t)
 }
 

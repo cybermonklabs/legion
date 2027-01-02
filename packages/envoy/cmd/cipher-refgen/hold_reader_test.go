@@ -8,7 +8,7 @@ import (
 func TestReadResponseReferenceFlattensSharedWireFields(t *testing.T) {
 	root := writeTree(t, map[string]string{
 		apiDir + "/read.go": `package api
-import "github.com/sjawhar/envoy/natsholdwire"
+import "github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 type readAnswer = natsholdwire.Read
 `,
 		envoyDir + "/natsholdwire/read.go": `package natsholdwire

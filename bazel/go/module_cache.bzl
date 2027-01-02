@@ -149,7 +149,7 @@ go_module_cache = rule(
     implementation = _go_module_cache_impl,
     attrs = {
         "module": attr.string(mandatory = True, doc = "The directory, from the repository's root, of the Go module the listings run in."),
-        "module_files": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum, at their workspace paths: //:go_work."),
+        "module_files": attr.label_list(allow_files = True, mandatory = True, doc = "The root go.mod and go.sum, at their workspace paths: //:go_work."),
         "packages": attr.string_list(mandatory = True, doc = "The package patterns listed, relative to module."),
         "platforms": attr.string_list(mandatory = True, doc = "The GOOS/GOARCH pairs listed."),
         "proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The GOPROXY=file:// tree the modules come from (bazel/go/module_proxy.bzl)."),

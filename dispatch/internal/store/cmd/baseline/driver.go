@@ -32,6 +32,13 @@ var driverMain string
 //go:embed source-driver.go.txt
 var sourceDriverMain string
 
+// The drivers import Envoy by the path it had as a module of its own. A later commit holds it in the
+// repository's one module, whose go.mod lies at the root.
+const (
+	envoyAsModule = "github.com/sjawhar/envoy/"
+	envoyInRoot   = "github.com/cybermonklabs/legion/packages/envoy/"
+)
+
 var driverBuildMu sync.Mutex
 
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
@@ -46,7 +53,16 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (strin
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
-	if err := extractArchive(ctx, repo, commit, []string{"packages/envoy"}, src); err != nil {
+	paths := []string{"packages/envoy"}
+	listed, err := exec.CommandContext(ctx, "git", "-C", repo, "ls-tree", "--name-only", commit, "--", "go.mod", "go.sum").Output()
+	if err != nil {
+		return "", fmt.Errorf("list the root module files of %s: %w", commit, err)
+	}
+	if root := strings.Fields(string(listed)); len(root) > 0 {
+		paths = append(paths, root...)
+		main = strings.ReplaceAll(main, envoyAsModule, envoyInRoot)
+	}
+	if err := extractArchive(ctx, repo, commit, paths, src); err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(src) }()

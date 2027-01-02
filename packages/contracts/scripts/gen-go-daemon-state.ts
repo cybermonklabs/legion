@@ -404,15 +404,7 @@ export async function renderDaemonStateGo(): Promise<string> {
     const configured = process.env.LEGION_GO_JSONSCHEMA;
     const command =
       configured === undefined
-        ? [
-            "go",
-            "-C",
-            resolve(import.meta.dir, "../../../tools/pinned/go-jsonschema"),
-            "tool",
-            "go-jsonschema",
-            ...flags,
-            schema,
-          ]
+        ? ["go", "tool", "go-jsonschema", ...flags, schema]
         : [configured, ...flags, schema];
     const generated = Bun.spawnSync({
       cmd: command,
@@ -421,7 +413,6 @@ export async function renderDaemonStateGo(): Promise<string> {
         configured === undefined
           ? {
               ...process.env,
-              GOWORK: "off",
               GOFLAGS: "-mod=readonly",
               GOOS: undefined,
               GOARCH: undefined,

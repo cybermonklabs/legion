@@ -7,20 +7,21 @@ RUN if [ "$TARGETARCH" != amd64 ]; then echo 'The Lean releases require linux/am
 WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN go-third-party-notices.sh --install
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
-COPY dispatch/internal/go.mod dispatch/internal/go.sum /dispatch/internal/
+COPY go.mod go.sum ./
 RUN go mod download
-COPY packages/envoy ./
-COPY dispatch /dispatch/
+COPY dispatch dispatch
+COPY internal internal
+COPY packages/envoy packages/envoy
+WORKDIR /src/packages/envoy
 
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo 'LEGION_COMMIT must be a full lowercase commit SHA or empty.' >&2; exit 1; \
     fi \
     && mkdir -p /out \
-    && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
+    && CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/cybermonklabs/legion/internal/buildversion.commit=${LEGION_COMMIT}" \
       -o /out/event-jobs ./cmd/event-jobs \
     && CGO_ENABLED=0 go-third-party-notices.sh /out/THIRD_PARTY_NOTICES ./cmd/event-jobs
 

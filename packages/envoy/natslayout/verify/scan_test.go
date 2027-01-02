@@ -9,7 +9,6 @@ import (
 	"go/token"
 	"go/types"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -27,7 +26,7 @@ var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 // every constant string value under a capture of the notification stream that the family table
 // governs, and judges each by the family table: no hand-kept list of constructors decides it.
 func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
-	m := loadModule(t, moduleRoot(t))
+	m := loadModule(t, envoyRoot(t))
 
 	t.Run("head-positive", func(t *testing.T) {
 		s := m.scan(t)
@@ -128,8 +127,8 @@ const scanFixtureHeader = `package scanfixture
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/bus"
+	"github.com/cybermonklabs/legion/internal/contracts"
 )
 
 var _ = strings.HasPrefix
@@ -154,35 +153,21 @@ type scanPackage struct {
 	imports []string
 }
 
-func moduleRoot(t *testing.T) string {
+const envoyPath = "github.com/cybermonklabs/legion/packages/envoy"
+
+func envoyRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
 	require.NoError(t, err)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		require.NotEqual(t, dir, parent, "no go.mod above the test's directory")
-		dir = parent
-	}
+	return root
 }
 
 func loadModule(t *testing.T, root string) *scanModule {
 	t.Helper()
-	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	require.NoError(t, err)
 	m := &scanModule{
-		fset: token.NewFileSet(), packages: map[string]*scanPackage{}, checked: map[string]*types.Package{},
+		path: envoyPath, fset: token.NewFileSet(), packages: map[string]*scanPackage{}, checked: map[string]*types.Package{},
 		infos: map[string]*types.Info{}, captures: governedCaptures(), starts: map[string]bool{},
 	}
-	for line := range strings.Lines(string(mod)) {
-		if path, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			m.path = strings.Trim(strings.TrimSpace(path), `"`)
-			break
-		}
-	}
-	require.NotEmpty(t, m.path, "go.mod names no module")
 	dispatch := filepath.Join(root, "../../dispatch/internal")
 	visit := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -195,7 +180,8 @@ func loadModule(t *testing.T, root string) *scanModule {
 			case name == "testdata" || name == "vendor" || name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_"):
 				return filepath.SkipDir
 			}
-			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+			// infra deploys the programs whose subjects this scan judges.
+			if path == filepath.Join(root, "infra") {
 				return filepath.SkipDir
 			}
 			return nil

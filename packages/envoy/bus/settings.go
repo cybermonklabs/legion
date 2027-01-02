@@ -71,7 +71,7 @@ func ParseListenerRole(value string) (bool, error) {
 // so the listener sends none of them: every one would be refused, and the hub and the listener would
 // each log the refusal at ERROR. Neither grant holds a hand-over of the role service, so the listener
 // takes none. It lives here because the listener's parse (internal/config) and envoy-infra's rendering
-// (github.com/sjawhar/envoy/infra), which may not compile a listener package, name the same variable.
+// (github.com/cybermonklabs/legion/packages/envoy/infra), which may not compile a listener package, name the same variable.
 const NoSessionConsumerGrantEnvVar = "ENVOY_NO_SESSION_CONSUMER_GRANT"
 
 // ParseNoSessionConsumerGrant reads NoSessionConsumerGrantEnvVar exactly: unset, empty or false is

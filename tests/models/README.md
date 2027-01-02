@@ -122,7 +122,7 @@ The rule searches the orders in which requests that are ready at the same instan
 ## Commands
 
 Run these commands from the repository root.
-The command searches up from its working directory until it finds `tools/go.mod` and `go.work` in the same directory.
+The command searches up from its working directory until it finds a directory that holds `go.mod` and `tools/models`.
 Commands work in an exported checkout without `.git`, except `run --changed-since` and `select --changed-since`.
 `validate`, `list`, `select` and `run` need `git` on `PATH` to check the fault patches.
 

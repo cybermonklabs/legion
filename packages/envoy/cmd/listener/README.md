@@ -227,7 +227,7 @@ the server counts the write undelivered (`server/stream.go` `internalLoop`, `con
 `hasMaxDeliveries` (`:1738-1765`) then drops the message at the ack wait, with no redelivery and no advisory, so no settle hold, hand-back or retry brings it back.
 Without a limit the message comes back all the same.
 v2.15.0 fixed that subtraction (v2.15.1 `server/consumer.go:4866-4883`), where such a message comes back one ack wait (6 s) later like every other outstanding message.
-The Go tests link the server `packages/envoy/go.mod` pins, v2.15.4, and `TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce` (`durable_backlog_cut_test.go`) holds it to that:
+The Go tests link the server the root `go.mod` pins, v2.15.4, and `TestEveryBackloggedMessagePushedAtAVanishingSubscriberComesBackExactlyOnce` (`durable_backlog_cut_test.go`) holds it to that:
 with `MaxDeliver` set it fails with messages missing on v2.10.29.
 
 ### Take-over

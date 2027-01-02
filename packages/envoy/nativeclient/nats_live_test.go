@@ -806,7 +806,7 @@ func TestNATSTwoContextsOfOneSessionHearOnlyTheirOwn(t *testing.T) {
 	}
 }
 
-//go:linkname liveCommit github.com/sjawhar/envoy/internal/buildversion.commit
+//go:linkname liveCommit github.com/cybermonklabs/legion/internal/buildversion.commit
 var liveCommit string
 
 func TestNATSASilentServerIsGivenUpWithinAMinute(t *testing.T) {

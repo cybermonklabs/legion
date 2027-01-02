@@ -1112,8 +1112,8 @@ go_tagged_test(
     of = "natscallout_test",
     data = [
         ":hub_image_nats_server",
+        "//:go.mod",
         "//bazel/go:nats_server_stamp.bzl",
-        "//packages/envoy:go.mod",
     ],
     deadline = 60,
     env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},

@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/consent"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/consent"
 )
 
 type routeAuth int
@@ -220,7 +220,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 )
 
 // settings is the broker's settings.
@@ -758,7 +758,7 @@ func TestAnAliasedResponseWithNoDocNamesItsOwnSource(t *testing.T) {
 	g, err := newGraph(writeTree(t, map[string]string{
 		apiDir + "/api.go": `package api
 
-import "github.com/sjawhar/envoy/internal/cipher/wire"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
 
 type response = wire.Response
 

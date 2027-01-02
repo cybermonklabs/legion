@@ -308,10 +308,7 @@ func (p *goPackage) constant(file *ast.File, expression ast.Expr) (string, bool)
 		for _, imported := range file.Imports {
 			at, _ := strconv.Unquote(imported.Path.Value)
 			if imported.Name != nil && imported.Name.Name == from.Name || imported.Name == nil && path.Base(at) == from.Name {
-				directory = strings.Replace(at, "github.com/sjawhar/envoy", "packages/envoy", 1)
-				if moved := strings.Replace(at, "github.com/sjawhar/envoy/internal/dispatch", "dispatch/internal", 1); p.constants[moved] != nil {
-					directory = moved
-				}
+				directory = strings.TrimPrefix(at, "github.com/cybermonklabs/legion/")
 			}
 		}
 	}

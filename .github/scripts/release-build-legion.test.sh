@@ -189,27 +189,6 @@ echo "case: env runs go env in packages/daemon with the target's environment"
 root=$(fixture env)
 run_mode "$root" env darwin/arm64 GOOS GOARCH CGO_ENABLED
 check "prints the target's GOOS, GOARCH and CGO_ENABLED" "$(is "$status|$out" $'0|darwin\narm64\n0')"
-run_mode "$root" env linux/amd64 GOWORK
-check "no go.work: GOWORK is empty" "$(is "$status|$out" '0|')"
-printf 'go 1.22\n\nuse ./packages/daemon\n' > "$root/go.work"
-run_mode "$root" env linux/amd64 GOWORK
-check "a go.work at the root: GOWORK names it" "$(is "$status|$out" "0|$(cd "$root" && pwd -P)/go.work")"
-
-echo "case: modules prints the go.mod of each module the build's go.work uses"
-root=$(fixture modules)
-run_mode "$root" modules linux/amd64
-check "no go.work: the daemon's go.mod alone" "$(is "$status|$out" "0|$(cd "$root" && pwd -P)/packages/daemon/go.mod")"
-mkdir -p "$root/packages/other"
-printf 'module example.com/other\n\ngo 1.22\n' > "$root/packages/other/go.mod"
-printf 'go 1.22\n\nuse (\n\t./packages/daemon\n\t./packages/other\n)\n' > "$root/go.work"
-run_mode "$root" modules linux/amd64
-check "a go.work: the go.mod of each module it uses" \
-  "$(is "$status|$out" "0|$(cd "$root" && pwd -P)/packages/daemon/go.mod"$'\n'"$(cd "$root" && pwd -P)/packages/other/go.mod")"
-run_mode "$root" modules
-check "modules without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
-run_mode "$root" modules linux/amd64 extra
-check "modules with more than its target: exits 2 printing nothing, with the usage" \
-  "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: modules takes a target alone; usage: release-build-legion.sh ')" '2||true')"
 
 echo "case: link builds ./cmd/legion for the target as the build does, with placeholder -X values"
 root=$(fixture link)

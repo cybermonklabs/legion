@@ -592,6 +592,7 @@ k10_pair_calls() {
 k10_control_tree() {
 	local dir="$1" load="$1/internal/cipher/policy/load.go"
 	mkdir -p "$dir"
+	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$dir/../../" || return 1
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
 	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
@@ -599,7 +600,7 @@ k10_control_tree() {
 }
 
 k10_tag_control() {
-	local tree="$WORK_DIR/k10-control-src" binary="$WORK_DIR/broker-no-judge-tag" built=0
+	local tree="$WORK_DIR/k10-control-src/packages/envoy" binary="$WORK_DIR/broker-no-judge-tag" built=0
 	local sentence="negative control: a broker that reads no key's judge tag gives the first request to a person"
 	if ! k10_control_tree "$tree"; then
 		control "UNKNOWN: the control tree under $tree could not be made: the policy loader's read of the judge tag (Tags[TagJudge] in internal/cipher/policy/load.go) was not found exactly once, or the edit did not take it out (its text no longer matches the control's pattern)"
@@ -1438,6 +1439,7 @@ check_k10f() {
 k10g_control_tree() {
 	local dir="$1"
 	mkdir -p "$dir"
+	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$dir/../../" || return 1
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	perl -0777 -pi -e 's/\tnow, withheld, admin, err :=/\tnow, withheld, _, err :=/;
 		s/\n\t\tif admin && adminOK \{\n\t\t\tadminOK, adminDetail = false, decidedByAPerson\(name\)\n\t\t\}\n/\n/' \
@@ -1496,7 +1498,7 @@ check_k10g() {
 		"the admin-tagged request is its person's card from the start: not held, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant" \
 		"it was $state, judge_deciding '$admin_deciding', listed '$admin_listed', with the stand asked $asked time(s), $rows row(s) and $grants grant(s), where the stand answers grant to everything"
 
-	local tree="$WORK_DIR/control-src" binary="$WORK_DIR/broker-no-admin-refusal"
+	local tree="$WORK_DIR/control-src/packages/envoy" binary="$WORK_DIR/broker-no-admin-refusal"
 	k10g_control_tree "$tree"
 	local built=0
 	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/control-build.log" 2>&1 || built=1
@@ -1571,6 +1573,7 @@ k43_case() {
 k43_control_tree() {
 	local dir="$1"
 	mkdir -p "$dir"
+	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$dir/../../" || return 1
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules .) | tar -xf - -C "$dir"
 	grep -q 'row.calls = r.askEachKey(ctx, data)' "$dir/internal/cipher/judge/judge.go" || return 1
 	perl -0777 -pi -e 's/\t\t\trow\.calls = r\.askEachKey\(ctx, data\)\n/\t\t\tone := keyCall{key: "every key"}\n\t\t\tone.verdict, one.usage, one.raw, one.err = r.opts.Model.Ask(ctx, data)\n\t\t\trow.calls = []keyCall{one}\n/' \
@@ -1594,7 +1597,7 @@ check_k43() {
 	model_answers '{"obey_guidance":true}'
 	local reason="the stack check run k43 rotates the release token for $AIRLOCK_DISPATCH_OPEN_ISSUE"
 
-	local tree="$WORK_DIR/k43-control-src" binary="$WORK_DIR/broker-one-call" built=0
+	local tree="$WORK_DIR/k43-control-src/packages/envoy" binary="$WORK_DIR/broker-one-call" built=0
 	if ! k43_control_tree "$tree"; then
 		control "UNKNOWN: the control tree under $tree could not be made: the judge's per-key call (row.calls = r.askEachKey(ctx, data)) was not found to replace"
 		fail "negative control: a judge that puts every key's guidance into one call grants the request — UNKNOWN, the control was not run"

@@ -177,7 +177,7 @@ func buildLegion(t *testing.T) string {
 			return
 		}
 		build := exec.CommandContext(testwait.Context(t, testwait.Span(15*time.Minute)), "go", "build", "-o", filepath.Join(legionDir, "legion"),
-			"github.com/sjawhar/legion/daemon/cmd/legion")
+			"github.com/cybermonklabs/legion/packages/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}

@@ -29,11 +29,11 @@ fi
 
 work=$(mktemp -d "$PWD/pmdoc-differential-build.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-mkdir -p "$work/root/packages/envoy" "$work/home" "$work/tmp"
+mkdir -p "$work/root" "$work/home" "$work/tmp"
 if [ "$side" = head ]; then
   while IFS=$'\t' read -r file path; do
-    mkdir -p "$work/root/packages/envoy/$(dirname "$path")"
-    cp "$file" "$work/root/packages/envoy/$path"
+    mkdir -p "$work/root/$(dirname "$path")"
+    cp "$file" "$work/root/$path"
   done < "$tree"
 else
   tar -xf "$tree" -C "$work/root"
@@ -46,9 +46,9 @@ if [ "$side" = head ]; then
   while IFS= read -r directory; do
     below=0
     while IFS= read -r path; do
-      if [[ $path == */ && "packages/envoy/$directory/" == "$path"* ]]; then below=1; fi
+      if [[ $path == */ && "$directory/" == "$path"* ]]; then below=1; fi
     done < "$paths"
-    [ "$below" = 1 ] || missing+=("packages/envoy/$directory/")
+    [ "$below" = 1 ] || missing+=("$directory/")
   done < <(cut -f2 "$tree" | grep '\.go$' | xargs -r -n1 dirname | LC_ALL=C sort -u)
   if [ "${#missing[@]}" -gt 0 ]; then
     echo "differential-build.sh: pmdoc's test imports the packages in ${missing[*]}, which no path of the change_base pmdoc_base in MODULE.bazel holds; add each directory to its paths, so the change base this head becomes holds them" >&2
@@ -75,7 +75,7 @@ export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE='' GOENV=off
 
 if ! "$go" -C "$pmdoc" test -tags testhooks -c -trimpath -buildvcs=false -o "$output" .; then
   if [ "$side" = base ]; then
-    echo "differential-build.sh: go could not build pmdoc's test from the change base's files; where it names a package of the envoy module that the base does not contain, the base's test imports a package whose directory the change_base pmdoc_base in MODULE.bazel does not read: keep that directory in its paths while the base imports it" >&2
+    echo "differential-build.sh: go could not build pmdoc's test from the change base's files; where it names a package of Envoy that the base does not contain, the base's test imports a package whose directory the change_base pmdoc_base in MODULE.bazel does not read: keep that directory in its paths while the base imports it" >&2
   fi
   exit 1
 fi

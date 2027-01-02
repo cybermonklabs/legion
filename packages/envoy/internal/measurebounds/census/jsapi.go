@@ -26,8 +26,8 @@ type programModule struct {
 }
 
 var programModules = []programModule{
-	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver", "./cmd/role-service"}},
-	{"packages/daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
+	{"packages/envoy", "github.com/cybermonklabs/legion/packages/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver", "./cmd/role-service"}},
+	{"packages/daemon", "github.com/cybermonklabs/legion/packages/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
 }
 
 var jsapiSeeds = []seed{
@@ -55,10 +55,10 @@ var forwarders = []helper{
 	{pkg: busPackage, name: "updateStreamAllowingBatches"},
 	{pkg: busPackage, recv: "KeyReader", name: "Get"},
 	{pkg: busPackage, recv: "KeyValue", name: "leaderMessage"},
-	{pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
+	{pkg: "github.com/cybermonklabs/legion/dispatch/internal/redeliver", recv: "bucket", name: "Get"},
 }
 
-const eventlinePackage = "github.com/sjawhar/envoy/eventline"
+const eventlinePackage = "github.com/cybermonklabs/legion/packages/envoy/eventline"
 
 var lineHelpers = []string{"APIError", "APIErrorCode"}
 

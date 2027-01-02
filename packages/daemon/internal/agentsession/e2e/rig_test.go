@@ -33,10 +33,10 @@ import (
 )
 
 var binaries = map[string]struct{ env, pkg string }{
-	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/sjawhar/legion/daemon/cmd/legion-harness"},
-	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap"},
-	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel"},
-	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture"},
+	"legion-harness":  {"LEGION_HARNESS_E2E_HARNESS", "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-harness"},
+	"legion-toolwrap": {"LEGION_HARNESS_E2E_TOOLWRAP", "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-toolwrap"},
+	"mockmodel":       {"LEGION_HARNESS_E2E_MOCKMODEL", "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/e2e/mockmodel"},
+	"historyfixture":  {"LEGION_HARNESS_E2E_HISTORYFIXTURE", "github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/e2e/historyfixture"},
 }
 
 var builds struct {

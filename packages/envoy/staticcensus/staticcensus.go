@@ -2,8 +2,8 @@
 // family table captures, the users that can publish on it, by their publish allow minus deny
 // (Reaches) and by the imports of their accounts.
 //
-// The package imports nothing of the infra module, so a program that requires only
-// github.com/sjawhar/envoy can call it.
+// The package imports nothing under packages/envoy/infra, so a program that calls it links none of
+// Pulumi.
 package staticcensus
 
 import (

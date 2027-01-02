@@ -8,11 +8,12 @@ RUN case "$BUILDARCH:$TARGETARCH" in \
       amd64:amd64|arm64:arm64) apk add --no-cache git ca-certificates ;; \
       *) echo "outbox-oldest-sampler requires a native linux/amd64 or linux/arm64 builder" >&2; exit 1 ;; \
     esac
-COPY packages/envoy/go.mod packages/envoy/go.sum ./
-COPY dispatch/internal/go.mod dispatch/internal/go.sum /dispatch/internal/
+COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY packages/envoy/ ./
-COPY dispatch /dispatch/
+COPY dispatch dispatch
+COPY internal internal
+COPY packages/envoy packages/envoy
+WORKDIR /src/packages/envoy
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     test "${#LEGION_COMMIT}" -eq 40 \
     && test -z "$(printf '%s' "$LEGION_COMMIT" | tr -d '0-9a-f')" \

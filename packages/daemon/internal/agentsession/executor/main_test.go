@@ -40,7 +40,7 @@ func resolveToolwrap() (string, func(), error) {
 		return "", nil, err
 	}
 	path := filepath.Join(dir, ToolwrapName)
-	build := exec.Command("go", "build", "-o", path, "github.com/sjawhar/legion/daemon/cmd/legion-toolwrap")
+	build := exec.Command("go", "build", "-o", path, "github.com/cybermonklabs/legion/packages/daemon/cmd/legion-toolwrap")
 	if output, err := build.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", nil, fmt.Errorf("build %s: %v\n%s", ToolwrapName, err, output)

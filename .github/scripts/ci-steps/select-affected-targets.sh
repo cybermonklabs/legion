@@ -63,7 +63,7 @@ elif [[ -n "$shared" ]]; then
   printf '//...\n' > "$selected"
 else
   bazel_bin=${BAZEL:-$(command -v bazel)}
-  fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
+  fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_graph
   # A comment or layout edit can change this spelling without changing the module statements.
   release_modules=$(git grep -lF 'name = "legion_release_modules"' "$LEGION_BASE_SHA" "$TESTED_SHA" -- MODULE.bazel ||
                     [[ $? == 1 ]])
@@ -107,7 +107,7 @@ else
   bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" ${head_startup:+"--bazelStartupOptions=$head_startup"} \
     "--fineGrainedHashExternalRepos=$fine_grained_repos" \
     --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
-    --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+    --partialGraphRebuildPattern go.mod,go.sum "$scratch/head.json"
   bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
     --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
   # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches

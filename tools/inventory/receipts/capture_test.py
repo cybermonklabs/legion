@@ -12,7 +12,6 @@ import unittest
 
 CAPTURE = Path(__file__).resolve().with_name('capture.py')
 PACKAGE = 'internal/dispatch/api/tests'
-IMPORT_PATH = 'github.com/sjawhar/envoy/' + PACKAGE
 
 LOCAL_LAUNCH = '''
 from pathlib import Path
@@ -53,15 +52,20 @@ func TestWriteOverrides(t *testing.T) {
 
 class CaptureTests(unittest.TestCase):
     def test_each_invocation_uses_pinned_sources(self):
+        self.capture('go.mod', 'github.com/cybermonklabs/legion', 'github.com/cybermonklabs/legion/packages/envoy/' + PACKAGE)
+
+    def test_a_source_with_envoys_own_module_is_captured_too(self):
+        self.capture('packages/envoy/go.mod', 'github.com/sjawhar/envoy', 'github.com/sjawhar/envoy/' + PACKAGE)
+
+    def capture(self, go_mod, module_path, import_path):
         with tempfile.TemporaryDirectory(prefix='receipt-fixture-') as tmp:
             scratch = Path(tmp)
             root = scratch / 'source'
-            module = root / 'packages/envoy'
-            package = module / PACKAGE
+            package = root / 'packages/envoy' / PACKAGE
             package.mkdir(parents=True)
             ignored = package / 'receipt_override_test.go'
             (root / '.gitignore').write_text('/' + ignored.relative_to(root).as_posix() + '\n')
-            (module / 'go.mod').write_text('module github.com/sjawhar/envoy\n\ngo 1.25.0\n')
+            (root / go_mod).write_text(f'module {module_path}\n\ngo 1.25.0\n')
             (package / 'pinned_test.go').write_text(FIXTURE)
 
             def git(*args):
@@ -105,4 +109,4 @@ class CaptureTests(unittest.TestCase):
                         events = [json.loads(line) for line in stdout.splitlines()]
                         terminals = [event['Test'] for event in events if event['Action'] == 'pass' and 'Test' in event]
                         self.assertEqual(terminals, [test])
-                        self.assertEqual(receipt['selected_tests'], [{'package': IMPORT_PATH, 'test': test}])
+                        self.assertEqual(receipt['selected_tests'], [{'package': import_path, 'test': test}])

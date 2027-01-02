@@ -147,7 +147,7 @@ func report(w io.Writer, tracer *Tracer) bool {
 	return len(refused) > 0
 }
 
-const module = "github.com/sjawhar/legion/daemon/"
+const module = "github.com/cybermonklabs/legion/packages/daemon/"
 
 var plumbing = []string{
 	module + "internal/platform/pg.",

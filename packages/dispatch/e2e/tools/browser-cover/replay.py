@@ -49,7 +49,9 @@ for r in ci_rows:
     rows_by_spec[r["spec"]].append(r)
 
 shards = [json.load(open(os.path.join(results_dir, f))) for f in sorted(os.listdir(results_dir)) if f.endswith(".json")]
-PLANT = {"github.com/cybermonklabs/legion/dispatch/cmd/dispatch/zz_browserselect_cover.go"}
+GO_MODULE_ROOTS = {"github.com/cybermonklabs/legion/": "", "github.com/sjawhar/envoy/": "packages/envoy/"}
+PLANT = {prefix + "cmd/dispatch/zz_browserselect_cover.go" for prefix in (
+    "github.com/cybermonklabs/legion/dispatch/", "github.com/cybermonklabs/legion/packages/envoy/", "github.com/sjawhar/envoy/")}
 golist = {}
 closure = {}
 chunks_web: dict[str, set[str]] = {}
@@ -77,11 +79,13 @@ for shard in shards:
         })
 meta = [s["meta"] for s in shards]
 
-GO_MODULE_PREFIX = "github.com/cybermonklabs/legion/packages/envoy/"
-
 
 def go_repo_path(path: str) -> str:
-    return "packages/envoy/" + path[len(GO_MODULE_PREFIX):] if path.startswith(GO_MODULE_PREFIX) else path
+    """The repository path of a covered file, whose commit may hold Envoy as a module of its own."""
+    for prefix in GO_MODULE_PREFIXES:
+        if path.startswith(prefix):
+            return "packages/envoy/" + path[len(prefix):]
+    return path
 
 
 server_pkgs = {p["dir"]: p["files"] for p in golist.get("dispatch", [])}
@@ -211,7 +215,7 @@ GLOBAL = [r"^bun\.lock$", r"^package\.json$", r"^bunfig\.toml$", r"^tsconfig\.ba
           r"^MODULE\.bazel", r"^\.bazelrc$", r"^\.bazelversion$"]
 WEB_BUILD = [r"^packages/dispatch/web/(vite\.config\.ts|index\.html|package\.json|tsconfig[^/]*\.json|public/)",
              r"^packages/dispatch/web/[^/]+\.(?:js|ts|cjs|mjs)$"]
-GO_GLOBAL = [r"^go\.work(\.sum)?$", r"^packages/envoy/go\.(mod|sum)$"]
+GO_GLOBAL = [r"^go\.(mod|sum)$", r"^go\.work(\.sum)?$", r"^packages/envoy/go\.(mod|sum)$"]
 
 
 def matches(patterns, path):

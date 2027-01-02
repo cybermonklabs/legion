@@ -27,110 +27,73 @@ func stampValueOf(text string) (string, error) {
 	return lines[0][1], nil
 }
 
-func stampProblems(stampFile, linked string, goMods map[string]string) []string {
+func stampProblems(stampFile, linked, gomod string) []string {
 	value, err := stampValueOf(stampFile)
 	if err != nil {
 		return []string{err.Error()}
 	}
-	releases, err := linkedReleasesOf(goMods, stampFile)
+	release, err := linkedReleaseOf(rootGoMod, gomod, stampFile)
 	if err != nil {
 		return []string{err.Error()}
 	}
 	var problems []string
-	for _, name := range stampModules {
-		if commit := releases[name].commit; value != commit[:7] {
-			problems = append(problems, fmt.Sprintf("the stamp's value %s (%s) is not %s, the start of the commit %s that %s links nats-server at", value, stampValueFile, commit[:7], commit, name))
-		}
+	if value != release.commit[:7] {
+		problems = append(problems, fmt.Sprintf("the stamp's value %s (%s) is not %s, the start of the commit %s that %s links nats-server at", value, stampValueFile, release.commit[:7], release.commit, rootGoMod))
 	}
-	if version := releases[envoyGoMod].version; linked != version {
-		problems = append(problems, fmt.Sprintf("the linked nats-server is %s, and %s requires v%s", linked, envoyGoMod, version))
+	if linked != release.version {
+		problems = append(problems, fmt.Sprintf("the linked nats-server is %s, and %s requires v%s", linked, rootGoMod, release.version))
 	}
 	return problems
 }
 
 // The one value the stamp rule stamps as nats-server's gitCommit is the start of the commit that
-// each of the three modules links nats-server at, the git_commit testnats.HubImage announces: the
-// commit that its replace names or, where none of the three has a replace, the commit of the stock
-// release that it requires. The nats-server the build links is the release that Envoy's go.mod
-// requires. The fixtures are the heads a move of a go.mod or of the value alone would make, and
-// the head of a whole move to a stock release.
+// go.mod links nats-server at, the git_commit testnats.HubImage announces: the commit that its
+// replace names or, where it has none, the commit of the stock release that it requires. The
+// nats-server the build links is the release that go.mod requires. The fixtures are the heads a
+// move of go.mod or of the value alone would make, and the head of a whole move to a stock release.
 func TestTheStampValueIsTheReplacedCommit(t *testing.T) {
 	stampFile := repositoryFile(t, stampValueFile)
 	t.Run("this checkout", func(t *testing.T) {
-		for _, problem := range stampProblems(stampFile, server.VERSION, repositoryGoMods(t)) {
+		for _, problem := range stampProblems(stampFile, server.VERSION, repositoryFile(t, rootGoMod)) {
 			t.Error(problem)
 		}
 	})
 
 	const cut = "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f"
 	const moved = "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261230120000-1234567890ab"
-	const stockByFork = "replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261215131837-0045630c9d65"
 	goMod := func(replace string) string {
 		return "module example.com/m\n\ngo 1.27\n\nrequire github.com/nats-io/nats-server/v2 v2.15.4\n\n" + replace + "\n"
-	}
-	all := func(replace string) map[string]string {
-		return map[string]string{
-			"packages/envoy/go.mod":       goMod(replace),
-			"packages/daemon/go.mod":      goMod(replace),
-			"packages/envoy/infra/go.mod": goMod(replace),
-		}
-	}
-	unrecorded := all("")
-	for name, text := range unrecorded {
-		unrecorded[name] = strings.ReplaceAll(text, "v2.15.4", "v2.99.0")
 	}
 	for _, fixture := range []struct {
 		name   string
 		value  string
 		linked string
-		goMods map[string]string
+		gomod  string
 		commit string
 		fails  bool
 	}{
-		{name: "the first cut: the three replaces at 9e6ca93e0c1f and the value 9e6ca93",
-			value: "9e6ca93", linked: "2.15.4", goMods: all(cut), commit: "9e6ca93e0c1f"},
+		{name: "the first cut: the replace at 9e6ca93e0c1f and the value 9e6ca93",
+			value: "9e6ca93", linked: "2.15.4", gomod: goMod(cut), commit: "9e6ca93e0c1f"},
 		{name: "a replace in a replace block",
-			value: "9e6ca93", linked: "2.15.4", goMods: map[string]string{
-				"packages/envoy/go.mod":       goMod(cut),
-				"packages/daemon/go.mod":      goMod("replace (\n\tgithub.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4\n\t" + strings.TrimPrefix(cut, "replace ") + "\n)"),
-				"packages/envoy/infra/go.mod": goMod(cut),
-			}, commit: "9e6ca93e0c1f"},
-		{name: "stock 2.15.4: no replace in any of the three and the value at the release's commit",
-			value: "0045630", linked: "2.15.4", goMods: all(""), commit: "0045630c9d65e23d6173642b071d4c5d78d0de87"},
+			value: "9e6ca93", linked: "2.15.4", gomod: goMod("replace (\n\tgithub.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4\n\t" + strings.TrimPrefix(cut, "replace ") + "\n)"), commit: "9e6ca93e0c1f"},
+		{name: "stock 2.15.4: no replace and the value at the release's commit",
+			value: "0045630", linked: "2.15.4", gomod: goMod(""), commit: "0045630c9d65e23d6173642b071d4c5d78d0de87"},
 		{name: "the value one digit off",
-			value: "9e6ca94", linked: "2.15.4", goMods: all(cut), fails: true},
-		{name: "the three replaces moved to another commit without the value",
-			value: "9e6ca93", linked: "2.15.4", goMods: all(moved), fails: true},
-		{name: "the three replaces removed, the value kept",
-			value: "9e6ca93", linked: "2.15.4", goMods: all(""), fails: true},
-		{name: "only packages/daemon/go.mod's replace removed",
-			value: "9e6ca93", linked: "2.15.4", goMods: map[string]string{
-				"packages/envoy/go.mod":       goMod(cut),
-				"packages/daemon/go.mod":      goMod(""),
-				"packages/envoy/infra/go.mod": goMod(cut),
-			}, fails: true},
-		{name: "packages/daemon/go.mod's replace at another commit than the other two",
-			value: "9e6ca93", linked: "2.15.4", goMods: map[string]string{
-				"packages/envoy/go.mod":       goMod(cut),
-				"packages/daemon/go.mod":      goMod(moved),
-				"packages/envoy/infra/go.mod": goMod(cut),
-			}, fails: true},
-		{name: "only packages/daemon/go.mod's replace kept, at the stock release's own commit",
-			value: "0045630", linked: "2.15.4", goMods: map[string]string{
-				"packages/envoy/go.mod":       goMod(""),
-				"packages/daemon/go.mod":      goMod(stockByFork),
-				"packages/envoy/infra/go.mod": goMod(""),
-			}, fails: true},
+			value: "9e6ca94", linked: "2.15.4", gomod: goMod(cut), fails: true},
+		{name: "the replace moved to another commit without the value",
+			value: "9e6ca93", linked: "2.15.4", gomod: goMod(moved), fails: true},
+		{name: "the replace removed, the value kept",
+			value: "9e6ca93", linked: "2.15.4", gomod: goMod(""), fails: true},
 		{name: "a replace of the required version alone",
-			value: "9e6ca93", linked: "2.15.4", goMods: all(strings.Replace(cut, " =>", " v2.15.4 =>", 1)), fails: true},
+			value: "9e6ca93", linked: "2.15.4", gomod: goMod(strings.Replace(cut, " =>", " v2.15.4 =>", 1)), fails: true},
 		{name: "a stock release whose commit is not recorded",
-			value: "0045630", linked: "2.99.0", goMods: unrecorded, fails: true},
-		{name: "a linked nats-server whose version is not the one Envoy's go.mod requires",
-			value: "9e6ca93", linked: "2.15.5", goMods: all(cut), fails: true},
+			value: "0045630", linked: "2.99.0", gomod: strings.ReplaceAll(goMod(""), "v2.15.4", "v2.99.0"), fails: true},
+		{name: "a linked nats-server whose version is not the one go.mod requires",
+			value: "9e6ca93", linked: "2.15.5", gomod: goMod(cut), fails: true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			stamped := stampLine.ReplaceAllString(stampFile, `NATS_SERVER_GIT_COMMIT = "`+fixture.value+`"`)
-			problems := stampProblems(stamped, fixture.linked, fixture.goMods)
+			problems := stampProblems(stamped, fixture.linked, fixture.gomod)
 			if fixture.fails {
 				if len(problems) == 0 {
 					t.Errorf("the rule passes this head")
@@ -140,12 +103,12 @@ func TestTheStampValueIsTheReplacedCommit(t *testing.T) {
 			for _, problem := range problems {
 				t.Errorf("the rule fails this head: %s", problem)
 			}
-			releases, err := linkedReleasesOf(fixture.goMods, stamped)
+			release, err := linkedReleaseOf(rootGoMod, fixture.gomod, stamped)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if envoy := releases[envoyGoMod]; envoy.version != "2.15.4" || envoy.commit != fixture.commit {
-				t.Errorf("the servers' version tests would hold them to %s at %s, not to 2.15.4 at %s", envoy.version, envoy.commit, fixture.commit)
+			if release.version != "2.15.4" || release.commit != fixture.commit {
+				t.Errorf("the servers' version tests would hold them to %s at %s, not to 2.15.4 at %s", release.version, release.commit, fixture.commit)
 			}
 		})
 	}
@@ -163,12 +126,12 @@ func natsdURL(t *testing.T) string {
 	return "nats://" + address[1]
 }
 
-// The servers this module builds announce the release Envoy's go.mod links, its required version
+// The servers this module builds announce the release go.mod links, its required version
 // and the start of the commit that its replace names or, with no replace, of that release's own, as
 // testnats.HubImage does: an in-process server of this test binary, and natsd. Each is held to that
 // commit, never to the stamp's value, so a value that drifts from go.mod fails here as well.
 func TestTheRuleStampsTheModuleBuiltServers(t *testing.T) {
-	wantVersion, wantCommit := replacedRelease(t)
+	want := replacedRelease(t)
 	_, inProcess := Start(t)
 	for _, built := range []struct{ name, url string }{
 		{"the in-process server", inProcess},
@@ -178,9 +141,9 @@ func TestTheRuleStampsTheModuleBuiltServers(t *testing.T) {
 		switch {
 		case commit == "":
 			t.Errorf("%s announces version %s and no git_commit, so the stamp rule did not build it: under go, build it and run go test with the flags %s prints", built.name, version, stampHelper)
-		case version != wantVersion || commit != wantCommit[:7]:
+		case version != want.version || commit != want.commit[:7]:
 			t.Errorf("%s announces version %s and git_commit %s, and %s links nats-server v%s at %s",
-				built.name, version, commit, envoyGoMod, wantVersion, wantCommit)
+				built.name, version, commit, rootGoMod, want.version, want.commit)
 		}
 	}
 }

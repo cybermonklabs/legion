@@ -19,7 +19,7 @@ import (
 
 func nativePackage(t *testing.T, added string) *types.Package {
 	t.Helper()
-	dir := filepath.Join(moduleRoot(t), "listenerwire", "native")
+	dir := filepath.Join(envoyRoot(t), "listenerwire", "native")
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	m := &scanModule{fset: token.NewFileSet()}

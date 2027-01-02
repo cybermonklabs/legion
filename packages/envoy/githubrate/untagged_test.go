@@ -127,7 +127,7 @@ func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+"/repos/acme/widgets/pulls/3", "101", "readPullThroughAWrapper")
 	stack, _ := got[0]["stack"].([]any)
 	first, _ := stack[0].(string)
-	if !strings.HasPrefix(first, "github.com/sjawhar/envoy/githubrate.sendIn ") {
+	if !strings.HasPrefix(first, "github.com/cybermonklabs/legion/packages/envoy/githubrate.sendIn ") {
 		t.Fatalf("the untagged-path line's first frame is %q, want the function that sent the request (githubrate.sendIn): %q", first, stack)
 	}
 }

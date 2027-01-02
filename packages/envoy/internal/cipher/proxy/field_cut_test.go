@@ -279,7 +279,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				return response
 			}},
 		{name: "Go's HTTP server's error: a handler of the inner server that panics, whose stack the line keeps whole", message: netHTTPMessage, field: "error",
-			heldBy: func() string { return panicError }, frame: "github.com/sjawhar/envoy/internal/cipher/proxy.(*Server).serveBound(",
+			heldBy: func() string { return panicError }, frame: "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proxy.(*Server).serveBound(",
 			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))

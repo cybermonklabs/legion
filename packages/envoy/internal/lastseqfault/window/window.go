@@ -54,12 +54,12 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
 )
 
-// The files a head's window and its judge read, from the repository's root: nats-server's module
-// path, Envoy's module, the directory of cut records (package cuts), and the declaration of the
-// packages whose fault cases CI runs on build (1) and on build (2) (Placement).
+// What a head's window and its judge read, each file by its path from the repository's root:
+// nats-server's module path, the module file, the directory of cut records (package cuts), and the
+// declaration of the packages whose fault cases CI runs on build (1) and on build (2) (Placement).
 const (
 	NATSServer  = "github.com/nats-io/nats-server/v2"
-	EnvoyModule = "packages/envoy"
+	ModuleFile  = "go.mod"
 	CutRecords  = "packages/envoy/internal/testnats/testdata/hooked/cuts"
 	Declaration = "packages/envoy/scripts/lastseqfault.bzl"
 )

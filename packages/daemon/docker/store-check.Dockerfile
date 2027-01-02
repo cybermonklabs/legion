@@ -4,17 +4,14 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # hadolint ignore=DL3018
 RUN apk add --no-cache git
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
-COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
+COPY go.mod go.sum /usr/local/
 RUN go-third-party-notices.sh --install
-COPY go.work go.work.sum ./
-COPY dispatch/internal/go.mod dispatch/internal/go.sum dispatch/internal/
-COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
-COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
-COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
-COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
-COPY tools/go.mod tools/go.sum tools/
-RUN go work edit -dropuse=./packages/envoy/infra && go mod download
+COPY go.mod go.sum ./
+# Only packages/envoy/infra links Pulumi's modules, and this image holds no program built from it.
+# hadolint ignore=SC2046
+RUN go mod download $(awk '$1 != "//" && $2 ~ /^v[0-9]/ && $1 !~ /^github\.com\/pulumi\// { print $1 }' go.mod)
 COPY dispatch dispatch
+COPY internal internal
 COPY packages/daemon packages/daemon
 COPY packages/envoy packages/envoy
 WORKDIR /src/packages/daemon

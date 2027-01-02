@@ -149,9 +149,9 @@ go_test(
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//:go.mod",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//dispatch/cmd/dispatch",  # keep
-        "//packages/envoy/infra:go.mod",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep

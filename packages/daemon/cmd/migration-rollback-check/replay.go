@@ -830,7 +830,7 @@ func rollbackReplayClone(t testing.TB) {
 var replayCloneLine = "    " + replayCloneHook + ":" +
 	strconv.Itoa(strings.Count(replayCloneSource[:strings.Index(replayCloneSource, "t.Log(")], "\n")+1) + ": " + replayClone
 
-const replayModule = "github.com/sjawhar/legion/daemon/"
+const replayModule = "github.com/cybermonklabs/legion/packages/daemon/"
 
 var replayPackages = []string{
 	replayModule + "internal/store",
@@ -852,6 +852,7 @@ type replayPiece struct {
 type replayCase struct {
 	name      string
 	pkg       string
+	imported  string
 	result    string
 	elapsed   string
 	lines     []string
@@ -960,7 +961,7 @@ func (test *replayCase) classify(line, kind string) {
 		if line == "PASS" || line == "FAIL" {
 			return
 		}
-		if elapsed, found := strings.CutPrefix(line, "FAIL\t"+test.pkg+"\t"); found && replayElapsed.MatchString(elapsed) {
+		if elapsed, found := strings.CutPrefix(line, "FAIL\t"+test.imported+"\t"); found && replayElapsed.MatchString(elapsed) {
 			return
 		}
 	case kind == "frame":
@@ -1021,6 +1022,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 			continue
 		}
 		fmt.Fprint(out, event.Output)
+		imported := event.Package
+		// The previous release can hold the daemon in a module of its own, which gives its packages other import paths.
+		if _, inDaemon, found := strings.Cut(imported, "daemon/"); found {
+			event.Package = replayModule + inDaemon
+		}
 		cases, key := suite.cases, event.Package+"/"+event.Test
 		if event.Test == "" {
 			cases, key = suite.packages, event.Package
@@ -1030,7 +1036,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		}
 		test := cases[key]
 		if test == nil {
-			test = &replayCase{name: event.Test, pkg: event.Package}
+			test = &replayCase{name: event.Test, pkg: event.Package, imported: imported}
 			cases[key] = test
 		}
 		switch event.Action {

@@ -53,16 +53,16 @@ start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
-    fail "go list could not read the nats-server version packages/envoy/go.mod pins"
-  [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
+    fail "go list could not read the nats-server version the root go.mod pins"
+  [ -n "$nats_version" ] || fail "go list read no nats-server version from the root go.mod"
   build_nats_server "$root/packages/envoy" "$nats_version" "$work/nats-server" ||
-    fail "nats-server $nats_version, the version packages/envoy pins, did not build (above)"
+    fail "nats-server $nats_version, the version the root go.mod pins, did not build (above)"
   mkdir -p "$work/nats-store"
   start_process nats "$work/nats-server" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
   await_start nats "$nats_pid" 60 "NATS (nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
   port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
     fail "the nats-server logged no client port; see $evidence/logs/nats.log"
-  rig_nats="nats-server $nats_version, the version packages/envoy pins"
+  rig_nats="nats-server $nats_version, the version the root go.mod pins"
 }
 
 stop_rig_services() {

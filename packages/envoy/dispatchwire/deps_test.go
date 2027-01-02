@@ -12,7 +12,7 @@ import (
 // decoding a refusal. A listing that names no package, this one included, has read nothing and
 // fails as UNKNOWN.
 func TestDispatchwireImportsOnlyTheStandardLibrary(t *testing.T) {
-	const self = "github.com/sjawhar/envoy/dispatchwire"
+	const self = "github.com/cybermonklabs/legion/packages/envoy/dispatchwire"
 	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}} {{.Standard}}", ".")
 	list.Dir = testcheckout.Dir(t)
 	out, err := list.Output()

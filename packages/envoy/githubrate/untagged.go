@@ -72,15 +72,18 @@ func callerSource() string {
 		frame, more = frames.Next()
 		name := frame.Function
 		if strings.HasSuffix(frame.File, "_test.go") ||
-			strings.HasPrefix(name, "github.com/sjawhar/envoy/githubrate.") ||
-			strings.HasPrefix(name, "github.com/sjawhar/envoy/roundtrip.") ||
-			strings.HasPrefix(name, "github.com/sjawhar/envoy/internal/dispatch/githubapp.") ||
-			strings.HasPrefix(name, "github.com/sjawhar/legion/daemon/internal/githubrest.") {
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/githubrate.") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/roundtrip.") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/dispatch/internal/githubapp.") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/daemon/internal/githubrest.") {
 			continue
 		}
-		if strings.HasPrefix(name, "github.com/sjawhar/legion/daemon/") ||
-			strings.HasPrefix(name, "github.com/sjawhar/envoy/") {
-			return sourceCallerPrefix + strings.TrimPrefix(name, "github.com/sjawhar/")
+		// A caller is a metric's label, so each program's functions keep the prefix that its series carry.
+		if function, found := strings.CutPrefix(name, "github.com/cybermonklabs/legion/packages/daemon/"); found {
+			return sourceCallerPrefix + "legion/daemon/" + function
+		}
+		if function, found := strings.CutPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/"); found {
+			return sourceCallerPrefix + "envoy/" + function
 		}
 	}
 	return ""

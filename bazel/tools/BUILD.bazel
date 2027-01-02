@@ -102,27 +102,27 @@ go_sdk_command(
 
 go_module_command(
     name = "nats_server_config_reloader",
-    srcs = ["//tools:pinned_nats_server_config_reloader"],
+    srcs = ["//:go_work"],
     gotags = ["timetzdata"],
     package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
-    proxy = "@nats_config_reloader_proxy//:proxy",
+    proxy = "@go_module_proxy//:proxy",
     visibility = ["//visibility:public"],
     x_defs = {"main.Version": "0.24.0"},
 )
 
 go_module_command(
     name = "go-licenses",
-    srcs = ["//tools:pinned_go_licenses"],
+    srcs = ["//:go_work"],
     package = "github.com/google/go-licenses/v2",
-    proxy = "@go_module_proxy_go_licenses//:proxy",
+    proxy = "@go_module_proxy//:proxy",
     visibility = ["//visibility:public"],
 )
 
 go_module_command(
     name = "go-jsonschema",
-    srcs = ["//tools:pinned_go_jsonschema"],
+    srcs = ["//:go_work"],
     package = "github.com/atombender/go-jsonschema",
-    proxy = "@go_jsonschema_proxy//:proxy",
+    proxy = "@go_module_proxy//:proxy",
     visibility = ["//visibility:public"],
 )
 

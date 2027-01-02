@@ -1,4 +1,4 @@
-"""Build the isolated expression tests with Go's module metadata intact."""
+"""Build the expression tests with the go command, whose binaries name the module versions they link."""
 
 _BUILD = """\
 set -euo pipefail

@@ -144,7 +144,7 @@ case "$*" in
                 pattern=${*#*'attr(size, "'}
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
-                    for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
+                    for guard in check_go_mod_tidy check_go_nested_modules; do
                         case "$*" in *"//bazel/go:$guard"*) printf '{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard" ;; esac
                     done
                 fi
@@ -548,13 +548,13 @@ class RequiredTest(RequiredFixture):
         self.write(path, source.replace('"bound"', '"example.com/bound"'))
         below = self.commit()
         self.git('checkout', '-q', '--detach', self.base)
-        searchkit = '\t"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"\n'
+        searchkit = '\t"github.com/cybermonklabs/legion/dispatch/internal/api/search/searchkit"\n'
         self.write(path, source.replace(')\n\nfunc', searchkit + ')\n\nfunc'))
         imported = self.commit()
         rows = f'source file //{package}:BUILD.bazel\n'
         self.comparison(rows)
         self.env['WORKSPACE_GUARD_SIZE'] = 'small'
-        for head, check in ((below, []), (imported, ['//bazel/go:check_go_work_sum'])):
+        for head, check in ((below, []), (imported, ['//bazel/go:check_go_mod_tidy'])):
             with self.subTest(check=check):
                 self.git('checkout', '-q', '--detach', head)
                 self.assertEqual(['//:gazelle_test', *check, '//packages/envoy/infra:go_vet_darwin',
@@ -703,6 +703,24 @@ class RequiredTest(RequiredFixture):
         rows = f'source file //:BUILD.bazel\nsource file //{order}:BUILD.bazel\nsh_test rule {check}\n'
         self.comparison(rows)
         self.assertEqual([check, biome], self.select(head, rows).stdout.splitlines())
+
+    def test_a_change_of_the_root_modules_files_alone_selects_the_tests_of_each_package_that_was_a_module(self):
+        selector = runpy.run_path(str(SCRIPT))
+        packages = {*selector['ROOT_MODULE_PACKAGES']}
+        for package in packages:
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        for path, changed in (('README', {''}), ('go.sum', {'', *packages}), ('go.mod', {'', *packages})):
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path)
+            head = self.commit()
+            with self.subTest(path=path), contextlib.chdir(self.root):
+                self.assertEqual(changed, selector['changed_inputs'](self.base, head)[1])
+        readers = {'//packages/envoy/checks/dead-code:deadcode_test', '//docs/site:broker_reference_test',
+                   '//docs/site:broker_refusals_test', '//packages/daemon/internal/dispatch:api_document_test'}
+        definitions = {label[2:].partition(':')[0]: '100644' for label in readers}
+        self.assertEqual(readers, selector['related_targets'](packages, definitions, set(), False))
+        self.assertTrue(selector['changes_envoy_module'](packages))
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -1023,10 +1041,10 @@ class RequiredTest(RequiredFixture):
         rendered = {'packages/envoy/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'}}
         for path, expected in (
             (api + '/routes_release.go', True), (api + '/core/requestkit/body.go', True),
-            (api + '/tests/access/hidden.go', True), ('packages/envoy/go.mod', True),
+            (api + '/tests/access/hidden.go', True), ('go.mod', True),
             (api + '/core/body_test.go', False), (api + '/testdata/rows.txt', False), (api + '/BUILD.bazel', False),
-            ('packages/envoy/internal/dispatch/apicode/code.go', False), ('packages/envoy/go.sum', False),
-            ('packages/envoy/cmd/listener/main.go', False), ('packages/daemon/go.mod', False),
+            ('dispatch/internal/apicode/code.go', False), ('go.sum', False),
+            ('packages/envoy/cmd/listener/main.go', False), ('scripts/red-at-base/go.mod', False),
         ):
             with self.subTest(path=path):
                 self.assertEqual([rendered] * expected,
@@ -1301,7 +1319,7 @@ class StoreCheckTest(RequiredFixture):
 class NativeVetTest(RequiredFixture):
     def setUp(self):
         super().setUp()
-        self.write('go.work', 'go 1.30.1\n')
+        self.write('go.mod', 'module example.com/fixture\n\ngo 1.30.1\n')
         self.base = self.commit()
 
     def test_a_directory_with_a_go_suffix_does_not_require_native_vet(self):

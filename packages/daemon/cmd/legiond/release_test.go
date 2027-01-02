@@ -17,7 +17,7 @@ func TestTheReleasedLegiondReportsItsReleaseAndRevision(t *testing.T) {
 		binary = bazelFixture(t, root, "LEGIOND_TEST_RELEASE")
 	} else {
 		binary = filepath.Join(t.TempDir(), "legiond")
-		flags := "-X github.com/sjawhar/legion/daemon/internal/app.release=v9.8.7 -X github.com/sjawhar/legion/daemon/internal/app.revision=abc123"
+		flags := "-X github.com/cybermonklabs/legion/packages/daemon/internal/app.release=v9.8.7 -X github.com/cybermonklabs/legion/packages/daemon/internal/app.revision=abc123"
 		build := exec.Command("go", "build", "-ldflags", flags, "-o", binary, ".")
 		build.Dir = testcheckout.Dir(t)
 		if out, err := build.CombinedOutput(); err != nil {

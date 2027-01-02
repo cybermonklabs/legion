@@ -15,7 +15,7 @@ import (
 
 const headRoot = "../../../.."
 
-// The head's own files break no rule of the head judge: the module files' nats-server lines, the
+// The head's own files break no rule of the head judge: go.mod's nats-server lines, the
 // cut record of the cut the replace names against its line's shipped-fix record, the second
 // build's declaration inside the window, and the hold and the record's services from the first
 // listing of a cut that carries the fix on. The judge reads only those files and the linked
@@ -47,14 +47,13 @@ const (
 )
 
 type plantedHead struct {
-	work          string
-	envoy, daemon []string
-	cuts          map[string]string
-	release       string
-	records       map[string]asks.Ask
-	declared      []asks.Declaration
-	hub           natsversion.HubRule
-	placement     string
+	mod       []string
+	cuts      map[string]string
+	release   string
+	records   map[string]asks.Ask
+	declared  []asks.Declaration
+	hub       natsversion.HubRule
+	placement string
 }
 
 const (
@@ -85,8 +84,7 @@ func plantedRecords(services []natsversion.Service, firstFixed map[string]string
 
 func thisHead() plantedHead {
 	return plantedHead{
-		envoy:     []string{plantedRequire("v2.15.4"), plantedReplace(plantedFirstCut)},
-		daemon:    []string{plantedRequire("v2.15.4"), plantedReplace(plantedFirstCut)},
+		mod:       []string{plantedRequire("v2.15.4"), plantedReplace(plantedFirstCut)},
 		cuts:      map[string]string{"9e6ca93": "member: no\nbase: no\n"},
 		release:   "2.15.4",
 		records:   plantedRecords(nil, nil),
@@ -96,8 +94,7 @@ func thisHead() plantedHead {
 
 func listedHead(hold, services []natsversion.Service, declared ...asks.Declaration) plantedHead {
 	p := thisHead()
-	p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-	p.daemon = []string{plantedRequire("v2.15.4")}
+	p.mod = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
 	p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
 	p.hub = natsversion.HubRule{Hold: hold, Patched: []natsversion.HubBuild{{Version: "2.15.4", GitCommit: "abc1234"}}}
 	p.records = plantedRecords(services, nil)
@@ -112,13 +109,11 @@ func declares(writer, link string) asks.Declaration {
 func (p plantedHead) judged(t *testing.T) []window.Rule {
 	t.Helper()
 	root := t.TempDir()
-	files := map[string]string{
-		"go.work":                "go 1.27.3\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n\t./tools\n)\n" + p.work,
-		"packages/envoy/go.mod":  plantedModFile("github.com/sjawhar/envoy", p.envoy),
-		"packages/daemon/go.mod": plantedModFile("github.com/sjawhar/legion/daemon", p.daemon),
-		"tools/go.mod":           plantedModFile("github.com/sjawhar/legion/tools", nil),
-		window.Declaration:       p.placement,
+	mod := "module example.com/m\n\ngo 1.27.3\n"
+	for _, line := range p.mod {
+		mod += "\n" + line + "\n"
 	}
+	files := map[string]string{window.ModuleFile: mod, window.Declaration: p.placement}
 	for commit, text := range p.cuts {
 		files[window.CutRecords+"/"+commit] = text
 	}
@@ -149,26 +144,16 @@ func (p plantedHead) judged(t *testing.T) []window.Rule {
 	return broken
 }
 
-func plantedModFile(path string, lines []string) string {
-	text := "module " + path + "\n\ngo 1.27.3\n"
-	for _, line := range lines {
-		text += "\n" + line + "\n"
-	}
-	return text
-}
-
 // The head judge fails a head whose replace names a cut with no record; whose cut record says
 // that its base carries the fix while its line has no shipped-fix record; whose base statement
 // disagrees with the cut's VERSION against its own line's FirstFixed, the line being the cut's,
 // not the require's; whose cut record lacks a statement; and whose records name an -RC build as
-// FirstFixed. It fails a head at which go.work or a used module's go.mod names a nats-server
-// replace that Envoy's go.mod does not, or, with no replace in Envoy's go.mod, another release,
-// and any versioned replace. Inside the window it fails a head whose files declare no second
-// build of each package that holds fault cases. From the first listing of a cut that carries the
-// fix, while General and the minimum are unset, it fails a hold that names fewer services than
-// the answered patch ask's record, and a record whose Services name fewer services than the
-// declarations against that patch; a declaration against a decline needs neither. Each row is a
-// planted head beside the rules it must break, none for a head that passes.
+// FirstFixed. It fails any versioned replace. Inside the window it fails a head whose files
+// declare no second build of each package that holds fault cases. From the first listing of a cut
+// that carries the fix, while General and the minimum are unset, it fails a hold that names fewer
+// services than the answered patch ask's record, and a record whose Services name fewer services
+// than the declarations against that patch; a declaration against a decline needs neither. Each
+// row is a planted head beside the rules it must break, none for a head that passes.
 func TestTheHeadJudge(t *testing.T) {
 	pair := []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}
 	all := []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut, natsversion.ServiceRoleService}
@@ -180,8 +165,7 @@ func TestTheHeadJudge(t *testing.T) {
 		{"a head shaped as this one passes", func(*plantedHead) {}, nil},
 
 		{"a replace that names a cut with no record fails", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedNoRecord)}
-			p.daemon = nil
+			p.mod = []string{plantedRequire("v2.15.4"), plantedReplace(plantedNoRecord)}
 		}, []window.Rule{window.RuleCutUnrecorded}},
 		{"a cut record that says its base carries the fix fails while its line has no shipped-fix record", func(p *plantedHead) {
 			p.cuts["9e6ca93"] = "member: no\nbase: yes\n"
@@ -221,53 +205,26 @@ func TestTheHeadJudge(t *testing.T) {
 			p.records = plantedRecords(nil, map[string]string{"2.15": "2.15.5", "2.16": "2.16.2"})
 		}, nil},
 
-		{"with no replace in Envoy's go.mod, a daemon go.mod that raises nats-server fails", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4")}
-			p.daemon = []string{plantedRequire("v2.15.5")}
-		}, []window.Rule{window.RuleReleaseElsewhere}},
-		{"with no replace in Envoy's go.mod, a daemon go.mod that replaces nats-server fails", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4")}
-		}, []window.Rule{window.RuleReplaceElsewhere}},
-		{"a daemon go.mod whose replace names another cut fails", func(p *plantedHead) {
-			p.daemon = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-		}, []window.Rule{window.RuleReplaceElsewhere}},
-		{"a go.work that names a replace Envoy's go.mod does not fails", func(p *plantedHead) {
-			p.work = "\n" + plantedReplace(plantedLaterCut) + "\n"
-		}, []window.Rule{window.RuleReplaceElsewhere}},
-		{"a go.work that names Envoy's own replace passes", func(p *plantedHead) {
-			p.work = "\n" + plantedReplace(plantedFirstCut) + "\n"
-		}, nil},
-		{"a daemon go.mod that keeps only its v2.15.4 require under Envoy's replace to a cut on a later base passes", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-			p.daemon = []string{plantedRequire("v2.15.4")}
-			p.cuts = map[string]string{"abc1234": "member: no\nbase: no\n"}
-			p.release = "2.15.6"
-		}, nil},
-		{"an Envoy go.mod whose replace has a version on its left side fails", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), "replace github.com/nats-io/nats-server/v2 v2.15.4 => github.com/sjawhar/nats-server/v2 " + plantedFirstCut}
-			p.daemon = []string{plantedRequire("v2.15.4")}
+		{"a go.mod whose replace has a version on its left side fails", func(p *plantedHead) {
+			p.mod = []string{plantedRequire("v2.15.4"), "replace github.com/nats-io/nats-server/v2 v2.15.4 => github.com/sjawhar/nats-server/v2 " + plantedFirstCut}
 		}, []window.Rule{window.RuleVersionedReplace}},
 
 		{"inside the window, files that declare no second build fail", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-			p.daemon = []string{plantedRequire("v2.15.4")}
+			p.mod = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
 			p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
 			p.placement = "FAULT_CASE_PACKAGES = [\"./cmd/listener/\", \"./internal/lastseqfault/\"]\n"
 		}, []window.Rule{window.RuleNoSecondBuild}},
 		{"inside the window, a second build that leaves out a package that holds fault cases fails", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-			p.daemon = []string{plantedRequire("v2.15.4")}
+			p.mod = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
 			p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
 			p.placement = "FAULT_CASE_PACKAGES = [\"./cmd/listener/\", \"./internal/lastseqfault/\"]\n\nSECOND_BUILD_PACKAGES = [\"./cmd/listener/\"]\n"
 		}, []window.Rule{window.RuleNoSecondBuild}},
 		{"inside the window, files that declare the second build of each package pass", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-			p.daemon = []string{plantedRequire("v2.15.4")}
+			p.mod = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
 			p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
 		}, nil},
 		{"the minimum set closes the window, and a head that drops the second build then passes", func(p *plantedHead) {
-			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
-			p.daemon = []string{plantedRequire("v2.15.4")}
+			p.mod = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
 			p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
 			p.hub = natsversion.HubRule{Minimum: "2.15.5"}
 			p.placement = "FAULT_CASE_PACKAGES = [\"./cmd/listener/\", \"./internal/lastseqfault/\"]\n"

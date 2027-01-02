@@ -149,9 +149,9 @@ var runtimeControls = map[string]runtimeControl{
 	if state == RunRed {`},
 	}},
 	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
-		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
+		{"dispatch/internal/api/core/checkkit/results_ci.go", `"github.com/cybermonklabs/legion/dispatch/internal/delivery"`, `"github.com/cybermonklabs/legion/dispatch/internal/delivery"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergebot/mergebotgithub"
+	"github.com/cybermonklabs/legion/dispatch/internal/mergebot/mergebotstore"`},
 		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
 		var staged mergebot.Staging
 		found := false

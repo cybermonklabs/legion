@@ -548,6 +548,9 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
+// `go build <package>` here builds a tool at the release this file requires. `go install
+// <package>@<version>` loads the newest release's go.mod, and fails while a release is on the module
+// proxy and not yet in the checksum database. `go get -tool <package>@<version>` raises one.
 tool (
 	github.com/atombender/go-jsonschema
 	github.com/bazelbuild/buildtools/buildifier
@@ -559,17 +562,69 @@ tool (
 	golang.org/x/tools/cmd/deadcode
 )
 
+// The ygo fork's websocket version holds whatever another requirement selects (k8s.io/client-go
+// requires a later one). The hold ends when a ygo fork release fixes the closing handshake for the
+// later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
 replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
 
+// The fork of ygo keeps the upstream module path. Consume its published tag through a remote
+// versioned replacement. Releases are cut on cybermonklabs/ygo with knives as
+// release/v1.55.1/<date> on the v1.55.1 series, each tagged v1.55.1-legion.<n>, or
+// v1.55.1-legion.<n>.<m> for a repair of that release alone, and never on a personal account.
+// RELEASE_NOTES.md in the tagged fork lists the current members and describes their features.
+//
+// This fork requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 (the fix
+// for GO-2026-6278), so a replacement here holds it even though require selects a later version.
+// A later gorilla version causes ygo's closing handshake to end on a reset (see the fork's
+// RELEASE_NOTES.md).
+//
+// Runtime constraints relied on by Dispatch:
+// - A commit never waits on a room's persistence worker while that worker runs; an update that
+//   cannot pass at once queues for a feeder, and a wait on that queue covers only earlier work.
+// - A room answers the SyncStep1 of a page that holds nothing in Update frames of about 64 KiB
+//   and then a SyncStep2 (stateFrameBytes), which the document sockets' bounds weigh
+//   (dispatch/internal/docs/write_queue.go) and the test peer passes frame by frame (docstest's
+//   Peer.Answers, from which AnswerDoc builds the state). It answers a page that holds a state
+//   with one SyncStep2 of any length: the page's editor reads the document after each frame, and
+//   deletes a list item, a table row or a quote whose content the next frame carries.
+// - After ygo writes a close frame for a cancel cause, it waits up to 5 s for the WebSocket
+//   closing handshake before closing the connection (closeHandshakeTimeout). When a queued-frame
+//   write fails while input is still accepted, ygo stops writing and keeps reading for at most
+//   5 s (failedWriteReadWait); failed close-frame writes close the connection immediately.
+// - Doc.SetJudgedOrigins applies only the origins it selects through a rollback journal and the
+//   document's apply check, whose ApplyView.Inserted names what the apply integrated under a
+//   parent, so a room judges a page's update by what it inserts
+//   (dispatch/internal/docs/page_update_check.go). Doc.SetGuardedParking keeps a judged apply's
+//   parked structs out of every state encode until a later commit supplies their predecessors;
+//   the landing is judged in its own transaction, reports what it dropped through
+//   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
+//   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
+//   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
+// - Server.OnPeerSend's hook decides when each message to a peer goes: a message waits until the
+//   channel the hook returns closes, held messages keep their order and only awareness, Pong and
+//   Auth pass them, every close path drops them, and a panic in the hook closes the peer with 4205
+//   (dispatch/internal/docs/send_hold.go). Server.AnswerParkedNotApplied answers 0 a frame whose
+//   apply leaves part of it past the store, and Server.ResyncPeer asks a peer for its state again
+//   (dispatch/internal/docs/parked_resync.go).
+// - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
+//   before the answer was decided is stored, numbered from the document's update log under its
+//   lock; a frame that only parks is answered as one that commits nothing. The update log also
+//   holds a commit whose observer events could not be built, marked LoggedUpdate.Unobserved: no
+//   OnUpdate runs for it, so the room's drain queues no store for it and fails the room
+//   (dispatch/internal/docs/websocket.go, classifyDrained).
+// - What a cut leaves of a text or an array holds about twice its own size at most, and a map holds
+//   room only for its own entries. So the limit on open documents counts a document's items and
+//   stored rows, and no deleted text (dispatch/internal/docs/roomlimit.go).
+// - The rest of a struct that a document holds in part takes the parent of the part it holds, so an
+//   open document and a reader of its stored state hold each block in the same place
+//   (dispatch/internal/docs/block_rest_page_test.go).
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.43
 
 replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
 
 ignore (
-	./bazel/controltest/fixture/cmd/answer
-	./bazel/varianttest
 	./packages/envoy-client/test/fixtures
 	./packages/pi-legion/scripts/skill-scenarios
 	node_modules

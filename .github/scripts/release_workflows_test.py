@@ -649,7 +649,7 @@ case $program in
       exit
     fi
     if [[ $* == *TestIntakeImageInventory* ]]; then
-      for path in go.mod go.sum intake_inventory_test.go internal/testimage; do [ -e "$2/$path" ]; done
+      for path in go.mod go.sum "$2/intake_inventory_test.go" "$2/internal/testimage"; do [ -e "$path" ]; done
       [ -s "${*: -1}" ]
       event judge intake "$(<.fixture-revision)"
       [ "${FIXTURE_JUDGE_FAILURE:-}" != intake ]
@@ -657,8 +657,6 @@ case $program in
     fi
     case " $* " in
       *' -deps '*) printf '%s/fixture-dependency/%s-%s\n' "$PWD" "$GOOS" "$GOARCH" ;;
-      *' -m '*) printf '%s/packages/envoy/infra/go.mod\n' "$PWD" ;;
-      *' env GOWORK '*) printf '%s/go.work\n' "$PWD" ;;
       *) exit 2 ;;
     esac ;;
   build.sh)
@@ -735,8 +733,6 @@ class ReleaseFixtures:
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
         (provider / "pins.json").write_text(json.dumps({"version": PROVIDER_VERSION}))
-        (provider.parent / "go.mod").touch()
-        (self.seed / "repo/go.work").touch()
         (self.seed / "repo/.omp-pin").write_text("omp@1.2.3\n")
         for path, package, family in (
             ("repo/packages/pi-envoy", "pi-envoy", "pi_envoy"),
@@ -759,8 +755,8 @@ class ReleaseFixtures:
         for path in (
             ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
             "bazel/images/legion-dist/BUILD.bazel",
-            "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
-            "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
+            "go.mod", "go.sum", "packages/daemon/docker/worker.Dockerfile",
+            "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",
@@ -1288,7 +1284,7 @@ class WorkflowRun:
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
             r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
-            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
+            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|file=go\.mod|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
@@ -2100,6 +2096,16 @@ def check_listener_smoke_source(workflows, work):
                                      PATH=f"{commands}:{os.environ['PATH']}"))
     assert result.stdout.splitlines() == [
         selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
+    [find] = [s for s in job["steps"] if s.get("id") == "module"]
+    [setup] = [s for s in job["steps"] if s.get("uses", "").startswith("actions/setup-go@")]
+    for name, module in (("root-module", "go.mod"), ("envoys-own-module", "packages/envoy/go.mod")):
+        source = work / name
+        (source / "packages/envoy").mkdir(parents=True)
+        (source / module).write_text("module fixture\n")
+        output = work / f"{name}.output"
+        subprocess.run(["bash", "-e", "-c", find["run"]], cwd=source, check=True, env=dict(os.environ, GITHUB_OUTPUT=str(output)))
+        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert rendered(setup["with"]["go-version-file"], {"steps": {"module": {"outputs": outputs}}}) == module, outputs
 
 
 WORKER_PROBE_CHANGES = {

@@ -30,8 +30,6 @@ const golangciModule = "github.com/golangci/golangci-lint/v2"
 
 const golangciPackage = golangciModule + "/cmd/golangci-lint"
 
-const golangciModuleDir = "tools/pinned/golangci-lint"
-
 const golangciConfig = ".golangci.yml"
 
 type golangciTool struct{}
@@ -89,6 +87,11 @@ func golangciModules(ctx context.Context, env run.Env, side, rev string) (map[st
 			modules[path.Dir(p)] = true
 		}
 	}
+	if modules["."] {
+		for tree := range golangciTrees {
+			modules[tree] = strings.Contains("\x00"+string(out), "\x00"+tree+"/")
+		}
+	}
 	return modules, nil
 }
 
@@ -118,6 +121,13 @@ func golangciPlanFile(ctx context.Context, env run.Env, side, rev string, module
 	}
 	if class == "go-module" {
 		units[golangciWhole(module)] = true
+		if module == "." {
+			for tree := range golangciTrees {
+				if modules[tree] {
+					units[golangciWhole(tree)] = true
+				}
+			}
+		}
 	} else {
 		units[path.Dir(file)] = true
 	}
@@ -195,14 +205,57 @@ func golangciWorkUses(ctx context.Context, w run.Work, work string) ([]string, e
 type golangciCall struct {
 	Module   string
 	Patterns []string
+	Whole    bool
 	GoWork   string
 	Tags     string
 }
 
-var golangciTags = map[string]string{"dispatch/internal": "testhooks", "packages/envoy": "testhooks"}
+// golangciTrees gives each directory of the root module that is linted in a process of its own, as if
+// it were a module, and its build tags. One process over the whole module would hold every package's
+// types at once, and Envoy alone is linted with its test hooks.
+var golangciTrees = map[string]string{
+	"dispatch":             "testhooks",
+	"internal":             "testhooks",
+	"packages/daemon":      "",
+	"packages/envoy":       "testhooks",
+	"packages/envoy/infra": "",
+	"tools":                "",
+}
+
+// golangciOutside lists the packages of the call's module but those of the trees below it, which
+// ./... would also match.
+func golangciOutside(ctx context.Context, root string, call golangciCall) ([]string, error) {
+	real, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(call.Module)))
+	if err != nil {
+		return nil, err
+	}
+	args := slices.Concat([]string{"list", "-e", "-find", "-f", "{{.Dir}}"}, call.tagArgs("-tags"), []string{"./..."})
+	out, err := command(ctx, run.Work{Step: "go-list", Module: call.Module}, real, call.env(), "go", args...)
+	if err != nil {
+		return nil, err
+	}
+	if out.Exit != 0 {
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, lastLines(out.Stderr, 20))}
+	}
+	isTree := func(dir string) bool { _, ok := golangciTrees[dir]; return ok || dir == call.Module }
+	var patterns []string
+	for dir := range strings.Lines(string(out.Stdout)) {
+		below, err := filepath.Rel(real, strings.TrimSuffix(dir, "\n"))
+		if err != nil {
+			return nil, err
+		}
+		unit := path.Join(call.Module, filepath.ToSlash(below))
+		if tree, _ := golangciModuleOf(unit, isTree); tree == call.Module {
+			patterns = append(patterns, golangciPattern(call.Module, unit))
+		}
+	}
+	return patterns, nil
+}
+
+func (call golangciCall) env() []string { return []string{"GOWORK=" + call.GoWork, "GOFLAGS="} }
 
 func (call golangciCall) run(ctx context.Context, step, root, name string, args ...string) (output, error) {
-	return command(ctx, run.Work{Step: step, Module: call.Module}, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+	return command(ctx, run.Work{Step: step, Module: call.Module}, filepath.Join(root, filepath.FromSlash(call.Module)), call.env(), name, args...)
 }
 
 func (call golangciCall) tagArgs(flag string) []string {
@@ -251,15 +304,24 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 	}
 	var calls []golangciCall
 	for _, module := range slices.Sorted(maps.Keys(patterns)) {
-		list := slices.Sorted(maps.Keys(patterns[module]))
-		if patterns[module]["./..."] {
-			list = []string{"./..."}
-		}
 		gowork, err := golangciGoWork(ctx, side.Root, module)
 		if err != nil {
 			return nil, err
 		}
-		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork, Tags: golangciTags[module]})
+		call := golangciCall{Module: module, Patterns: slices.Sorted(maps.Keys(patterns[module])), GoWork: gowork, Tags: golangciTrees[module]}
+		if patterns[module]["./..."] {
+			call.Whole, call.Patterns = true, []string{"./..."}
+			if modules["."] && slices.ContainsFunc(slices.Collect(maps.Keys(golangciTrees)), func(tree string) bool {
+				return tree != module && (module == "." || strings.HasPrefix(tree, module+"/"))
+			}) {
+				if call.Patterns, err = golangciOutside(ctx, side.Root, call); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(call.Patterns) > 0 {
+			calls = append(calls, call)
+		}
 	}
 	return calls, nil
 }
@@ -429,7 +491,7 @@ func golangciInventoryOf(real string, files []string, calls []golangciCall, list
 func golangciProbes(files []string, calls []golangciCall) map[string][]string {
 	whole := map[string]bool{}
 	for _, call := range calls {
-		whole[call.Module] = slices.Contains(call.Patterns, "./...")
+		whole[call.Module] = call.Whole
 	}
 	isModule := func(dir string) bool {
 		_, ok := whole[dir]
@@ -576,13 +638,13 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	module, err := filepath.Abs(filepath.Join(env.HeadRoot, filepath.FromSlash(golangciModuleDir)))
+	module, err := filepath.Abs(env.HeadRoot)
 	if err != nil {
 		return "", err
 	}
 	modFile, err := os.ReadFile(filepath.Join(module, "go.mod"))
 	if err != nil {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("golangci-lint is built from %s, whose go.mod does not read: %v", golangciModuleDir, err)}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("golangci-lint is built from the root module, whose go.mod does not read: %v", err)}
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return "", err
@@ -617,17 +679,17 @@ func golangciInstall(ctx context.Context, env run.Env) (string, error) {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("go list -m %s in %s exited %d: %s", golangciModule, golangciModuleDir, out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go list -m %s in the root module exited %d: %s", golangciModule, out.Exit, lastLines(out.Stderr, 20))}
 	}
 	if pinned := strings.TrimSpace(string(out.Stdout)); pinned != GolangciVersion {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("%s builds golangci-lint %s, and GolangciVersion is %s: move the two together", golangciModuleDir, pinned, GolangciVersion)}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("the root go.mod names golangci-lint %s, and GolangciVersion is %s: move the two together", pinned, GolangciVersion)}
 	}
 	out, err = command(ctx, run.Work{Step: "go-build"}, module, goEnv, "go", "build", "-o", filepath.Join(staging, "golangci-lint"), golangciPackage)
 	if err != nil {
 		return "", err
 	}
 	if out.Exit != 0 {
-		return "", &run.Unreadable{Reason: fmt.Sprintf("go build %s in %s exited %d: %s", golangciPackage, golangciModuleDir, out.Exit, lastLines(out.Stderr, 20))}
+		return "", &run.Unreadable{Reason: fmt.Sprintf("go build %s in the root module exited %d: %s", golangciPackage, out.Exit, lastLines(out.Stderr, 20))}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err

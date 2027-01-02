@@ -5,13 +5,13 @@
 +++ b/packages/envoy/internal/ciphertoken/brokertoken.go
 @@ -23,7 +23,6 @@
  
- 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
- 	"github.com/sjawhar/envoy/internal/ratelimit"
--	"github.com/sjawhar/envoy/internal/redirects"
- 	"github.com/sjawhar/envoy/internal/weborigin"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+ 	"github.com/cybermonklabs/legion/internal/ratelimit"
+-	"github.com/cybermonklabs/legion/internal/redirects"
+ 	"github.com/cybermonklabs/legion/internal/weborigin"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
  )
- 
-@@ -230,7 +229,7 @@
+@@ -240,7 +239,7 @@
  		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
  		account:   options.Account,
  		origins:   origins,

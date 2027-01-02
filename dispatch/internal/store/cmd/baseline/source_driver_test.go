@@ -47,9 +47,13 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := repo.commit(set)
-	repo.setMain(second)
-	want := []string{pgmigrate.Checksum([]byte(original)), pgmigrate.Checksum([]byte(set[name]))}
-	for i, commit := range []string{first, second} {
+	if err := moveFixtureModuleToRoot(repo.dir); err != nil {
+		t.Fatal(err)
+	}
+	inRoot := repo.commit(set)
+	repo.setMain(inRoot)
+	want := []string{pgmigrate.Checksum([]byte(original)), pgmigrate.Checksum([]byte(set[name])), pgmigrate.Checksum([]byte(set[name]))}
+	for i, commit := range []string{first, second, inRoot} {
 		driver, err := buildSourceDriver(ctx, repo.dir, commit, filepath.Join(t.TempDir(), "driver"))
 		if err != nil {
 			t.Fatal(err)

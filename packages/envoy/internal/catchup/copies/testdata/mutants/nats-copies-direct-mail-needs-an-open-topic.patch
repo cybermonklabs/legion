@@ -9,8 +9,8 @@
  	"slices"
 +	"strings"
  
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/cybermonklabs/legion/packages/envoy/bus"
+ 	"github.com/cybermonklabs/legion/internal/contracts"
 @@ -98,7 +99,7 @@
  
  func (v Viewer) closes(subject string) bool {

@@ -2142,6 +2142,7 @@ k47_field() {
 
 k47_control_tree() {
 	mkdir -p "$1"
+	cp -- "$ENVOY_DIR/../../go.mod" "$ENVOY_DIR/../../go.sum" "$1/../../" || return 1
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules --exclude=./internal/cipher/proxyrules/lean/.lake .) | tar -xf - -C "$1"
 	k47_control_edit "$1" "$2"
 }
@@ -2166,7 +2167,7 @@ k47_control_edit() {
 }
 
 k47_control_broker() {
-	local tree="$WORK_DIR/k47-tree-$1" binary="$WORK_DIR/k47-broker-$1"
+	local tree="$WORK_DIR/k47-tree-$1/packages/envoy" binary="$WORK_DIR/k47-broker-$1"
 	K47_CONTROL_WHY=""
 	if ! k47_control_tree "$tree" "$1"; then
 		K47_CONTROL_WHY="the $1 edit left the text it takes out in the copy, so a broker built from it would be the stack's own"

@@ -9,8 +9,8 @@
  	"context"
 +	"strings"
  
- 	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/catchup/chains"
+ 	"github.com/cybermonklabs/legion/packages/envoy/bus"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/catchup/chains"
 @@ -30,7 +31,7 @@
  			return got, err
  		}

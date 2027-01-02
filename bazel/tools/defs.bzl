@@ -530,6 +530,6 @@ def _go_sdk_tool_impl(ctx):
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The Go command and complete SDK selected by go.work, including GOROOT/LICENSE " +
+    doc = "The Go command and complete SDK selected by the root go.mod, including GOROOT/LICENSE " +
           "and the SDK's src/ files outside testdata.",
 )

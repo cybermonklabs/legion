@@ -86,11 +86,11 @@ func headFiles() (window.Head, error) {
 		return window.Head{}, err
 	}
 	for dir := wd; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, window.ModuleFile)); err == nil {
 			return window.ReadHead(dir, window.LinkedConstGo)
 		}
 		if filepath.Dir(dir) == dir {
-			return window.Head{}, fmt.Errorf("no directory at or above %s holds go.work", wd)
+			return window.Head{}, fmt.Errorf("no directory at or above %s holds %s", wd, window.ModuleFile)
 		}
 	}
 }

@@ -145,7 +145,7 @@ func buildBrokerWithUppercaseDefault(t *testing.T, value string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "broker",
-		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=" + value},
+		Flags: []string{"-ldflags", "-X github.com/cybermonklabs/legion/packages/envoy/internal/cipher/config.uppercaseNamesDefault=" + value},
 	})
 }
 

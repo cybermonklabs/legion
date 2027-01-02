@@ -532,7 +532,7 @@ func (k *heldStreams) handle(kv bus.KeyValue) bus.KeyValue {
 func waitingInTheGate(id uint64) bool {
 	header, stack, _ := strings.Cut(traceOf(id), "\n")
 	return strings.Contains(header, "[chan receive") &&
-		strings.HasPrefix(stack, "github.com/sjawhar/envoy/internal/kvwatch.(*Watcher).applyCurrent(")
+		strings.HasPrefix(stack, "github.com/cybermonklabs/legion/packages/envoy/kvwatch.(*Watcher).applyCurrent(")
 }
 
 func TestRecordsShareOneStalledReadOfTheStream(t *testing.T) {

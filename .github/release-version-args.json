@@ -191,8 +191,6 @@
       "packages/pi-shared/src/role-skills.json",
       "scripts/go-third-party-notices.sh",
       "scripts/assemble-third-party-notices.sh",
-      "tools/pinned/go-licenses/go.mod",
-      "tools/pinned/go-licenses/go.sum",
       ".github/go-release-targets.json",
       ".codex-pin"
     ],
@@ -296,18 +294,8 @@
       "packages/envoy/tlsalert/",
       "packages/envoy/tlstimeout/",
       "packages/envoy/topology/",
-      "packages/atefake/go.mod",
-      "packages/atefake/go.sum",
-      "dispatch/internal/go.mod",
-      "dispatch/internal/go.sum",
-      "packages/envoy/go.mod",
-      "packages/envoy/go.sum",
-      "packages/envoy/infra/go.mod",
-      "packages/envoy/infra/go.sum",
-      "tools/go.mod",
-      "tools/go.sum",
-      "go.work",
-      "go.work.sum",
+      "go.mod",
+      "go.sum",
       "tools/moves/cmd/",
       "tools/moves/internal/",
       ":(exclude)tools/**/*_test.go",
@@ -317,9 +305,7 @@
       "scripts/go-third-party-notices.sh",
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
-      ".codex-pin",
-      "tools/pinned/go-licenses/go.mod",
-      "tools/pinned/go-licenses/go.sum"
+      ".codex-pin"
     ]
   },
   "legion_envoy": {
@@ -327,8 +313,6 @@
     "patch_paths": [
       "scripts/third-party-notices.ts",
       "scripts/go-third-party-notices.sh",
-      "tools/pinned/go-licenses/go.mod",
-      "tools/pinned/go-licenses/go.sum",
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"
@@ -337,11 +321,11 @@
       ":(exclude)packages/envoy/infra",
       "dispatch/",
       "packages/envoy/",
+      "go.mod",
+      "go.sum",
       "packages/contracts/",
       "scripts/third-party-notices.ts",
       "scripts/go-third-party-notices.sh",
-      "tools/pinned/go-licenses/go.mod",
-      "tools/pinned/go-licenses/go.sum",
       "scripts/assemble-third-party-notices.sh",
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"

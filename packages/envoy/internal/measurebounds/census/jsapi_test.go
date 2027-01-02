@@ -11,8 +11,8 @@ import (
 )
 
 var (
-	envoyFixture  = programModule{"envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}}
-	daemonFixture = programModule{"daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}}
+	envoyFixture  = programModule{"envoy", "github.com/cybermonklabs/legion/packages/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}}
+	daemonFixture = programModule{"daemon", "github.com/cybermonklabs/legion/packages/daemon", []string{"./cmd/legion", "./cmd/legiond"}}
 )
 
 // TestTheJSAPIModeNamesEachSiteAndEachHelperCall runs -jsapi over the two modules under
@@ -154,7 +154,7 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		dir := t.TempDir()
 		replacement, overlay := filepath.Join(dir, "main.go"), filepath.Join(dir, "overlay.json")
 		copied := strings.NewReplacer(
-			`"github.com/sjawhar/envoy/eventline"`, `_ "github.com/sjawhar/legion/daemon/internal/unbuilt"`,
+			`"github.com/cybermonklabs/legion/packages/envoy/eventline"`, `_ "github.com/cybermonklabs/legion/packages/daemon/internal/unbuilt"`,
 			`eventline.APIError("main", "STREAM.INFO", err)`, `_ = err`,
 		).Replace(string(source))
 		if err := os.WriteFile(replacement, []byte(copied), 0o644); err != nil {

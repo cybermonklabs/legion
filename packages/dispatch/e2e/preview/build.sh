@@ -22,7 +22,7 @@ curl -fsSL --retry 3 -o /work/dl/bun.zip "https://github.com/oven-sh/bun/release
 unzip -q -o /work/dl/bun.zip -d /work/dl
 install -m 0755 /work/dl/bun-linux-x64/bun "$T/bin/bun"
 echo "$bun_digest  $T/bin/bun" | sha256sum --check --strict
-go_version=$(awk '$1 == "go" { print $2; exit }' packages/envoy/go.mod)
+go_version=$(awk '$1 == "go" { print $2; exit }' go.mod)
 go_file="go$go_version.linux-amd64.tar.gz"
 go_digest=$(curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all' |
   jq -r --arg f "$go_file" '[.[].files[] | select(.filename == $f) | .sha256][0] // empty')

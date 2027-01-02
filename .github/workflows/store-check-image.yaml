@@ -9,7 +9,7 @@ on:
       - packages/daemon/internal/store/**
       - .github/scripts/repo-paths.sh
       - .github/workflows/store-check-image.yaml
-      - go.work
+      - go.mod
   push:
     branches: [main]
     paths:
@@ -18,7 +18,7 @@ on:
       - packages/daemon/internal/**
       - .github/scripts/repo-paths.sh
       - .github/workflows/store-check-image.yaml
-      - go.work
+      - go.mod
   workflow_dispatch:
 
 concurrency:

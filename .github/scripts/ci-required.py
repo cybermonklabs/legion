@@ -34,7 +34,7 @@ VETS = {
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
-# None is the Go that the tested commit's go.work names. A version written here is the comparison base's, so no pull
+# None is the Go that the tested commit's root go.mod names. A version written here is the comparison base's, so no pull
 # request could raise it together with the go line of a module.
 NATIVE_VETS = {
     'tools': None,
@@ -46,11 +46,11 @@ NATIVE_VETS = {
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
-# Trees of a module at the repository's root whose Go files no vet here reads.
+# Trees of the root module whose Go files no vet here reads.
 ROOT_WITHOUT_VETS = {
     'bazel',  # //bazel/go:nogo vets its programs where Bazel compiles them
     'packages/envoy-client/test/fixtures',  # packages with planted failures, whose reports are the fixtures
-    'packages/pi-legion/scripts/skill-scenarios',  # programs that a scenario builds in a repository it prepares
+    'packages/pi-legion/scripts/skill-scenarios',  # programs that a scenario runs on, or overlays on, a tree it tests
     'scripts/e2e/lib',  # single-file programs that a live test builds in another tree
 }
 
@@ -80,7 +80,7 @@ BROKER_DECLARATION_PACKAGES = {
 }
 
 GAZELLE_INPUTS = (
-    '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
+    '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel',
     *(':(glob)**/' + name for name in (
         '*MODULE.bazel', '*.bzl', 'gazelle*.patch', 'rules_go*.patch', 'default.pgo', 'go.mod', 'go.sum', '*.proto',
         '*.[chsSm]', '*.cc', '*.cpp', '*.cxx', '*.hh', '*.hpp', '*.hxx', '*.mm',
@@ -128,8 +128,8 @@ DISPATCH_TEST_INPUTS = {
     'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
 }
 # Tests outside packages/dispatch that the graph also takes. legiond_test checks the modules that legiond links against
-# the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
-# any of them must select it.
+# the root go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in any
+# of them must select it.
 LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
 # A route census walks every route of Dispatch's server and judges what each takes or answers, so a change in any
 # package that a route's handler or answer comes from can turn it red, though the change touches no file of the
@@ -199,7 +199,7 @@ ROUTE_CENSUSES = {
 }
 GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
-GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST}}
+GRAPH_FILE_READERS = {'//:go.mod': {LEGIOND_TEST}, '//:go.sum': {LEGIOND_TEST}}
 # Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
 # is a package and a file of it, as changed_inputs gives it, and a value names the targets of the graph that take what
 # the rule reads from the file: a change of the file selects the tests that read one of them.
@@ -234,6 +234,9 @@ AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
 # it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
 # package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
 # change to either runs the check before the merge.
+# The packages that held a go.mod of their own, and the root module's packages now: its files select their tests.
+ROOT_MODULE_PACKAGES = ('packages/atefake', 'packages/daemon', 'packages/daemon/stockgit', 'packages/envoy',
+                        'packages/envoy/alerts/check', 'packages/envoy/infra', 'scripts', 'tools')
 STORE = 'packages/daemon/internal/store'
 STORE_INPUTS = {STORE, STORE + '/migrations'}
 STORE_CHECK = 'packages/daemon/cmd/legion-store-check'
@@ -282,7 +285,7 @@ PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
-PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+PATH_READERS[re.compile(r'go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
@@ -351,8 +354,7 @@ NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_REA
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
-GO_WORK_SUM = '//bazel/go:check_go_work_sum'
-WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', GO_WORK_SUM)
+MODULE_GUARDS = (GO_MOD_TIDY, '//bazel/go:check_go_nested_modules', '//bazel/go:check_go_pins')
 
 BIOME_TREE_PARTS = (
     ('dispatch_server', (DISPATCH, DISPATCH_MODULE)),
@@ -642,10 +644,11 @@ def changed_inputs(base, head, *, exclude_docs=False):
             modules.add(module)
             if module in (ENVOY, DISPATCH_MODULE):  # each imports packages of the other
                 modules.update({ENVOY, DISPATCH_MODULE})
-        if path in ('go.mod', 'go.sum') and root_module(paths):
+        if path in ('go.mod', 'go.sum'):
+            packages.update(ROOT_MODULE_PACKAGES)
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
-        if path == workspace_manifest(paths):
+        if path == 'go.mod':
             native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
@@ -671,16 +674,6 @@ def routes_removed(base, head):
     operations = {blob: json.loads(text).keys() for blob, text in texts.items()}
     return any(status == 'D' for *_, status in files) or any(
         not operations[old] <= operations[new] for old, new in edited)
-
-
-def root_module(paths):
-    """Whether the Go trees are packages of one module at the repository's root, not modules of a workspace."""
-    return 'go.mod' in paths and 'go.work' not in paths
-
-
-def workspace_manifest(paths):
-    """The file that names the Go of the native vets."""
-    return 'go.mod' if root_module(paths) else 'go.work'
 
 
 def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
@@ -892,9 +885,8 @@ def vet_status_pipe():
     return descriptor
 
 
-def has_no_vet(path, paths):
-    """Whether a Go file of the module at the repository's root lies in no tree with a vet, a reason to have none, or a
-    go.mod of its own."""
+def needs_vet(path, paths):
+    """Whether a Go file of the root module lies in no tree with a vet, a reason to have none, or a go.mod of its own."""
     for parent in PurePosixPath(path).parents[:-1]:
         tree = parent.as_posix()
         if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
@@ -907,9 +899,9 @@ def is_go_file(path, mode):
     return path.endswith('.go') and mode not in ('040000', '160000')
 
 
-def workspace_go(paths):
-    """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
-    manifest = workspace_manifest(paths)
+def root_go(paths):
+    """The Go that the root module names: its toolchain line, else its go line."""
+    manifest = 'go.mod'
     if paths.get(manifest) not in ('100644', '100755'):
         sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
     text = Path(manifest).read_bytes().decode()  # Go ends a line at a newline alone
@@ -923,19 +915,18 @@ def workspace_go(paths):
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
-        if module in VETS or module == 'packages/daemon/stockgit' or 'testdata' in directory.parts:
+        if 'testdata' in directory.parts:
             continue
         if module not in NATIVE_VETS:
             prefix = f'{module}/' if module else ''
             files = [path for path, mode in paths.items() if path.startswith(prefix) and is_go_file(path, mode)]
-            if not module and root_module(paths):
-                files = [path for path in files if has_no_vet(path, paths)]
+            if not module:
+                files = [path for path in files if needs_vet(path, paths)]
             if files:
-                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]}')
+                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first: {files[0]!r}')
             continue
-        manifest = directory / 'go.mod'
-        if str(manifest) not in paths and root_module(paths):
-            manifest = Path('go.mod')
+        manifest = next(tree / 'go.mod' for tree in (directory, *directory.parents)
+                        if tree == Path() or str(tree / 'go.mod') in paths)
         for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
             if part.is_symlink():
                 sys.exit(f'Symlink in native vet path: {part}')
@@ -944,7 +935,7 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
             sys.exit(f'Expected a regular tracked {manifest} for native vet')
-        toolchain = NATIVE_VETS[module] or workspace_go(paths)
+        toolchain = NATIVE_VETS[module] or root_go(paths)
         env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=toolchain)
         for action in ('list', 'vet'):
             command = ['go', action, '-mod=readonly', './...']
@@ -1033,7 +1024,7 @@ def named_by(names, label):
 
 
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
-EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS,
+EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), *MODULE_GUARDS,
                *(name for label in GRAPH_TESTS for name in label_places(label)), *ALWAYS_REQUIRED,
                *BUILD_SERVICE_REQUIRED,
                *(f'//{module}:{vet}' for module, vets in VETS.items() for vet in vets),
@@ -1733,10 +1724,9 @@ def check_graph_tests(unselected, tree, added, base, old_tree=None):
                  'head. Keep each such a test, or first merge a selector that no longer names it.')
 
 
-def workspace_changed(base, head):
+def module_files_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
-                    'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
-                    ':(glob)**/*Dockerfile'))
+                    ':(glob)**/go.mod', ':(glob)**/go.sum', ':(glob)**/*Dockerfile'))
 
 
 def macros_changed(base, head):
@@ -1877,16 +1867,17 @@ def select(base, head, mode='required'):
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared,
                               {label_at(label, old_tree) for label, selected in triggered.items() if selected},
                               protected, set().union(*listed.values()))
-    workspace_tests = ()
+    module_tests = ()
     if mode != 'medium' and go_imports_changed(base, head):
-        workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)
-    if mode != 'medium' and workspace_changed(base, head):
-        workspace_tests = (GO_MOD_TIDY,) if root_module(paths) else WORKSPACE_GUARDS
+        module_tests = (GO_MOD_TIDY,)
+    # A nested go.mod takes its tree out of the root module, so it can change what the root go.mod must name.
+    if mode != 'medium' and module_files_changed(base, head):
+        module_tests = MODULE_GUARDS
     pool = packages | whole | (order & new_tree.keys())
     chosen = related | reached | readers
-    others = chosen | extra_tests.union(workspace_tests)
+    others = chosen | extra_tests.union(module_tests)
     guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
-    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests))
+    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(module_tests))
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
     if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):

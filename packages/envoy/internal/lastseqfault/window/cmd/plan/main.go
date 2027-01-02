@@ -3,7 +3,7 @@
 //
 //	plan -root <checkout> [-source <dir>] [-without-fix <path>@<version>] [-records <file>]
 //
-// -root is the checkout's root, and -source the directory of the module Envoy's go.mod links in
+// -root is the checkout's root, and -source the directory of the module go.mod links in
 // place of nats-server, as go list -m -json gives it, whose server/const.go names the cut's base;
 // a head whose go.mod replaces nats-server with a module version needs it. With -without-fix,
 // plan prints nothing and answers whether the plan takes that module as its build (2), the build
@@ -41,7 +41,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	root := flags.String("root", "", "the checkout's root")
-	source := flags.String("source", "", "the directory of the module that Envoy's go.mod links in place of nats-server")
+	source := flags.String("source", "", "the directory of the module that go.mod links in place of nats-server")
 	candidate := flags.String("without-fix", "", "a module, <path>@<version>, to check as the plan's build without the fix")
 	recordsFile := flags.String("records", "", "a file of window.Records as JSON, in place of this build's records")
 	if err := flags.Parse(args); err != nil {

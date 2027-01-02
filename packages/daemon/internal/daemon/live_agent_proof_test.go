@@ -342,11 +342,13 @@ func proofCheckoutRoot(t *testing.T) string {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
-		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		metadata, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
 			t.Fatalf("%s holds neither go.work nor a root go.mod: %v", root, err)
 		}
-		if info, err := os.Stat(filepath.Join(root, "packages", "daemon", "cmd", "legion")); err != nil || !info.IsDir() {
-			t.Fatalf("%s is not the checkout root: its go.mod has no packages/daemon/cmd/legion directory beside it", root)
+		// A test's runfiles hold the module files and not the commands' sources.
+		if !strings.Contains("\n"+string(metadata), "\nmodule github.com/cybermonklabs/legion\n") {
+			t.Fatalf("%s is not the checkout root: its go.mod names another module", root)
 		}
 	}
 	return root

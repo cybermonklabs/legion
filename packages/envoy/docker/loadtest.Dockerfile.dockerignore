@@ -1,4 +1,6 @@
 **
+!go.mod
+!go.sum
 !bazel/go/nats_server_stamp.bzl
 !dispatch/**
 !packages/envoy/**

@@ -57,7 +57,7 @@ func rigHeadListener(t *testing.T) (string, string) {
 		t.Fatalf("build listener from %s: %v", build.Dir, err)
 	}
 	info, err := buildinfo.ReadFile(binary)
-	if err != nil || info.Path != "github.com/sjawhar/envoy/cmd/listener" {
+	if err != nil || info.Path != "github.com/cybermonklabs/legion/packages/envoy/cmd/listener" {
 		t.Fatalf("read listener build information from %s: %v", binary, err)
 	}
 	settings := make(map[string]string, len(info.Settings))
