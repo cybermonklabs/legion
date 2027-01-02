@@ -156,7 +156,7 @@ func relatedKeywordsOnlyNote(reason, waited string) string {
 	case RelatedReasonNoEmbedder:
 		return "meaning search is off on this server"
 	case RelatedReasonMeaningTimeout:
-		return "meaning search did not answer within " + waited
+		return "meaning search gave no answer within " + waited
 	case RelatedReasonEmbedFailed:
 		return "the text could not be embedded for meaning search"
 	case RelatedReasonMeaningFailed:
