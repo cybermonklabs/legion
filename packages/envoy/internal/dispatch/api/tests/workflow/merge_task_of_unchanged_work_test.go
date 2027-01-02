@@ -32,6 +32,7 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	rig.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer"},
+		map[string]any{"id": "review-a", "role": "reviewer", "attests": []string{"a"}},
 		map[string]any{"id": "m", "role": "joiner", "merges": true, "needs": []string{"a"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"m"}},
 		map[string]any{"id": "w1", "role": "implementer", "needs": []string{"a"}},
@@ -59,6 +60,7 @@ func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumer(t *testing.T) {
 	}
 
 	unchanged := pass("a", "The notes needed no change.")
+	reviewTaskResult(t, f, "review-a", apitest.TaskWorkflowHead)
 	view := f.Workflow(t)
 	if got := apitest.TaskAttemptIn(t, view, unchanged); !got.PassStands || got.Delivered || got.Report == nil || got.Report.Commit != apitest.TaskWorkflowHead {
 		t.Fatalf("a's result does not stand undelivered at the unchanged base: %+v", got)
@@ -178,11 +180,13 @@ func TestAChangedJoinerDoesNotNeedToCarryAnUnchangedInputBase(t *testing.T) {
 	f := newTaskResultAtProtectedBase(t, base,
 		map[string]any{"id": "input", "role": "implementer", "merges": false},
 		map[string]any{"id": "join", "role": "joiner", "merges": true, "needs": []string{"input"}},
+		map[string]any{"id": "review-input", "role": "reviewer", "attests": []string{"input"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
 	input := f.Take(t, "input", f.Team)
 	writer := f.Worker(t, "session-unchanged-input")
 	f.ReportFor(t, input, f.ConfirmRevision(t, input, writer, base), writer,
 		report.Facts{Summary: "The main branch needs no change", Commit: base, Body: "{}"})
+	reviewTaskResult(t, f, "review-input", base)
 
 	const repo, pull = apitest.SettlementRepo, apitest.SettlementPull
 	apitest.WriteHead(t, f.Database, repo, pull, head, "open", f.Issue.Key)
@@ -190,6 +194,14 @@ func TestAChangedJoinerDoesNotNeedToCarryAnUnchangedInputBase(t *testing.T) {
 	join, finish := f.StartOn(t, "join", repo, pull, head)
 	finish()
 	reviewTaskResult(t, f, "review", head)
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := workflow.MergeEvidence(t.Context(), nil, head, repo, base, pull)
+	if err != nil || evidence.Producer == nil || evidence.Producer.ID != join || !evidence.Accepted || len(evidence.Missing) != 0 {
+		t.Fatalf("the merge gate held the reviewed join: %+v, %v", evidence, err)
+	}
 	merger := mergerServing(t, f, "join")
 	if !merger.Ready {
 		t.Fatalf("the merger waits for the unchanged input's base: %+v", merger)
@@ -205,7 +217,7 @@ func TestAChangedJoinerDoesNotNeedToCarryAnUnchangedInputBase(t *testing.T) {
 func reviewTaskResult(t *testing.T, f testserver.TaskSettlementFixture, task, head string) {
 	t.Helper()
 	attempt := f.Take(t, task, f.Team)
-	reviewer := f.Worker(t, "session-independent-reviewer")
+	reviewer := f.Worker(t, "session-independent-"+task)
 	f.ReportFor(t, attempt, f.ConfirmRevision(t, attempt, reviewer, head), reviewer,
 		report.Facts{Summary: "Independent review passed", Verdict: "pass", Commit: head, Body: "{}"})
 	if review := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !review.PassStands || len(review.Independent) != 1 {

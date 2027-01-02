@@ -1806,6 +1806,54 @@ func TestPlanDependencyOnlyUnchangedWorkWaitsForTheVerifiedClose(t *testing.T) {
 }
 
 //nolint:paralleltest // The fixture enables the qualified plan writer for the process.
+func TestConsumersOfAnUnchangedJoinerWaitForItsChangedInput(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newMergingProducer(t, tour, "main", "input", "join", "work")
+	join := apitest.GraphTask("join", "input")
+	join["role"], join["merges"] = "joiner", true
+	apitest.WantStatus(t, "select the joiner and its local consumer", tour.Serve(w.producer.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("input"), join, apitest.GraphTask("work", "join"))), http.StatusOK)
+	named := testserver.NewDependencyPlanIssue(t, tour, "work")
+	apitest.WantStatus(t, "select another issue's consumer of the join", tour.Serve(named.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("work", w.producer.Need("join")))), http.StatusOK)
+
+	head, merged, base := apitest.DeliveryHeadSHA(70), strings.Repeat("c", 40), strings.Repeat("b", 40)
+	w.report(t, "input", 70, head)
+	joinAttempt := w.reportUnchangedAtBase(t, "join", base, "{}")
+	consumers := []testserver.DependencyPlanIssue{w.producer, named}
+	for _, consumer := range consumers {
+		workflow := testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig)
+		if slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work"); slot.Ready || slot.Attempt != "" {
+			t.Errorf("%s was ready on the joiner's report while its changed input was undelivered: %+v", consumer.Issue.Key, slot)
+		}
+	}
+	w.land(t, 70, head, "main", merged, true)
+	w.requireOutcome(t, 70, true)
+	for _, consumer := range consumers {
+		workflow := testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig)
+		slot := apitest.TaskSlotIn(t, *workflow.TaskWorkflow, "work")
+		if !slot.Ready {
+			t.Fatalf("%s still waits after the changed input delivered: %+v", consumer.Issue.Key, slot)
+		}
+		key := testserver.SelectedDependencyTaskPath(t, consumer, "work")
+		take := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the consumer after delivery",
+			consumer.Call(t, http.MethodPost, "/tasks/"+key+"/take", consumer.Daemon, take), http.StatusOK))
+		taken := testserver.ReadDependencyWorkflow(t, consumer.TaskWorkflowRig)
+		attempt := apitest.TaskAttemptIn(t, *taken.TaskWorkflow, grant.Attempt)
+		if consumer.Issue.Key == w.producer.Issue.Key {
+			if !slices.Equal(attempt.Inputs, []workflowstore.AttemptInput{{Attempt: joinAttempt}}) {
+				t.Fatalf("local consumer took inputs %+v, want join attempt %s", attempt.Inputs, joinAttempt)
+			}
+		} else if inputs := attempt.Definition.DependencyInputs; len(inputs) != 1 ||
+			inputs[0].Issue != w.producer.Issue.Key || inputs[0].Attempt != joinAttempt || inputs[0].Revision != base {
+			t.Fatalf("qualified consumer took inputs %+v, want join attempt %s at %s", inputs, joinAttempt, base)
+		}
+	}
+}
+
+//nolint:paralleltest // The fixture enables the qualified plan writer for the process.
 func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
 	for _, commit := range []struct{ name, revision string }{
 		{"no commit", ""},
@@ -1831,20 +1879,7 @@ func requireCloseOnUnchangedWork(t *testing.T, revision string) {
 	if revision == "" {
 		w.passWithoutCommit(t, "first")
 	} else {
-		key := testserver.SelectedDependencyTaskPath(t, w.producer, "first")
-		taken := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the writer", w.producer.Call(t,
-			http.MethodPost, "/tasks/"+key+"/take", w.producer.Daemon,
-			apitest.TakeTaskBody(w.team, uuid.NewString(), w.producer.Revision(t, "first"))), http.StatusOK))
-		binding := uuid.NewString()
-		confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the writer at the protected base",
-			w.producer.Call(t, http.MethodPut, "/runs/"+taken.Attempt+"/launches/1"+apitest.DurableReportBind, w.producer.Daemon,
-				report.Binding{TeamRun: w.team, Session: w.worker.Token, AgentKey: w.worker.Token, BindingID: binding,
-					Repository: w.repo, Revision: revision, ReadinessRevision: w.producer.LaunchRevision(t, taken.Attempt)}), http.StatusOK))
-		if confirmation.ReviewBase != revision {
-			t.Fatalf("launch base = %q, want %s", confirmation.ReviewBase, revision)
-		}
-		apitest.WantStatus(t, "report the protected base", w.producer.Submit(t, taken.Attempt, binding, w.worker,
-			report.Facts{Summary: "The notes needed no change", Commit: revision}), http.StatusOK)
+		w.reportUnchangedAtBase(t, "first", revision, "")
 	}
 	w.requireWaiting(t)
 	namedSlot := testserver.ReadDependencyWorkflow(t, named.TaskWorkflowRig).Tasks[0]
@@ -1884,6 +1919,25 @@ func requireCloseOnUnchangedWork(t *testing.T, revision string) {
 		apitest.WantStatus(t, "take the task waiting for the verified close", waiter.Call(t, http.MethodPost,
 			"/tasks/"+key+"/take", waiter.Daemon, take), http.StatusOK)
 	}
+}
+
+func (w protectedMergeWaiters) reportUnchangedAtBase(t *testing.T, task, revision, body string) string {
+	t.Helper()
+	key := testserver.SelectedDependencyTaskPath(t, w.producer, task)
+	taken := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take "+task, w.producer.Call(t,
+		http.MethodPost, "/tasks/"+key+"/take", w.producer.Daemon,
+		apitest.TakeTaskBody(w.team, uuid.NewString(), w.producer.Revision(t, task))), http.StatusOK))
+	binding := uuid.NewString()
+	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+task+" at the protected base",
+		w.producer.Call(t, http.MethodPut, "/runs/"+taken.Attempt+"/launches/1"+apitest.DurableReportBind, w.producer.Daemon,
+			report.Binding{TeamRun: w.team, Session: w.worker.Token, AgentKey: w.worker.Token, BindingID: binding,
+				Repository: w.repo, Revision: revision, ReadinessRevision: w.producer.LaunchRevision(t, taken.Attempt)}), http.StatusOK))
+	if confirmation.ReviewBase != revision {
+		t.Fatalf("launch base = %q, want %s", confirmation.ReviewBase, revision)
+	}
+	apitest.WantStatus(t, "report the protected base", w.producer.Submit(t, taken.Attempt, binding, w.worker,
+		report.Facts{Summary: "The notes needed no change", Commit: revision, Body: body}), http.StatusOK)
+	return taken.Attempt
 }
 
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
