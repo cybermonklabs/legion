@@ -318,6 +318,22 @@ func TestEachClientSeesTheTurnsOfTheAgent(t *testing.T) {
 	})
 }
 
+func TestAWarningOfTheProgramIsNoWordOfTheAgent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			turn.Warn("The model does not know Code Mode.")
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		v := r.view("watch")
+		began := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted)
+		v.wants(`begins `+began.Turn+` for "m-1"`, "in: Do it.", "notice", "out: Done.", "ends "+began.Turn+" with end_turn")
+	})
+}
+
 type namesNoPrompt struct{ agentrun.Program }
 
 func (p namesNoPrompt) Update(update acpclient.Update) agentrun.Signal {
