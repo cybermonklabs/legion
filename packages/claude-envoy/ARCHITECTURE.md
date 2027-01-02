@@ -144,13 +144,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The native path waits in the same way, since there too only the server's own claim moves the role after a `/resume` and to a server that starts in the new thread.
   There a refusal that names no holder decides nothing, and the wait goes on.
   While the server waits for a role (`awaitsRole`), the transport does not tell the agent that another session holds it, and the server itself tells how the wait ends.
-  In Claude Code another process with the older session is another terminal, so a session that a `/resume` opened has no note and asks once.
+  In Claude Code another process with the older session is another terminal, so a session that a `/resume` opened asks once.
 
 - In Claude Code the hook notes the session before a `/clear`, and only there, before it names the new session to the plugin server.
   A process can die between the two, and the next one can start in the new session, in the older one, or in another Claude Code.
   Each finds the note at the new session, so it waits for the role as on Codex and takes along the cards that the agent is owed.
   On the native path it also saves which sessions the new one replaces before it asks for a token, since Envoy moves the unread mail only for a session that is named there.
   The note goes only after that record is saved, since until then nothing else says where the mail is.
+  Where the plugin hears that the person resumed a session, an older note at that session does not count, and the hook removes each note that names it (`forgetNotesOf`): the person is back in it, so its mail stays there.
 
 - A claim that the listener took up before the `/clear` can register the older id again after it.
   That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.

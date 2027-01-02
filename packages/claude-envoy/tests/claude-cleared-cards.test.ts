@@ -22,6 +22,7 @@ import {
 import type { MessageEnd } from "../src/mod-session"
 import {
   noteClearedSession,
+  noteLeftSession,
   SessionIdentity,
   sessionHandoffFile,
   writeSessionHandoff,
@@ -214,6 +215,17 @@ test("a process that starts in the new session, after the one before died in the
   expect(after.in(NEW)).toEqual(SAVED)
   expect(await owedBy(after.directory, NEW)).toEqual(SAVED)
   expect(await owedBy(after.directory, OLD)).toEqual([])
+})
+
+test("a /resume of a session that an old note names as the next one leaves the saved cards where they are", async () => {
+  const running = await session()
+  await tenCards(running)
+  await noteLeftSession(running.directory, NEW, OLD)
+  await running.move(NEW, "resume")
+  await running.relay("other", NEW)
+  await until("a card of the session", () => running.in(NEW).length > 0)
+  expect(running.in(NEW)).toEqual(["other"])
+  expect(await owedBy(running.directory, OLD)).toEqual(SAVED)
 })
 
 test("a /resume leaves the saved cards with their session, which shows them when it comes back", async () => {

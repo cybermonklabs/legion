@@ -1027,6 +1027,62 @@ describe("a session that another one replaces", () => {
     await again.transport.close();
   });
 
+  test("a session whose record does not answer is named alone, and the next start names the ones that it had replaced", async () => {
+    const before = new World(named({ replaces: [{ session: "old-a", path: "relay" }] }));
+    const world = new World();
+    const process = world.launch();
+    let isSilent = true;
+    const recordOf = async () => {
+      const opened = before.openRecord();
+      const reason = "the record does not answer";
+      const read = async () => ({ kind: "unavailable" as const, reason });
+      return isSilent ? { ...opened, records: { ...opened.records, read } } : opened;
+    };
+    const setup = {
+      sessionId: NEXT,
+      mail: async () => ({ ...process.setup(), recordOf }),
+      replacedBefore: async () => [SESSION],
+    };
+    let isNamed = false;
+    const start = async (): Promise<Desk> => {
+      const desk = new Desk(world, setup);
+      void desk.transport.named.then(() => {
+        isNamed = true;
+      });
+      await desk.start();
+      return desk;
+    };
+    const first = await start();
+    expect(first.requests).toEqual([{ paths: ["legacy", "native"], replaces: [SESSION] }]);
+    expect(isNamed).toBe(false);
+    await first.transport.close();
+
+    isSilent = false;
+    const second = await start();
+    const replaces = [SESSION, "old-a"];
+    expect(new Set(second.requests.at(-1)?.replaces)).toEqual(new Set(replaces));
+    expect(isNamed).toBe(true);
+    await second.transport.close();
+  });
+
+  test("a session starts also where the ones that it replaces cannot be read, and is then not done with them", async () => {
+    const world = new World();
+    const process = world.launch();
+    const desk = new Desk(world, {
+      sessionId: NEXT,
+      mail: async () => process.setup(),
+      replacedBefore: () => Promise.reject(new Error("the note cannot be read")),
+    });
+    let isNamed = false;
+    void desk.transport.named.then(() => {
+      isNamed = true;
+    });
+    await desk.start();
+    expect(desk.steps).toEqual(["the library starts"]);
+    expect(isNamed).toBe(false);
+    await desk.transport.close();
+  });
+
   test("a replaced session that Envoy has answered for is not named in the token request", async () => {
     const desk = await open(
       new World(
