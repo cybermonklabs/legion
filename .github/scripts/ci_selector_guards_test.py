@@ -26,13 +26,18 @@ with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = set(re.search(r'set\(([^)]*)\)', sys.argv[-1])[1].split())
 sizes = re.search(r'attr\(size, "([^"]*)"', sys.argv[-1])
+runner = re.search(r' union attr\(tags, "([^"]*)", attr\(size, "([^"]*)", kind\("[^"]*", set\(([^)]*)\)\)\)\)',
+                   sys.argv[-1])
 packages = {label.removeprefix('//').removesuffix(':*') for label in pool if label.endswith(':*')}
 for package in sorted(packages):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
 for package, targets in rules.items():
     for kind, name, tags, *size in targets:
         label = f'//{package}:{name}'
-        if (package not in packages and label not in pool) or size and sizes and not re.search(sizes[1], size[0]):
+        taken = (package in packages or label in pool) and not (size and sizes and not re.search(sizes[1], size[0]))
+        if runner and f'//{package}:*' in runner[3].split() and size and re.search(runner[2], size[0]):
+            taken = taken or bool(re.search(runner[1], '[' + ', '.join(tags) + ']'))
+        if not taken:
             continue
         print(json.dumps({'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind,
                                                    'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
@@ -1068,6 +1073,35 @@ go_test rule //pkg:userns_test_shard_1
             '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test_shard_1', '//pkg:userns_test_shard_2',
         ])
         self.assertNotIn('Not run in train pod', larger.stderr)
+
+    def test_required_runs_each_medium_test_of_a_changed_package_that_the_train_pod_cannot_run(self):
+        userns = ['requires-userns', 'x86_64']
+        rules = {
+            'pkg': [['go_test', 'unit_test', [], 'small'], ['go_test', 'native_test', [], 'medium'],
+                    ['go_test', 'userns_test', userns, 'medium'], ['go_test', 'userns_test_shard_2', userns, 'medium'],
+                    ['go_test', 'docker_test', ['requires-docker'], 'medium'],
+                    ['go_test', 'manual_test', ['manual', 'requires-userns'], 'medium'],
+                    ['go_test', 'large_test', ['requires-userns'], 'large'],
+                    ['go_test', 'prefixed_test', ['requires-userns-fixture', 'no-requires-docker'], 'medium']],
+            'pkg/nested': [['go_test', 'nested_test', [], 'small']],
+        }
+        self.write('bazel', QUERY_BAZEL)
+        (self.root / 'bazel').chmod(0o755)
+        self.write('bazel-rules.fixture', json.dumps(rules))
+        self.base = self.commit()
+        heads = {}
+        for path in ('pkg/data.txt', 'pkg/nested/data.txt'):
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.comparison('')
+        selected = ['//pkg:docker_test', '//pkg:unit_test', '//pkg:userns_test', '//pkg:userns_test_shard_2']
+        for path, expected in (('pkg/data.txt', selected), ('pkg/nested/data.txt', ['//pkg/nested:nested_test'])):
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                result = self.select(heads[path])
+                self.assertEqual(expected, result.stdout.splitlines())
+                self.assertIn(f'Required: {len(expected)} targets', result.stderr)
 
     def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
         self.write('docs/testing.md')
