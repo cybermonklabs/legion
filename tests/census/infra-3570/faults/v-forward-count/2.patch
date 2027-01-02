@@ -1,5 +1,5 @@
 Fault: Drop the failed required check from the mixed return's reason.
-Expect: mixed cause not established and excluded
+Expect: expect\(received\)\.toMatchObject\(expected\)\n(?:.*\n)*?-       "cause": "ci",\n-       "state": "established",\n(?:.*\n)*?-   "class": "mixed",\n(?:.*\n)*?\+   "causes": \[\],\n\+   "class": "against-R23",
 diff --git a/packages/pi-legion/scripts/forward-count/forward-count.test.ts b/packages/pi-legion/scripts/forward-count/forward-count.test.ts
 --- a/packages/pi-legion/scripts/forward-count/forward-count.test.ts
 +++ b/packages/pi-legion/scripts/forward-count/forward-count.test.ts

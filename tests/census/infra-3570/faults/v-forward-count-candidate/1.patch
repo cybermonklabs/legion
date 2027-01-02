@@ -1,5 +1,5 @@
 Fault: collect skips the retro steps that the step-tasks route returns, so the seeded retro task's return is not read
-Expect: named task return not counted
+Expect: expect\(received\)\.toEqual\(expected\)\n(?:.*\n)*?-   "retro",\n
 diff --git a/packages/pi-legion/scripts/forward-count/forward-count.ts b/packages/pi-legion/scripts/forward-count/forward-count.ts
 index df4e732ef81..64dfb86f70b 100755
 --- a/packages/pi-legion/scripts/forward-count/forward-count.ts
