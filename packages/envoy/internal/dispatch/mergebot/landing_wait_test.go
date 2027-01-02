@@ -2194,6 +2194,59 @@ func TestAnAnsweredReadEndsTheSilenceOfAnUpperLayerBesideAnotherLayersWait(t *te
 	w.requireOpen(t, "at the second failed read of #2, 11 minutes after the first, with 11 answered reads between,")
 }
 
+type layerBaseHook struct {
+	*landingGitHub
+	hidden int
+}
+
+func (h layerBaseHook) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
+	pull, err := h.landingGitHub.PullRequest(ctx, repo, number)
+	if number == h.hidden {
+		pull.BaseSHA = ""
+	}
+	return pull, err
+}
+
+func (w *waitingLanding) hideLayerBase(number int) func() {
+	github := w.b.StagingGitHub
+	w.b.StagingGitHub = layerBaseHook{landingGitHub: w.g, hidden: number}
+	return func() { w.b.StagingGitHub = github }
+}
+
+// An upper layer whose base GitHub showed at each step for 11 minutes, while the landing waited for
+// the merge window to judge main after the first merge, does not leave at the next read that lacks
+// the base, and leaves at the limit of that new wait.
+func TestAShownLayerBaseEndsTheSilenceOfAnUpperLayerWhileMainWaitsForTheWindow(t *testing.T) {
+	const silent = "GitHub does not show the tested head of #2 as the base of #3"
+	w := newWaitingLanding(t, 3, 2, 3)
+	restore := w.hideLayerBase(3)
+	w.step(t)
+	if got := w.g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("setup: #1 did not land alone: %v\n%s", got, w.logs.String())
+	}
+	w.stepAfter(t, time.Minute)
+	if wait := w.first(t).LandingWait; wait == nil || wait.Member != 3 || !strings.Contains(wait.Reason, silent) {
+		t.Fatalf("setup: after a minute the landing shows %+v, want #3's wait for its base\n%s", wait, w.logs.String())
+	}
+	restore()
+	for range 11 {
+		w.stepAfter(t, time.Minute)
+	}
+	w.requireOpen(t, "while GitHub shows the base of #3 at each step and the window has not judged main,")
+	if wait := w.first(t).LandingWait; wait == nil || wait.Member != 0 || !strings.Contains(wait.Reason, "the merge window has not judged the default branch at") {
+		t.Fatalf("setup: the landing shows %+v, want its wait for the window to judge main\n%s", wait, w.logs.String())
+	}
+	w.hideLayerBase(3)
+	w.stepAfter(t, time.Second)
+	w.requireOpen(t, "at the second read that lacks the base of #3, 12 minutes after the first, with 11 reads that show it between,")
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.requireOpen(t, "a second before the limit of #3's new wait,")
+	w.stepAfter(t, time.Second)
+	if left := departures(t, w.stagingRig, w.staging); len(left) != 1 || left[3].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[3].test, "no merge for 10 minutes: "+silent) {
+		t.Fatalf("at the limit of #3's new wait, left %+v; want #3 alone, not ready for its base\n%s", left, w.logs.String())
+	}
+}
+
 // A member that had its conflict answer for 9 minutes, while it waited for its rank behind another
 // member, waits the whole limit when it lacks the answer again.
 func TestAConflictAnswerEndsTheSilenceOfAMemberThatWaitsBehindAnother(t *testing.T) {
