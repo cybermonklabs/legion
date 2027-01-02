@@ -18,6 +18,10 @@ const OMITTED: Record<string, string> = {
     "The address of an earlier release; dispatch config writes the source at /api/v2/projects/{key}/sources/{owner}/{repo}.",
   "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
     "The address of an earlier release; dispatch config writes the source at /api/v2/projects/{key}/sources/{owner}/{repo}.",
+  "PUT /api/v2/projects/{key}/legion/daemon":
+    "The address of an earlier release; dispatch config writes daemon of /api/v2/projects/{key}.",
+  "DELETE /api/v2/projects/{key}/legion/daemon":
+    "The address of an earlier release; dispatch config writes daemon of /api/v2/projects/{key}.",
   "GET /api/v2/settings/delivery":
     "No command and no page reads these settings; the route answers those of an earlier release.",
   "PUT /api/v2/settings/delivery":
@@ -134,10 +138,10 @@ test("every v2 setting route and project write is declared or explicitly omitted
       "/api/v2/projects/{key}/x": { delete: {} },
     })
   ).toEqual(["PUT /api/v2/settings/x", "DELETE /api/v2/projects/{key}/x"]);
-  const { "legion-daemon": _daemon, ...others } = DISPATCH_SETTINGS;
-  expect(undeclaredOperations(v2, declaredOperations(Object.values(others)))).toEqual([
-    "PUT /api/v2/projects/{key}/legion/daemon",
-    "DELETE /api/v2/projects/{key}/legion/daemon",
+  const withoutSources = Object.values(DISPATCH_SETTINGS).filter(({ shape }) => shape !== "source");
+  expect(undeclaredOperations(v2, declaredOperations(withoutSources)).sort()).toEqual([
+    "DELETE /api/v2/projects/{key}/sources/{owner}/{repo}",
+    "PUT /api/v2/projects/{key}/sources/{owner}/{repo}",
   ]);
   expect(
     Object.entries(OMITTED).every(
@@ -269,7 +273,7 @@ function settingsWritesWithoutScope(paths: OpenApiPaths): string[] {
     if (entry.shape === "readonly") continue;
     for (const method of dispatchSettingWriteMethods(entry)) {
       const operation = scopedOperation(paths, `${method} ${entry.write}`);
-      if ("list" in entry && entry.list === "projects") {
+      if (entry.write === "/api/v2/projects/{key}") {
         if (!memberNeedsSettings(operation, entry.field))
           missing.push(`${method} ${entry.write} ${entry.field}`);
       } else if (!routeNeedsSettings(operation)) missing.push(`${method} ${entry.write}`);
@@ -300,16 +304,16 @@ test("every write of a declared setting needs the settings scope, and gated step
   expect(settingsWritesWithoutScope({ ...v1, ...v2 })).toEqual([]);
   expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
 
-  const daemonPath = "/api/v2/projects/{key}/legion/daemon";
-  const withoutDaemonScope = {
+  const settingsPath = "/api/v2/settings";
+  const withoutSettingsScope = {
     ...v2,
-    [daemonPath]: {
-      ...v2[daemonPath],
-      put: { ...scopedOperation(v2, `PUT ${daemonPath}`), "x-oauth-scopes": [] },
+    [settingsPath]: {
+      ...v2[settingsPath],
+      patch: { ...scopedOperation(v2, `PATCH ${settingsPath}`), "x-oauth-scopes": [] },
     },
   };
-  expect(settingsWritesWithoutScope({ ...v1, ...withoutDaemonScope })).toEqual([
-    `PUT ${daemonPath}`,
+  expect(settingsWritesWithoutScope({ ...v1, ...withoutSettingsScope })).toEqual([
+    `PATCH ${settingsPath}`,
   ]);
   const patchPath = "/api/v2/projects/{key}";
   const patch = scopedOperation(v2, `PATCH ${patchPath}`);

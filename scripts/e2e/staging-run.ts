@@ -512,7 +512,7 @@ async function capture(
   await get("issues.json", () =>
     api(`/api/v2/issues?project=${target.project}&open=true&limit=250`)
   );
-  await get("daemon.json", () => api(`/api/v2/projects/${target.project}/legion/daemon`));
+  await get("daemon.json", () => api(`/api/v2/projects/${target.project}?include=daemon`));
   const doc = steps?.tasks?.find((task) => task.document?.artifact_id)?.document;
   const draftArgs = ["doc-read", "--issue", run.issue, "--artifact", "plan-md"];
   await get("plan.md", () =>

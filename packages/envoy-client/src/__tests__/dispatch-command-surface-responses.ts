@@ -497,6 +497,10 @@ function sourcePart<Row extends { project: string; repo: string }>(
   return part;
 }
 
+export function projectWithDaemon(key: string) {
+  return { key, daemon: { state_url: "https://daemon.internal.example" } };
+}
+
 export function projectWithSources(
   key: string,
   {

@@ -70,6 +70,10 @@ async function readSetting(
 ): Promise<unknown> {
   const answer = await read(route(setting.read, project), setting);
   if (setting.shape === "object") return asObject(answer)?.[setting.field] ?? null;
+  if (setting.shape === "member") {
+    const part = asObject(asObject(answer)?.[setting.field]);
+    return part === null ? null : { project, ...part };
+  }
   if (setting.shape === "source") {
     return sourcesIn(answer).flatMap(({ repo, [setting.part]: part }) =>
       part === null ? [] : [{ project, repo, ...part }]
@@ -119,7 +123,7 @@ async function sourceWrite(
   return { method: "PUT", parts: { [part]: null, [other]: keeps } };
 }
 
-function writtenPart(answer: unknown, field: string): unknown {
+function writtenPart(answer: unknown, field: string): Record<string, unknown> {
   const { [field]: part, write_recipients } = asObject(answer) ?? {};
   return { ...asObject(part), ...(write_recipients === undefined ? {} : { write_recipients }) };
 }
@@ -196,6 +200,8 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
       Object.assign(body, sent.parts);
     } else if (setting.shape === "object") {
       body[setting.field] = action === "unset" ? null : JSON.parse(value as string);
+    } else if (setting.shape === "member") {
+      body[setting.field] = action === "unset" ? null : { [setting.member]: value };
     } else if (setting.shape === "boolean") {
       body[setting.field] = !unsets;
     } else if (action === "unset") {
@@ -210,10 +216,15 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     const answered = "payload" in answer ? answer.payload : null;
     const unsetPart =
       action === "unset" &&
-      (setting.shape === "object" || (setting.shape === "source" && method === "PUT"));
+      (setting.shape === "object" ||
+        setting.shape === "member" ||
+        (setting.shape === "source" && method === "PUT"));
     let payload = answered;
     if (unsetPart) payload = unsetAnswer(answered);
     else if (setting.shape === "object") payload = writtenPart(answered, setting.field);
+    else if (setting.shape === "member") {
+      payload = { project, ...writtenPart(answered, setting.field) };
+    }
     const object = asObject(payload);
     const { value: payloadValue } = object ?? {};
     const negotiatedEmpty =
