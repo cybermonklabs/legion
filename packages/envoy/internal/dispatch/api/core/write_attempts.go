@@ -20,6 +20,17 @@ const maxWriteAttemptWait = 10 * time.Millisecond
 
 type AnsweredConflictKey struct{}
 
+type RequestClientKey struct{}
+
+// RequestClientOf is the context of the client that sent the request of ctx, which a keyed write
+// keeps under RequestClientKey, since it runs on a context that its client's leaving does not end.
+func RequestClientOf(ctx context.Context) context.Context {
+	if client, kept := ctx.Value(RequestClientKey{}).(context.Context); kept {
+		return client
+	}
+	return ctx
+}
+
 type AnsweredConflict struct {
 	Attempt *store.Attempt `json:"-" dispatch:"private"`
 	Err     error          `json:"-" dispatch:"private"`
