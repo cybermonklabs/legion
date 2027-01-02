@@ -4306,7 +4306,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
   Such a mention ends before Dispatch asks the listener anything, and its attempt names no session, so the writer reads the same of an agent of another project as of an id that no agent has (`endUnnamed`).
-  Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
+  Where one is, Dispatch sends the copy, and the listener judges it by the login that the agent has then.
+  A post to one agent that this login does not get is not stored (`refusesPost`, `cmd/listener/private_frames.go`): the listener refuses the send before it wakes anyone, and the attempt fails with the words that Dispatch itself uses for such a session (`listenerwire.NoLoginForPost`), which name no project.
+  For a registered agent it reads the login from the registration, and for one on the native path from the agent's last list entry.
+  Its own copy of a registration can be behind, so it refuses only by the one that the bucket's leader holds, and where it cannot read that one, it stores the post.
+  It asks the rule by which its relay drops a stored copy, so it refuses a post of a private project in the same way, also one that a full member wrote.
+  The send route does not refuse a repeat of a post that it has stored, and neither route refuses one for a role, one to an agent for which neither record says what its projects are, one to an agent whose projects were checked too long ago, or one to an agent whose posts another session reads now.
+  While it cannot read the list of private projects, it refuses no post either.
+  The copy of each of these is judged when it is handed over.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
   A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
   The role's copy says the same whoever holds the role, so the holder's own words are no exception there.
