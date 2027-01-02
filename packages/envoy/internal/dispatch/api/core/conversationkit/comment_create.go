@@ -504,7 +504,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(events...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(events...)...)
 	if event.Payload.(model.CommentEventPayload).BodyTruncated {
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}

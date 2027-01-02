@@ -290,7 +290,10 @@ for (const width of [1440, 1024, 390]) {
       }
     }
     await visitNavigation(page, "/no-such-page", width);
-    const peek = page.getByRole("button", { name: "Peek at the inbox without leaving this page" });
+    const peek = page.getByRole("button", {
+      includeHidden: true,
+      name: "Peek at the inbox without leaving this page",
+    });
     for (const [side, size] of [
       ["padding-left", "8px"],
       ["padding-right", "8px"],

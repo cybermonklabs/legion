@@ -72,8 +72,11 @@ func (r nodeOperationsRig) planID(issue string) string {
 // editPlan applies ops to the issue's plan.md through api, v1 or v2, as alice.
 func (r nodeOperationsRig) editPlan(api, issue string, ops ...map[string]any) *httptest.ResponseRecorder {
 	r.t.Helper()
-	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/"+api+"/artifacts/"+r.planID(issue)+"/edits",
-		map[string]any{"ops": ops}, "alice")
+	plan, body := r.planID(issue), map[string]any{"ops": ops}
+	if api == "v2" {
+		body["precondition"] = map[string]any{"document": apitest.ReadDocumentPrecondition(r.t, r.handler, plan).Token}
+	}
+	return apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/"+api+"/artifacts/"+plan+"/edits", body, "alice")
 }
 
 // planServes fails the test unless the newest stored version of the issue's plan.md holds exactly

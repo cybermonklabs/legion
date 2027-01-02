@@ -140,7 +140,7 @@ function answerFor(
       return page({ key: "DSP", name: "Dispatch", created_at: AT });
     case "POST /api/v2/projects":
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
-    case "POST /api/v1/priorities":
+    case "POST /api/v2/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v2/priorities":
       return response(prioritiesBody());
@@ -664,9 +664,9 @@ const writeVariants = [
   {
     tool: "dispatch_api",
     args: {
-      path: "/api/v1/priorities",
+      path: "/api/v2/priorities",
       method: "POST",
-      body: JSON.stringify({ kind: "company", title: "A priority" }),
+      body: JSON.stringify({ title: "A priority" }),
     },
   },
   ...conversationEdits,

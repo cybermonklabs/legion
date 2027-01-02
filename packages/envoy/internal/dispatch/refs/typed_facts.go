@@ -23,7 +23,7 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 	f.heldNodes = make(map[string]heldNode, len(addresses))
 	if len(addresses) > 0 {
 		kinds := append([]string{graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy}, decisionValues[:]...)
-		rows, err := q.Query(ctx, `
+		rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 			select typed.address, n.supertag, n.state, t.kind, t.to_kind, t.to_id, t.asserted
 			from unnest($2::text[]) as typed (address)
 			left join graph_nodes n on n.kind = $1 and n.id = typed.address

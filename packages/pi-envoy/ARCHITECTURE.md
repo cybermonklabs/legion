@@ -30,11 +30,13 @@ claude-envoy is the same design for Claude Code.
   The plugin follows neither the session's own address, a task subagent's address nor a role there.
   The list that a move brings over from the relay names the session's own address too, and Envoy refuses only the direct names of other sessions.
   The records do not say who a topic is for, so the entry `envoy-borrowed-follows` in the session file names the topics that are there only for a subagent or a role, and a move to the relay leaves them out of what the session itself follows.
+  The plugin saves that entry before such a topic goes into the list.
   Without a list yet, a start takes the open follows as the session's own on either path (`unlistedFollows`).
   A relay saves them as its list before it registers them, since the listener's answer closes them.
 
 - One session has one way at a time, and only one path of it is open.
   Before a change of conversation the old session's way stops and its records are read once more.
+  A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
   A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
   A role stays with the session when the program ends, since the same session can come back for it.
   Mail of the session that a new conversation replaced, and mail of a topic that no subagent takes, shows in the conversation itself.
@@ -43,6 +45,10 @@ claude-envoy is the same design for Claude Code.
 - Whether a message is a repeat, handled or stopped is the mail host's word on the native path: the plugin shows, types and runs what it is given.
   A shell command whose start is being saved as the path moves, in either direction, runs where it began: the copy on the other path waits for it, and its person reads one answer.
   Where the path moves before the relay's side has carried a person's message out, the native copy carries it out, and the relay's side tells the person nothing: only a session that was left or ended tells of it.
+  A card or a typed message that still waits in Oh My Pi from an earlier path of the session is taken over where it waits (`UnwrittenFrames.adopt`), and is not handed in again.
+  A person's message is taken over before Dispatch is asked for it, and only with the same words: a corrected text is a message of its own.
+  A command that the relay's side typed runs there, and the native copy waits for its end (`keepTypedCommands` in `extensions/envoy.ts`).
+  As the path goes back to the relay, native takes back what Oh My Pi has not begun and ends the rest itself, and the relay's copy waits for that end before it does anything.
 
 - On the native path the records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
   A message that Oh My Pi took and did not show ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
@@ -230,6 +236,9 @@ claude-envoy is the same design for Claude Code.
   That notice waits for an idle host as every notice does, since a running turn would run one more model turn for it.
   A notice with a lasting id, such as that of an answer that Dispatch did not confirm, is saved before the host gets it and counts as shown only once its line is written: Oh My Pi writes the line later, and drops it from its queue when the session is left.
   Oh My Pi gives a journal no id, so the records name the session in that place.
+  Dispatch is told how many of the person's messages wait for the records, once one has waited 10 seconds, and again when that number changes (`packages/envoy-client/src/host/held-messages.ts`).
+  A message counts while its save waits (`heldByRecords`), while the coordinator's questions to the records wait for it (`waitsForRecords`), and while it waits in the coordinator's lane behind a message that waits for the records.
+  Only the live agent view reads that number, so no delivery waits for the report, and a refusal or a silence of Dispatch changes no delivery.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.

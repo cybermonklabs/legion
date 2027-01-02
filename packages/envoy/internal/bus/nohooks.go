@@ -46,7 +46,7 @@ func (*Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration {
 
 func (*Client) orbitAckTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
 
-func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	return acknowledged(future)
 }
 

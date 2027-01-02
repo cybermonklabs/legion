@@ -29,9 +29,8 @@ func turnEnded() LauncherTurnEnded {
 		Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)}}
 }
 
-func mayStart() LauncherStartTaskAnswer {
-	return LauncherStartTaskAnswer{ID: "task-1", State: StartTaskMayStart, Launch: &LauncherTaskLaunch{
-		TaskLaunch: claim.TaskLaunch{Issue: "ACME-945", Task: "implement", Attempt: "run-1", Launch: 3}, BindingID: "bind-1"}}
+func taskLaunch() LauncherTaskLaunch {
+	return LauncherTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: "ACME-945", Task: "implement", Attempt: "run-1", Launch: 3}, BindingID: "bind-1"}
 }
 
 func loggedIn() *AgentSecretsHello {
@@ -39,7 +38,6 @@ func loggedIn() *AgentSecretsHello {
 }
 
 func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
-	launch := mayStart().Launch
 	retryable := true
 	at := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -79,27 +77,23 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"the end of a compaction", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"completed","at":"2026-12-29T07:00:00Z","compaction":true}}`,
 			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4,
 				Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
-		{"a state whose agent waits for a task", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","wantsTask":true}}}`,
-			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", WantsTask: true}}}},
 		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
 			`"pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],` +
 			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]]}}`, agentOrder()},
-		{"a question for the task", `{"type":"launcher_start_task","id":"task-1","generation":9,"session":"ses_1"}`,
-			LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}},
-		{"may start", `{"type":"launcher_start_task_answer","id":"task-1","state":"may-start","launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}}`,
-			mayStart()},
-		{"wait", `{"type":"launcher_start_task_answer","id":"task-1","state":"wait","reason":"The project is paused."}`,
-			LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait, Reason: "The project is paused."}},
-		{"none", `{"type":"launcher_start_task_answer","id":"task-1","state":"none"}`, LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}},
 		{"the end of a turn", `{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z"}}`,
 			turnEnded()},
 		{"the end of a turn that saved a report", `{"type":"launcher_turn_ended","id":"end-2","generation":9,"session":"ses_1","end":{"turn":"turn-2","number":2,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
-			`"launch":{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"},"saved":["key-1"],"model":"claude-opus-5-6","costUsd":0.25,` +
+			`"launches":[{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}],"saved":["key-1"],"model":"claude-opus-5-6","costUsd":0.25,` +
 			`"error":{"code":"","message":"529 Overloaded"}}}`,
 			LauncherTurnEnded{ID: "end-2", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: launcherwire.EndReasonFailed, At: at,
-				Launch: launch, Saved: []string{"key-1"}, Model: "claude-opus-5-6", CostUSD: 0.25, Error: &LauncherTurnError{Message: "529 Overloaded"}}}},
+				Launches: []LauncherTaskLaunch{taskLaunch()}, Saved: []string{"key-1"}, Model: "claude-opus-5-6", CostUSD: 0.25, Error: &LauncherTurnError{Message: "529 Overloaded"}}}},
+		{"the end of a turn that left a launch open", `{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z",` +
+			`"launches":[{"issue":"ACME-945","task":"","attempt":"run-1","launch":3,"bindingId":"bind-1"}],"silent":{"issue":"ACME-945","task":"","attempt":"run-1","launch":3}}}`,
+			LauncherTurnEnded{ID: "end-1", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: launcherwire.EndReasonCompleted, At: at,
+				Launches: []LauncherTaskLaunch{{TaskLaunch: claim.TaskLaunch{Issue: "ACME-945", Attempt: "run-1", Launch: 3}, BindingID: "bind-1"}},
+				Silent:   &claim.TaskLaunch{Issue: "ACME-945", Attempt: "run-1", Launch: 3}}}},
 		{"the end of a failed turn with a next try", `{"type":"launcher_turn_ended","id":"end-3","generation":9,"session":"ses_1","end":{"turn":"turn-3","number":3,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
 			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
 			LauncherTurnEnded{ID: "end-3", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: launcherwire.EndReasonFailed, At: at,
@@ -152,11 +146,6 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		change(&frame)
 		return frame.Validate()
 	}
-	answer := func(change func(*LauncherStartTaskAnswer)) error {
-		frame := mayStart()
-		change(&frame)
-		return frame.Validate()
-	}
 	loggedInChild := func(change func(*AgentSecretsHello)) error {
 		id := loggedIn()
 		change(id)
@@ -170,8 +159,9 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"a failed end with a next try": end(func(f *LauncherTurnEnded) {
 			f.End.Reason, f.End.NextTry = launcherwire.EndReasonFailed, f.End.At
 		}),
-		"an answer with a launch":               answer(func(*LauncherStartTaskAnswer) {}),
-		"an answer without a task":              (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskNone}).Validate(),
+		"an end with a launch that does not name its task": end(func(f *LauncherTurnEnded) {
+			f.End.Launches = []LauncherTaskLaunch{{TaskLaunch: claim.TaskLaunch{Issue: "ACME-945", Attempt: "run-1", Launch: 3}, BindingID: "bind-1"}}
+		}),
 		"a state without a child":               LauncherState{}.Validate(),
 		"a state whose child has not logged in": LauncherState{Child: &LauncherChild{Generation: 9, PID: 42}}.Validate(),
 		"a state whose child has logged in":     loggedInChild(func(*AgentSecretsHello) {}),
@@ -185,7 +175,6 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		"a compacted conversation":              (LauncherCompactAnswer{ID: "compact-1", Compacted: new(true)}).Validate(),
 		"a compaction that failed":              (LauncherCompactAnswer{ID: "compact-1", Compacted: new(false), Reason: "It is too short."}).Validate(),
 		"a compaction of a busy agent":          (LauncherCompactAnswer{ID: "compact-1", Error: &LauncherOrderError{Code: OrderBusy}}).Validate(),
-		"a question":                            (LauncherStartTask{ID: "task-1", Generation: 9, Session: "ses_1"}).Validate(),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -219,13 +208,11 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"a next try after a saved report", "nextTry", end(func(f *LauncherTurnEnded) {
 			f.End.Reason, f.End.NextTry, f.End.Saved = launcherwire.EndReasonFailed, f.End.At, []string{"key-1"}
 		})},
-		{"a question without a session", "session", (LauncherStartTask{ID: "task-1", Generation: 9}).Validate()},
-		{"an answer without an id", "id", answer(func(f *LauncherStartTaskAnswer) { f.ID = "" })},
-		{"an unknown answer", "state", answer(func(f *LauncherStartTaskAnswer) { f.State = "perhaps" })},
-		{"may start without a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch = nil })},
-		{"may start without a binding", "launch", answer(func(f *LauncherStartTaskAnswer) { f.Launch.BindingID = "" })},
-		{"wait with a launch", "launch", answer(func(f *LauncherStartTaskAnswer) { f.State, f.Reason = StartTaskWait, "Later." })},
-		{"wait without a reason", "reason", (LauncherStartTaskAnswer{ID: "task-1", State: StartTaskWait}).Validate()},
+		{"an end whose launch has no binding", "launches", end(func(f *LauncherTurnEnded) {
+			launch := taskLaunch()
+			launch.BindingID = ""
+			f.End.Launches = []LauncherTaskLaunch{launch}
+		})},
 		{"a cancel without an id", "id", (LauncherCancelTurn{Generation: 9, Session: "ses_1", Turn: "turn-1"}).Validate()},
 		{"a cancel without a generation", "generation", (LauncherCancelTurn{ID: "cancel-1", Session: "ses_1", Turn: "turn-1"}).Validate()},
 		{"a cancel without a session", "session", (LauncherCancelTurn{ID: "cancel-1", Generation: 9, Turn: "turn-1"}).Validate()},

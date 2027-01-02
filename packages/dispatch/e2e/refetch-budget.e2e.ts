@@ -823,7 +823,7 @@ type CountedRead = (url: URL) => boolean;
 const boardCellRead: CountedRead = (url) => url.pathname === "/api/v2/projects/CORE/issues";
 
 const projectTableRead: CountedRead = (url) =>
-  url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE";
+  /^\/api\/v[12]\/issues$/.test(url.pathname) && url.searchParams.get("project") === "CORE";
 
 async function projectBoard(
   browser: Browser,
@@ -980,7 +980,9 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
     await expect(table).toBeVisible();
     const first = issues[0];
     if (first === undefined) throw new Error("no issues seeded");
-    await expect(page.getByText(`${issues.length} of ${issues.length} issues`)).toBeVisible();
+    await expect(
+      page.getByRole("tab", { name: `Open ${issues.length}`, exact: true })
+    ).toBeVisible();
     await expect(table.getByRole("row", { name: `${first.key} ${first.title}` })).toBeVisible();
     let barrier = 0;
     await expect

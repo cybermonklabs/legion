@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -253,6 +254,7 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 }
 
 func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *apirefusal.AgentRefusal {
+	ctx = store.WithTurnClock(ctx)
 	started, final := w.a.S.Clock().Now(), false
 	backoff := retry.Backoff{Base: changeRetryPause, Cap: changeLongestPause}
 	for attempt := 1; ; attempt++ {

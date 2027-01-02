@@ -13,7 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -71,12 +72,12 @@ func projectLosses() []projectLoss {
 			return answer
 		}},
 		{name: "a cluster account's named token", listed: one, lost: one, answer: apitest.LiveJobNamedToken},
-		{name: "a full member's named token", listed: one, lost: one, answer: personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)},
-		{name: "a limited member's named token", listed: one, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopeNamed)},
-		{name: "a full member's person token", listed: one, lost: one, answer: personsToken(lossFullMember, ciphertoken.ProjectScopePerson)},
-		{name: "a limited member's person token", listed: one, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
-		{name: "a limited member's person token that keeps a project", listed: two, lost: one, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
-		{name: "a limited member's person token that lost both its projects", listed: two, lost: two, answer: personsToken(lossLimitedMember, ciphertoken.ProjectScopePerson)},
+		{name: "a full member's named token", listed: one, lost: one, answer: personsToken(lossFullMember, cipheroauth.ProjectScopeNamed)},
+		{name: "a limited member's named token", listed: one, lost: one, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopeNamed)},
+		{name: "a full member's person token", listed: one, lost: one, answer: personsToken(lossFullMember, cipheroauth.ProjectScopePerson)},
+		{name: "a limited member's person token", listed: one, lost: one, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopePerson)},
+		{name: "a limited member's person token that keeps a project", listed: two, lost: one, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopePerson)},
+		{name: "a limited member's person token that lost both its projects", listed: two, lost: two, answer: personsToken(lossLimitedMember, cipheroauth.ProjectScopePerson)},
 	}
 }
 
@@ -392,7 +393,7 @@ func holdAPersonsTokenWithoutAProjectToNone(t *testing.T, version core.ApiVersio
 		share = append(share, walk.routes[at])
 	}
 	walk.routes = share
-	holdATokenWithoutAProjectToNone(t, walk, personsToken(lossFullMember, ciphertoken.ProjectScopeNamed))
+	holdATokenWithoutAProjectToNone(t, walk, personsToken(lossFullMember, cipheroauth.ProjectScopeNamed))
 }
 
 func holdATokenWithoutAProjectToNone(t *testing.T, walk *gateWalk, token func(jkt string) ciphertoken.Introspection) {

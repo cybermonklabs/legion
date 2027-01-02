@@ -21,3 +21,7 @@ func (*revisionsTestHooks) beforeAttach() {}
 func (*revisionsTestHooks) beforeWatch(uint64) {}
 
 func (*revisionsTestHooks) afterWatch(error) {}
+
+type searchLooks struct{}
+
+func (*searchLooks) look() {}

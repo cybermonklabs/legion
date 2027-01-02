@@ -55,7 +55,7 @@ function drawn(
           editing={false}
           folded={false}
           hands={HANDS}
-          here={false}
+          here={undefined}
           asked={false}
           depth={0}
           menuItems={[]}
@@ -107,7 +107,7 @@ function drawnRow(
           editing={false}
           folded={false}
           hands={HANDS}
-          here={false}
+          here={undefined}
           menuItems={[]}
           menuOpen={menuOpen}
           issueKey="CORE-1"
@@ -180,7 +180,7 @@ async function labelOf(
           editing={false}
           folded={false}
           hands={HANDS}
-          here={false}
+          here={undefined}
           issueKey="CORE-1"
           maySettle={maySettle}
           mayWrite={maySettle}

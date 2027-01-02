@@ -523,6 +523,11 @@ If a different row holds focus, it keeps focus.
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
 
+- While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
+  The session's plugin reports the count and the reason.
+  The line goes once the session holds none.
+  It offers no retry, since the session gives the messages to its agent itself when it can save its record again.
+
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
   The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.
   A message kept for a role that no session holds reads **Kept for** that role instead, until one hour after Dispatch tried to deliver it.

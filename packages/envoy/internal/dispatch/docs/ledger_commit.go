@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -122,10 +123,15 @@ func (l *Ledger) AfterPublish(step func()) {
 }
 
 func (l *Ledger) publishEvents() {
-	for _, event := range l.events {
-		l.service.events.Publish(event)
+	if len(l.events) > 0 {
+		l.service.events.PublishAt(l.committedAt, l.events...)
 	}
 }
+
+// CommittedAt is events.Broker.CommitReturned at the answer of the ledger's commit, for the publish of
+// the events that a caller queued on the ledger: Commit returns only after the documents' rooms took
+// their updates. It is zero before the commit.
+func (l *Ledger) CommittedAt() time.Time { return l.committedAt }
 
 func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Context) error) error {
 	captures := make([]roomCapture, 0, len(l.versions)+len(l.flushes)+len(l.order))
@@ -151,7 +157,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(err error) []roomFailure {
+	err := l.service.commitConsuming(ctx, l.stampingCommit(commit), captures, func(err error) []roomFailure {
 		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
 			l.forgetOwnerTakes()
 		}
@@ -193,6 +199,16 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		prepared.settlement.reconciliation.logWritten(l.service, prepared.settlement.room)
 	}
 	return nil
+}
+
+func (l *Ledger) stampingCommit(commit func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := commit(ctx); err != nil {
+			return err
+		}
+		l.committedAt = l.service.events.CommitReturned()
+		return nil
+	}
 }
 
 func (l *Ledger) noteAppended() {

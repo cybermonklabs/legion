@@ -31,6 +31,9 @@ func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, 
 	if err != nil {
 		return nil, err
 	}
+	if body, err = withoutKeptPriorities(ctx, status, body, kept); err != nil {
+		return nil, err
+	}
 	return ProjectKeptIssueKeys(ctx, q, named, status, body, kept)
 }
 
@@ -39,24 +42,56 @@ func withoutKeptIssueEligibility(ctx context.Context, body []byte) ([]byte, erro
 	if !mounted || route.Version != ApiV1 || !answersIssue(route.Shape) {
 		return body, nil
 	}
-	kept, err := withoutIssueEligibility(body)
+	return rewriteKeptIssues(body, withoutIssueEligibility)
+}
+
+func withoutKeptPriorities(ctx context.Context, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+	route, mounted := MountedRoute(ctx)
+	_, limited := RestrictedPersonViewer(ctx)
+	if !limited || !mounted || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
+		return body, nil
+	}
+	if status >= http.StatusBadRequest {
+		details, err := readKeptRefusalDetails(body, kept)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(PriorityRefusals, func(code apicode.Code) bool { return code.Name() == details.code }) {
+			return withoutReason(body, kept)
+		}
+	}
+	return rewriteKeptIssues(body, withoutIssuePriorities)
+}
+
+func withoutIssuePriorities(issue []byte) ([]byte, error) {
+	var err error
+	for member, none := range unreadPriorities {
+		if issue, err = replaceMember(issue, member, func([]byte) ([]byte, error) { return none, nil }); err != nil {
+			return nil, err
+		}
+	}
+	return issue, nil
+}
+
+func rewriteKeptIssues(body []byte, rewrite func(issue []byte) ([]byte, error)) ([]byte, error) {
+	kept, err := rewrite(body)
 	if err != nil {
 		return nil, err
 	}
-	if kept, err = replaceMember(kept, "issue", withoutIssueEligibility); err != nil {
+	if kept, err = replaceMember(kept, "issue", rewrite); err != nil {
 		return nil, err
 	}
-	return replaceMember(kept, "changed", withoutChangedIssuesEligibility)
+	return replaceMember(kept, "changed", func(changed []byte) ([]byte, error) { return rewriteChangedIssues(changed, rewrite) })
 }
 
-func withoutChangedIssuesEligibility(changed []byte) ([]byte, error) {
+func rewriteChangedIssues(changed []byte, rewrite func(issue []byte) ([]byte, error)) ([]byte, error) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(changed, &entries); err != nil {
 		return nil, err
 	}
 	modified := false
 	for index, entry := range entries {
-		kept, err := replaceMember(entry, "issue", withoutIssueEligibility)
+		kept, err := replaceMember(entry, "issue", rewrite)
 		if err != nil {
 			return nil, err
 		}

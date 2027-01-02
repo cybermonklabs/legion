@@ -123,8 +123,8 @@ func (k AskKit) SignedIn(ctx context.Context, login string) (string, error) {
 	return core.AllowedLogin(ctx, k.Database(), login)
 }
 
-func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, events ...model.Event) {
-	k.Publish(ctx, events...)
+func (k AskKit) Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event) {
+	k.PublishAt(ctx, committed, events...)
 	graphkit.Of(k.Server).StoreDisplayTrees(ctx, askID, texts...)
 }
 
@@ -183,7 +183,7 @@ func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
 
 func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, method, route string, requested asking.RunRequested, with reviewer.Model) {
 	if run := requested.Run; run != nil {
-		k.Publish(ctx, requested.Events...)
+		k.PublishAt(ctx, requested.CommittedAt, requested.Events...)
 		conversationkit.PartialWriteRecipients(ctx)
 		started := AskRewriteRun{Run: *run, model: with}
 		if asked := run.Waiting; asked != nil {
