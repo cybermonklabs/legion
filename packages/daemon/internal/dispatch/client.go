@@ -403,35 +403,26 @@ func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []R
 }
 
 // IssueStepEnds reads the workflow records that can prove an already delivered step end.
-func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]StepEnd, error) {
+func (c *HTTPClient) IssueStepEnds(ctx context.Context, key string) ([]report.StepRecord, error) {
 	var response struct {
-		Issue string `json:"issue"`
-		Tasks []struct {
-			Steps []StepEnd `json:"steps"`
-		} `json:"tasks"`
+		Issue string              `json:"issue"`
+		Runs  []report.StepRecord `json:"runs"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/steps", nil, &response); err != nil {
+	if err := c.request(ctx, http.MethodGet, workflowIssuePath(key)+"/runs", nil, &response); err != nil {
 		return nil, err
 	}
 	if response.Issue != key {
 		return nil, fmt.Errorf("read step ends of %s: Dispatch answered for %q", key, response.Issue)
 	}
-	if response.Tasks == nil {
-		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no task list", key)
+	if response.Runs == nil {
+		return nil, fmt.Errorf("read step ends of %s: Dispatch returned no list of runs", key)
 	}
-	var ends []StepEnd
-	for i, task := range response.Tasks {
-		if task.Steps == nil {
-			return nil, fmt.Errorf("read step ends of %s: Dispatch returned no step list for task %d", key, i+1)
-		}
-		for j, step := range task.Steps {
-			if step.ID == "" {
-				return nil, fmt.Errorf("read step ends of %s: Dispatch returned step %d of task %d without an ID", key, j+1, i+1)
-			}
-			ends = append(ends, step)
+	for i, run := range response.Runs {
+		if run.ID == "" {
+			return nil, fmt.Errorf("read step ends of %s: Dispatch returned run %d without an ID", key, i+1)
 		}
 	}
-	return ends, nil
+	return response.Runs, nil
 }
 
 func stepPath(issue, id string) string {
@@ -821,7 +812,11 @@ func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (noticePos
 		noticePost
 		Replies []noticePost `json:"replies"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread); err != nil {
+	err := c.request(ctx, http.MethodGet, "/api/v2/messages/"+url.PathEscape(id), nil, &thread)
+	if routeEnded(err) {
+		return c.commentBody(ctx, key, id)
+	}
+	if err != nil {
 		return noticePost{}, fmt.Errorf("read Dispatch message %s of %s: %w", id, key, err)
 	}
 	for _, post := range append([]noticePost{thread.noticePost}, thread.Replies...) {

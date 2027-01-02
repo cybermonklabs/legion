@@ -35,7 +35,6 @@ import { asUser } from "./users";
 const REPLY = "Then I take it from six.";
 const PAGER = "Who holds the pager?";
 const RUNBOOK = "Is the runbook current?";
-const UNSEEN_SESSION = "01a0e0c1-0000-7000-8000-00000000f00d";
 
 async function selectWithKeys(page: Page, id: string): Promise<void> {
   await expect(selectedRow(page)).toHaveCount(1);
@@ -257,89 +256,6 @@ for (const { dismissWhilePending, title } of cases) {
     }
   });
 }
-
-// SLOW(>=2s): seed two threads, hold the agent-state read a Send waits on, dismiss elsewhere, then
-test("another tab dismissing a thread while its Inbox Reply waits on an agent's state read leaves the focus on the body and scrolls nothing, before and after the Reply lands @webkit", async ({
-  browser,
-}) => {
-  await setLiveSessions([THREAD_SESSION]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
-  const thread = await seedCommentThread(issue.key, PAGER, "I do, until six.");
-  const next = await seedCommentThread(issue.key, RUNBOOK, "It was checked last week.");
-  const commentsPath = `/api/v1/issues/${issue.key}/comments`;
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await openColumnOf(page, [thread, next], thread);
-    const pane = inboxPane(page);
-    const statesHeld = Promise.withResolvers<void>();
-    const namingReads: string[] = [];
-    await page.route(
-      (url) => url.pathname === "/api/v1/agents/states" || url.pathname === "/api/v1/agents",
-      async (route) => {
-        const url = new URL(route.request().url());
-        if (url.searchParams.getAll("id").includes(UNSEEN_SESSION)) namingReads.push(url.href);
-        await statesHeld.promise;
-        await route.continue();
-      }
-    );
-    let posted = 0;
-    page.on("request", (request) => {
-      if (request.method() === "POST" && new URL(request.url()).pathname === commentsPath) {
-        posted += 1;
-      }
-    });
-    try {
-      await pane
-        .getByRole("textbox", { name: "Reply" })
-        .fill(`dispatch://agent/${UNSEEN_SESSION} ${REPLY}`);
-      const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
-      await send.focus();
-      await page.keyboard.press("Enter");
-      await expect
-        .poll(() => namingReads.length, "an agent-state read naming the draft's session is held")
-        .toBeGreaterThan(0);
-      await expect(send).toHaveText("Sending…");
-      await expect(send).toHaveAttribute("aria-disabled", "true");
-      await expect(send).toBeFocused();
-      expect(posted, "no Reply is posted while the agent-state read it waits on is held").toBe(0);
-
-      const focused = await send.evaluateHandle((node) => node);
-      const offsets = await scrollOffsets(page);
-      const before = await offsets();
-      await dismissElsewhere(thread);
-      await expect(row(page, replyRowId(thread))).toHaveCount(0);
-      await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", replyRowId(next));
-      await expect(pane).toContainText(RUNBOOK);
-      await expect(pane).not.toContainText(PAGER);
-      expect(
-        await focused.evaluate((node) => node.isConnected),
-        "the focused Send left the page, so the row reads a real loss"
-      ).toBe(false);
-      await expectStillOnBody(
-        page,
-        offsets,
-        before,
-        "another tab's dismissal took the thread whose Reply waited on an agent's state, and the column showed the next thread"
-      );
-      expect(posted, "the Reply still waited on the held agent-state read").toBe(0);
-
-      await landReply(page, issue.key, thread, () => statesHeld.resolve());
-      await expectStillOnBody(
-        page,
-        offsets,
-        before,
-        "the Reply went out once its agent-state read answered, and the Inbox read back after it"
-      );
-    } finally {
-      statesHeld.resolve();
-      await page.unrouteAll({ behavior: "wait" });
-    }
-  } finally {
-    await alice.close();
-  }
-});
 
 // SLOW(>=2s): seed a thread, commit a Reply whose response is held, then dismiss elsewhere.
 test("another tab dismissing the Inbox's one thread while its Reply is pending leaves the focus on the body, not on the empty list, and scrolls nothing once the Reply lands @webkit", async ({

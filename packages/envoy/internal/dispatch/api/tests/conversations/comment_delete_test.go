@@ -528,7 +528,7 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 					}
 				}
 				read := 0
-				for _, event := range decodedIssueEvents(t, handler, issue.Key) {
+				for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
 					if event.Payload["id"] != comment.ID {
 						continue
 					}
