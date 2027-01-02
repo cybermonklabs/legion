@@ -2141,6 +2141,331 @@
     "crosses": true
   },
   {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_MAILBOXES",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_CI_EVENTS",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_ci_state",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_ci_state",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_ci_state",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_webhook_redelivery",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_transfers",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_fanout",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_session_records",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_role_succession",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
+    "kind": "backup",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
+    "crosses": true,
+    "steps": ["first-hold"]
+  },
+  {
     "kind": "session-watch",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.notifications.legion.wake",
@@ -2563,331 +2888,6 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_MAILBOXES",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_CI_EVENTS",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_0",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_1",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_2",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_3",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_roles",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_roles",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_roles",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_interests",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_interests",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_sessions",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_sessions",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_known_sessions",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_ci_state",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_ci_state",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_ci_state",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_webhook_redelivery",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_transfers",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_fanout",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_session_records",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
-    "crosses": true
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.LIST.KV_envoy_role_succession",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "backup",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
-    "crosses": true,
-    "steps": ["first-hold"]
   },
   {
     "kind": "capture-read",

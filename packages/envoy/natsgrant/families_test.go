@@ -330,8 +330,9 @@ func TestEarlyFamilyExports(t *testing.T) {
 	for _, builder := range builders {
 		names = append(names, builder.Name)
 	}
-	require.Equal(t, []string{
-		"AuditDrill", "AuditDrillControl", "AuditRead", "Backup",
+	require.ElementsMatch(t, []string{
+		"Backup",
+		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",

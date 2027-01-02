@@ -87,6 +87,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.AuditDrill()
 	case natsgrant.KindAuditDrillControl:
 		grant = natsgrant.AuditDrillControl()
+	case natsgrant.KindBackup:
+		grant = natsgrant.Backup()
 	case natsgrant.KindProbe:
 		grant = natsgrant.HoldProbe()
 	case natsgrant.KindConsumerAge:
@@ -95,8 +97,6 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerDrill()
 	case natsgrant.KindWakeAdvisories:
 		grant, err = natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), rigWakeReaders)
-	case natsgrant.KindBackup:
-		grant = natsgrant.Backup()
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
 	case natsgrant.KindSessionWatch:

@@ -1280,6 +1280,11 @@ type Config struct {
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
 	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
 	// user of its kind's name;
+	// backup, the job that copies the stores, whose grant reads the info, the consumers and every stored
+	// message of each store that it copies, makes no consumer and writes nothing (natsgrant.Backup): it
+	// takes no machine id and requires * and a Kubernetes ServiceAccount. On a server with the tag
+	// envoy-layout-native it signs in as backup-<account word>, once for each account with stores
+	// (natscred.BackupUserPrefix), and elsewhere as service;
 	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
 	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
@@ -1296,11 +1301,6 @@ type Config struct {
 	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
-	// backup, the job that copies the stores, whose grant reads the info, the consumers and every stored
-	// message of each store that it copies, makes no consumer and writes nothing (natsgrant.Backup): it
-	// takes no machine id and requires * and a Kubernetes ServiceAccount. On a server with the tag
-	// envoy-layout-native it signs in as backup-<account word>, once for each account with stores
-	// (natscred.BackupUserPrefix), and elsewhere as service;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
 	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
