@@ -57,11 +57,11 @@ func TestACompareThatStallsBeforeItsLockLeavesTheNewerWait(t *testing.T) {
 				f.pass()
 			}
 			id := f.ask("Does the snooze end during the stall?")
-			f.exec(`insert into user_ask_snooze (login, ask_id, snoozed_until) values ($1, $2, $3)`, subscriberLogin, id, f.clock.Now().Add(time.Millisecond))
+			storetest.PutAside(t, f.db, subscriberLogin, id, f.clock.Now().Add(time.Millisecond))
 			cfg := f.config()
 			cfg.DB = stalledDB{f.db, func() {
 				f.clock.Advance(10 * time.Second)
-				if n := f.number(`select count(*) from user_ask_snooze where ask_id = $1 and snoozed_until < clock_timestamp()`, id); n != 1 {
+				if n := f.number(`select count(*) from user_threads where thread_id = $1 and snoozed_until < clock_timestamp()`, id); n != 1 {
 					t.Fatal("the snooze has not ended on the database's clock")
 				}
 				c.during(f)

@@ -87,3 +87,5 @@
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102061500_snoozes_stand_in_user_threads.up.sql
+20270102061502_pins_stand_alone.up.sql

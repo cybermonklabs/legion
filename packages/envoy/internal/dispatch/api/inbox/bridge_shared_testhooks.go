@@ -9,8 +9,6 @@ const InboxDismissAgentPrefixForTest = inboxDismissAgentPrefix
 
 const InboxDismissReplyPrefixForTest = inboxDismissReplyPrefix
 
-const InboxReadLockThreadsForTest = inboxReadLockThreads
-
 type InboxReadResponseForTest = inboxReadResponse
 
 type MarkUpdatesV2ForTest = markUpdatesV2
