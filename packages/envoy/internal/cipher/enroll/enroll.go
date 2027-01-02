@@ -778,18 +778,15 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id = any($1) order by id for no key update`, ids); err != nil {
 		return err
 	}
-	// The query for the predecessors reads the ends as they were before it waited for their locks and their grants'.
-	rows, err = tx.Query(ctx, `select e.id from enrollments e
-		where e.id = any($1) and (e.revoked_at is null or e.dormant_since is not null) and `+ofEndedPod, ids)
-	if err != nil {
-		return err
-	}
-	ending, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-	if err != nil {
-		return err
-	}
 	for _, from := range predecessors {
-		if slices.Contains(ending, from.ID) {
+		// The query for the predecessors reads the ends as they were before it waited for their locks and their
+		// grants', and the move of an earlier predecessor can wait too.
+		var ending bool
+		if err := tx.QueryRow(ctx, `select (e.revoked_at is null or e.dormant_since is not null) and `+ofEndedPod+`
+			from enrollments e where e.id = $1`, from.ID).Scan(&ending); err != nil {
+			return err
+		}
+		if ending {
 			if from.Session {
 				if err := copyWithheld(ctx, tx, from.ID, in.ID, actor, from.Dormant); err != nil {
 					return err

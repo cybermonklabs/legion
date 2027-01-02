@@ -439,10 +439,10 @@ func TestAnEndedPodHandsNothingOn(t *testing.T) {
 		_, err := r.svc.EndLapsed(t.Context())
 		require.NoError(t, err)
 	}
-	storeEnd := func(t *testing.T, r endRig) {
+	storeEnd := func(t *testing.T, r endRig, pod string) {
 		t.Helper()
 		ending := beginOn(t, r.svc.Store.Pool)
-		_, err := serviceends.StoreEnd(t.Context(), ending, podEnd(endingPod))
+		_, err := serviceends.StoreEnd(t.Context(), ending, podEnd(pod))
 		require.NoError(t, err)
 		require.NoError(t, ending.Commit(t.Context()))
 	}
@@ -460,7 +460,7 @@ func TestAnEndedPodHandsNothingOn(t *testing.T) {
 		live := holds(t, r, pod(implementerClaim, second, endingPod))
 		_, err := r.svc.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1, 'EXAMPLE_TOKEN')`, live.ID)
 		require.NoError(t, err)
-		storeEnd(t, r)
+		storeEnd(t, r, endingPod)
 		next := pod(plannerClaim, second, "new-pod")
 		requireState(t, r, nothing, next, "the new pod goes on with what the ended one held")
 		require.Equal(t, 1, r.count(t, `select count(*) from withheld_secrets where enrollment_id = $1 and name = 'EXAMPLE_TOKEN'`, next.ID),
@@ -471,11 +471,60 @@ func TestAnEndedPodHandsNothingOn(t *testing.T) {
 		requireState(t, r, ended, dormant, "the ended pod's dormant enrollment")
 		requireState(t, r, ended, live, "the ended pod's live enrollment")
 	})
+	for _, held := range []struct {
+		what, table string
+		place       int
+	}{
+		{"the requests of another old one", "requests", 0},
+		{"its grant", "grants", 1},
+	} {
+		t.Run("to a new pod of its claim that waits for "+held.what+" as it ends", func(t *testing.T) {
+			t.Parallel()
+			r := newEndRig(t)
+			launcher := r.login(t, launcherAccount, daemonsPod)
+			pool, ctx := r.svc.Store.Pool, testwait.Context(t)
+			uids := map[uuid.UUID]string{}
+			var old []Enrollment
+			for session, uid := range map[string]string{first: "one-pod", second: "another-pod"} {
+				pod := holds(t, r, claimPod(t, r.podRig, launcher, plannerClaim, session, uid))
+				uids[pod.ID], old = uid, append(old, pod)
+			}
+			for _, pod := range old {
+				lapseLease(t, r.svc, pod.ID)
+			}
+			_, err := r.svc.EndLapsed(ctx)
+			require.NoError(t, err)
+			slices.SortFunc(old, func(a, b Enrollment) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+			overtaken := old[1]
+			holder := beginOn(t, pool)
+			_, err = holder.Exec(ctx, `select from `+held.table+` where enrollment_id = $1 for update`, old[held.place].ID)
+			require.NoError(t, err)
+			in := r.podEnrollment(t, launcher, workerPodAccount, "new-pod")
+			in.SessionID, in.Claim = str("planner-session-3"), plannerClaim
+			type answer struct {
+				pod Enrollment
+				err error
+			}
+			enrolled := make(chan answer, 1)
+			go func() {
+				pod, err := r.svc.Create(ctx, launcher, in)
+				enrolled <- answer{pod, err}
+			}()
+			awaitBehind(t, pool, holder, 1, "the enrollment", enrolled)
+			storeEnd(t, r, uids[overtaken.ID])
+			require.NoError(t, holder.Rollback(ctx))
+			next := testwait.Receive(t, "the new pod to be enrolled", enrolled)
+			require.NoError(t, next.err)
+			requireState(t, r, carryState{LiveGrants: 1, Pending: 1}, next.pod, "the new pod goes on with more than the pod that nobody ended held")
+			r.end(t, podEnd(uids[overtaken.ID]))
+			requireState(t, r, ended, overtaken, "the ended pod's enrollment")
+		})
+	}
 	t.Run("to a pod of its claim that lives as its lease runs out", func(t *testing.T) {
 		t.Parallel()
 		r, pod := rig(t)
 		old, next := holds(t, r, pod(plannerClaim, first, endingPod)), pod(plannerClaim, second, "new-pod")
-		storeEnd(t, r)
+		storeEnd(t, r, endingPod)
 		lapse(t, r, old)
 		requireState(t, r, nothing, next, "the living pod goes on with what the ended one held")
 		r.end(t, podEnd(endingPod))
@@ -502,7 +551,7 @@ func TestAnEndedPodHandsNothingOn(t *testing.T) {
 				lapsed <- err
 			}()
 			awaitBehind(t, pool, holder, 1, "the hand-over", lapsed)
-			storeEnd(t, r)
+			storeEnd(t, r, endingPod)
 			require.NoError(t, holder.Rollback(ctx))
 			require.NoError(t, testwait.Receive(t, "the hand-over that the end overtook", lapsed))
 			requireState(t, r, nothing, next, "the living pod goes on with what the ended one held")
@@ -514,7 +563,7 @@ func TestAnEndedPodHandsNothingOn(t *testing.T) {
 		t.Parallel()
 		r, pod := rig(t)
 		older, old := holds(t, r, pod(plannerClaim, first, "older-pod")), pod(plannerClaim, second, endingPod)
-		storeEnd(t, r)
+		storeEnd(t, r, endingPod)
 		lapse(t, r, older)
 		requireState(t, r, nothing, old, "the ended pod was given what the older one held")
 		r.end(t, podEnd(endingPod))

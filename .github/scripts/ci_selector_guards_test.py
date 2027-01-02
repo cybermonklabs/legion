@@ -885,6 +885,29 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(sorted([*checks, '//scripts:bun_test']),
                                  self.select(self.commit(), rows).stdout.splitlines())
 
+    def test_a_change_of_the_brokers_refusal_texts_selects_the_tests_that_read_them(self):
+        broker, client = 'packages/envoy/internal/cipher/oauth', 'packages/cipher-client'
+        redactor = 'packages/envoy/internal/redact'
+        self.write('.git/info/exclude', '/base\n/query\n/results\n')
+        for package in (broker, client, redactor):
+            self.write(package + '/BUILD.bazel')
+        for name in ('refusal-descriptions.json', 'refusal-codes.json'):
+            self.write(f'{broker}/testdata/{name}')
+        self.base = self.commit()
+        own = f'source file //{broker}:BUILD.bazel\ngo_test rule //{broker}:oauth_test\n'
+        read = own + ''.join(f'source file //{package}:BUILD.bazel\n' for package in (client, redactor))
+        readers = [f'//{client}:bun_test', f'//{client}:bun_test_device_login', f'//{redactor}:redact_test']
+        read += ''.join(f'sh_test rule {label}\n' for label in (*readers, f'//{client}:bun_test_renewal_cycle'))
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        workspace = self.comparison('')
+        for name, rows, expected in (('refusal-descriptions.json', read, readers), ('refusal-codes.json', own, [])):
+            with self.subTest(name=name):
+                self.git('checkout', '-q', '--detach', self.base)
+                self.write(f'{broker}/testdata/{name}', 'changed')
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(sorted([*expected, f'//{broker}:oauth_test', *vets]),
+                                 self.select(self.commit(), rows).stdout.splitlines())
+
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
         census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatch'

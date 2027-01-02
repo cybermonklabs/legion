@@ -132,46 +132,52 @@ func (s Store) PathIsCut(session, number string) string {
 }
 
 // Open answers each open row that a look has found, by its number. First it writes down when it found the
-// new ones, of a large backlog only the newest, and the next looks find the rest. So a backlog takes more
-// looks and not a longer one, and a fresh end does not wait for it.
+// new ones, of a large backlog only the newest, and the next looks find the rest: unfound is how many those
+// are. So a fresh end does not wait for a backlog. Each look reads every found row that is still open.
 //
 // Of two processes the first one's time of the find stands. It is the clock's time in a statement that
 // reads the row, so it is later than the commit of the end.
 //
-// With OtherServers it finishes answered rows whose time is over, as many as it finds new ones, and leaves
-// out the others.
-func (s Store) Open(ctx context.Context) ([]Row, error) {
+// With OtherServers it finishes answered rows whose time is over, of many only the newest, and leaves out the
+// others.
+func (s Store) Open(ctx context.Context) (open []Row, unfound int64, err error) {
 	asked := ""
 	if s.OtherServers {
-		if err := s.setNewest(ctx, "finished_at", "answered_at is not null and found_at <= clock_timestamp() - $2::interval", lastsElsewhere); err != nil {
-			return nil, fmt.Errorf("ends: finish the answered rows: %w", err)
+		if _, err := s.setNewest(ctx, "finished_at", "answered_at is not null and found_at <= clock_timestamp() - $2::interval", lastsElsewhere); err != nil {
+			return nil, 0, fmt.Errorf("ends: finish the answered rows: %w", err)
 		}
 		asked = " and answered_at is null"
 	}
-	if err := s.setNewest(ctx, "found_at", "found_at is null"); err != nil {
-		return nil, fmt.Errorf("ends: find the new rows: %w", err)
+	found, err := s.setNewest(ctx, "found_at", "found_at is null")
+	if err != nil {
+		return nil, 0, fmt.Errorf("ends: find the new rows: %w", err)
+	}
+	if found == portion {
+		if err := s.Pool.QueryRow(ctx, `select count(*) from `+s.table("nats_cuts")+` where finished_at is null and found_at is null`).Scan(&unfound); err != nil {
+			return nil, 0, fmt.Errorf("ends: count the rows that no look has found: %w", err)
+		}
 	}
 	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
 		where finished_at is null and found_at is not null`+asked+` order by number`)
 	if err != nil {
-		return nil, fmt.Errorf("ends: read the open rows: %w", err)
+		return nil, 0, fmt.Errorf("ends: read the open rows: %w", err)
 	}
-	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Row, error) {
+	open, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Row, error) {
 		var r Row
 		err := row.Scan(&r.Number, &r.Kind, &r.Record, &r.Cause, &r.Age, &r.Answered)
 		return r, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ends: read the open rows: %w", err)
+		return nil, 0, fmt.Errorf("ends: read the open rows: %w", err)
 	}
-	return open, nil
+	return open, unfound, nil
 }
 
-func (s Store) setNewest(ctx context.Context, column, condition string, args ...any) error {
-	_, err := s.Pool.Exec(ctx, `with newest as materialized (select number from `+s.table("nats_cuts")+`
+func (s Store) setNewest(ctx context.Context, column, condition string, args ...any) (rows int64, err error) {
+	set, err := s.Pool.Exec(ctx, `with newest as materialized (select number from `+s.table("nats_cuts")+`
 		where finished_at is null and `+condition+` order by number desc limit $1 for no key update)
 		update `+s.table("nats_cuts")+` cut set `+column+` = clock_timestamp() from newest where cut.number = newest.number`, append([]any{portion}, args...)...)
-	return err
+	return set.RowsAffected(), err
 }
 
 // Finish closes those of the rows that are open. With OtherServers it writes down that they are answered.
@@ -186,7 +192,7 @@ func (s Store) Finish(ctx context.Context, numbers []int64) error {
 	newest := slices.Sorted(slices.Values(numbers))
 	slices.Reverse(newest)
 	for some := range slices.Chunk(newest, portion) {
-		if err := s.setNewest(ctx, done, "number = any($2)", some); err != nil {
+		if _, err := s.setNewest(ctx, done, "number = any($2)", some); err != nil {
 			return fmt.Errorf("ends: finish the rows without a connection: %w", err)
 		}
 	}

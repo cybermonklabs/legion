@@ -460,6 +460,24 @@ func TestALookGoesOnWithoutTheNames(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestALookSaysHowManyEndsNoneHasFound(t *testing.T) {
+	r := newLooksRig(t)
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	r.exec(t, `insert into nats_cuts (kind, record, cause) select 'path', place::text, 'a test' from generate_series(1, 45000) as place`)
+	r.looks(t, 3)
+	var left []any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if message, _ := line["msg"].(string); strings.HasPrefix(message, "broker: more ends wait than one look can find") {
+			left = append(left, line["ends"])
+		}
+	}
+	if want := []any{25_000.0, 5_000.0}; !slices.Equal(left, want) {
+		t.Errorf("three looks at 45000 ends say that %v are not found yet, want %v", left, want)
+	}
+}
+
 func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
@@ -486,7 +504,7 @@ func TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue(t *testing.T) {
 	r := newLooksRig(t)
 	requireOpen := func(when string, want map[int64]bool) {
 		t.Helper()
-		rows, err := r.ends.Open(t.Context())
+		rows, _, err := r.ends.Open(t.Context())
 		got := map[int64]bool{}
 		for _, row := range rows {
 			got[row.Number] = row.Answered
@@ -535,7 +553,7 @@ func TestAnEndIsFinishedOnlyWhereBothSetsSaySo(t *testing.T) {
 		r.looks(t, 1)
 		r.requireSeries(t, when, want)
 	}
-	open, err := r.ends.Open(t.Context())
+	open, _, err := r.ends.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,7 +605,7 @@ func TestAnEndOfAKindThatNoConnectionCarriesStaysOpen(t *testing.T) {
 	if len(r.asked) != 1 || len(r.asked[0]) != 1 || r.asked[0][0].Number != known {
 		t.Errorf("the hub was asked about %v, want the row %d alone", r.asked, known)
 	}
-	open, err := r.ends.Open(t.Context())
+	open, _, err := r.ends.Open(t.Context())
 	if err != nil || len(open) != 1 || open[0].Number != unknown {
 		t.Errorf("the open ends are %+v (%v), want the row %d alone", open, err, unknown)
 	}

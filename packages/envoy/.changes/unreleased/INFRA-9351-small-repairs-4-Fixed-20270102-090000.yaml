@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A pod whose end is stored while another pod takes over what older pods of its claim held hands none of its
+  grants on, also where the end comes only after the first of them has been taken over.
+
+  Where more ends wait than one look for their NATS connections can find, the secrets broker's log says how
+  many are left.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-9351

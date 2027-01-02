@@ -6,14 +6,14 @@
 # must fail: TestFrozenMoveDoesNotWaitForItsCut
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
-@@ -73,6 +73,10 @@
- 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
- 		where finished_at is null and found_at is null`); err != nil {
- 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
-+	}
+@@ -152,6 +152,10 @@
+ 	if err != nil {
+ 		return nil, 0, fmt.Errorf("ends: find the new rows: %w", err)
+ 	}
 +	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
 +		where finished_at is null and found_at <= clock_timestamp() - interval '20 seconds'`); err != nil {
-+		return nil, err
- 	}
- 	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at from `+s.table("nats_cuts")+`
- 		where finished_at is null and found_at is not null order by number`)
++		return nil, 0, err
++	}
+ 	if found == portion {
+ 		if err := s.Pool.QueryRow(ctx, `select count(*) from `+s.table("nats_cuts")+` where finished_at is null and found_at is null`).Scan(&unfound); err != nil {
+ 			return nil, 0, fmt.Errorf("ends: count the rows that no look has found: %w", err)

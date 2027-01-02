@@ -5410,6 +5410,8 @@ the broker.
   does not end a connection when it is asked to, and `kind_unknown` that an older release runs beside a
   newer one or after it: only the newer one can carry out such an end, so go forward to it. The WARN line `broker: the NATS connections of ended
   rights are not known to be gone 8 seconds after the find` names the servers. This alert is a page.
+  The counter starts only once a look has found the end. A look finds 20,000 at most, the newest first, and
+  where more wait, the WARN line `broker: more ends wait than one look can find` says in `ends` how many are left.
 - **A cut that does not look:** alert on an increase of `broker_nats_cut_looks_late_total`, and when
   `time() - max(broker_nats_cut_last_look_timestamp_seconds)` is above a minute. The counter rises when a
   look comes late, and the gauge stands still when none gets through, as while the database of the

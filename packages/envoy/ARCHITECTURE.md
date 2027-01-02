@@ -4819,8 +4819,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The auth service asks a hub for the queue of each level that it offers, right after each connection and in one round trip, because a sign-in fails that no auth service takes in time.
   It asks for a queue that no level uses too: only a hub without a level accepts that one, and there the service answers at level 0.
-  A hub without a level that has `loginJudge` refuses it, and there too the service answers at level 0, in the queue `envoy-auth`.
   Such a hub gives a sign-in request to each queue that stands, so the service leaves every other queue before it says that it is ready.
+  A hub without a level that has `loginJudge` refuses that queue, and there too the service answers at level 0, in the queue `envoy-auth`.
   Silence is no refusal, so a hub that is down stops no rollout for longer than 10 seconds.
 
 - A proof of a hub's accounts stands only where the last comparison of every server with the hub's file passed.
@@ -6058,7 +6058,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two sets of servers are asked at the same time in one look, so one that is away holds up no cut on the other, and a row is finished only where both have answered for it.
   While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
-  No two processes share the work out: both look and both cut, so one that stops delays nothing.
+  Two processes share out nothing but the rows of the revoked rights: both look and both cut, so one that stops delays no cut.
 
 - An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
   The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).

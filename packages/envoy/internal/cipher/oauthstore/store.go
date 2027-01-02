@@ -869,7 +869,7 @@ func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) 
 	return nil
 }
 
-// RevokeAccessToken ends the access tokens of a request and their connections at the hub (EndedRights).
+// RevokeAccessToken ends the access tokens of a request and their connections at the hub (HandOnEndedRights).
 func (s *Store) RevokeAccessToken(ctx context.Context, requestID string) error {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
