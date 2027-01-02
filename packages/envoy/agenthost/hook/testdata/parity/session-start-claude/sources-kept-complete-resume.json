@@ -23,7 +23,7 @@
     "exit": 0,
     "files": {
       "cfg/projects/p/s-1.envoy-sources.ndjson": {
-        "text": "{\"session\":\"s-1\",\"complete\":true,\"sessions\":[]}\n{\"session\":\"s-1\",\"complete\":false,\"sources\":[]}\n",
+        "text": "{\"session\":\"s-1\",\"complete\":true,\"sources\":[]}\n{\"session\":\"s-1\",\"complete\":false,\"sources\":[]}\n",
         "mode": "0644"
       },
       "pd": {

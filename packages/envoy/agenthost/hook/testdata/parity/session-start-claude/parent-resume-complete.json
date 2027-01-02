@@ -29,10 +29,6 @@
     "stderr": "",
     "exit": 0,
     "files": {
-      "cfg/projects/p/22222222-2222-4222-8222-222222222222.envoy-sources.ndjson": {
-        "text": "{\"session\":\"22222222-2222-4222-8222-222222222222\",\"complete\":true,\"sessions\":[]}\n{\"session\":\"22222222-2222-4222-8222-222222222222\",\"complete\":false,\"sources\":[]}\n",
-        "mode": "0644"
-      },
       "pd": {
         "mode": "0700",
         "dir": true
