@@ -77,7 +77,7 @@ type OpenProgress struct {
 
 // OpenStatusCount is the number of issues with one status.
 type OpenStatusCount struct {
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 	Count  int    `json:"count"`
 }
 
@@ -127,5 +127,5 @@ type OpenRow struct {
 type OpenBlocker struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }

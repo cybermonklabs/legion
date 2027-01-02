@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
-import type { IssueRow, PageOfIssueRow } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssueRow,
+  OpenBlocker,
+  OpenPage,
+  PageOfIssueRow,
+} from "@legion/contracts/dispatch-api-v2";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -151,7 +156,7 @@ test("exactly three blocked issues still show all their blockers", async () => {
   const blocked = OPEN_ROWS.find((row) => row.key === "ACT-14");
   if (blocked?.open === undefined) throw new Error("the fixture has no blocked row");
   const open = blocked.open;
-  const blockers = [
+  const blockers: OpenBlocker[] = [
     ...open.blockers,
     { key: "ACT-25", status: "todo", title: "Review the schema" },
     { key: "ACT-26", status: "todo", title: "Update the client" },
@@ -232,7 +237,7 @@ test("the short title drops brackets and cuts at the first colon, semicolon or d
   expect(shortTitle("Rebuild the search index — all shards")).toBe("Rebuild the search index");
 });
 
-const MANY_PAGE = {
+const MANY_PAGE: OpenPage = {
   ...QUIET_PAGE,
   counts: { ...QUIET_PAGE.counts, moving: 0, not_started: 250, open: 250 },
   not_started: [{ count: 250, status: "backlog" }],
@@ -272,7 +277,7 @@ test("with no total, the page reads the next page until one comes back short", a
     key: `ACT-${2000 + index}`,
     title: `Issue ${index}`,
   }));
-  const page = {
+  const page: OpenPage = {
     ...MANY_PAGE,
     counts: { ...MANY_PAGE.counts, not_started: 450, open: 450 },
     not_started: [{ count: 450, status: "backlog" }],
