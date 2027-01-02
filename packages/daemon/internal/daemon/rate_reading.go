@@ -46,7 +46,7 @@ const rateReadingKeyless = "github rate reading: the App is on token_command and
 
 const rateReadingStarts = "github rate reading: reading the GitHub rate counters of each installation of each App the daemon holds a key for"
 
-var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
+var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper, Environ: os.Environ}
 
 var clientBase http.RoundTripper = http.DefaultTransport
 

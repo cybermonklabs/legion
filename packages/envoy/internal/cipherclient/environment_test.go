@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -61,15 +62,38 @@ func TestMachineKeyIsTheRolesKey(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(notPEM, RoleKeyFile), []byte("no key here\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, row := range []struct{ name, dir, want string }{
-			{"a directory that does not exist, a token pasted in its place", filepath.Join(root, pasted),
-				"read this role's agent-secrets key in the directory AGENT_SECRETS_KEY_DIR names: open: no such file or directory"},
-			{"a key.pem that holds no PEM block", notPEM,
-				"this role's agent-secrets key in the directory AGENT_SECRETS_KEY_DIR names holds no PEM block"},
+		notPKCS8 := filepath.Join(root, "not-pkcs8")
+		if err := os.Mkdir(notPKCS8, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(notPKCS8, RoleKeyFile), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("not a key")}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, otherFault := MachineKey(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, KeyDirVar: notPKCS8}))
+		if otherFault == nil {
+			t.Fatal("MachineKey accepted a PEM block that holds no PKCS#8 key")
+		}
+		missing := ": " + syscall.ENOENT.Error()
+		for _, row := range []struct {
+			name, dir string
+			absent    bool
+		}{
+			{"a directory that does not exist, a token pasted in its place", filepath.Join(root, pasted), true},
+			{"a key.pem that holds no PEM block", notPEM, false},
 		} {
 			key, err := MachineKey(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, KeyDirVar: row.dir}))
-			if err == nil || err.Error() != row.want {
-				t.Fatalf("%s: MachineKey = %v, want exactly %q", row.name, err, row.want)
+			if err == nil {
+				t.Fatalf("%s: MachineKey answered no refusal", row.name)
+			}
+			text := err.Error()
+			if !strings.Contains(text, KeyDirVar) || strings.Contains(text, "\n") {
+				t.Fatalf("%s: MachineKey = %q, want one line that names %s", row.name, text, KeyDirVar)
+			}
+			if strings.HasSuffix(text, missing) != row.absent {
+				t.Fatalf("%s: MachineKey = %q, want it to end in the missing file's error: %t", row.name, text, row.absent)
+			}
+			if !row.absent && text == otherFault.Error() {
+				t.Fatalf("%s: MachineKey = %q, the same refusal as for a PEM block that holds no PKCS#8 key", row.name, text)
 			}
 			for i := 0; i+10 <= len(pasted); i++ {
 				if strings.Contains(err.Error(), pasted[i:i+10]) {
@@ -156,4 +180,41 @@ func jwkThumbprint(t *testing.T, jwk jose.JSONWebKey) string {
 		t.Fatal(err)
 	}
 	return base64.RawURLEncoding.EncodeToString(sum)
+}
+
+// Not parallel: t.Setenv changes the process metadata host.
+func TestMetadataIdentityUsesOnlyTheCallersMetadataHost(t *testing.T) {
+	const hostSetting = "GCE_METADATA_HOST"
+	t.Setenv(hostSetting, "process-metadata.example")
+
+	t.Run("no caller lookup", func(t *testing.T) {
+		identity := &MetadataIdentity{Audience: "example-audience"}
+		if got := identity.Describe(); strings.Contains(got, hostSetting) {
+			t.Errorf("Describe() = %q, want no metadata host override", got)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, _, err := identity.Token(ctx); err == nil || !strings.Contains(err.Error(), "metadata.google.internal") {
+			t.Errorf("Token() error = %v, want the default metadata host", err)
+		}
+	})
+
+	t.Run("caller lookup", func(t *testing.T) {
+		const audience = "example-audience"
+		const token = "metadata-fixture-token"
+		host := newStubMetadata(t, audience, token)
+		identity, err := MachineIdentity(getenvOf(map[string]string{
+			IdentityVar: IdentityMetadata, MachineAudienceVar: audience, hostSetting: host,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := identity.Describe(); !strings.Contains(got, hostSetting) {
+			t.Errorf("Describe() = %q, want it to name the metadata host setting", got)
+		}
+		got, kind, err := identity.Token(t.Context())
+		if err != nil || got != token || kind != oauthwire.SubjectTokenTypeGoogle {
+			t.Errorf("Token() got fixture token: %t, type: %q, error: %v", got == token, kind, err)
+		}
+	})
 }

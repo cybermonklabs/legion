@@ -3,7 +3,6 @@ package cipherclient
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -35,9 +34,9 @@ func NewOIDCToken(path string) *ProjectedToken {
 }
 
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
-	data, err := os.ReadFile(p.Path)
+	data, err := readDispatchFile(p.Path)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s: %w", p.Describe(), redact.File(err))
+		return "", "", fmt.Errorf("read %s: %w", p.Describe(), credentialFileError(err))
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -102,7 +105,7 @@ func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
 func TestAFailedTradeSendsNothing(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
+		return 400, map[string]any{"error": "invalid_request", "error_description": refusalBody}
 	})
 	var sent atomic.Int64
 	server := newRawServer(t, func(http.ResponseWriter, *http.Request) { sent.Add(1) })
@@ -113,7 +116,7 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 		response.Body.Close()
 	}
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Description != "no entry lists this account" {
+	if !errors.As(err, &refused) || refused.Description != refusalBody {
 		t.Fatalf("the request answered %v, want the broker's refusal", err)
 	}
 	if n := sent.Load(); n != 0 {
@@ -237,7 +240,7 @@ func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T)
 	presented := make(chan string, 2)
 	reader := NewTokenTransport(client, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		presented <- r.Header.Get("Authorization")
-		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
 			Body: io.NopCloser(strings.NewReader(refusal))}, nil
 	}))
 	type answer struct {
@@ -359,7 +362,7 @@ func TestACanceledInvalidationSurvivesARetryableHeldTradeFailure(t *testing.T) {
 	reader := NewTokenTransport(client, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		presented <- r.Header.Get("Authorization")
 		<-refuse
-		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{"Content-Type": {"application/json"}}, Request: r,
 			Body: io.NopCloser(strings.NewReader(refusal))}, nil
 	}))
 	parent, cancel := context.WithCancel(testwait.Context(t))
@@ -468,6 +471,102 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 	}
 }
 
+// Not parallel: the session credential uses the shared HTTP client transport.
+func TestBothTransportsAgreeWhetherATokenIsNotActive(t *testing.T) {
+	const notActive = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"the secrets broker does not hold this access token as live"}`
+	const target = "https://example.test"
+	for _, row := range []struct {
+		name, mediaType string
+		status          int
+		dropped         bool
+	}{
+		{"401 JSON", "application/json; charset=utf-8", http.StatusUnauthorized, true},
+		{"401 problem JSON", "application/problem+json", http.StatusUnauthorized, true},
+		{"401 text with the same words", "text/plain; charset=utf-8", http.StatusUnauthorized, false},
+		{"403 JSON", "application/json", http.StatusForbidden, false},
+		{"200 JSON", "application/json", http.StatusOK, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answers := func() http.RoundTripper {
+				sent := 0
+				return roundtrip.Func(func(*http.Request) (*http.Response, error) {
+					if sent++; sent > 1 {
+						return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+					}
+					return &http.Response{StatusCode: row.status, Header: http.Header{"Content-Type": {row.mediaType}}, Body: io.NopCloser(strings.NewReader(notActive))}, nil
+				})
+			}
+			tokenBroker := newStubBroker(t, credentialAnswer)
+			client, err := New(Config{BrokerURL: tokenBroker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			brokerTransport := NewTokenTransport(client, answers())
+			for range 2 {
+				if _, err := credentialCall(t.Context(), brokerTransport, target+"/service"); err != nil {
+					t.Fatal("broker token transport request failed")
+				}
+			}
+			sessionBroker := newStubBroker(t, credentialAnswer)
+			session := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": sessionBroker.URL()})})
+			if _, err := credentialCall(t.Context(), session.Transport(answers()), target+"/service"); err != nil {
+				t.Fatal("session credential request failed")
+			}
+			brokerDropped, sessionDropped := len(tokenBroker.Requests()) == 2, len(sessionBroker.Requests()) == 2
+			if brokerDropped != row.dropped || sessionDropped != row.dropped {
+				t.Errorf("the broker token transport dropped the token %t and the session credential dropped it %t, want both %t", brokerDropped, sessionDropped, row.dropped)
+			}
+		})
+	}
+}
+
+func TestBrokerSideCallsRefuseRedirectsByOneRule(t *testing.T) {
+	t.Parallel()
+	for _, site := range []struct {
+		name string
+		call func(ctx context.Context, client *http.Client, target string) (int, error)
+	}{
+		{"the pool's Google call", func(ctx context.Context, client *http.Client, target string) (int, error) {
+			err := postGoogle(ctx, client, target, "", []byte("{}"), &struct{}{})
+			var answered *googleidentity.StatusError
+			if errors.As(err, &answered) {
+				return answered.Status, nil
+			}
+			return 0, err
+		}},
+		{"the shared redirect rule", func(ctx context.Context, client *http.Client, target string) (int, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader("{}"))
+			if err != nil {
+				return 0, err
+			}
+			response, err := redirects.Refused(client).Do(request)
+			if err != nil {
+				return 0, err
+			}
+			_ = response.Body.Close()
+			return response.StatusCode, nil
+		}},
+	} {
+		for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			t.Run(site.name+" "+strconv.Itoa(status), func(t *testing.T) {
+				t.Parallel()
+				var followed atomic.Int32
+				elsewhere := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+					followed.Add(1)
+					_, _ = io.WriteString(w, "{}")
+				})
+				origin := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, elsewhere+"/next", status)
+				})
+				got, err := site.call(t.Context(), &http.Client{Transport: ownTransport(t)}, origin+"/call")
+				if err != nil || got != status || followed.Load() != 0 {
+					t.Errorf("%s answered %d with error %t after %d requests reached the redirect's target; want the %d itself and no request there", site.name, got, err != nil, followed.Load(), status)
+				}
+			})
+		}
+	}
+}
+
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()
 	response, err := caller.Get(target)
@@ -480,4 +579,65 @@ func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 		t.Fatalf("read the answer of GET %s: %v", target, err)
 	}
 	return response.StatusCode, string(body)
+}
+
+func TestTheTokenFilesTransportRefusesItsSettingsAtConstruction(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	token, key := filepath.Join(dir, "token.txt"), filepath.Join(dir, "key.pem")
+	credentialFileWrite(t, token, []byte("example-one\n"))
+	credentialFileWrite(t, key, credentialPEM(t, testKey(t)))
+	resolved := func(env map[string]string) TokenFiles {
+		t.Helper()
+		env["DISPATCH_BROKER_TOKEN_FILE"], env["DISPATCH_BROKER_DPOP_KEY_FILE"] = token, key
+		files, set, err := DispatchTokenFiles(func(name string) string { return env[name] })
+		if !set || err != nil {
+			t.Fatal("the resolver refused the fixture settings")
+		}
+		return files
+	}
+	const public, service = "https://dispatch.example", "http://dispatch.namespace.svc.cluster.local"
+	for _, row := range []struct {
+		name   string
+		files  TokenFiles
+		target string
+		accept bool
+	}{
+		{"the resolver's public URL", resolved(map[string]string{"DISPATCH_URL": public + "/api"}), public + "/api/issues", true},
+		{"the resolver's Service URL", resolved(map[string]string{"DISPATCH_URL": service + "/api", "DISPATCH_PUBLIC_URL": public}), service + "/api/issues", true},
+		{"no token file", TokenFiles{KeyFile: key, URL: public}, public + "/issues", false},
+		{"no key file", TokenFiles{TokenFile: token, URL: public}, public + "/issues", false},
+		{"no URL", TokenFiles{TokenFile: token, KeyFile: key}, public + "/issues", false},
+		{"a URL that is not http or https", TokenFiles{TokenFile: token, KeyFile: key, URL: "file:///dispatch"}, public + "/issues", false},
+		{"a proof origin with a path", TokenFiles{TokenFile: token, KeyFile: key, URL: service, ProofOrigin: public + "/api"}, service + "/issues", false},
+		{"a proof origin that is not http or https", TokenFiles{TokenFile: token, KeyFile: key, URL: service, ProofOrigin: "ftp://dispatch.example"}, service + "/issues", false},
+		{"a proof origin on port zero", TokenFiles{TokenFile: token, KeyFile: key, URL: service, ProofOrigin: public + ":0"}, service + "/issues", false},
+		{"a proof origin beside a URL off a Service name", TokenFiles{TokenFile: token, KeyFile: key, URL: "https://elsewhere.example", ProofOrigin: public}, "https://elsewhere.example/issues", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var sent atomic.Int64
+			transport, err := NewTokenFilesTransport(row.files, roundtrip.Func(func(*http.Request) (*http.Response, error) {
+				sent.Add(1)
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			}))
+			if row.accept {
+				if err != nil || transport == nil {
+					t.Fatalf("construction refused settings the resolver returned: error %t, transport %t", err != nil, transport != nil)
+				}
+				if status, err := credentialCall(t.Context(), transport, row.target); err != nil || status != http.StatusOK || sent.Load() != 1 {
+					t.Errorf("a request with the resolver's settings gave status %d, error %t and %d requests; want 200, no error and 1", status, err != nil, sent.Load())
+				}
+				return
+			}
+			if err == nil || transport != nil {
+				requests := int64(-1)
+				if transport != nil {
+					_, _ = credentialCall(t.Context(), transport, row.target)
+					requests = sent.Load()
+				}
+				t.Errorf("construction returned error %t and transport %t, and a request through that transport made %d requests; want a refusal at construction", err != nil, transport != nil, requests)
+			}
+		})
+	}
 }

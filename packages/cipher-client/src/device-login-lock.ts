@@ -12,13 +12,14 @@ import {
   utimes,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { readOpenedFile } from "./bounded-file";
 import { readErrorCode } from "./error-text";
-import { sleep, TRADE_ATTEMPT_MS } from "./token-client";
+import { sleep } from "./token-client";
 import { LockHeldError } from "./token-errors";
 
-export const DEVICE_LOGIN_STALE_LOCK_MS = TRADE_ATTEMPT_MS / 2;
+export const DEVICE_LOGIN_STALE_LOCK_MS = 15_000;
 
-export const LOCK_HEARTBEAT_MS = DEVICE_LOGIN_STALE_LOCK_MS / 3;
+export const LOCK_HEARTBEAT_MS = 5_000;
 
 export const DEVICE_LOGIN_MOST_BYTES = 64 * 1024;
 
@@ -80,7 +81,13 @@ async function look(path: string, what: string): Promise<Seen | null> {
   try {
     const stats = await handle.stat();
     const readable = stats.isFile() && stats.size <= DEVICE_LOGIN_MOST_BYTES;
-    seen = { stats, value: readable ? await handle.readFile("utf8").catch(() => "") : "" };
+    const value = readable
+      ? await readOpenedFile(handle, DEVICE_LOGIN_MOST_BYTES).then(
+          (data) => data.toString("utf8"),
+          () => ""
+        )
+      : "";
+    seen = { stats, value };
   } catch (error) {
     await handle.close().catch(() => {});
     throw new Error(`read ${what}: ${readErrorCode(error)}`);

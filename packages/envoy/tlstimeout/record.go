@@ -24,6 +24,7 @@ type Recorder struct {
 	Client     string
 	Stderr     io.Writer
 	Start      func(cmd *exec.Cmd) (done func(), err error)
+	Environ    func() []string
 	Curl       string
 	StampDir   string
 	Bound      time.Duration
@@ -235,14 +236,18 @@ const curlOutBytes = 256
 
 const curlMargin = 500 * time.Millisecond
 
-func probeCurl(ctx context.Context, start func(*exec.Cmd) (func(), error), curl, host string, bound time.Duration) curlPhases {
-	command := exec.CommandContext(ctx, curl, "-q", "--no-netrc", "--globoff", "-sS", "-o", os.DevNull,
+func (r *Recorder) probeCurl(ctx context.Context, host string, bound time.Duration) curlPhases {
+	command := exec.CommandContext(ctx, r.curl(), "-q", "--no-netrc", "--globoff", "-sS", "-o", os.DevNull,
 		"--max-time", strconv.FormatFloat(bound.Seconds(), 'f', -1, 64), "-w", curlWrites, "https://"+host+"/")
-	command.Env = curlEnviron(os.Environ())
+	var environ []string
+	if r.Environ != nil {
+		environ = r.Environ()
+	}
+	command.Env = curlEnviron(environ)
 	out := &cappedBuffer{max: curlOutBytes}
 	command.Stdout = out
 	command.WaitDelay = 250 * time.Millisecond
-	if done, err := start(command); err == nil {
+	if done, err := r.Start(command); err == nil {
 		_ = command.Wait()
 		done()
 	}
@@ -267,7 +272,7 @@ var curlProxyNames = map[string]bool{
 }
 
 func curlEnviron(environ []string) []string {
-	var kept []string
+	kept := []string{}
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
 		switch {

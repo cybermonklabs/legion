@@ -2,9 +2,9 @@ import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
-  "no entry lists the account this token names",
   "too many token requests; try again later",
-  "the proof's iat is outside the broker's skew window",
+  "Token is not valid or has expired.",
+  "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.",
 ]);
 
 const PERSON_SLOT =
@@ -26,8 +26,9 @@ const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
 const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
-const FIXED_SESSION = "[A-Za-z0-9._:@/+=,-]{1,200}";
-const FIXED_SESSIONS = `${FIXED_SESSION}(?: or ${FIXED_SESSION}){0,31}`;
+const FIXED_NAME = "[^\\s*>]{1,200}";
+const FIXED_SESSION = `(?<fixedSessions>${FIXED_NAME})`;
+const FIXED_SESSIONS = `(?<fixedSessions>${FIXED_NAME}(?: or ${FIXED_NAME}){0,31})`;
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;
 const SERVICE = "[A-Za-z0-9._-]{1,100}";
@@ -47,6 +48,8 @@ const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
 const DAEMON_SESSION_RULE =
   "that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself";
+const PERSON_POD_SESSION_RULE =
+  "that opens pod/, which the broker gives a person's pod alone, named for that pod's UID, so no caller states one for itself";
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -120,6 +123,12 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the registration of %s names a session %s",
     K8S_ACCOUNT,
     DAEMON_SESSION_RULE
+  ),
+  policy(
+    "sessionInvalid",
+    "the registration of %s names a session %s",
+    K8S_ACCOUNT,
+    PERSON_POD_SESSION_RULE
   ),
   policy(
     "noEntry",
@@ -252,7 +261,13 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the subject token names no machine credential id, so it is not a machine login's token"
   ),
   policy("claimMissing", "the machine credential records no approver to act for"),
-  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
+  policy("sessionMismatch", "%s's tokens name the session %s", K8S_ACCOUNT, FIXED_SESSIONS),
+  policy(
+    "sessionMismatch",
+    "%s's tokens name the session %s",
+    `(?:${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`,
+    FIXED_SESSION
+  ),
   policy("sessionNotChosen", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
   policy(
     "sessionRequired",
@@ -266,6 +281,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   ),
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
   policy("sessionInvalid", "%s named a session %s", IDENTITY, DAEMON_SESSION_RULE),
+  policy("sessionInvalid", "%s named a session %s", IDENTITY, PERSON_POD_SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not a non-empty string", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not %s", CLAIM, CLAIM_FORM),
@@ -326,21 +342,24 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "Dispatch could not be asked whether the token's person sees every public project; try again\\.",
   "Send envoy_member=true exactly once to ask for the word member of the token's rights\\.",
   "Access to a project was lost while this request was decided; try again\\.",
+  "Dispatch refused the broker's own account token \\(BROKER_PROJECT_ACCESS_TOKEN_FILE\\), or the broker could not read that file, so this broker cannot check the token's projects: its operator mounts the file and lists the broker's account as one Dispatch answers\\.",
+  "Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind\\.",
   `The sign-in names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'\\.`,
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
+  "Dispatch could not be asked what kind of member the person who signs in is, so this broker cannot tell whether the token must name its projects; try again\\.",
   `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,
   "The person pods' cluster could not be asked whom this pod acts for; try again\\.",
   "The pod's roster is unavailable; try again\\.",
   "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again\\.",
   "Whether the machine this sign-in acts through may write under the session name could not be decided; try again\\.",
   `The session name '${SESSION_SLOT}' belongs to another identity: the one the broker's configuration fixes it for\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity of ${PERSON_SLOT}: (?:one of their Dispatch sign-ins, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it with that sign-in|their sign-in on a machine or their machine login, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that identity), or ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: another person, who holds it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: the instances of an OIDC issuer's workload account, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
-  `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' was released; a pod trades only under a registration its registrar has not released\\.`,
@@ -401,13 +420,42 @@ export interface RefusalContext {
   readonly session?: string;
 }
 
+const PRINTABLE_FIXED_NAME = /^[\p{L}\p{M}\p{N}\p{P}\p{S}]+$/u;
+const UUID_OR_IPV4_HOST =
+  /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?:\/\/[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?/g;
+const FIXED_NAME_CREDENTIALS =
+  /:\/\/[^/?#]*@|(?:^|[?&])(?:access_token|refresh_token|id_token|token|password|client_secret|api_key)=/i;
+const FIXED_NAME_USER_PASSWORD = /^[^:/@?#]+:[\p{L}\p{N}._-]*\p{N}[\p{L}\p{N}._-]*$/u;
+const DAEMON_PROJECT_SESSION = new RegExp(`^legion-daemon:${PROJECT_SLOT}$`);
+
+function printableFixedSession(value: string): boolean {
+  if (
+    Buffer.byteLength(value) > 200 ||
+    !PRINTABLE_FIXED_NAME.test(value) ||
+    value.startsWith("pod/") ||
+    FIXED_NAME_CREDENTIALS.test(value) ||
+    (FIXED_NAME_USER_PASSWORD.test(value) && !DAEMON_PROJECT_SESSION.test(value))
+  ) {
+    return false;
+  }
+  const rest = value.replace(UUID_OR_IPV4_HOST, "");
+  if (Buffer.byteLength(rest) > 100 || (rest.match(/\p{N}/gu)?.length ?? 0) > 8) return false;
+  return !value.split(/[^\p{L}\p{N}]+/u).some((word) => {
+    const bytes = Buffer.byteLength(word);
+    return bytes > 32 || (bytes > 12 && /\p{L}/u.test(word) && /\p{N}/u.test(word));
+  });
+}
+
 export function isKnownBrokerRefusal(text: string, context: RefusalContext = {}): boolean {
   const hint = brokerHint(text);
-  if (KNOWN_BROKER_REFUSALS.has(hint)) return true;
+  if (KNOWN_BROKER_REFUSALS.has(hint) || LIBRARY_DESCRIPTIONS.includes(hint)) return true;
   for (const pattern of KNOWN_BROKER_REFUSAL_PATTERNS) {
     const matched = pattern.exec(hint);
-    if (matched === null) continue;
-    const { person, session } = matched.groups ?? {};
+    if (matched === null || matched[0] !== hint) continue;
+    const { fixedSessions, person, session } = matched.groups ?? {};
+    if (fixedSessions !== undefined && !fixedSessions.split(" or ").every(printableFixedSession)) {
+      return false;
+    }
     if (session !== undefined && session !== context.session) return false;
     if (person !== undefined && context.person !== undefined)
       return person.toLowerCase() === context.person.toLowerCase();
