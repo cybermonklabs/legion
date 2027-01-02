@@ -87,6 +87,10 @@ type levelHubs struct {
 	cluster     *testnats.Cluster
 	moves       []atomic.Int64
 	stops       atomic.Int64
+	lost        atomic.Int64
+	tries       atomic.Int64
+	lostMu      sync.Mutex
+	lostNames   []string
 	signInsHeld sync.RWMutex
 	judged      []bool
 	known       []testnats.CalloutKeys
@@ -215,6 +219,7 @@ func (h *levelHubs) requireSignIns(t *testing.T, when string) {
 func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	t.Helper()
 	h.cluster.AwaitInterest(t, authSubject)
+	lost := h.lost.Load()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var (
@@ -247,6 +252,7 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 		t.Helper()
 		cancel()
 		workers.Wait()
+		t.Logf("%d sign-ins failed at a server that ran while another one stopped", h.lost.Load()-lost)
 		require.NoError(t, errors.Join(faults...))
 	}
 }
@@ -260,12 +266,14 @@ func (h *levelHubs) underSignIns(t *testing.T, when string, move func()) {
 }
 
 // signIn signs a client in at one server. A try may fail where that server restarts meanwhile, and the client then
-// gets in by the others. At a server that runs, a try may fail only where another one was not yet down as it began:
-// the question can be lost there, with the login's connection that got it. That client tries the same server again.
+// gets in by the others. At a server that runs, a try may fail only where another one was not yet down as it began.
+// That client gets in there at its next try.
 func (h *levelHubs) signIn(server int) error {
+	name := ""
 	try := func(urls ...string) error {
+		name = fmt.Sprintf("client-%d", h.tries.Add(1))
 		began := time.Now()
-		client, err := nats.Connect(strings.Join(urls, ","), levelClient("client")...)
+		client, err := nats.Connect(strings.Join(urls, ","), levelClient(name)...)
 		if err != nil {
 			return fmt.Errorf("after %s: %w", time.Since(began), err)
 		}
@@ -286,6 +294,10 @@ func (h *levelHubs) signIn(server int) error {
 		case stops%2 == 0 && stops == h.stops.Load():
 			return fmt.Errorf("a sign-in failed at server %d, which ran, and no other server stopped: %w", server, err)
 		}
+		h.lost.Add(1)
+		h.lostMu.Lock()
+		h.lostNames = append(h.lostNames, name)
+		h.lostMu.Unlock()
 	}
 }
 
@@ -1053,6 +1065,21 @@ func TestTheKeysChangeServerByServer(t *testing.T) {
 		requireLoginLevel(t, each.Service, level)
 	}
 	stop()
+	for _, name := range h.lostNames {
+		decided := 0
+		for _, each := range copies {
+			decided += each.decisions.of(name)
+		}
+		t.Logf("DIAG %s was refused at a server that ran: %d copies decided on its question", name, decided)
+	}
+	for _, index := range []int{1, 2, 1, 2} {
+		before, began := h.lost.Load(), time.Now()
+		stop = h.signIns(t)
+		h.restart(t, index, level)
+		stop()
+		t.Logf("DIAG a restart without the login's connections: %d refused at the others", h.lost.Load()-before)
+		t.Logf("TIME %s", time.Since(began).Round(100*time.Millisecond))
+	}
 
 	for index, url := range urls {
 		_, err := testnats.ConnectSeed(t, url, old.ServiceSeed)
