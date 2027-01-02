@@ -449,3 +449,13 @@ func TestAStateTheRouteChoseIsKeptWhenTheIssueChangeStandsInForItsWrite(t *testi
 		})
 	}
 }
+
+func TestAMoveDecisionNamesOnlyBlocksTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	answer := agentloop.Decision{Type: "choice", Choice: none, Probabilities: map[string]float64{none: 0, editBlockOf + "-1": 1}}
+	for n := range movedBlocks(answer, 3) {
+		if n < 0 || n >= 3 {
+			t.Fatalf("a move decision names block %d of a document of 3 blocks, which sectionOf reads as blocks[%d]", n, n)
+		}
+	}
+}
