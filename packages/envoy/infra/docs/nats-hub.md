@@ -925,6 +925,7 @@ It exits 1 and changes nothing where the source has no such stop.
 It deletes the source's row in `signin_list_positions`, so a broker reads the whole list again, and the confirmation after that lets sessions in.
 Each end that the list has named stays ended, also one that the list has lost.
 If the reply at fault comes again, the list stays closed, and the log says so again.
+Before a broker has applied a first reply there is no row that could hold such a stop, so the command finds none then, and the list stays closed while its replies are at fault.
 
 Three series tell how the list is read:
 
