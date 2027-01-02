@@ -998,7 +998,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex), nor the search index write-out
+// search-index-compaction in the same way (CompactSearchIndex), and each of whose looks for a
+// session that waits for a step the lease search-index-compaction-end
+// (EndSearchIndexStepWaitedFor), nor the search index write-out
 // (search.RunSearchIndexWriteOut) with the lease search-index-write-out, nor the count of the lengths of the
 // search items, each of which holds search-item-lengths so (CountSearchItemLengths), nor the builders
 // of the search words of document versions (search.RunVersionWords), each of whose transactions holds
@@ -1786,8 +1788,6 @@ func (p *Pool) graphQLLocalSlot(key graphQLSlotKey) chan struct{} {
 	}
 	return slot
 }
-
-const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
 
 // TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
 // advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.

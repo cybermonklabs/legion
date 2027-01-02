@@ -2687,10 +2687,11 @@ test("a decision hands the question back within one second when an option grows"
     expect(await options.evaluate((box) => box.getBoundingClientRect().height)).toBeGreaterThan(
       oldHeight + STILL_PX
     );
-    expect(
-      editor.t - saved,
-      "the editor takes over within one second of the saved badge"
-    ).toBeLessThan(1_000);
+    const handBackMs = editor.t - saved;
+    console.log(`Decision Rewrite handed back ${handBackMs.toFixed(1)} ms after the saved badge.`);
+    expect(handBackMs, "the editor takes over within one second of the saved badge").toBeLessThan(
+      1_000
+    );
   } finally {
     try {
       await attachMountedRewrite(page, "option growth hand-back frames", MARKER);

@@ -243,15 +243,21 @@ func TestSessionMail_MV5_BackOnTheOldPathNothingMoreComesByThisOne(t *testing.T)
 func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the token names no path for ten minutes", func(t *testing.T, r *mailRig) {
-		var unknown error
-		var until time.Time
+		began := time.Now()
 		var tries []time.Time
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 			now := time.Now()
-			if tries = append(tries, now); now.Before(until) {
-				return nil, fmt.Errorf("the record of the session cannot be read: %w", unknown)
+			tries = append(tries, now)
+			unknown := nativeclient.ErrPathUnknown
+			switch since := now.Sub(began); {
+			case since < 6*time.Minute:
+				unknown = &nativeclient.PathUnknownError{Reason: "try_again"}
+			case since < 10*time.Minute:
+				unknown = &nativeclient.PathUnknownError{Reason: "no_answer"}
+			case since < 11*time.Minute || since >= 12*time.Minute:
+				return r.svc.dial(ctx, rights, events)
 			}
-			return r.svc.dial(ctx, rights, events)
+			return nil, fmt.Errorf("the record of the session cannot be read: %w", unknown)
 		}
 		hears := func(reasons ...string) {
 			t.Helper()
@@ -269,13 +275,11 @@ func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 		}
 		r.hasList(topicOne)
 		r.svc.stores("one")
-		unknown, until = &nativeclient.PathUnknownError{Reason: "try_again"}, time.Now().Add(10*time.Minute)
 		r.start()
 		after(time.Second)
 		hears("try_again")
 		after(5 * time.Minute)
 		hears("try_again")
-		unknown = &nativeclient.PathUnknownError{Reason: "no_answer"}
 		after(6 * time.Minute)
 		r.host.got("one")
 		for i, pause := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second} {
@@ -284,7 +288,6 @@ func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {
 			}
 		}
 		hears("try_again", "no_answer")
-		unknown, until = nativeclient.ErrPathUnknown, time.Now().Add(time.Minute)
 		r.breaks()
 		after(2 * time.Minute)
 		hears("try_again", "no_answer", "")

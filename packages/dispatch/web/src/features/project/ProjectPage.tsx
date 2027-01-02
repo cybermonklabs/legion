@@ -413,7 +413,7 @@ function ProjectPageContent(): ReactNode {
                   label="Issue view"
                   onChange={pickView}
                   parts={ISSUE_VIEWS}
-                  size="compact"
+                  size="page"
                   value={shownView}
                 />
                 {shownView === "board" ? (
