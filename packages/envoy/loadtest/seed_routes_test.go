@@ -13,11 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func startSessionsOnNATS(t *testing.T, sessions ...string) (dispatchEnv []string) {
 	t.Helper()
 	_, url := testnats.Start(t)
+	if _, err := testnatsstream.Provision([]string{url}, testnatsstream.Settings{}); err != nil {
+		t.Fatalf("make the notification stream: %v", err)
+	}
 	conn := testnats.Connect(t, url)
 	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: native.PresenceBucket})
 	for _, id := range sessions {

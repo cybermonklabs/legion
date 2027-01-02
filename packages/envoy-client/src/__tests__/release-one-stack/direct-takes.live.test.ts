@@ -30,11 +30,11 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     takingTurn,
     wrote,
   } = harness;
-  let { envoy, envoyProxy, frames, issue, model } = harness;
+  let { dispatchEnvoy, envoy, frames, issue, model } = harness;
 
   beforeAll(async () => {
     await harness.start();
-    ({ envoy, envoyProxy, frames, issue, model } = harness);
+    ({ dispatchEnvoy, envoy, frames, issue, model } = harness);
   });
   afterAll(() => harness.stop(), 5_000);
 
@@ -166,10 +166,10 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           async () => (await attemptsOf(id))[0]?.accepted_at ?? undefined
         );
         expect(
-          running(envoyProxy, "the envoy proxy").requests.filter((request) =>
-            request.body.includes(marker)
+          running(dispatchEnvoy, "the Envoy of Dispatch").answered.filter((question) =>
+            question.includes(marker)
           ),
-          "the post's own send, which the proxy still holds"
+          "the post's own send, which the harness still holds"
         ).toEqual([]);
         const answer = await answerOfAttempt(id, `session:${s.sid}`);
         await expectTaken(id, "S");

@@ -32,7 +32,7 @@ describe.skipIf(!dispatchStackEnabled)(
   "a comment's mention, posted by the real CLI against a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
-    let listener: Server<undefined> | undefined;
+    let envoy: Server<undefined> | undefined;
 
     const { asPerson, createIssue, runAs } = dispatchCliLive({
       stack: () => stack,
@@ -72,34 +72,24 @@ describe.skipIf(!dispatchStackEnabled)(
       return posted[1];
     }
 
-    function serveListener(request: Request): Response {
-      const { pathname } = new URL(request.url);
-      const replaced = /^\/v1\/sessions\/([^/]+)\/successors$/.exec(pathname)?.[1];
-      if (request.method === "GET" && replaced !== undefined) {
-        return Response.json({
-          session_id: decodeURIComponent(replaced),
-          principal: "",
-          successors: [],
-        });
-      }
-      return Response.json(
-        { error: `the stand-in listener serves no ${request.method} ${pathname}` },
+    const serveEnvoy = (): Response =>
+      Response.json(
+        { error: "the stand-in for Envoy reaches no one", reason: "failed", retry_after_ms: 0 },
         { status: 503 }
       );
-    }
 
     beforeAll(async () => {
       useRowGuard(600_000);
-      listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveListener });
+      envoy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveEnvoy });
       stack = await startDispatchStack({
         work: directories.stack,
-        env: { ENVOY_URL: `http://127.0.0.1:${listener.port}` },
+        env: { DISPATCH_TEST_ENVOY_STAND_IN: `http://127.0.0.1:${envoy.port}` },
       });
       await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
-      await listener?.stop(true);
+      await envoy?.stop(true);
     }, 60_000);
 
     test("--mention records one delivery attempt for its target", async () => {

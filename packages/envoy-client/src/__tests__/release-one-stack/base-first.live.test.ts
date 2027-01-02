@@ -25,6 +25,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
     baseKeyFillEnded,
     cleanup,
     dispatchServer,
+    headEnvoy,
     limitRow,
     phase,
     row,
@@ -47,6 +48,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
         startDispatchStack({
           work: baseDirectory,
           binary: baseBinary(),
+          natsUrl: listener.natsUrl,
           ...(DISPATCH_RELEASE_ONE_WEB_DIST === undefined || DISPATCH_RELEASE_ONE_WEB_DIST === ""
             ? {}
             : { webDist: DISPATCH_RELEASE_ONE_WEB_DIST }),
@@ -65,7 +67,7 @@ describe.skipIf(!stackEnabled)("release 1 beside the base on a local stack", () 
         );
         await phase("S3 base key fill", () => baseKeyFillEnded(base));
         const headProcess = await phase("S3 head Dispatch process", () =>
-          base.startProcess({ binary: head })
+          base.startProcess({ binary: head, env: headEnvoy() })
         );
         const headProxy = await phase("S3 head recording proxy", () =>
           startRecordingProxy(() => headProcess.url)

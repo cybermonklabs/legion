@@ -444,6 +444,10 @@
       "types": "./test/direct-reply-stand-in.ts",
       "bun": "./test/direct-reply-stand-in.ts"
     },
+    "./test/envoy-for-dispatch": {
+      "types": "./test/envoy-for-dispatch.ts",
+      "bun": "./test/envoy-for-dispatch.ts"
+    },
     "./test/envoy-stack": {
       "types": "./test/envoy-stack.ts",
       "bun": "./test/envoy-stack.ts"

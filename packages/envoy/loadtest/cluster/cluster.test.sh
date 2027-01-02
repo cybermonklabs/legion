@@ -2063,7 +2063,6 @@ no_credential_in_args() {
 no_credential_in_args
 pass "up writes the copy's five secrets into state.json with no kubectl or jq call carrying one as an argument"
 
-applied_env() { awk -v n="$1" '$1 == "-" && $2 == "name:" && $3 == n { getline; sub(/^ *value: */, ""); print; exit }' "$fake/applied.yaml"; }
 applied_manifest() { awk -v n="# $1:" 'index($0, "# ") == 1 && /^# [-a-z]+\.yaml/ { on = index($0, n) == 1 } on' "$fake/applied.yaml"; }
 env_of() { awk -v n="$2" '$1 == "-" && $2 == "name:" && $3 == n { getline; sub(/^ *value: */, ""); print; exit }' < <(applied_manifest "$1"); }
 machine=$(env_of listener.yaml ENVOY_MACHINE_ID)

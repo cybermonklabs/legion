@@ -24,6 +24,7 @@ export interface EnvoyStack {
   readonly natsUrl: string;
   readonly natsHostPort: string;
   readonly monitorUrl: string;
+  readonly machineId: string;
   exited(): string | undefined;
   stop(): Promise<void>;
 }
@@ -42,6 +43,7 @@ export interface EnvoyStackOptions {
   readonly natsConfig?: string;
   readonly portChosen?: PortChosen;
   readonly privateProjectsSynced?: boolean;
+  readonly dispatchEndpoints?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -459,8 +461,16 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
     const privateProjects =
       options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];
+    const dispatchEndpoints = options.dispatchEndpoints === true ? ["-dispatch-endpoints"] : [];
     const provision = Bun.spawn(
-      [path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence, ...privateProjects],
+      [
+        path.join(bin, "fixturebuckets"),
+        "-url",
+        natsUrl,
+        ...ciEvidence,
+        ...privateProjects,
+        ...dispatchEndpoints,
+      ],
       {
         env: {
           PATH,
@@ -482,6 +492,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       );
     }
 
+    const machineId = `envoy-stack-${process.pid}`;
     const listenerLog = path.join(work, "listener.log");
     const { child: listener, port: listenerPort } = await startOnHeldPort(
       "listener",
@@ -494,8 +505,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
           HOME: listenerHome,
           PORT: String(port),
           ENVOY_LISTEN_HOST: "127.0.0.1",
-          ENVOY_MACHINE_ID: `envoy-stack-${process.pid}`,
+          ENVOY_MACHINE_ID: machineId,
           NATS_URLS: natsUrl,
+          ...(options.dispatchEndpoints === true ? { ENVOY_DISPATCH_ENDPOINTS: "on" } : {}),
           ...options.listenerEnv,
         },
         log: listenerLog,
@@ -527,7 +539,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       exitOf("natsd", natsd, natsLog, TAIL_LINES) ??
       exitOf("the listener", listener, listenerLog, TAIL_LINES);
     if (options.signal?.aborted === true) throw new Error("the Envoy stack's start was stopped");
-    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, exited, stop };
+    return { envoyUrl, natsUrl, natsHostPort, machineId, monitorUrl: monitor, exited, stop };
   } catch (error) {
     await stop();
     throw error;

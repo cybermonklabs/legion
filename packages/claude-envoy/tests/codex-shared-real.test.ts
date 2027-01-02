@@ -17,6 +17,10 @@ import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts"
 import { createConsumerDelivery } from "@legion/envoy-client/consumer-delivery"
 import { createDeliveryLedger } from "@legion/envoy-client/delivery-ledger"
 import {
+  type EnvoyForDispatch,
+  startEnvoyForDispatch,
+} from "@legion/envoy-client/test/envoy-for-dispatch"
+import {
   type EnvoyStack,
   startEnvoyStack,
   useEnvoyStackDirectory,
@@ -123,6 +127,7 @@ const controls = new Map<Home, { server: ControlBridge; url: string }>()
 const sockets = new Set<WebSocket>()
 let model: Server<undefined> | undefined
 let envoy: EnvoyStack | undefined
+let dispatchEnvoy: EnvoyForDispatch | undefined
 let dispatch: DispatchStack | undefined
 let bus: NatsConnection | undefined
 let client: ReturnType<typeof createEnvoyClient>
@@ -1234,8 +1239,13 @@ async function setup() {
   sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(codexVersion)
   legacyCli = codexVersion === "codex-cli 0.164.0"
   try {
-    envoy = await startEnvoyStack({ work: envoyWork })
-    dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
+    envoy = await startEnvoyStack({ work: envoyWork, dispatchEndpoints: true })
+    dispatchEnvoy = await startEnvoyForDispatch({ envoy })
+    dispatch = await startDispatchStack({
+      work: dispatchWork,
+      natsUrl: envoy.natsUrl,
+      env: { ENVOY_MACHINE_ID: dispatchEnvoy.machineId },
+    })
   } catch (error) {
     console.error("CODEX_SHARED_SETUP_FAILED")
     throw error
@@ -2588,6 +2598,7 @@ describe("the Envoy plugin on a real Codex app server", () => {
       await step("the model server's stop", () => model?.stop(true))
       await step("the verification peer's NATS close", () => bus?.close())
       await step("the Dispatch stack's stop", () => dispatch?.stop())
+      await step("the stop of Dispatch's Envoy", () => dispatchEnvoy?.stop())
       await step("the Envoy stack's stop", () => envoy?.stop())
       if (failures.length > 0) throw new AggregateError(failures, "native process cleanup failed")
     }, 60_000)

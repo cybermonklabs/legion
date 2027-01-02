@@ -10,11 +10,12 @@ import {
   agentStreamFramesSubject,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
+import { DISPATCH_AGENT_PREFIX } from "@legion/contracts/envoy-native";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { groupLeader, groupOf, killGroupOf, runs } from "@legion/test-fixtures/process-end";
 import { until } from "@legion/test-fixtures/wait";
-import type { NatsConnection } from "@nats-io/nats-core";
+import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { decode } from "@toon-format/toon";
 import type { Server, Subprocess } from "bun";
@@ -38,6 +39,8 @@ import { SESSION_ANSWERS_MARKER } from "../src/session-answers";
 const CHECKOUT = path.resolve(import.meta.dir, "../../..");
 
 const DISPATCH_ENTRY = path.join(CHECKOUT, "packages", "envoy-client", "bin", "dispatch.ts");
+
+const AGENT_PREFIX = "notifications.agent.";
 
 const DISPATCH_PRINCIPAL = "system:serviceaccount:dispatch:release-one-stack";
 const LISTENER_AUDIENCE = "release-one-stack-listener";
@@ -1027,10 +1030,12 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
     name: "release-one-frames",
   });
   const frames: StoredFrame[] = [];
-  connection.subscribe("notifications.agent.>", {
-    callback: (error, message) => {
+  const capture = {
+    callback: (error: Error | null, message: Msg) => {
       if (error !== null) return;
-      const session = message.subject.slice("notifications.agent.".length);
+      const session = message.subject.startsWith(DISPATCH_AGENT_PREFIX)
+        ? message.subject.slice(message.subject.indexOf(".", DISPATCH_AGENT_PREFIX.length) + 1)
+        : message.subject.slice(AGENT_PREFIX.length);
       let event: StoredFrame["event"];
       let delivery: StoredFrame["delivery"];
       try {
@@ -1047,7 +1052,9 @@ export async function captureFrames(natsUrl: string): Promise<FrameCapture> {
       } catch {}
       frames.push({ subject: message.subject, session, event, delivery });
     },
-  });
+  };
+  connection.subscribe(`${AGENT_PREFIX}>`, capture);
+  connection.subscribe(`${DISPATCH_AGENT_PREFIX}>`, capture);
   await connection.flush();
   return {
     frames,

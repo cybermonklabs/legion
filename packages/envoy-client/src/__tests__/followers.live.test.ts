@@ -22,7 +22,7 @@ describe.skipIf(!dispatchStackEnabled)(
   "dispatch followers, run by the real CLI against a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
-    let listener: Server<undefined> | undefined;
+    let envoy: Server<undefined> | undefined;
     let subscribedIssue: string | undefined;
 
     const { asPerson, createIssue, runAs } = dispatchCliLive({
@@ -33,49 +33,55 @@ describe.skipIf(!dispatchStackEnabled)(
       directories,
     });
 
-    function serveListener(request: Request): Response {
-      const { pathname } = new URL(request.url);
+    async function serveEnvoy(request: Request): Promise<Response> {
+      const question = new URL(request.url).pathname.replace("/__envoy/", "");
       const now = Date.now();
-      if (request.method === "GET" && pathname === "/v1/interests/") {
-        return Response.json(
-          subscribedIssue === undefined
-            ? []
-            : [
-                {
-                  session_id: SUBSCRIBER,
-                  machine_id: "stand-in",
-                  dir: "/workspace",
-                  topics: [`notifications.dispatch.issue.${PROJECT}.${subscribedIssue}.>`],
-                  updated_at: now,
-                  last_seen: now,
-                },
-              ]
-        );
+      switch (question) {
+        case "follows": {
+          const { subject } = (await request.json()) as { readonly subject: string };
+          const topic = `notifications.dispatch.issue.${PROJECT}.${subscribedIssue}.`;
+          return Response.json(
+            subscribedIssue !== undefined && subject.startsWith(topic)
+              ? [
+                  {
+                    session_id: SUBSCRIBER,
+                    machine_id: "stand-in",
+                    dir: "/workspace",
+                    topics: [`${topic}>`],
+                    updated_at: now,
+                    last_seen: now,
+                  },
+                ]
+              : []
+          );
+        }
+        case "every-session":
+        case "present":
+          return Response.json([
+            {
+              session_id: SUBSCRIBER,
+              stored_at: now,
+              record: {
+                session_id: SUBSCRIBER,
+                client_instance_id: `the-process-of-${SUBSCRIBER}`,
+                machine_id: "stand-in",
+                host: "stand-in",
+                dir: "/workspace",
+                title: SUBSCRIBER_TITLE,
+                capabilities: [],
+              },
+            },
+          ]);
+        default:
+          return Response.json(
+            {
+              error: `the stand-in for Envoy answers no ${question}`,
+              reason: "failed",
+              retry_after_ms: 0,
+            },
+            { status: 503 }
+          );
       }
-      if (request.method === "GET" && pathname === "/v1/sessions") {
-        return Response.json([
-          {
-            session_id: SUBSCRIBER,
-            state: "live",
-            machine_id: "stand-in",
-            host: "stand-in",
-            dir: "/workspace",
-            port: 0,
-            title: SUBSCRIBER_TITLE,
-            capabilities: [],
-            self_subscribed: false,
-            topics: [],
-            roles: [],
-            updated_at: now,
-            last_seen: now,
-            delivery: "consumer",
-          },
-        ]);
-      }
-      return Response.json(
-        { error: `the stand-in listener serves no ${request.method} ${pathname}` },
-        { status: 404 }
-      );
     }
 
     async function cli(session: string, command: string, args: readonly string[]): Promise<string> {
@@ -88,16 +94,16 @@ describe.skipIf(!dispatchStackEnabled)(
 
     beforeAll(async () => {
       useRowGuard(600_000);
-      listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveListener });
+      envoy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveEnvoy });
       stack = await startDispatchStack({
         work: directories.stack,
-        env: { ENVOY_URL: `http://127.0.0.1:${listener.port}` },
+        env: { DISPATCH_TEST_ENVOY_STAND_IN: `http://127.0.0.1:${envoy.port}` },
       });
       await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
-      await listener?.stop(true);
+      await envoy?.stop(true);
     }, 60_000);
 
     // If this test fails because it is brittle, delete it.
@@ -135,7 +141,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     // If this test fails because it is brittle, delete it.
-    test("--issue prints the session the Envoy listener names as subscribed", async () => {
+    test("--issue prints the session that Envoy names as subscribed", async () => {
       const issue = await createIssue(PROJECT, "List who subscribes to an issue");
       subscribedIssue = issue.key;
 

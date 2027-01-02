@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import * as path from "node:path";
+import { DISPATCH_AGENT_PREFIX } from "@legion/contracts/envoy-native";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
@@ -20,10 +19,10 @@ import {
   STANDIN_STREAM_ID,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { headers as natsHeaders } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+import { z } from "zod";
 import {
   type ControllerFixture,
   type DaemonController,
@@ -55,14 +54,15 @@ interface DispatchFixture extends ControllerFixture {
 function createDispatchFixture(fixture: DispatchFixture) {
   return {
     dispatchListener: (nats: string) => dispatchListener(fixture, nats),
-    startCaseDispatch: (directories: DispatchCliDirectories, base: string) =>
-      startCaseDispatch(fixture, directories, base),
+    startCaseDispatch: (directories: DispatchCliDirectories, listener: DispatchListener) =>
+      startCaseDispatch(fixture, directories, listener),
     startDispatchController: (...args: FixtureArgs<Parameters<typeof startDispatchController>>) =>
       startDispatchController(fixture, ...args),
   };
 }
 
 interface DispatchListener {
+  readonly envoy: string;
   readonly route: NonNullable<StandinHooks["listener"]>;
   relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
   readonly sends: readonly {
@@ -104,16 +104,6 @@ interface Handover {
 
 const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
-function oneLineSummary(text: string): string {
-  const line =
-    text
-      .split("\n")
-      .map((each) => each.replace(/^[ \t\r]+/, ""))
-      .find((each) => each.trim() !== "") ?? "";
-  const runes = [...line];
-  return runes.length <= 160 ? line : `${runes.slice(0, 159).join("")}…`;
-}
-
 async function dispatchListener(
   fixture: ControllerFixture,
   nats: string
@@ -127,7 +117,6 @@ async function dispatchListener(
   const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
   const kept = new Map<string, StoredFrame[]>();
-  const successors = new Map<string, string[]>();
   const handovers: Handover[] = [];
   let handoverReady: (() => Promise<unknown>) | undefined;
   let sequence = 0;
@@ -254,10 +243,6 @@ async function dispatchListener(
       const replaced = text(body.previous_session_id);
       const claimant = text(body.session_id);
       if (replaced !== "" && claimant !== "" && replaced !== claimant) {
-        successors.set(
-          replaced,
-          [...new Set([...(successors.get(replaced) ?? []), claimant])].sort()
-        );
         const unread = kept.get(replaced) ?? [];
         kept.set(replaced, []);
         setTimeout(() => {
@@ -277,58 +262,28 @@ async function dispatchListener(
       }
       return undefined;
     }
-    const replacedBy = /^\/v1\/sessions\/([^/]+)\/successors$/.exec(url.pathname);
-    if (replacedBy !== null) {
-      const sid = decodeURIComponent(replacedBy[1] ?? "");
-      return Response.json({
+    return undefined;
+  };
+  const registered = (sid: string): Record<string, unknown> | undefined => registrations.get(sid);
+  const presence = (sid: string) => {
+    const { dir, title, capabilities } = registered(sid) ?? {};
+    return {
+      session_id: sid,
+      stored_at: Date.now(),
+      record: {
         session_id: sid,
-        principal: "",
-        successors: successors.get(sid) ?? [],
-      });
-    }
-    const registry = /^\/v1\/registry\/([^/]+)$/.exec(url.pathname);
-    if (registry !== null) {
-      const sid = decodeURIComponent(registry[1] ?? "");
-      const registered = registrations.get(sid);
-      if (registered === undefined) {
-        return Response.json({ error: `no live session ${sid}` }, { status: 404 });
-      }
-      const now = Date.now();
-      return Response.json({
-        session_id: sid,
-        state: "live",
+        client_instance_id: `the-process-of-${sid}`,
         machine_id: "controller-start-machine",
         host: "controller-start-machine",
-        dir: text(registered.dir),
-        port: 0,
-        title: text(registered.title),
-        capabilities: Array.isArray(registered.capabilities) ? registered.capabilities : [],
-        self_subscribed: false,
-        topics: Array.isArray(registered.topics) ? registered.topics : [],
-        roles: [],
-        updated_at: now,
-        last_seen: now,
-        delivery: "consumer",
-      });
-    }
-    if (url.pathname !== "/v1/messages/send") return undefined;
-    const target = text(body.target_session);
-    const message = text(body.message);
-    const summary = oneLineSummary(message);
-    const envelope: Record<string, unknown> = {
-      event_id: randomUUID(),
-      source: text(body.source) === "" ? "agent" : text(body.source),
-      ...(text(body.source_session) === "" ? {} : { source_session: text(body.source_session) }),
-      source_event_id: randomUUID(),
-      topic: `notifications.agent.${target}`,
-      dedupe_key: `agent.${target}.${text(body.idempotency_key) || randomUUID()}`,
-      issued_at: Date.now(),
-      payload_summary: summary,
-      payload: typeof body.payload === "string" ? body.payload : message === summary ? "" : message,
-      trace_id: randomUUID(),
-      ...(typeof body.urgency === "string" ? { urgency: body.urgency } : {}),
-      ...(body.expects_reply === undefined ? {} : { expects_reply: body.expects_reply }),
+        dir: text(dir),
+        title: text(title),
+        capabilities: Array.isArray(capabilities) ? capabilities : [],
+      },
     };
+  };
+  const store = (subject: string, stored: Record<string, unknown>): void => {
+    const target = subject.slice(subject.indexOf(".", DISPATCH_AGENT_PREFIX.length) + 1);
+    const envelope = { ...stored, topic: `notifications.agent.${target}` };
     sends.push({ target, envelope });
     const storedAt = new Date().toISOString();
     if (holding.has(target)) {
@@ -337,14 +292,62 @@ async function dispatchListener(
     } else {
       setTimeout(() => void relay(target, envelope, storedAt).catch(() => undefined), 0);
     }
-    return Response.json({
-      ...envelope,
-      recipient: target,
-      recipient_state: "live",
-      state: "connected",
-    });
   };
+  const answerDispatch = (question: string, asked: Record<string, unknown>): Response => {
+    const sid = text(asked.session_id);
+    switch (question) {
+      case "every-session":
+        return Response.json([...registrations.keys()].map(presence));
+      case "present": {
+        const { session_ids } = z.looseObject({ session_ids: z.array(z.string()) }).parse(asked);
+        return Response.json(session_ids.filter((id) => registrations.has(id)).map(presence));
+      }
+      case "read":
+        return Response.json({
+          outcome: "session",
+          session: {
+            session_id: sid,
+            state: registrations.has(sid) ? "live" : "unknown",
+            title: text(registered(sid)?.title),
+            capabilities: [],
+          },
+        });
+      case "resolve":
+        return Response.json({ outcome: registrations.has(sid) ? "connected" : "unknown" });
+      case "store": {
+        const { subject, envelope } = z
+          .looseObject({ subject: z.string(), envelope: z.record(z.string(), z.unknown()) })
+          .parse(asked);
+        store(subject, envelope);
+        return Response.json(false);
+      }
+      case "roles":
+        return Response.json({ outcome: "roles", registered: [], unregistered: [] });
+      case "follows":
+        return Response.json([]);
+      default:
+        return Response.json(
+          {
+            error: `the stand-in for Envoy answers no ${question}`,
+            reason: "failed",
+            retry_after_ms: 0,
+          },
+          { status: 503 }
+        );
+    }
+  };
+  const envoy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) =>
+      answerDispatch(
+        new URL(request.url).pathname.replace("/__envoy/", ""),
+        z.record(z.string(), z.unknown()).parse(await request.json())
+      ),
+  });
+  cleanup.push(() => envoy.stop(true));
   return {
+    envoy: `http://127.0.0.1:${envoy.port}`,
     route,
     relay,
     sends,
@@ -383,14 +386,12 @@ function forwardToStack(upstream: string, request: globalThis.Request): Promise<
 async function startCaseDispatch(
   fixture: DispatchFixture,
   directories: DispatchCliDirectories,
-  base: string
+  listener: DispatchListener
 ): Promise<DispatchStack> {
-  const accountToken = path.join(directories.state, "envoy-account-token");
-  await writeFile(accountToken, `${fixtureSecret("envoy")}\n`, { mode: 0o600 });
   return startDispatchStack({
     work: directories.stack,
     server: await fixture.server(),
-    env: { ENVOY_URL: base, ENVOY_ACCOUNT_TOKEN_FILE: accountToken },
+    env: { DISPATCH_TEST_ENVOY_STAND_IN: listener.envoy },
   });
 }
 
@@ -430,8 +431,8 @@ async function startDispatchController(
       ...(options.register === undefined ? {} : { register: options.register }),
     },
     {
-      environment: async (base) => {
-        stack = await startCaseDispatch(fixture, directories, base);
+      environment: async () => {
+        stack = await startCaseDispatch(fixture, directories, listener);
         cleanup.push(() => running().stop());
         await live.asPerson("POST", "/api/v2/projects", {
           key: DISPATCH_PROJECT,

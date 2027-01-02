@@ -93,7 +93,7 @@ describe.skipIf(!stackEnabled)("release 1 comments that reach a session again", 
     let edited = "";
     try {
       ({ id } = await write({ body: first, mentions: [{ target }], delivery: "steer" }));
-      await until("the mention's send to wait at the listener's proxy", () =>
+      await until("the mention's send to wait before the listener", () =>
         waitingSends.has(first)
       );
       ({ edited_at: edited } = await live.asPerson<{ edited_at: string }>(

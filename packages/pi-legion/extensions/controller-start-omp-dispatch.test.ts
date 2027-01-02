@@ -81,8 +81,8 @@ test.skipIf(skip || !dispatchStackEnabled)(
         fault: listener.fault,
       },
       {
-        environment: async (base) => {
-          stack = await startCaseDispatch(dispatchDirectories, base);
+        environment: async () => {
+          stack = await startCaseDispatch(dispatchDirectories, listener);
           cleanup.push(() => running().stop());
           await live.asPerson("POST", "/api/v2/projects", {
             key: DISPATCH_PROJECT,

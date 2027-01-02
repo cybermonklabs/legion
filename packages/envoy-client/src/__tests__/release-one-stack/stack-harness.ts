@@ -22,6 +22,7 @@ import {
   useDispatchServerBuild,
   useDispatchStackDirectory,
 } from "../../../test/dispatch-stack";
+import { type EnvoyForDispatch, startEnvoyForDispatch } from "../../../test/envoy-for-dispatch";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -133,7 +134,6 @@ interface LaneSetup {
   readonly claudeRows?: boolean;
   readonly baseFirst?: boolean;
   readonly frames?: boolean;
-  readonly listenerProxy?: boolean;
   readonly frameHold?: boolean;
   readonly rewriteDefine?: boolean;
   readonly issue?: boolean;
@@ -154,7 +154,7 @@ const LANES = {
     rewriteDefine: true,
   },
   direct: { claudeRows: true, frames: true },
-  "direct-takes": { omp: ["S"], frames: true, listenerProxy: true, issue: true },
+  "direct-takes": { omp: ["S"], frames: true, issue: true },
   "direct-lists": { omp: ["S"], frames: true, issue: true },
   "direct-holds": { omp: ["S"], frames: true, issue: true },
   "direct-acts": { omp: ["S", "T"], frames: true },
@@ -169,7 +169,7 @@ const LANES = {
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
   "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
   "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
-  "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
+  "delivery-id": { omp: ["F"], issue: true },
 } satisfies Record<string, LaneSetup>;
 
 type Lane = keyof typeof LANES;
@@ -242,7 +242,7 @@ export function createStackHarness(lane: Lane) {
   let envoy: EnvoyStack | undefined;
   let stack: DispatchStack | undefined;
   let proxy: RecordingProxy | undefined;
-  let envoyProxy: RecordingProxy | undefined;
+  let dispatchEnvoy: EnvoyForDispatch | undefined;
   let natsProxy: RelayFrameHold | undefined;
   let model: StubModel | undefined;
   let frames: FrameCapture | undefined;
@@ -711,6 +711,9 @@ export function createStackHarness(lane: Lane) {
       .object({ items: z.array(AnswerItem).nullish() })
       .parse(await person("GET", `/api/v1/agents/${encodeURIComponent(sid)}/answers?${query}`))
       .items ?? [];
+  const headEnvoy = (): Readonly<Record<string, string>> => ({
+    ENVOY_MACHINE_ID: running(dispatchEnvoy, "the Envoy of a head Dispatch").machineId,
+  });
   function baseBinary(): string {
     if (DISPATCH_BASE_BINARY === undefined || DISPATCH_BASE_BINARY === "") {
       throw new Error(
@@ -769,7 +772,7 @@ export function createStackHarness(lane: Lane) {
     );
     local.push(() => base.stop());
     const release1Process = await phase("S5 head Dispatch process", () =>
-      base.startProcess({ binary: head, env: { ENVOY_URL: listener.envoyUrl } })
+      base.startProcess({ binary: head, env: headEnvoy() })
     );
     const release1 = personAt(release1Process.url);
     const issue = await phase("S5 rollout project and issue", () =>
@@ -967,6 +970,20 @@ export function createStackHarness(lane: Lane) {
       startEnvoyStack({
         work: envoyDirectory,
         listenerEnv: running(identity, "the listener identity").listenerEnv,
+        dispatchEndpoints: true,
+      })
+    );
+    dispatchEnvoy = await phase("Envoy for a head Dispatch", () =>
+      startEnvoyForDispatch({
+        envoy: running(envoy, "the Envoy stack"),
+        tokenFile: running(identity, "the listener identity").tokenFile,
+        hold: (question) => {
+          const held = [...heldSends].find(([text]) => question.includes(text));
+          if (held === undefined) return undefined;
+          const [text, gate] = held;
+          waitingSends.add(text);
+          return gate.promise;
+        },
       })
     );
     model = await phase("stub model", () => startStubModel());
@@ -979,23 +996,6 @@ export function createStackHarness(lane: Lane) {
 
     if (!setup.olderPlugins) answerDirectPosts(model);
     if (setup.rewriteDefine) answerRewriteAndDefine(model);
-    const listenerUrl = envoy.envoyUrl;
-    if (setup.listenerProxy) {
-      envoyProxy = await phase("listener recording proxy", () =>
-        startRecordingProxy(() => listenerUrl, {
-          before: ({ path: route, body }) => {
-            const held =
-              route === "/v1/messages/send"
-                ? [...heldSends].find(([text]) => body.includes(text))
-                : undefined;
-            if (held === undefined) return undefined;
-            const [text, gate] = held;
-            waitingSends.add(text);
-            return gate.promise.then(() => "forward" as const);
-          },
-        })
-      );
-    }
     if (setup.frameHold) {
       const { natsHostPort } = envoy;
       natsProxy = await phase("session NATS proxy", () =>
@@ -1011,8 +1011,7 @@ export function createStackHarness(lane: Lane) {
         natsUrl: running(envoy, "the Envoy stack").natsUrl,
         ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
         env: {
-          ENVOY_URL: envoyProxy?.url ?? listenerUrl,
-          ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
+          ...headEnvoy(),
           ...(setup.baseProcess ? { DISPATCH_DEV_SIGNIN_SHARED_KEY: fixtureSecret("signin") } : {}),
           ...(setup.rewriteDefine
             ? {
@@ -1037,7 +1036,7 @@ export function createStackHarness(lane: Lane) {
       await frames?.stop();
       await proxy?.stop();
       await stack?.stop();
-      await envoyProxy?.stop();
+      await dispatchEnvoy?.stop();
       await natsProxy?.stop();
       await envoy?.stop();
       await model?.stop();
@@ -1093,6 +1092,7 @@ export function createStackHarness(lane: Lane) {
     sessionStackAt,
     baseDirectory,
     dispatchServer,
+    headEnvoy,
     scratch,
     cleanup,
     heldSends,
@@ -1113,8 +1113,8 @@ export function createStackHarness(lane: Lane) {
     get proxy() {
       return proxy;
     },
-    get envoyProxy() {
-      return envoyProxy;
+    get dispatchEnvoy() {
+      return dispatchEnvoy;
     },
     get model() {
       return model;
