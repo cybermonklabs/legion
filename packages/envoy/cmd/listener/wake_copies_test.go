@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -781,16 +783,48 @@ func TestAHostListenerStoresEachWakeOnTheSharedSubjectAloneWhereItMayPublishTheP
 func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(t *testing.T) {
 	t.Parallel()
 	binary := listenertest.Binary(t, listenertest.Build{})
+	publishToRole := func(t *testing.T, listener *listenerProcess, _ *bus.Client) (kind, field, name string) {
+		t.Helper()
+		role := legionclaim.RoleToken(wakeRowProject, "ACME-1", "reviewer")
+		status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",
+			fmt.Sprintf(`{"topic":%q,"message":"is anyone there?"}`, contracts.RoleTopicPrefix+role))
+		if status != http.StatusNotFound {
+			t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+		}
+		return wakeKindRole, "role", role
+	}
+	// The shared token may not publish to a private project's role, and no such rule holds for Dispatch's endpoint.
+	sendToAgent := func(t *testing.T, listener *listenerProcess, reader *bus.Client) (kind, field, name string) {
+		t.Helper()
+		const target = "ses_private_wake_target"
+		agents, err := legionagents.Open(testwait.Context(t), reader.Conn, legionagents.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("open the legion agent registry: %v", err)
+		}
+		putLegionAgent(t, agents, legionagents.Entry{
+			SessionID: target, LegionProject: wakeRowProject, Issue: "ACME-1", Role: "implementer",
+			RoleToken: legionclaim.RoleToken(wakeRowProject, "ACME-1", "implementer"), Title: "a released agent of " + wakeRowProject,
+			Harness: "omp", StartedAt: "2026-12-09T00:00:00Z",
+		})
+		listener.awaitEndpoints(t, true)
+		request := resolveRequest(dispatchItem(target), target, map[string]any{"handoff": false})
+		testwait.Until(t, "the listener to answer Dispatch that it knows no session "+target, func() (map[string]any, bool) {
+			got := askEndpoint(t, reader.Conn, native.DispatchEndpointSendsResolve, request)
+			return got, got["outcome"] == listenerwire.DispatchOutcomeUnknown
+		})
+		return wakeKindAgent, "session", target
+	}
 	for _, row := range []struct {
 		name, machine string
 		env           []string
 		private       string
+		raise         func(*testing.T, *listenerProcess, *bus.Client) (kind, field, name string)
 		shared        int
 		projectCopies int
 	}{
-		{"host", "host-wake-host", []string{bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost}, "VAULT", 1, 0},
-		{"control: a listener of no role", "host-wake-plain", nil, "VAULT", 1, 1},
-		{"a listener of no role, and the project is private", "host-wake-private", nil, "ACME", 0, 1},
+		{"host", "host-wake-host", []string{bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost}, "VAULT", publishToRole, 1, 0},
+		{"control: a listener of no role", "host-wake-plain", nil, "VAULT", publishToRole, 1, 1},
+		{"a listener of no role, and the project is private", endpointsMachine, []string{dispatchEndpointsEnv + "=on"}, "ACME", sendToAgent, 0, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -801,19 +835,14 @@ func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(
 			}
 			listener := startListenerProcess(t, binary, uri, row.machine, row.env...)
 			listener.waitHealthy(t)
-			role := legionclaim.RoleToken(wakeRowProject, "ACME-1", "reviewer")
-			status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",
-				fmt.Sprintf(`{"topic":%q,"message":"is anyone there?"}`, contracts.RoleTopicPrefix+role))
-			if status != http.StatusNotFound {
-				t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
-			}
-			testwait.Until(t, "the listener's record that it stored every copy of the role wake of "+role, func() (string, bool) {
+			kind, field, name := row.raise(t, listener, reader)
+			testwait.Until(t, "the listener's record that it stored every copy of the wake of "+name, func() (string, bool) {
 				output := listener.Output.String()
-				return output, storedWakeRecorded(output, wakeKindRole, "role", role)
+				return output, storedWakeRecorded(output, kind, field, name)
 			})
-			copies := storedWakeCopies(t, reader, wakeKindRole, role)
+			copies := storedWakeCopies(t, reader, kind, name)
 			if len(copies[bus.LegionWakeTopic]) != row.shared || len(copies[wakeRowProjectSubject]) != row.projectCopies {
-				t.Fatalf("the stream holds the role wake %v, want %d copies on %s and %d on %s", copies, row.shared, bus.LegionWakeTopic, row.projectCopies, wakeRowProjectSubject)
+				t.Fatalf("the stream holds the wake of %s %v, want %d copies on %s and %d on %s", name, copies, row.shared, bus.LegionWakeTopic, row.projectCopies, wakeRowProjectSubject)
 			}
 		})
 	}

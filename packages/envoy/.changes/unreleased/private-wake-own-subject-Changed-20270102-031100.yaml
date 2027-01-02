@@ -2,7 +2,8 @@ kind: Changed
 body: |-
   The listener stores the wake of a private project on that project's own wake subject alone, `notifications.legion.<project>.wake`, which that project's Legion daemon reads.
   - It stored a copy on `notifications.legion.wake` too, which the daemon of every project reads. A public project's wake still goes on both.
-  - While the listener has no list of the private projects, it stores the project's own copy and tries the shared one again until it has one.
+  - While the listener has no list of the private projects, it stores the project's own copy, and the shared one at a later try that has the list. The wake of a stored message has only that message's tries.
+  - The wake of a session whose project the listener does not know still goes on `notifications.legion.wake`. It names the session's id, and no topic of a private project.
   - While any project is private, a wake names its topic only where that is a topic of the wake's own project or of a public one.
   - A wake's dedupe key is its event id, a hash. It was the report's key in clear, which can name an issue, a role or a repository of a private project.
 time: 2027-01-02T03:11:00Z

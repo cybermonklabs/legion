@@ -646,6 +646,7 @@ func TestAFullKeeperNamesWhatItDropsAndClearsItsAttempt(t *testing.T) {
 	}
 }
 
+// A kept wake holds a hash for its key, so however long the sender's key is, the keeper has room for every wake.
 func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
@@ -671,7 +672,7 @@ func TestTheKeepersBytesHoldTheKeysOfItsWakes(t *testing.T) {
 	if held == 0 || held > most {
 		t.Errorf("the keeper holds keys of %d bytes, want some and at most the %d it may hold in all", held, most)
 	}
-	requireDropped(t, rig.keeper, map[string]int64{wakeKindAgent + "/" + reportDroppedFull: int64(lost())})
+	requireDropped(t, rig.keeper, map[string]int64{})
 }
 
 // A report that NATS refuses at a later try clears the delivery-ledger attempt it kept, and no other:

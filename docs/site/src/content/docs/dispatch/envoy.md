@@ -1650,10 +1650,11 @@ Boot creates each of these new Dispatch consumers at the place that the daemon's
 Where the database holds none, the consumer begins at the old Dispatch consumer's (`legion-go-<project>-dispatch`) acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
 Where the database holds none and the daemon has no old consumer, it starts them at the next message.
 
-The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
-role with no live holder,
+The listener reports three kinds of wake, on the subjects that the next paragraphs name:
+`role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
-topic a gone session follows, naming the session and the subject. A shared listener reports a
+topic a gone session follows, naming the session and, unless a private project can be its owner,
+the topic. A shared listener reports a
 followed-topic wake once for a session and a subject in each five minutes, and once more each time
 the session has run and stopped again within them. An edge listener reports none. The listener also
 publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
@@ -1682,14 +1683,18 @@ Each listener counts each no-project wake it decides, whether or not the publish
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
 The shared subject carries every wake of a public project that a listener reports, and
-`listener_ready`.
+`listener_ready`. It also carries each wake of a session for which the listener knows no project,
+and such a session can be a private project's. That wake names the session's id, and no topic of a
+private project.
 The wake of a private project, by its session's entry or by its role, goes on that project's own wake
 subject alone, `notifications.legion.<project>.wake`, so the daemon of no other project reads it.
-While the listener has no list of the private projects, it stores a project's wake there, and tries
-the shared copy again until it has one. While any project is private, a wake names its topic only
-where that is a topic of the wake's own project or of a public one: a topic of a private project, and
-one that tells no project, such as a GitHub repository's, is left out. A daemon resumes the session
-without the topic too.
+While the listener has no list of the private projects, it stores a project's wake on that subject,
+and cannot tell if the shared copy is due. It tries a wake that a request raised again until it has
+the list, or stops. It tries the wake of a stored message again only at that message's next
+deliveries, and a wake of its sweep of kept role messages at the next sweep.
+While any project is private, a wake names its topic only where that is a topic of the wake's own
+project or of a public one: a topic of a private project, and one that tells no project, such as a
+GitHub repository's, is left out. A daemon resumes the session without the topic too.
 The stream also keeps a private project's own wake subject,
 `private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
 there. The role service, where it holds the project's roles, stores the wake of a private project's

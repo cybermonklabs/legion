@@ -4230,7 +4230,7 @@ An expired one counts under `kept_by="listener"`.
 While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on the wake subjects of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
 A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
 A copy claimed for a forward still waits, since nobody knows that the holder got it.
-A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report the stream did not store both copies of.
+A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report of which the stream did not store each copy that is due.
 The next sweep raises it again while the two conditions above hold, and meets a copy already stored as a duplicate (`publishSweptRoleWake`).
 `GET /v1/roles/<role>`
 still answers 404 for an unheld or lapsed role: only the publish route gained the kept answer, and
@@ -5733,9 +5733,9 @@ the stream keeps one agent wake of the message on each subject whichever listene
 project comes from
 the offer's read of the entry, or, where the offer made none, from one read within 2 s
 (`legionRegistryReadBound`), which can add 2 s to that delivery. The listener waits up to 2 s for
-the stream to store each copy. A report whose copies are both stored, or were stored already under
+the stream to store each copy. A report whose due copies are all stored, or were stored already under
 its key, logs INFO `listener agent wake reported`, counts `wake_reported`, and the message is
-acknowledged. A report the stream did not store both copies of sends the message back for the
+acknowledged. A report of which the stream did not store each due copy sends the message back for the
 same wait, and at the handler's last try the listener logs WARN `listener agent wake
 not stored` and acknowledges the message. A read of the record that does not answer is neither a
 record nor the lack of one: the message is sent back for the wait, the listener logs WARN
@@ -5886,7 +5886,10 @@ The grant of a listener with `ENVOY_LISTENER_ROLE=host` refuses that subject, so
 While any project is private or the listener holds no list, a wake names its topic only where that is a topic of the wake's own project or of a project that the list shows as public (`wakeStore.shownTopic`).
 So the wake of a public project's session that follows a private project's issue goes on both subjects without its topic, and so does one for a topic that tells no project, such as a GitHub repository's.
 The daemon resumes the session without the topic too.
-While the listener holds no list of private projects that it may act on, it stores a wake that names a project on the project's own subject, counts it as not stored, and tries again until it can tell whether the shared copy is due.
+While the listener holds no list of private projects that it may act on, it stores a wake that names a project on the project's own subject and counts it as not stored, since it cannot tell whether the shared copy is due.
+A kept report is tried again until the listener can tell, or stops.
+The wake of a stored message is tried again at each later delivery of that message, and after the last one it stays on the project's own subject alone.
+The sweep's role wake has one try, and the next sweep raises it again.
 A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
 
 The event id and the dedupe key of a report are the hash of its key (`id.Keyed`), since a key can name another project's issue, role or repository.
@@ -5929,7 +5932,9 @@ The stream also takes a private project's wake subject, `private.<KEY>.notificat
 No session follows it, since a registration stores no topic outside `notifications.` (`sessionFilter`), and the durable acknowledges a message on it unread, without a delivery or a wake (`durableEndsUnread`).
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
-A daemon that reads `notifications.legion.wake` alone gets every wake of a public project that a listener reports too, and none of a private one.
+A daemon that reads `notifications.legion.wake` alone gets every wake of a public project that a listener reports too.
+Of a private project it gets only the wake of a session whose registry entry is missing or cannot be read.
+The listener knows no project for that wake, so it goes on the shared subject, and it names the session's id and no topic of a private project.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 
 ### Followed-topic wakes
