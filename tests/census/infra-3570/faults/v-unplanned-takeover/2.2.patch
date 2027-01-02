@@ -1,0 +1,36 @@
+Fault: the adopted-plan selection is bypassed at all three guards (the daemon's Selected clause, Dispatch's plan-write rule and Dispatch's local-take rule), so the home daemon selects its default plan on the source while another team holds its plan task
+Expect: the refused take from the live holder changed the custody of \S+
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f21ca28..265bafd73ac9 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4206,5 +4206,5 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
+ 		Closed:         closed,
+ 		Admitted:       local.admitted,
+-		Selected:       snapshot.Plan != nil && !passedOver || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
++		Selected:       snapshot.Plan != nil && !passedOver,
+ 		DefaultBlocked: releasingPlan || origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
+ 		TeamRun:        team,
+diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+index 4c28ec2f1fb2..11d77e3909bb 100644
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -50,4 +50,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
+ 		return err
+ 	}
++	if planAttempt != "" {
++		return nil
++	}
+ 	architect, err := CurrentTaskArchitect(ctx, q, held.TeamIssue)
+ 	if err != nil {
+diff --git a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+index bb2904cc6bd2..6712f97a5eb4 100644
+--- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+@@ -29,5 +29,5 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
+ 			return authority, core.RequireActiveTaskIssue(ctx, tx, workflow.Issue)
+ 		}
+-		if held := workflow.Attempt(workflow.PlanCustody.Attempt); held != nil {
++		if held := workflow.Attempt(workflow.PlanCustody.Attempt); held != nil && held.TeamProject == workflow.Project {
+ 			if !held.Current || held.TeamProject != workflow.Project || held.TeamRun != input.TeamRun || held.TeamIssue != "" {
+ 				return authority, core.Errorf(apicode.RunReportForbidden, "the local take requires the current plan team's run")
