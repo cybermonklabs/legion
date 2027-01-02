@@ -31,9 +31,17 @@ MOVE_CASES = {
         "server_group_move_small_test": "the_small_group",
         "server_group_moves_test": "all_other_roles",
     },
+    "TestAMoveBackHoldsWhenAMoverStandsStill": {
+        "server_group_move_back_mover_stands_still_early_test": "before_the_last_copy",
+        "server_group_move_back_mover_stands_still_late_test": "from_the_last_copy_on",
+    },
     "TestAMoveBackIsKilledAtEachStep": {
         "server_group_move_back_killed_early_test": "before_the_last_copy",
         "server_group_move_back_killed_late_test": "from_the_last_copy_on",
+    },
+    "TestAMoveHoldsWhenAMoverStandsStill": {
+        "server_group_move_mover_stands_still_early_test": "before_the_last_copy",
+        "server_group_move_mover_stands_still_late_test": "from_the_last_copy_on",
     },
     "TestAMoveIsKilledAtEachStep": {
         "server_group_move_killed_early_test": "before_the_last_copy",

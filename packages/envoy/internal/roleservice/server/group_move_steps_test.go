@@ -100,15 +100,25 @@ func movesAndComesBack(t *testing.T, group movedGroup) {
 
 func TestAMoveIsKilledAtEachStep(t *testing.T) {
 	t.Parallel()
-	killsAMover(t, rolelease.SideService)
+	killsAMover(t, rolelease.SideService, itsWritesAreDone, itsWritesArriveLate)
 }
 
 func TestAMoveBackIsKilledAtEachStep(t *testing.T) {
 	t.Parallel()
-	killsAMover(t, rolelease.SideListener)
+	killsAMover(t, rolelease.SideListener, itsWritesAreDone, itsWritesArriveLate)
 }
 
-func killsAMover(t *testing.T, goal rolelease.Side) {
+func TestAMoveHoldsWhenAMoverStandsStill(t *testing.T) {
+	t.Parallel()
+	killsAMover(t, rolelease.SideService, itGoesOnBeside, itGoesOnAfterwards)
+}
+
+func TestAMoveBackHoldsWhenAMoverStandsStill(t *testing.T) {
+	t.Parallel()
+	killsAMover(t, rolelease.SideListener, itGoesOnBeside, itGoesOnAfterwards)
+}
+
+func killsAMover(t *testing.T, goal rolelease.Side, ways ...deadMover) {
 	t.Helper()
 	for part, dies := range map[string]func(rolemove.Step) bool{
 		"before the last copy":  func(step rolemove.Step) bool { return step < rolemove.StepRest },
@@ -116,7 +126,7 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 	} {
 		t.Run(part, func(t *testing.T) {
 			t.Parallel()
-			for _, returns := range []deadMover{itsWritesAreDone, itsWritesArriveLate, itGoesOnBeside, itGoesOnAfterwards} {
+			for _, returns := range ways {
 				t.Run(string(returns), func(t *testing.T) {
 					t.Parallel()
 					b := startMoveBench(t, startSingleHub(t), allOtherRoles)
