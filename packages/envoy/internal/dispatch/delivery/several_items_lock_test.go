@@ -296,10 +296,3 @@ func requireItemClaim(t *testing.T, pool *store.Pool, number int, issue string) 
 }
 
 func commitNumbered(n int) string { return fmt.Sprintf("%040x", n) }
-
-func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	if err := lockNamedPullHeads(ctx, tx, repos, numbers, nil, nil); err != nil {
-		return err
-	}
-	return markPullRequestWriter(ctx, tx, repos, numbers)
-}

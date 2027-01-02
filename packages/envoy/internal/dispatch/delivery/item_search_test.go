@@ -70,7 +70,7 @@ func pullRequestsReadInOrder(t *testing.T, tx pgx.Tx, act func()) int {
 	read := func() (rows int) {
 		t.Helper()
 		if err := tx.QueryRow(t.Context(), `select sum(seq_tup_read)::integer from pg_stat_xact_all_tables
-			where relid in ('public.pull_request_items'::regclass, 'public.pull_request_heads'::regclass, 'public.delivery_pull_requests'::regclass)`).Scan(&rows); err != nil {
+			where relid in ('public.pull_request_items'::regclass, 'public.pull_request_heads'::regclass)`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		return rows
@@ -131,22 +131,12 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 		{"pull_request_heads", "item_claim_issue_keys"},
 		{"pull_request_heads", "commit_keys"},
 		{"pull_request_heads", "commit_trailer_keys"},
-		{"delivery_pull_requests", "issue_key"},
-		{"delivery_pull_requests", "item_claim_issue_keys"},
-		{"delivery_pull_requests", "attribution_title_keys"},
-		{"delivery_pull_requests", "attribution_branch_keys"},
-		{"delivery_pull_requests", "attribution_commit_keys"},
-		{"delivery_pull_requests", "attribution_body_trailer_keys"},
-		{"delivery_pull_requests", "attribution_commit_trailer_keys"},
-		{"delivery_pull_requests", "attribution_title_only_keys"},
 		{"pull_request_items", "own_issue_keys"},
 		{"pull_request_items", "item_claim_issue_keys"},
 		{"pull_request_items", "cited_addresses"},
 	}
 	columns := map[string]string{
 		"pull_request_heads": "head_sha, head_ref, base_ref, state) select 'acme/found', n, 'head-' || n, 'work', 'main', 'open'",
-		"delivery_pull_requests": `title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-			select 'acme/found', n, 'Work', 'https://github.com/acme/found/pull/' || n, 'octocat', '{}', '{}', '{}', '{}'`,
 		"pull_request_items": "own_claims_unread) select 'acme/found', n, false",
 	}
 	for _, indexed := range []bool{true, false} {

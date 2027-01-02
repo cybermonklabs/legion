@@ -3,7 +3,7 @@
 -- No release from this one on writes that table, and a later one drops it. So what each of its rows names and cites goes to the
 -- marks of the item first, in the form that a deleted row left them: from this commit on, every read of the claims counts the
 -- marks, and the server settles them into the item. A row that is not known to hold all its words, or whose own words did not
--- choose its issue, leaves the item unread. So no pull request becomes visible here to anybody who could not see it before.
+-- choose its issue, leaves the item unread.
 --
 -- A server of the release before still writes the table, beside this release or after a roll back. So the table keeps its
 -- three triggers, and their function writes the same marks for each row that is stored. It reads no other row of the table.

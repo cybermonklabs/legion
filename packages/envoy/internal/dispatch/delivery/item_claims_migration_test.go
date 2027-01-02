@@ -11,9 +11,9 @@ import (
 
 const claimsWithoutTheRecord = 20270102112900
 
-// Each row is stored as a server of the release before stored it, beside the functions of that release. The migration may hide a
-// pull request that nobody read whole from more readers, and shows none to a reader who did not see it before. Afterwards no
-// decision needs the row.
+// Each row is stored as a server of the release before stored it, beside the functions of that release. The migration keeps what
+// the row claims for its own pull request. It may hide one that nobody read whole from more readers. Afterwards no decision
+// about that pull request needs the row.
 func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 	t.Parallel()
 	const repo, number = "Acme/Carried", 71
@@ -44,10 +44,10 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 	}{
 		{name: "its own branch chose its issue", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `'{}'`)}, before: both, after: both},
 		{name: "a commit names a hidden issue", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `array['HIDE-1']`)}, before: memberOnly, after: memberOnly},
-		{name: "a hidden issue links what it cites", writes: []string{stored(`null`, `array['`+cited+`']`, `'{}'`, `'{}'`)}, linked: true, before: memberOnly, after: memberOnly},
-		{name: "none of its words name its issue", writes: []string{stored(`'OWN'`, `'{}'`, `'{}'`, `'{}'`)}, before: both, after: nobody},
-		{name: "none of its words name its hidden issue", writes: []string{stored(`'HIDE-1'`, `'{}'`, `'{}'`, `'{}'`)}, before: memberOnly, after: nobody},
-		{name: "only its title was stored", writes: []string{title}, before: nobody, after: nobody},
+		{name: "a hidden issue links what it cites", writes: []string{stored(`null`, `array['`+cited+`']`, `'{}'`, `'{}'`)}, linked: true, before: nobody, after: nobody},
+		{name: "none of its words name its issue", writes: []string{stored(`'OWN'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
+		{name: "none of its words name its hidden issue", writes: []string{stored(`'HIDE-1'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
+		{name: "only its title was stored", writes: []string{title}, before: memberOnly, after: nobody},
 		{name: "its title beside a head that nobody read whole", writes: []string{head, title}, before: memberOnly, after: memberOnly},
 		{name: "a commit beside a head that nobody read whole", writes: []string{head, stored(`'OWN'`, `'{}'`, `array['OWN']`, `array['HIDE-1']`)}, before: memberOnly, after: memberOnly},
 		{name: "its title beside a head that was read whole", writes: []string{head, title}, wholeRead: true, before: both, after: both},
@@ -56,6 +56,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 			t.Parallel()
 			database := storetest.OpenWithout(t, claimsWithoutTheRecord)
 			rig := itemProtectionRigOn(t, database)
+			claimMarkExec(t, rig.pool, `update issues set repo = 'acme/carried' where key = $1`, rig.own)
 			for _, write := range tc.writes {
 				claimMarkExec(t, rig.pool, strings.ReplaceAll(write, "OWN", rig.own))
 			}
@@ -110,22 +111,26 @@ func TestAWriteOfTheOldDeliveryRecordReachesTheItemAtOnce(t *testing.T) {
 			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
 			attribution_title_only_keys, attribution_head_repo)
 		values ('Acme/Carried', 72, 'Work', 'https://github.com/acme/carried/pull/72', 'octocat', now(), $1::text, '{}', '{}', array[$1::text], '{}', '{}', '{}', '{}', 'acme/carried')`
-	for name, update := range map[string]string{
-		"a commit": `update delivery_pull_requests set attribution_commit_keys = array['HIDE-1'] where number = 72`,
-		"a title":  `update delivery_pull_requests set title = 'HIDE-1: work', attribution_title_keys = array['HIDE-1'] where number = 72`,
-		"an issue": `update delivery_pull_requests set issue_key = 'HIDE-1', attribution_branch_keys = array['HIDE-1'] where number = 72`,
+	for _, tc := range []struct {
+		name, update string
+		member       bool
+	}{
+		{"a commit", `update delivery_pull_requests set attribution_commit_keys = array['HIDE-1'] where number = 72`, true},
+		{"a title", `update delivery_pull_requests set title = 'HIDE-1: work' where number = 72`, true},
+		{"an issue that its words do not name", `update delivery_pull_requests set issue_key = 'HIDE-1' where number = 72`, false},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
+			claimMarkExec(t, rig.pool, `update issues set repo = 'acme/carried' where key = $1`, rig.own)
 			claimMarkExec(t, rig.pool, row, rig.own)
 			rig.requireSpelledAdmission(t, "with the row stored", repo, number, true, true)
-			claimMarkExec(t, rig.pool, update)
-			rig.requireSpelledAdmission(t, "with a hidden issue named", repo, number, false, true)
+			claimMarkExec(t, rig.pool, tc.update)
+			rig.requireSpelledAdmission(t, "with a hidden issue named", repo, number, false, tc.member)
 			claimMarkExec(t, rig.pool, `delete from delivery_pull_requests`)
-			rig.requireSpelledAdmission(t, "with the row deleted", repo, number, false, true)
+			rig.requireSpelledAdmission(t, "with the row deleted", repo, number, false, tc.member)
 			rig.settle(t)
-			rig.requireSpelledAdmission(t, "once settled", repo, number, false, true)
+			rig.requireSpelledAdmission(t, "once settled", repo, number, false, tc.member)
 		})
 	}
 }

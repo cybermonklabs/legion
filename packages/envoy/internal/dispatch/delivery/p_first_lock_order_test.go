@@ -29,6 +29,13 @@ func grantedAdvisoryLocks(t *testing.T, ctx context.Context, pool *store.Pool, p
 	return count
 }
 
+func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	if err := lockNamedPullHeads(ctx, tx, repos, numbers, nil, nil); err != nil {
+		return err
+	}
+	return markPullRequestWriter(ctx, tx, repos, numbers)
+}
+
 func TestPullRequestHeadLockTakesTheDeployedKeyOfEachSpelling(t *testing.T) {
 	t.Parallel()
 	const deployed = `select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || $2::bigint::text, 0))`

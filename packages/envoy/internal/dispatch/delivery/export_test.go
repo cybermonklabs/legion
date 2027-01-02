@@ -9,13 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// RecordMergeBotGroup records a group in the merge bot's store. That store imports this package, so the tests outside the
-// package set it.
-var RecordMergeBotGroup func(context.Context, *store.Pool, mergebot.Group) (bool, error)
 
 func (in *Intake) route(ctx context.Context, envelope *contracts.Envelope) []partFailure {
 	return in.routeWithinHold(ctx, ctx, envelope)
