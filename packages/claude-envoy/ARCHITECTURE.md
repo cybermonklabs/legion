@@ -19,7 +19,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   While a message waits for that, the server reads its own session every 250 ms.
   After those 10 s the message waits for the mod's next connection or the next of the reads every 5 s.
   A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
-  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests has 15 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
+  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests also has 10 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
   Events without an answer go again under the same number, and the server takes a number of one mod once (`takenBatches` in `src/mod-link.ts`).
   It answers a repeat as taken before it asks whether it still serves that mod, since a refused batch goes again under a new number.
   One batch is out at a time, also when the mod looks for its server again, since the server drops a number below the last one that it took.
@@ -170,6 +170,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
 
+- During a turn the mod keeps each card itself, since Claude Code gives back nothing that it holds, and hands it over at the last moment that still reaches the next request (`hooks/card-keeper.ts`).
+  That moment is the next result of a tool that the agent itself called, or the end of the turn.
+  A card that is taken back before it is never written.
+  The mod answers for such a card at once, since on the relay a request without an answer holds back the session's later messages.
+  The answer has a name of the mod's own (`holdRow` in `hooks/mod-writer.ts`), which no row of the conversation has.
+  After a Stop or an Escape the mod keeps its cards two seconds more, since the server asks for a card only once the Stop has ended, and then writes them as rows that start no turn.
+  A tool that a Stop cuts off still has a result, so no card goes in at a result while a Stop is armed.
+  Neither a tool's result nor the end of a turn waits more than two seconds for the cards: one whose save takes longer as the turn ends goes back to Envoy.
+  Where Claude Code does not report the end of a turn, the cards go in once no step and no tool call has been under way for eight seconds.
+
 - Where a turn of Claude Code ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
@@ -202,6 +212,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After a restart, a message whose first line the conversation has is not written again: Claude Code sends that line with its next request.
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
   A Retry of a message whose line Claude Code keeps back waits for that line, since it gets none of its own.
+  Where another session has handled the message since, that line cannot say so any more, and a note of its own names the message (`noteHandled` in `src/claude-mail-harness.ts`).
   Where a model answer follows and no request carried the line, the message goes back to Envoy, and its next copy is written anew.
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
@@ -318,6 +329,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
   Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
   Dispatch marks the newest attempt that it made before the Stop, so the answer names a message only where the attempt taken back is that one and the session shows no copy of it.
+  No other attempt of it may have an unknown end at that Stop on the native path, such as a side question that still runs (`namedByStop` in pi-shared's `src/stop-told.ts`).
   A Retry made after that Stop does not change which earlier attempt the answer can name.
   In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy of the same words names it.
   Corrected words are a message of their own, with an input UUID of their own.

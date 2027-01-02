@@ -1259,7 +1259,7 @@ One such look is not enough, and each request of the mod starts the count again,
 The requests that a mod took end once it is given up in this way, and so does a person's message or a card that waits for the mod's next request to the model, also one for a session that the terminal has left since.
 Such a message goes back to Envoy's relay, which sends it again.
 A person's message then says that it may be a repeat where its line was already allowed and is not in the conversation.
-In a session with host records, a mod that lives and did not answer within 30 s is asked whether it still has the message.
+In a session with host records, a mod that lives and did not answer within 30 s is asked whether it still has the message, and again every 30 s while it does.
 A message that it still has stays with it until Claude Code answers, and the messages behind it go on.
 Any other goes back, and its repeat says that it may be one.
 A command and a side question do not run again, and their sender is told that the answer did not come.
@@ -1294,8 +1294,12 @@ The end of a session stops the search and its wait at once; a `/clear` or a resu
 What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
 Where that server has sent the message again, the mod names that delivery.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
-A poll without an answer after 15 s (`MOD_POLL_ANSWER_MS`) goes again under its number, and the server hands out that number's open requests again.
+A poll without an answer after 10 s (`MOD_POLL_ANSWER_MS`) goes again under its number, before the server gives the mod up, and the server hands out that number's open requests again.
 The requests of a late answer still run, each once.
+A command, a new model or effort, and a side question to the model name the session that they were sent to, and the mod refuses one that comes after a `/clear` or a resume, so it runs nothing in the next session.
+One for the session that opens waits until Claude Code names that session.
+Under `ENVOY_SESSION_ID` they name none, since that id is not Claude Code's.
+The end of a session that the server reads late ends the wait of that session's messages alone.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.
 So the end of a turn answers the held poll at once, and for 1 s after it each poll is held for 50 ms: a message that comes just after a turn starts the next one without waiting for a whole hold.
@@ -1308,6 +1312,8 @@ One without an answer after 10 s (`MOD_ANSWER_MS`) goes again under its number, 
 One that fails in another way is dropped rather than replayed, since the server can have it.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
+Where a person sent one message twice, the Stop's answer names it only if its newest sending was taken back and no other sending of it can still run.
+Each other sending that was taken back gets a reply of its own, and a side question that runs keeps its answer.
 
 A row of the plugin reaches the model with the next request that Claude Code composes, and stands in
 the transcript about 0.1 seconds after that request, up to 2.1.325 as soon as it is appended. A

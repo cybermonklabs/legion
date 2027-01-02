@@ -180,44 +180,43 @@ const GIVEN_UP = [
 test.each([
   ...GIVEN_UP.map((at) => ({ ...at, what: "card" })),
   ...GIVEN_UP.map((at) => ({ ...at, what: "status line" })),
-])("a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on", async ({
-  what,
-  isUnanswered,
-  isLeft,
-}) => {
-  const seat = createModSeat(() => session.modGivenUp())
-  let asked = 0
-  const session: ModSession = modSession({
-    link: {
-      connected: () => true,
-      async request(_call, _args, options) {
-        asked += 1
-        options?.taken?.(0)
-        options?.takenBy?.(seat.holder)
-        if (isUnanswered && asked === 1) seat.givesUp()
-        return { as: "row", uuid: `row-${asked}`, waits: true } as never
+])(
+  "a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on",
+  async ({ what, isUnanswered, isLeft }) => {
+    const seat = createModSeat(() => session.modGivenUp())
+    let asked = 0
+    const session: ModSession = modSession({
+      link: {
+        connected: () => true,
+        async request(_call, _args, options) {
+          asked += 1
+          options?.taken?.(0)
+          options?.takenBy?.(seat.holder)
+          if (isUnanswered && asked === 1) seat.givesUp()
+          return { as: "row", uuid: `row-${asked}`, waits: true } as never
+        },
       },
-    },
-    warn: () => undefined,
-  })
-  const ends: unknown[] = []
-  const shows = async (eventId: string): Promise<void> => {
-    const { end } =
-      what === "card"
-        ? await session.show({ content: BLOCKS, eventId, text: CARD })
-        : await session.showLine(eventId)
-    end?.then(
-      (taken) => ends.push(taken),
-      (error: unknown) => ends.push(error),
-    )
-  }
-  await shows(EVENT)
-  if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
-  if (!isUnanswered) seat.givesUp()
-  await shows("evt-43")
-  await settled()
-  expect(ends).toEqual([expect.any(ModRequestGoneError)])
-})
+      warn: () => undefined,
+    })
+    const ends: unknown[] = []
+    const shows = async (eventId: string): Promise<void> => {
+      const { end } =
+        what === "card"
+          ? await session.show({ content: BLOCKS, eventId, text: CARD })
+          : await session.showLine(eventId)
+      end?.then(
+        (taken) => ends.push(taken),
+        (error: unknown) => ends.push(error),
+      )
+    }
+    await shows(EVENT)
+    if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
+    if (!isUnanswered) seat.givesUp()
+    await shows("evt-43")
+    await settled()
+    expect(ends).toEqual([expect.any(ModRequestGoneError)])
+  },
+)
 
 test("a person's message answers with the row an append wrote, and with none for a prompt", async () => {
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
@@ -544,6 +543,151 @@ test.each(["card", "person's message"] as const)(
       after: [await endAfter(0, 1), await endAfter(0, 2)],
       before: [await endAfter(1, 0), await endAfter(1, 1)],
     }).toEqual({ after: ["taken", "never"], before: ["taken", "never"] })
+  },
+)
+
+test.each([
+  { sentTo: "the session that ends", session: "session-a", ended: "never" },
+  { sentTo: "the session after it", session: "session-b", ended: "taken" },
+  { sentTo: "an id set by hand", session: "qa", followsSessionId: false, ended: "never" },
+])("the end of a session leaves only its own cards behind: $sentTo", async (row) => {
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        requestOptions?.taken?.(0)
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    sessionId: () => row.session,
+    followsSessionId: row.followsSessionId ?? true,
+    warn: () => undefined,
+  })
+  session.observe({
+    claudeVersion: "2.1.355",
+    interactive: true,
+    kind: "hello",
+    sessionId: "session-a",
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  session.observe({ kind: "session-end", reason: "clear" })
+  session.observe({ kind: "session-id", sessionId: "session-b" })
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe(row.ended)
+})
+
+test("a card for the session after a /clear ends with that session, also where the plugin has not named it yet", async () => {
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        requestOptions?.taken?.(0)
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    sessionId: () => "session-b",
+    warn: () => undefined,
+  })
+  session.observe({
+    claudeVersion: "2.1.355",
+    interactive: true,
+    kind: "hello",
+    sessionId: "session-a",
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  session.observe({ kind: "session-end", reason: "clear", sessionId: "session-b" })
+  session.observe({ kind: "session-id", sessionId: "session-c" })
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe("never")
+})
+
+test("a Stop ends the sending that came back of a message sent twice, and leaves the other one open", async () => {
+  const tokens: (string | undefined)[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, args) {
+        tokens.push((args as { readonly attributionToken?: string }).attributionToken)
+        return { as: "prompt", waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const attribute = async () => undefined
+  const sending = { attribute, content: BLOCKS, messageId: MESSAGE, text: "ship it" }
+  const first = await session.deliver({ ...sending, eventId: EVENT })
+  const second = await session.deliver({ ...sending, eventId: "evt-43" })
+  const [, back] = tokens
+  if (back === undefined) throw new Error("the second sending has no token")
+  const stop = { token: "turn", withdrawn: [], letGo: [back] }
+  session.observe({ kind: "turn-complete", turnId: "turn", stopReason: "aborted", stop })
+  expect(await Promise.race([first.end, settled().then(() => "open")])).toBe("open")
+  expect(await second.end).toBe("let go")
+})
+
+test.each([
+  { id: "Claude Code's own", followsSessionId: true, named: "session-a" },
+  { id: "one set by hand", followsSessionId: false, named: undefined },
+])("a command and a side question name their session only by $id", async (row) => {
+  const names: (string | undefined)[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        names.push(requestOptions?.sessionId)
+        return { isAnswered: true, text: "done" } as never
+      },
+    },
+    sessionId: () => "session-a",
+    followsSessionId: row.followsSessionId,
+    warn: () => undefined,
+  })
+  await session.runCommand("cost", "")
+  await session.fork("Which day is it?")
+  expect(names).toEqual([row.named, row.named])
+})
+
+test.each(["command", "prompt"] as const)(
+  "a %s that is sent again after a Stop names the session that it was for, though a /clear came in between",
+  async (kind) => {
+    let sessionId = "session-a"
+    const names: (string | undefined)[] = []
+    const answers: { readonly [Name in ModCallName]?: unknown } = {
+      "command.run": { stopped: true },
+      "session.message": { as: "prompt", deny: HOST_STOPPED },
+      "composer.prepare": {},
+      "composer.ready": { ready: true },
+      "composer.finish": kind === "command" ? { kind } : { kind, uuid: "recovered-row" },
+      "composer.run": { text: "done" },
+    }
+    const session = modSession({
+      link: {
+        connected: () => true,
+        async request(call, _args, requestOptions) {
+          if (call === "composer.prepare" || call === "composer.run")
+            names.push(requestOptions?.sessionId)
+          return answers[call] as never
+        },
+      },
+      pane: {
+        verify: async () => {
+          sessionId = "session-b"
+        },
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          return true
+        },
+      },
+      sessionId: () => sessionId,
+      warn: () => undefined,
+    })
+    const recordRecovered = async (): Promise<void> => undefined
+    if (kind === "command") await session.runCommand("cost", "", "/cost")
+    else {
+      await session.deliver({ content: BLOCKS, messageId: MESSAGE, recordRecovered, text: CARD })
+    }
+    expect(names).toEqual(kind === "command" ? ["session-a", "session-a"] : ["session-a"])
   },
 )
 

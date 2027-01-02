@@ -748,8 +748,6 @@ bun_test(
 bun_test(
     name = "bun_test_codex",
     size = "small",
-    # The channel's start tests are here because a target with a new name may give existing tests
-    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
     srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
     data = _TEST_MAIN_DATA + _CODEX_STAGED,
     script = "test:main",
